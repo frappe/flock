@@ -16,6 +16,7 @@ exec tsx --test --test-reporter=tap \
   tests/framework-ssr.test.ts \
   tests/framework.test.ts \
   tests/initial-sdk-demand.test.ts \
+  tests/join-budget-joined.test.ts \
   tests/known-intermittent.test.ts \
   tests/input-ownership.test.ts \
   tests/media-health.test.ts \

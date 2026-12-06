@@ -89,3 +89,84 @@ test('a rejected remote offer on a transport that cannot be replaced is still re
   assert.equal(f.exhausted().has('speaker'), true);
   assert.equal(f.errors.length, 1, 'the failure stays visible to the app');
 });
+
+test('a rejected receive offer is classified in the problem report without identifiers', async t => {
+  const f = joinedCall(t, () => ({}));
+  const lifecycle = Reflect.get(f.call, 'transports');
+  t.mock.method(lifecycle.receive('audio'), 'consume', async () => {
+    throw Object.assign(new Error("Failed to set up audio demuxing for mid='7'."), {name: 'OperationError'});
+  });
+  t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
+  t.mock.method(lifecycle, 'canReplace', () => true);
+  t.mock.method(f.call, 'replaceMediaTransport' as never, (async () => {}) as never);
+  t.mock.method(f.call, 'request', async (method: string) => method === 'consume'
+    ? {id: 'consumer-new', producerId: 'speaker', kind: 'audio', rtpParameters: {mid: '7', encodings: [{ssrc: 1111}]}} : {});
+  f.consumers().set('earlier', {id: 'consumer-old', kind: 'audio', closed: false, rtpParameters: {mid: '7', encodings: [{ssrc: 2222}]}} as never);
+  f.subscribe('speaker');
+  await Reflect.get(f.call, 'subscriptions');
+  f.consumers().clear();
+  const report = await f.call.createProblemReport();
+  assert.deepEqual(JSON.parse(report).receiveOfferRejections.map(({at, ...rest}: {at: number}) => rest),
+    [{kind: 'audio', conflict: 'mid', liveConsumers: 1}]);
+  assert.equal(report.includes('consumer-old'), false);
+  assert.equal(report.includes('2222'), false);
+});
+
+test('rejected offers coalesced into one receive batch are classified against each other', async t => {
+  const f = joinedCall(t, () => ({}));
+  const lifecycle = Reflect.get(f.call, 'transports');
+  const pending: Array<(error: Error) => void> = [];
+  t.mock.method(lifecycle.receive('audio'), 'consume', () => new Promise((_, reject) => {
+    pending.push(reject);
+    if (pending.length === 2) for (const fail of pending) fail(Object.assign(new Error('demux'), {name: 'OperationError'}));
+  }));
+  t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
+  t.mock.method(lifecycle, 'canReplace', () => true);
+  t.mock.method(f.call, 'replaceMediaTransport' as never, (async () => {}) as never);
+  let n = 0;
+  t.mock.method(f.call, 'request', async (method: string) => method === 'consume'
+    ? {id: `consumer-${++n}`, kind: 'video', rtpParameters: {mid: '9', encodings: [{ssrc: 100 + n}]}} : {});
+  f.subscribe('first');
+  f.subscribe('second');
+  await Reflect.get(f.call, 'subscriptions');
+  const report = JSON.parse(await f.call.createProblemReport());
+  assert.deepEqual(report.receiveOfferRejections.map(({conflict, kind}: {conflict: string; kind: string}) => ({conflict, kind}))[0], {conflict: 'mid', kind: 'video'});
+});
+
+test('a rejected offer is classified against a consumer still waiting for resume', async t => {
+  let release!: () => void;
+  const f = joinedCall(t, () => new Promise<void>(resolve => { release = resolve; }));
+  const lifecycle = Reflect.get(f.call, 'transports');
+  let calls = 0;
+  t.mock.method(lifecycle.receive('audio'), 'consume', async (options: {id: string; rtpParameters: unknown}) => {
+    if (++calls === 2) throw Object.assign(new Error('demux'), {name: 'OperationError'});
+    return {id: options.id, kind: 'audio', closed: false, rtpParameters: options.rtpParameters, track: {}, observer: {on() {}}, close() { this.closed = true; }};
+  });
+  t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
+  t.mock.method(lifecycle, 'canReplace', () => true);
+  t.mock.method(f.call, 'replaceMediaTransport' as never, (async () => {}) as never);
+  let n = 0;
+  t.mock.method(f.call, 'request', async (method: string) => {
+    if (method === 'consume') return {id: `consumer-${++n}`, kind: 'audio', rtpParameters: {mid: '4', encodings: [{ssrc: 200 + n}]}};
+    if (method === 'resume') return new Promise<void>(resolve => { release = resolve; });
+    return {};
+  });
+  f.subscribe('first');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  f.subscribe('second');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  release();
+  await Reflect.get(f.call, 'subscriptions');
+  f.consumers().clear();
+  const report = JSON.parse(await f.call.createProblemReport());
+  assert.equal(report.receiveOfferRejections[0].conflict, 'mid');
+});
+
+test('renewal keeps the authority expiry while signaling is resuming', () => {
+  const call = new Call({recovery: {freshGrant: async () => ({token: 'fresh'})}} as never);
+  Reflect.set(call, 'resumingSignal', true);
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  (Reflect.get(call, 'scheduleRenewal') as (expires: number) => void).call(call, expires);
+  assert.equal(Reflect.get(call, 'authorityExpires'), expires);
+  clearTimeout(Reflect.get(call, 'renewalTimer'));
+});
