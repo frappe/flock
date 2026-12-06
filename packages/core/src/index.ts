@@ -105,6 +105,7 @@ function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+type RejectedOffer={kind?:string;mid?:string;ssrcs:number[]};
 class SendTransportReplaced extends Error {
   constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
 }
@@ -1020,7 +1021,7 @@ export class Call {
         if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&(this.state as State)==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
       if(performance.now()>deadline&&(this.state as State)!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
-      this.scheduleRenewal(joined.expires_at);
+      if(generation===this.generation)this.scheduleRenewal(joined.expires_at);
 
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
@@ -1063,7 +1064,8 @@ export class Call {
       this.queuePublication(p);
     }
     await this.subscriptions;
-    this.health.start(this.generation);
+    if(generation!==this.generation)return;
+    this.health.start(generation);
   }
   /** Replace only the exhausted direction; native close remains authority gated. */
   private sendReplacement?:Promise<unknown>;
@@ -1100,8 +1102,9 @@ export class Call {
   }
   private scheduleRenewal(expires: number, retryDelay?: number) {
     clearTimeout(this.renewalTimer);
-    if (!this.options.recovery || !expires || this.resumingSignal) return;
+    if (!this.options.recovery || !expires) return;
     this.authorityExpires = expires;
+    if (this.resumingSignal) return;
     const remaining = expires * 1000 - Date.now();
     const advance = this.resumeKey ? 80_000 : 30_000;
     const delay = retryDelay ?? remaining - Math.min(advance, remaining / 2) - Math.random()*Math.min(10000, remaining / 4);
@@ -1307,16 +1310,18 @@ export class Call {
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
-        let offered: {mid?: string; ssrcs: number[]} | undefined;
+        let offered: RejectedOffer | undefined;
         let resuming = false;
         try {
           const options = await this.request("consume", {
             transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
           });
           serverId = options.id;
-          offered = {mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap((e: {ssrc?: number; rtx?: {ssrc?: number}}) => [e.ssrc, e.rtx?.ssrc]).filter((x: unknown): x is number => typeof x === 'number')};
+          offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap((e: {ssrc?: number; rtx?: {ssrc?: number}}) => [e.ssrc, e.rtx?.ssrc]).filter((x: unknown): x is number => typeof x === 'number')};
           if (!current()) return;
+          this.offersInFlight.add(offered);
           consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
+          this.receivingConsumers.add(consumer);
           if (!current()) return;
           resuming = true;
           await this.request("resume", {consumerId: consumer.id});
@@ -1327,13 +1332,13 @@ export class Call {
           this.onTrack?.(consumer.track, id, connection);
           return;
         } catch (e) {
+          if(serverId && !consumer && (e as Error)?.name==='OperationError')this.noteRejectedOffer(offered);
           if (!current()) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           // The receive PeerConnection rejected its remote offer (for example a
           // demux conflict). mediasoup-client's remote SDP is now ahead of the
           // PeerConnection, so every later consume on it fails. Replace the
           // transport; its replacement resubscribes current producers.
-          if(serverId && !consumer && (e as Error)?.name==='OperationError')this.noteRejectedOffer(kind,offered);
           if(serverId && !consumer && (e as Error)?.name==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
             return;
@@ -1344,6 +1349,8 @@ export class Call {
           const terminal = e instanceof AuthorizationError && !(resuming && e.code === 'scope_mismatch');
           if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
         } finally {
+          if (offered) this.offersInFlight.delete(offered);
+          if (consumer) this.receivingConsumers.delete(consumer);
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
             if (generation === this.generation && this.transports.receive(kind)===recv) {
@@ -1584,12 +1591,18 @@ export class Call {
   private reportStates:{at:number;state:State}[]=[];
   private reportErrors:{at:number;code:string}[]=[];
   private receiveOfferRejections:{at:number;kind:'audio'|'video';conflict:'mid'|'ssrc'|'none';liveConsumers:number}[]=[];
-  private noteRejectedOffer(kind:string|undefined,offered:{mid?:string;ssrcs:number[]}|undefined){
-    const slot=this.transports.receiveSlot(kind);
-    const live=[...this.consumers.values(),...[...this.retiredAudio.values()].map(r=>r.consumer)].filter(c=>!c.closed&&this.transports.receiveSlot(c.kind)===slot);
-    const mids=new Set(live.map(c=>c.rtpParameters?.mid)),ssrcs=new Set(live.flatMap(c=>(c.rtpParameters?.encodings??[]).flatMap(e=>[e.ssrc,e.rtx?.ssrc])));
-    const conflict=offered?.mid!==undefined&&mids.has(offered.mid)?'mid':offered?.ssrcs.some(x=>ssrcs.has(x))?'ssrc':'none';
-    this.receiveOfferRejections.push({at:Date.now(),kind:kind==='video'?'video':'audio',conflict,liveConsumers:live.length});
+  private offersInFlight=new Set<RejectedOffer>();
+  private receivingConsumers=new Set<types.Consumer>();
+  private noteRejectedOffer(offered:RejectedOffer|undefined){
+    const slot=this.transports.receiveSlot(offered?.kind);
+    const consumers=[...this.consumers.values(),...this.receivingConsumers,...[...this.retiredAudio.values()].map(r=>r.consumer)]
+      .filter(c=>!c.closed&&this.transports.receiveSlot(c.kind)===slot);
+    const others:RejectedOffer[]=[...consumers.map(c=>({kind:c.kind,mid:c.rtpParameters?.mid,ssrcs:(c.rtpParameters?.encodings??[]).flatMap(e=>[e.ssrc,e.rtx?.ssrc]).filter((x):x is number=>typeof x==='number')})),
+      ...[...this.offersInFlight].filter(o=>o!==offered&&this.transports.receiveSlot(o.kind)===slot)];
+    const batch=offered?[offered,...[...this.offersInFlight].filter(o=>o!==offered&&this.transports.receiveSlot(o.kind)===slot)]:[];
+    const clash=(a:RejectedOffer,b:RejectedOffer,key:'mid'|'ssrc')=>a!==b&&(key==='mid'?a.mid!==undefined&&a.mid===b.mid:a.ssrcs.some(x=>b.ssrcs.includes(x)));
+    const conflict=(['mid','ssrc'] as const).find(key=>batch.some(a=>others.some(b=>clash(a,b,key))))??'none';
+    this.receiveOfferRejections.push({at:Date.now(),kind:offered?.kind==='video'?'video':'audio',conflict,liveConsumers:consumers.length});
     this.receiveOfferRejections=this.receiveOfferRejections.slice(-8);
   }
   private rememberReportError(error:Error){

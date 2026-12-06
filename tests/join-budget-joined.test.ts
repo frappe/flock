@@ -20,9 +20,12 @@ test('a join budget that expires after the call is joined resolves the join inst
   t.mock.method(lifecycle, 'prepare', async () => {});
   let disposed = 0;
   t.mock.method(lifecycle, 'dispose', () => { disposed++; });
+  let releaseSubscriptions!: () => void;
   t.mock.method(call, 'queuePublication' as never, function (this: Call) {
-    Reflect.set(this, 'subscriptions', new Promise(resolve => setTimeout(resolve, 3600)));
+    Reflect.set(this, 'subscriptions', new Promise<void>(resolve => { releaseSubscriptions = resolve; }));
   } as never);
+  const health = Reflect.get(call, 'health');
+  const healthStarts = t.mock.method(health, 'start');
   const states: string[] = [];
   call.onStateChange = state => states.push(state);
   try {
@@ -33,8 +36,13 @@ test('a join budget that expires after the call is joined resolves the join inst
     assert.equal(call.state, 'joined');
     assert.equal(disposed, 0, 'the joined activation is kept');
     assert.ok(states.includes('joined'));
+    await call.leave();
+    releaseSubscriptions();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(healthStarts.mock.callCount(), 0, 'a call left during the subscription tail never starts health');
   } finally {
     await call.leave();
+    releaseSubscriptions?.();
     for (const socket of server.clients) socket.terminate();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
