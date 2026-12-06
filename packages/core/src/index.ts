@@ -106,7 +106,7 @@ function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
 }
 
 class SendTransportReplaced extends Error {
-  constructor(cause: unknown) { super('Send transport replaced during publication', {cause}); }
+  constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
 }
 export class Call {
   transcription?:TranscriptionState;
@@ -1329,7 +1329,7 @@ export class Call {
           // demux conflict). mediasoup-client's remote SDP is now ahead of the
           // PeerConnection, so every later consume on it fails. Replace the
           // transport; its replacement resubscribes current producers.
-          if(serverId && !consumer && (e as Error)?.name==='OperationError'){
+          if(serverId && !consumer && (e as Error)?.name==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
             return;
           }
@@ -1377,13 +1377,25 @@ export class Call {
   /** Media health can replace the send transport mid-publication. The
    * publication belongs to the call, so continue on the replacement. */
   private async captureAcrossSendReplacement(source: Source, intent: symbol, deviceId?: string): Promise<MediaStreamTrack> {
+    const generation = this.generation;
+    const wanted = () => generation === this.generation && this.state === "joined" && this.sourceIntents.get(source) === intent;
+    if (!this.transports.send && this.sendReplacement) await this.sendReplacement;
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.capture(source, intent, deviceId);
       } catch (error) {
         if (!(error instanceof SendTransportReplaced)) throw error;
-        if (attempt === 2) throw error.cause;
-        await this.sendReplacement;
+        if (attempt < 2) {
+          await this.sendReplacement;
+          if (wanted() && this.transports.send) continue;
+        }
+        // A newer publish, unpublish or teardown owns the retained capture.
+        if (!wanted()) throw new FinchError("obsolete_capture", "Publication superseded");
+        // The replacement failed or the retry budget is spent: release the capture.
+        if (this.retained.get(source) === error.track) this.retained.delete(source);
+        if (source !== 'screen' && this.processing.get(source)?.track === error.track && this.previews.get(source) !== error.track && !this.publications.has(source)) this.releaseProcessing(source);
+        for (const track of error.tracks) this.stopUnownedTrack(track);
+        throw error.cause;
       }
     }
   }
@@ -1396,8 +1408,8 @@ export class Call {
     const generation = this.generation, send = this.transports.send;
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.transports.send === send;
-    const sendReplaced = () => generation === this.generation && this.state === "joined" &&
-      this.sourceIntents.get(source) === intent && this.transports.send !== send;
+    const wanted = () => generation === this.generation && this.state === "joined" && this.sourceIntents.get(source) === intent;
+    const sendReplaced = () => wanted() && this.transports.send !== send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
     // Keep the transfer owner until produce commits, including while waiting
     // for an obsolete replacement to release the source tail.
@@ -1410,8 +1422,9 @@ export class Call {
           });
     const raw = stream.getTracks()[0];
     if (source === "screen" && "contentHint" in raw) raw.contentHint = "detail";
-    const track = source==='screen'?raw:await this.processInput(source,raw,current);
-    if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(new FinchError("obsolete_capture", "Send transport replaced")); }
+    // A send transport replacement does not cancel processing; only a stale intent does.
+    const track = source==='screen'?raw:await this.processInput(source,raw,wanted);
+    if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(new FinchError("obsolete_capture", "Send transport replaced"), track, stream.getTracks()); }
     if (!current()) {
       if(source!=='screen' && this.processing.get(source)?.track===track)this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
@@ -1448,7 +1461,7 @@ export class Call {
       return track;
     } catch (e) {
       // Keep the captured track for the retry on the replacement transport.
-      if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e); }
+      if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e, track, stream.getTracks()); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
       if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));

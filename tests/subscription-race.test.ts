@@ -62,6 +62,7 @@ test('a receive transport that rejects its remote offer is replaced instead of e
     throw Object.assign(new Error("Failed to execute 'setRemoteDescription' on 'RTCPeerConnection': Failed to set up audio demuxing for mid='286'."), {name: 'OperationError'});
   });
   t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
+  t.mock.method(lifecycle, 'canReplace', () => true);
   const replaced: string[] = [];
   t.mock.method(f.call, 'replaceMediaTransport' as never, (async (slot: string) => { replaced.push(slot); }) as never);
   f.subscribe('speaker');
@@ -70,4 +71,21 @@ test('a receive transport that rejects its remote offer is replaced instead of e
   assert.deepEqual(replaced, ['recv'], 'the broken receive transport is replaced once');
   assert.equal(f.exhausted().has('speaker'), false, 'the producer is resubscribed on the replacement');
   assert.equal(f.requests.filter(m => m === 'consume').length, 1, 'no retries on the broken transport');
+});
+
+test('a rejected remote offer on a transport that cannot be replaced is still reported', async t => {
+  const f = joinedCall(t, () => ({}));
+  const lifecycle = Reflect.get(f.call, 'transports');
+  t.mock.method(lifecycle.receive('audio'), 'consume', async () => {
+    throw Object.assign(new Error('Failed to set up audio demuxing'), {name: 'OperationError'});
+  });
+  t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
+  t.mock.method(lifecycle, 'canReplace', () => false);
+  const replaced: string[] = [];
+  t.mock.method(f.call, 'replaceMediaTransport' as never, (async (slot: string) => { replaced.push(slot); }) as never);
+  f.subscribe('speaker');
+  await Reflect.get(f.call, 'subscriptions');
+  assert.deepEqual(replaced, [], 'no replacement is attempted past its budget');
+  assert.equal(f.exhausted().has('speaker'), true);
+  assert.equal(f.errors.length, 1, 'the failure stays visible to the app');
 });
