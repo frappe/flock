@@ -8,10 +8,10 @@ const vueDemoPort = process.env.VUE_DEMO_PORT ?? "7893";
 export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
-  // Shards run several files concurrently. Local runs keep two slots so the
-  // media-heavy files do not starve each other; clean four-vCPU CI runners use
-  // three. PLAYWRIGHT_WORKERS still overrides both.
-  workers: Number(process.env.PLAYWRIGHT_WORKERS || (process.env.CI ? 3 : 2)),
+  // Shards run several files concurrently. Keep two slots on local machines and
+  // on four-vCPU CI runners: a third worker oversubscribes the CPU and makes the
+  // strict media-budget specs flake. PLAYWRIGHT_WORKERS still overrides both.
+  workers: Number(process.env.PLAYWRIGHT_WORKERS || 2),
   reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
     {

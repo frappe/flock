@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 import {open} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
 import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
-import {advancedFrom,delay} from './progress-wait';
+import {advancedFrom,delay,pollAdvanced} from './progress-wait';
 
 test.describe.configure({mode:'parallel'});
 
@@ -85,31 +85,50 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   hideIngress=mode==='encoder';
   const advances=(old:any[],next:any[])=>old.every((r:any)=>{const v=next.find((v:any)=>v.producerId===r.producerId);return !!v&&v.bytesReceived>r.bytesReceived&&(r.kind!=='video'||v.framesDecoded>r.framesDecoded);});
   const unaffected=async()=>{
-    const x=await sample(a),y=await sample(b);
+    const [x,y]=await Promise.all([sample(a),sample(b)]);
     if(forcedRelay)expect(y.find((s:any)=>s.kind==='audio')).toMatchObject({
       producerId:healthyAudio.producerId,consumerId:healthyAudio.consumerId,
     });
     const bOld=y.filter((s:any)=>s.kind!=='video');
     // Transport replacement needs its own observation window: the receive
     // Consumer legitimately changes identity while the old transport closes.
+    // Poll for that settlement instead of sleeping a fixed second, so a path
+    // that is already flowing (or already replaced) costs only one sample.
     if(mode==='transport'||mode==='permanent'){
-      await b.waitForTimeout(1000);
+      await pollAdvanced(
+        async()=>{
+          if(!advances(x,await sample(a)))return false;
+          const inventory=await a.evaluate(async()=> (window as any).finch.mediaInventory());
+          if(!inventory.transports.some((t:any)=>t.id===originalSend))return true;
+          return advances(bOld,await sample(b));
+        },
+        Boolean,
+        {timeoutMs:1000,intervalMs:100,label:'transport window'},
+      );
       for(const [page,old] of [[a,x],[b,bOld]] as const){
         const next=await sample(page);const inventory=page===b?await a.evaluate(async()=> (window as any).finch.mediaInventory()):undefined;if(page===b&&!inventory!.transports.some((t:any)=>t.id===originalSend))continue;expect(old).toHaveLength(page===a?2:1);
         for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId)??(page===b?next.find((v:any)=>v.producerId===inventory!.producers.find((p:any)=>p.kind===r.kind)?.id):undefined);expect(v).toBeTruthy();if(v.producerId!==r.producerId){expect(v.bytesReceived).toBeGreaterThan(0);continue;}expectMediaProgress(r,v);}
       }
       return;
     }
-    const nextA=await advancedFrom(x,()=>sample(a),advances,{label:'sender progress'});
-    const nextB=await advancedFrom(bOld,()=>sample(b),advances,{label:'receiver progress'});
+    const [nextA,nextB]=await Promise.all([
+      advancedFrom(x,()=>sample(a),advances,{label:'sender progress'}),
+      advancedFrom(bOld,()=>sample(b),advances,{label:'receiver progress'}),
+    ]);
     for(const [page,old,next] of [[a,x,nextA],[b,bOld,nextB]] as const){
       expect(old).toHaveLength(page===a?2:1);
       for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expect(v).toBeTruthy();expectMediaProgress(r,v);}
     }
   };
-  if(mode!=="never")for(let i=0;i<7;i++)await unaffected();
   if(mode!=="never"){
-    if(Date.now()-faultAt<4000)await delay(4000-(Date.now()-faultAt));
+    // Exercise the unaffected paths for the whole detector threshold instead of
+    // a fixed sample count plus an idle tail. Every iteration still asserts real
+    // progression, and the window spans the full 3s detector (>=4s here).
+    while(Date.now()-faultAt<4000){
+      const sampledAt=Date.now();
+      await unaffected();
+      if(Date.now()-sampledAt<250&&Date.now()-faultAt<4000)await delay(250-(Date.now()-sampledAt));
+    }
     expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   }
   // Different counter origins need not share an offset. Expose one genuine
@@ -119,8 +138,13 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   await a.evaluate(async()=>{(window as any).staticVideo=false;});
   if(mode==='missing'){
     const missingAt=Date.now();
-    for(let i=0;i<5;i++)await unaffected();
-    if(Date.now()-missingAt<4000)await delay(4000-(Date.now()-missingAt));
+    // Negative control: no repair may fire inside the 3s detector threshold;
+    // keep sampling healthy progression for >=4s rather than idling.
+    while(Date.now()-missingAt<4000){
+      const sampledAt=Date.now();
+      await unaffected();
+      if(Date.now()-sampledAt<250&&Date.now()-missingAt<4000)await delay(250-(Date.now()-sampledAt));
+    }
     const health=await a.evaluate(()=>(window as any).finch.mediaHealth());
     expect(health.find((p:any)=>p.id===affected.producerId)).toMatchObject({state:'unknown',attempts:0});
     hideSourceStats=false;await a.evaluate(()=>{(window as any).hideSourceStats=false;});

@@ -75,7 +75,7 @@ export function groupCallBody(count:number){
    finally{console.log('GROUP_CAMERA_TIMING',JSON.stringify({count,participant:i,ms:Date.now()-cameraAt,details:await p.evaluate(()=>({trace:(window as any).groupTrace,draws:(window as any).groupCamera?.draws,errors:(window as any).groupErrors,hostVisibility:document.visibilityState})),host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));}
    console.log('GROUP_JOIN',JSON.stringify({count,participant:i,ms:joins.at(-1)}));
   }
-  for(const p of pages)await expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count);
+  await Promise.all(pages.map(p=>expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count)));
   const microphoneIds=await Promise.all(pages.map((_,i)=>i>=4&&i!==count-1?null:pages[i===0?1:0].evaluate(i=>{const s=(window as any).finch.getSnapshot(),connection=s.participants.find((p:any)=>p.subject==='group-'+i).connection;return s.publications.find((p:any)=>p.connection===connection&&p.source==='mic').id;},i)));
   console.log('GROUP_CAPTURE_CADENCE',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>{
    const w=window as any,s=w.finch.getSnapshot(),subject=(document.querySelector('#subject') as HTMLInputElement)?.value;
@@ -83,17 +83,19 @@ export function groupCallBody(count:number){
    return {subject,producerId:s.publications.find((p:any)=>p.connection===connection&&p.source==='camera')?.id,visibility:document.visibilityState,
     clock:w.groupCamera?.clock??'timer',draws:w.groupCamera?.draws,ownAudioContext:w.groupToneMaster?.context.state};
   })))));
-  const rows=[];
-  for(const [receiver,p] of pages.entries()){
+  // Observe every receiver at once. Order does not matter here and each
+  // receiver only waits on its own media path, so running the loops serially
+  // used to add the whole observation window once per participant.
+  const rows=await Promise.all(pages.map(async(p,receiver)=>{
    const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
    const stats=()=>sampleInbound(p);
    // Unsettled observation is unknown, not a failed progression window. Keep
    // the existing setup/stability deadlines; never retry a stable flat window.
    const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
    let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
-   // Three shards share a four-vCPU runner, so the last cameras can take longer
-   // to produce a decodable frame while the other two shard files are still
-   // running. Passing media still returns at once; this only bounds the wait.
+   // The last cameras can take longer to produce a decodable frame while the
+   // shard's other worker is still busy. Passing media still returns at once;
+   // this only bounds the wait.
    await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:60000}).toBe(videoCount);
    let before=initial!,after=before,hasBefore=true;
    const deadline=Date.now()+10000;
@@ -121,8 +123,8 @@ export function groupCallBody(count:number){
    const pixels=await cameraPixels(p,videoCount);for(const row of pixels){expect(row.width).toBeGreaterThan(0);expect(row.height).toBeGreaterThan(0);expect(row.paused).toBe(false);expect(row.uniqueFrames,`receiver ${receiver} camera ${row.producerId}`).toBeGreaterThan(1);}
    const seconds=(after[0].observation.wall-before[0].observation.wall)/1000;
    const bitrate=after.reduce((sum:number,r:any)=>sum+Math.max(0,r.bytesReceived-(before.find((b:any)=>b.producerId===r.producerId)?.bytesReceived??r.bytesReceived))*8,0)/seconds;
-   rows.push({receiver,video:video.length,audio:audio.length,bitrate,pixels,stats:after});
-  }
+   return {receiver,video:video.length,audio:audio.length,bitrate,pixels,stats:after};
+  }));
   console.log('GROUP_RESULT',JSON.stringify({cpu:cpu().map(row=>({pid:row.pid,percent:100*(row.ticks-(cpuStart.find(r=>r.pid===row.pid)?.ticks??row.ticks))/(Date.now()-cpuAt)*10})),browser:browser.browserType().name(),count,joins,microphoneIds,receivers:rows}));
   // Promote a previously quiet publisher, then require its decoded audio at
   // every other receiver inside the speaker-selection budget.
@@ -165,11 +167,11 @@ export function groupCallBody(count:number){
   // Leave/rejoin one member. The other members retain their existing paths.
   const target=pages.at(-1)!,observer=pages[0];
   await target.getByRole('button',{name:'Leave',exact:true}).click();
-  for(const p of pages.slice(0,-1))await expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count-1);
+  await Promise.all(pages.slice(0,-1).map(p=>expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count-1)));
   const rejoinAt=Date.now();await target.getByRole('button',{name:'Join',exact:true}).click();await expect.poll(()=>target.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(target.getByLabel('Connection state')).toHaveText('joined');
   await target.getByRole('button',{name:'Microphone',exact:true}).click();await target.getByRole('button',{name:'Camera',exact:true}).click();
   await expect.poll(async()=>(await sampleInbound(target)).filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length,{timeout:Math.max(1,10000-(Date.now()-rejoinAt))}).toBe(count-1);
-  for(const p of pages)await expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count);
+  await Promise.all(pages.map(p=>expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count)));
   const rejoinMs=Date.now()-rejoinAt;expect(rejoinMs).toBeLessThan(10000);
   const unaffectedAfter=await sampleInbound(pages[1],unaffectedBefore.map((r:any)=>r.producerId));
   for(const r of unaffectedBefore){const after=unaffectedAfter.find((a:any)=>a.producerId===r.producerId);expect(after,`retained video ${r.producerId}`).toBeTruthy();expect(after.consumerId).toBe(r.consumerId);}

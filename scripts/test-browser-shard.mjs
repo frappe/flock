@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Duration-balanced Browser sharding. Playwright's `--shard=N/M` splits by file
 // count, which leaves one shard with every multi-worker media spec. This script
-// greedily packs the heaviest specs first (LPT) using measured post-optimization
+// pins the CPU-heavy multi-participant and strict-budget media specs one per
+// shard, greedily packs the rest (LPT) using measured post-optimization
 // durations, then runs only the assigned files in one Playwright process.
 //
 // Usage: node scripts/test-browser-shard.mjs 1/3 [extra playwright args...]
@@ -14,9 +15,10 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
-// Measured test-body seconds from CI run 47705741610, with three workers on the
-// shard. New files default to 8s so they are always covered and never unbalance
-// a shard silently.
+// Measured test-body seconds from CI run 47705741610, with the redundant serial
+// observation windows removed from video-health and the group-call helper. New
+// files default to 8s so they are always covered and never unbalance a shard
+// silently.
 const weights = {
   'activation.spec.ts': 4,
   'audio-selection.spec.ts': 17,
@@ -29,8 +31,8 @@ const weights = {
   'decode-stall.spec.ts': 11,
   'diagnostics.spec.ts': 6,
   'frameworks.spec.ts': 5,
-  'group-calls.spec.ts': 48,
-  'group-calls-large.spec.ts': 52,
+  'group-calls.spec.ts': 30,
+  'group-calls-large.spec.ts': 29,
   'group-join.spec.ts': 15,
   'group-mixed.spec.ts': 1,
   'group-screen.spec.ts': 7,
@@ -69,13 +71,24 @@ const weights = {
   'simulcast-fallback.spec.ts': 4,
   'small-session.spec.ts': 9,
   'video-demand.spec.ts': 17,
-  'video-health.spec.ts': 116,
+  'video-health.spec.ts': 92,
   'video-receive-health.spec.ts': 54,
   'worker-failure.spec.ts': 8,
 };
 const defaultWeight = 8;
-// Keep these CPU-heavy files on different shards even if weights drift.
-const spread = ['video-health.spec.ts', 'video-receive-health.spec.ts', 'group-calls-large.spec.ts', 'group-calls.spec.ts', 'live-captions.spec.ts', 'guests-lobby.spec.ts', 'authority-wire.spec.ts', 'seamless-renewal.spec.ts'];
+// One multi-participant call and one strict-budget media spec per shard. The
+// three-person/six-person call, the ten-person call and the lobby run each own
+// a shard; video-health, seamless-renewal and video-demand are split the same
+// way so their CPU peaks cannot stack. Only used for the three-shard layout.
+const pins = new Map([
+  ['video-health.spec.ts', 0],
+  ['guests-lobby.spec.ts', 0],
+  ['group-calls.spec.ts', 1],
+  ['seamless-renewal.spec.ts', 1],
+  ['video-demand.spec.ts', 2],
+  ['group-calls-large.spec.ts', 2],
+  ['video-receive-health.spec.ts', 2],
+]);
 
 const argv = process.argv.slice(2);
 const print = argv.includes('--print');
@@ -95,26 +108,30 @@ const extra = argv.filter(arg => arg !== '--print' && arg !== shardArg);
 
 const files = readdirSync(specDir).filter(name => name.endsWith('.spec.ts')).sort();
 const weighted = files.map(name => ({name, weight: weights[name] ?? defaultWeight}));
-const shards = Array.from({length: total}, () => ({files: [], weight: 0, spread: 0}));
-const maxSpread = Math.ceil(spread.length / total);
-const spreadSet = new Set(spread);
+const shards = Array.from({length: total}, () => ({files: [], weight: 0}));
+const pinned = new Set();
+
+if (total === 3) {
+  for (const [name, offset] of pins) {
+    if (offset >= total || !weighted.some(file => file.name === name)) continue;
+    shards[offset].files.push(name);
+    shards[offset].weight += weights[name] ?? defaultWeight;
+    pinned.add(name);
+  }
+}
 
 for (const file of [...weighted].sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name))) {
-  const eligible = spreadSet.has(file.name)
-    ? shards.filter(shard => shard.spread < maxSpread)
-    : shards;
-  const candidates = eligible.length ? eligible : shards;
-  const target = candidates.reduce((best, shard) =>
+  if (pinned.has(file.name)) continue;
+  const target = shards.reduce((best, shard) =>
     shard.weight < best.weight || (shard.weight === best.weight && shards.indexOf(shard) < shards.indexOf(best))
-      ? shard : best, candidates[0]);
+      ? shard : best, shards[0]);
   target.files.push(file.name);
   target.weight += file.weight;
-  if (spreadSet.has(file.name)) target.spread++;
 }
 
 if (print) {
   for (const [offset, shard] of shards.entries()) {
-    console.log(`Shard ${offset + 1}/${total}: weight=${shard.weight} estimated=${Math.ceil(shard.weight / 3)}s`);
+    console.log(`Shard ${offset + 1}/${total}: weight=${shard.weight} estimated=${Math.ceil(shard.weight / 2)}s`);
     for (const name of shard.files) console.log(`  ${name} (${weights[name] ?? defaultWeight}s)`);
   }
   process.exit(0);
