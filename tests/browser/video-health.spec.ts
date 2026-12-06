@@ -184,7 +184,10 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
    // that progress instead of sampling once: `unaffected()` only waits on the
    // audio path while a fault is still active, so an immediate second sample
    // can still show the freshly rebuilt video at its first frame.
-   const y=mode==='transport'?await sample(b):await advancedFrom(x,()=>sample(b),advances,{label:'recovered receiver progress',timeoutMs:3000});
+   const transportInventory=mode==='transport'?await a.evaluate(async()=> (window as any).finch.mediaInventory()):null;
+   const y=mode==='transport'
+     ?await advancedFrom(x,()=>sample(b),(before:any[],after:any[])=>transportInventory.producers.every((p:any)=>{const old=before.find((r:any)=>r.producerId===p.id);const next=after.find((r:any)=>r.producerId===p.id);return Boolean(old&&next&&next.bytesReceived>old.bytesReceived&&(p.kind!=='video'||next.framesDecoded>old.framesDecoded));}),{label:'recovered transport receiver progress',timeoutMs:3000})
+     :await advancedFrom(x,()=>sample(b),advances,{label:'recovered receiver progress',timeoutMs:3000});
    if(mode==='transport'){const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());for(const p of current.producers){const old=x.find((r:any)=>r.producerId===p.id),next=y.find((r:any)=>r.producerId===p.id);expect(next.bytesReceived).toBeGreaterThan(old.bytesReceived);if(p.kind==='video')expect(next.framesDecoded).toBeGreaterThan(old.framesDecoded);}continue;}expect(y.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived).toBeGreaterThan(x.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived);expect(y.find((s:any)=>s.kind==='video').bytesReceived).toBeGreaterThan(x.find((s:any)=>s.kind==='video').bytesReceived);}
   if(forcedRelay){
     expect(report.recovery.some((e:any)=>e.id===affected.producerId&&e.action==='restart_send_ice')).toBe(true);

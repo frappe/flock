@@ -15,81 +15,82 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
-// Measured test-body seconds, calibrated against CI run 47712187251 with two
-// workers per shard. group-calls carries a few seconds of headroom because the
+// Measured test-body seconds from CI run 47714206549 with two workers per
+// shard. group-calls carries a few seconds of headroom because the
 // multi-participant observation runs in bounded receiver batches. New files
 // default to 8s so they are always covered and never unbalance a shard silently.
 const weights = {
   'activation.spec.ts': 4,
-  'audio-selection.spec.ts': 17,
-  'audio-startup.spec.ts': 4,
+  'audio-selection.spec.ts': 18,
+  'audio-startup.spec.ts': 5,
   'authority-fault.spec.ts': 2,
-  'authority-wire.spec.ts': 35,
-  'camera-publish.spec.ts': 3,
+  'authority-wire.spec.ts': 32,
+  'camera-publish.spec.ts': 5,
   'central-local.spec.ts': 1,
-  'daily-features.spec.ts': 17,
-  'decode-stall.spec.ts': 11,
+  'daily-features.spec.ts': 21,
+  'decode-stall.spec.ts': 10,
   'diagnostics.spec.ts': 6,
-  'frameworks.spec.ts': 5,
-  'group-calls.spec.ts': 38,
-  'group-calls-large.spec.ts': 35,
-  'group-join.spec.ts': 15,
+  'frameworks.spec.ts': 6,
+  'group-calls.spec.ts': 30,
+  'group-calls-large.spec.ts': 45,
+  'group-join.spec.ts': 7,
   'group-mixed.spec.ts': 1,
-  'group-screen.spec.ts': 7,
+  'group-screen.spec.ts': 4,
   'group-speaker.spec.ts': 4,
-  'guests-lobby.spec.ts': 35,
-  'health-signaling.spec.ts': 4,
-  'health-snapshot.spec.ts': 3,
-  'inventory-faults.spec.ts': 17,
-  'inventory-race.spec.ts': 9,
+  'guests-lobby.spec.ts': 20,
+  'health-signaling.spec.ts': 3,
+  'health-snapshot.spec.ts': 4,
+  'inventory-faults.spec.ts': 16,
+  'inventory-race.spec.ts': 10,
   'layer-continuity.spec.ts': 5,
-  'lease-fanout.spec.ts': 15,
-  'lifecycle.spec.ts': 3,
-  'live-captions.spec.ts': 36,
-  'lost-join-reply.spec.ts': 12,
+  'lease-fanout.spec.ts': 22,
+  'lifecycle.spec.ts': 4,
+  'live-captions.spec.ts': 39,
+  'lost-join-reply.spec.ts': 9,
   'low-fps-layers.spec.ts': 1,
-  'media-health.spec.ts': 11,
-  'media.spec.ts': 3,
-  'metering.spec.ts': 25,
-  'moderation.spec.ts': 8,
-  'permission-renewal.spec.ts': 5,
+  'media-health.spec.ts': 12,
+  'media.spec.ts': 2,
+  'metering.spec.ts': 26,
+  'moderation.spec.ts': 5,
+  'permission-renewal.spec.ts': 4,
   'platform-hooks.spec.ts': 7,
   'playback-lifecycle.spec.ts': 1,
   'publication.spec.ts': 3,
-  'readiness.spec.ts': 29,
-  'receive-health.spec.ts': 6,
+  'readiness.spec.ts': 27,
+  'receive-health.spec.ts': 7,
   'receive-stats.spec.ts': 2,
   'recovery-crash.spec.ts': 1,
-  'recovery-storm.spec.ts': 8,
-  'recovery.spec.ts': 15,
-  'renewal.spec.ts': 7,
-  'repair-authority.spec.ts': 26,
+  'recovery-storm.spec.ts': 5,
+  'recovery.spec.ts': 16,
+  'renewal.spec.ts': 4,
+  'repair-authority.spec.ts': 35,
   'room-collaboration.spec.ts': 7,
   'roster.spec.ts': 2,
-  'seamless-renewal.spec.ts': 31,
+  'seamless-renewal.spec.ts': 28,
   'sharded-media.spec.ts': 12,
   'simulcast-fallback.spec.ts': 4,
-  'small-session.spec.ts': 9,
+  'small-session.spec.ts': 10,
   'video-demand.spec.ts': 17,
-  'video-health.spec.ts': 92,
-  'video-receive-health.spec.ts': 54,
+  'video-health.spec.ts': 100,
+  'video-receive-health.spec.ts': 56,
   'worker-failure.spec.ts': 8,
 };
 const defaultWeight = 8;
 const weightOf = name => weights[name] ?? defaultWeight;
 
-// Explicit three-shard membership and worker order (run 47712187251 measured
-// 244/246/246 body seconds). Playwright hands files to workers in this order:
-// the first file starts on worker 0, the second on worker 1, and each worker
-// takes the next file as it frees up.
+// Explicit three-shard membership and worker order (run 47714206549 measured
+// 244/216/264 body seconds, rebalanced to ~247/247/241). Playwright hands files
+// to workers in this order: the first file starts on worker 0, the second on
+// worker 1, and each worker takes the next file as it frees up.
 //
 // 1. video-health leads worker 0; guests-lobby follows platform-hooks on
 //    worker 1, then the remaining mixed specs pack the tail.
 // 2. seamless-renewal leads worker 0. Worker 1 stays on signaling-only specs
-//    (readiness, lost-join-reply, small replies) for ~47s, so the three strict
+//    (readiness, lost-join-reply, small replies) for ~41s, so the three strict
 //    300ms renewal windows never share the CPU with group-calls or any other
-//    media-heavy spec. group-calls starts only after seamless-renewal, and
-//    repair-authority runs against authority-wire rather than a full call.
+//    media-heavy spec. inventory-faults and decode-stall fill the tail, well
+//    after seamless-renewal finished. repair-authority runs against
+//    authority-wire rather than a full call.
 // 3. group-calls-large leads worker 0 behind the same kind of light chain
 //    (room-collaboration, frameworks, layer-continuity, ...) for ~37s, so all
 //    ten peers decode alone. video-receive-health, live-captions and
@@ -132,6 +133,8 @@ const plan = [
     'group-join.spec.ts',
     'media-health.spec.ts',
     'recovery-storm.spec.ts',
+    'inventory-faults.spec.ts',
+    'decode-stall.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
@@ -150,9 +153,7 @@ const plan = [
     'live-captions.spec.ts',
     'audio-selection.spec.ts',
     'recovery.spec.ts',
-    'inventory-faults.spec.ts',
     'worker-failure.spec.ts',
-    'decode-stall.spec.ts',
     'inventory-race.spec.ts',
   ],
 ];
