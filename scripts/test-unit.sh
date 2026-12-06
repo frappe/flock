@@ -40,6 +40,7 @@ exec tsx --test --test-reporter=tap \
   tests/selection-levels.test.ts \
   tests/session.test.ts \
   tests/shared-stage-sdk.test.ts \
+  tests/subscription-race.test.ts \
   tests/stack-health.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \

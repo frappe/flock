@@ -1,0 +1,52 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {AuthorizationError, Call} from '../packages/core/src/index.js';
+
+// The gateway can close a fresh consumer before the receiver resumes it: a
+// concurrent consume evicts a warm audio slot, or speaker selection moves on.
+// That loss is transient and must not exclude the producer until renewal.
+function joinedCall(t: import('node:test').TestContext, resume: (attempt: number) => unknown) {
+  const call = new Call();
+  const requests: string[] = [];
+  const errors: Error[] = [];
+  let consumes = 0, resumes = 0;
+  call.onError = error => errors.push(error);
+  Reflect.set(call, 'state', 'joined');
+  Reflect.set(call, 'actions', new Set(['subscribe']));
+  const recv = {id: 'recv', closed: false, async consume(options: {id: string}) {
+    return {id: options.id, kind: 'audio', closed: false, track: {}, observer: {on() {}}, close() { this.closed = true; }};
+  }};
+  const lifecycle = Reflect.get(call, 'transports');
+  t.mock.method(lifecycle, 'receive', () => recv);
+  t.mock.getter(lifecycle, 'rtpCapabilities', () => ({}));
+  t.mock.method(call, 'request', async (method: string) => {
+    requests.push(method);
+    if (method === 'consume') return {id: `consumer-${++consumes}`, producerId: 'speaker', kind: 'audio', rtpParameters: {}};
+    if (method === 'resume') return resume(++resumes);
+    return {};
+  });
+  const subscribe = (id: string) => (Reflect.get(call, 'subscribe') as (id: string, connection: string, kind: string) => void).call(call, id, 'remote', 'audio');
+  return {call, requests, errors, subscribe, consumers: () => Reflect.get(call, 'consumers') as Map<string, {id: string}>,
+    exhausted: () => Reflect.get(call, 'exhaustedSubscriptions') as Set<string>};
+}
+
+test('a consumer closed by the gateway before resume is retried, not exhausted until renewal', async t => {
+  const f = joinedCall(t, attempt => {
+    if (attempt === 1) throw new AuthorizationError('scope_mismatch', 'Unknown consumer');
+    return {};
+  });
+  f.subscribe('speaker');
+  await Reflect.get(f.call, 'subscriptions');
+  assert.equal(f.exhausted().has('speaker'), false, 'the producer stays subscribable');
+  assert.equal(f.consumers().get('speaker')?.id, 'consumer-2', 'the retry delivers a fresh consumer');
+  assert.deepEqual(f.errors, [], 'a transient eviction is not reported to the app');
+  assert.deepEqual(f.requests, ['consume', 'resume', 'closeConsumer', 'consume', 'resume']);
+});
+
+test('repeated loss before resume stays within the existing retry budget', async t => {
+  const f = joinedCall(t, () => { throw new AuthorizationError('scope_mismatch', 'Unknown consumer'); });
+  f.subscribe('speaker');
+  await Reflect.get(f.call, 'subscriptions');
+  assert.equal(f.consumers().has('speaker'), false);
+  assert.equal(f.requests.filter(m => m === 'consume').length, 3, 'retries stay within the existing budget');
+});

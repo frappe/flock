@@ -1299,6 +1299,7 @@ export class Call {
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
+        let resuming = false;
         try {
           const options = await this.request("consume", {
             transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
@@ -1307,6 +1308,7 @@ export class Call {
           if (!current()) return;
           consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
           if (!current()) return;
+          resuming = true;
           await this.request("resume", {consumerId: consumer.id});
           if (!current()) return;
           this.consumers.set(id, consumer);
@@ -1317,7 +1319,10 @@ export class Call {
         } catch (e) {
           if (!current()) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
-          const terminal = e instanceof AuthorizationError;
+          // The gateway may close a fresh consumer before resume (a concurrent
+          // consume evicted its warm slot, or selection moved on). Retry rather
+          // than excluding the producer until the next renewal.
+          const terminal = e instanceof AuthorizationError && !(resuming && e.code === 'scope_mismatch');
           if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
