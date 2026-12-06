@@ -1325,6 +1325,14 @@ export class Call {
         } catch (e) {
           if (!current()) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
+          // The receive PeerConnection rejected its remote offer (for example a
+          // demux conflict). mediasoup-client's remote SDP is now ahead of the
+          // PeerConnection, so every later consume on it fails. Replace the
+          // transport; its replacement resubscribes current producers.
+          if(serverId && !consumer && (e as Error)?.name==='OperationError'){
+            void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
+            return;
+          }
           // The gateway may close a fresh consumer before resume (a concurrent
           // consume evicted its warm slot, or selection moved on). Retry rather
           // than excluding the producer until the next renewal.

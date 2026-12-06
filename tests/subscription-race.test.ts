@@ -50,3 +50,24 @@ test('repeated loss before resume stays within the existing retry budget', async
   assert.equal(f.consumers().has('speaker'), false);
   assert.equal(f.requests.filter(m => m === 'consume').length, 3, 'retries stay within the existing budget');
 });
+
+// A rejected receive offer leaves mediasoup-client's remote SDP ahead of the
+// RTCPeerConnection, so every later consume on that transport fails too. Seen
+// once in a 50-person run: "Failed to set up audio demuxing for mid='286'".
+test('a receive transport that rejects its remote offer is replaced instead of exhausting producers', async t => {
+  const f = joinedCall(t, () => ({}));
+  const lifecycle = Reflect.get(f.call, 'transports');
+  const recv = lifecycle.receive('audio');
+  t.mock.method(recv, 'consume', async () => {
+    throw Object.assign(new Error("Failed to execute 'setRemoteDescription' on 'RTCPeerConnection': Failed to set up audio demuxing for mid='286'."), {name: 'OperationError'});
+  });
+  t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
+  const replaced: string[] = [];
+  t.mock.method(f.call, 'replaceMediaTransport' as never, (async (slot: string) => { replaced.push(slot); }) as never);
+  f.subscribe('speaker');
+  await Reflect.get(f.call, 'subscriptions');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(replaced, ['recv'], 'the broken receive transport is replaced once');
+  assert.equal(f.exhausted().has('speaker'), false, 'the producer is resubscribed on the replacement');
+  assert.equal(f.requests.filter(m => m === 'consume').length, 1, 'no retries on the broken transport');
+});
