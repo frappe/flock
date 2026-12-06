@@ -1310,12 +1310,14 @@ export class Call {
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
+        let offered: {mid?: string; ssrcs: number[]} | undefined;
         let resuming = false;
         try {
           const options = await this.request("consume", {
             transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
           });
           serverId = options.id;
+          offered = {mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap((e: {ssrc?: number; rtx?: {ssrc?: number}}) => [e.ssrc, e.rtx?.ssrc]).filter((x: unknown): x is number => typeof x === 'number')};
           if (!current()) return;
           consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
           if (!current()) return;
@@ -1334,6 +1336,7 @@ export class Call {
           // demux conflict). mediasoup-client's remote SDP is now ahead of the
           // PeerConnection, so every later consume on it fails. Replace the
           // transport; its replacement resubscribes current producers.
+          if(serverId && !consumer && (e as Error)?.name==='OperationError')this.noteRejectedOffer(kind,offered);
           if(serverId && !consumer && (e as Error)?.name==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
             return;
@@ -1583,6 +1586,17 @@ export class Call {
   private reportMedia:{at:number;kind:string;values:Record<string,number>}[]=[];
   private reportStates:{at:number;state:State}[]=[];
   private reportErrors:{at:number;code:string}[]=[];
+  /** MEET-60: which demux criterion a rejected receive offer collided with. */
+  private receiveOfferRejections:{at:number;kind:'audio'|'video';conflict:'mid'|'ssrc'|'none';liveConsumers:number}[]=[];
+  private noteRejectedOffer(kind:string|undefined,offered:{mid?:string;ssrcs:number[]}|undefined){
+    // Firefox split receive keeps separate mid spaces per transport; compare within one slot.
+    const slot=this.transports.receiveSlot(kind);
+    const live=[...this.consumers.values(),...[...this.retiredAudio.values()].map(r=>r.consumer)].filter(c=>!c.closed&&this.transports.receiveSlot(c.kind)===slot);
+    const mids=new Set(live.map(c=>c.rtpParameters?.mid)),ssrcs=new Set(live.flatMap(c=>(c.rtpParameters?.encodings??[]).flatMap(e=>[e.ssrc,e.rtx?.ssrc])));
+    const conflict=offered?.mid!==undefined&&mids.has(offered.mid)?'mid':offered?.ssrcs.some(x=>ssrcs.has(x))?'ssrc':'none';
+    this.receiveOfferRejections.push({at:Date.now(),kind:kind==='video'?'video':'audio',conflict,liveConsumers:live.length});
+    this.receiveOfferRejections=this.receiveOfferRejections.slice(-8);
+  }
   private rememberReportError(error:Error){
     const candidate=(error as Error & {code?:string}).code;
     const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','ice_refresh_failed','connection_closed','processor_failed','media_recovery_exhausted','not_connected','request_timeout','invalid_poll','invalid_option','poll_closed','rate_limited'].includes(candidate))?candidate:'other';
@@ -1610,7 +1624,7 @@ export class Call {
     const browser=/Firefox\/(\d+)/.exec(agent)?.[0]??/Chrome\/(\d+)/.exec(agent)?.[0]??(/Version\/(\d+).*Safari/.exec(agent)?.[1]?'Safari':'unknown');
     const history=this.healthPhases.slice(-64).map(e=>({at:e.at,phase:allowedStates.includes(e.phase.split(':').at(-1)!)?e.phase.split(':').at(-1):'other'}));
     const layers=[...this.visibleDemand,...this.pinnedDemand].slice(0,32).map(d=>({spatial:Number.isFinite(d.spatialLayer)?d.spatialLayer:null,temporal:Number.isFinite(d.temporalLayer)?d.temporalLayer:null}));
-    const report={version:1,sdkVersion:'0.1.0',at:Date.now(),browser,state:this.state,states:this.reportStates.slice(-32),connectionHistory:history,media:media.flat(),recentMedia:this.reportMedia.slice(-64),errors:this.reportErrors.slice(-32),deviceKinds,selection:{visible:this.visibleDemand.length,pinned:this.pinnedDemand.length,layers}};
+    const report={version:1,sdkVersion:'0.1.0',at:Date.now(),browser,state:this.state,states:this.reportStates.slice(-32),connectionHistory:history,media:media.flat(),recentMedia:this.reportMedia.slice(-64),errors:this.reportErrors.slice(-32),receiveOfferRejections:this.receiveOfferRejections.slice(-8),deviceKinds,selection:{visible:this.visibleDemand.length,pinned:this.pinnedDemand.length,layers}};
     const encoded=JSON.stringify(report);
     return new TextEncoder().encode(encoded).length<=32768?encoded:JSON.stringify({version:1,sdkVersion:'0.1.0',at:report.at,state:this.state,truncated:true});
   }
