@@ -100,8 +100,12 @@ export function groupCallBody(count:number){
     let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
     // The last cameras can take longer to produce a decodable frame while the
     // shard's other worker is still busy. Passing media still returns at once;
-    // this only bounds the wait.
-    await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:60000}).toBe(videoCount);
+    // this only bounds the wait. The settle budget inside `sampleInbound` is
+    // page-side (1500ms), so a starved renderer reports "unknown" instead of
+    // progress; the larger group gets a longer bound so a transiently starved
+    // decoder can still finish once its CPU neighbour is done.
+    const decodeTimeout=count>=10?90000:60000;
+    await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:decodeTimeout}).toBe(videoCount);
     let before=initial!,after=before,hasBefore=true;
     const deadline=Date.now()+10000;
     // Keep the fast 250ms cadence, but accept a window only once every expected

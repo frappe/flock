@@ -16,7 +16,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
 // Measured test-body seconds from CI run 47714206549 with two workers per
-// shard. group-calls carries a few seconds of headroom because the
+// shard, then reduced for the redundant waits removed from video-health,
+// repair-authority, video-receive-health, authority-wire and metering. Every
+// spec still runs the same assertions; only repeated observation windows were
+// dropped. group-calls carries a few seconds of headroom because the
 // multi-participant observation runs in bounded receiver batches. New files
 // default to 8s so they are always covered and never unbalance a shard silently.
 const weights = {
@@ -24,7 +27,7 @@ const weights = {
   'audio-selection.spec.ts': 18,
   'audio-startup.spec.ts': 5,
   'authority-fault.spec.ts': 2,
-  'authority-wire.spec.ts': 32,
+  'authority-wire.spec.ts': 30,
   'camera-publish.spec.ts': 5,
   'central-local.spec.ts': 1,
   'daily-features.spec.ts': 21,
@@ -50,7 +53,7 @@ const weights = {
   'low-fps-layers.spec.ts': 1,
   'media-health.spec.ts': 12,
   'media.spec.ts': 2,
-  'metering.spec.ts': 26,
+  'metering.spec.ts': 24,
   'moderation.spec.ts': 5,
   'permission-renewal.spec.ts': 4,
   'platform-hooks.spec.ts': 7,
@@ -63,7 +66,7 @@ const weights = {
   'recovery-storm.spec.ts': 5,
   'recovery.spec.ts': 16,
   'renewal.spec.ts': 4,
-  'repair-authority.spec.ts': 35,
+  'repair-authority.spec.ts': 20,
   'room-collaboration.spec.ts': 7,
   'roster.spec.ts': 2,
   'seamless-renewal.spec.ts': 28,
@@ -71,90 +74,94 @@ const weights = {
   'simulcast-fallback.spec.ts': 4,
   'small-session.spec.ts': 10,
   'video-demand.spec.ts': 17,
-  'video-health.spec.ts': 100,
-  'video-receive-health.spec.ts': 56,
+  'video-health.spec.ts': 88,
+  'video-receive-health.spec.ts': 50,
   'worker-failure.spec.ts': 8,
 };
 const defaultWeight = 8;
 const weightOf = name => weights[name] ?? defaultWeight;
 
-// Explicit three-shard membership and worker order (run 47714206549 measured
-// 244/216/264 body seconds, rebalanced to ~247/247/241). Playwright hands files
-// to workers in this order: the first file starts on worker 0, the second on
-// worker 1, and each worker takes the next file as it frees up.
+// Explicit three-shard membership and worker order (run 47715518864 measured
+// 132/140/155 body seconds, all three rebalanced to 230/234/234 = 116-118s of
+// simulated two-worker makespan each). Playwright hands files to workers in
+// this order: the first file starts on worker 0, the second on worker 1, and
+// each worker takes the next file as it frees up. Light specs come first in
+// every shard so the two strict-isolation leads run beside cheap work.
 //
-// 1. video-health leads worker 0; guests-lobby follows platform-hooks on
-//    worker 1, then the remaining mixed specs pack the tail.
-// 2. seamless-renewal leads worker 0. Worker 1 stays on signaling-only specs
-//    (readiness, lost-join-reply, small replies) for ~41s, so the three strict
-//    300ms renewal windows never share the CPU with group-calls or any other
-//    media-heavy spec. inventory-faults and decode-stall fill the tail, well
-//    after seamless-renewal finished. repair-authority runs against
-//    authority-wire rather than a full call.
-// 3. group-calls-large leads worker 0 behind the same kind of light chain
-//    (room-collaboration, frameworks, layer-continuity, ...) for ~37s, so all
-//    ten peers decode alone. video-receive-health, live-captions and
-//    video-demand start only afterwards, and authority-wire runs in shard 2.
+// 1. video-health leads worker 0 (its nine scenarios run in parallel inside the
+//    file); worker 1 spends that window on signaling-only specs, then the mixed
+//    two-person suites. No ten-peer group suite runs here, so the 3s detector
+//    windows and the 9s transport-repair budget keep their CPU.
+// 2. seamless-renewal leads worker 0 and stays isolated: worker 1 runs
+//    readiness, health-signaling, media and playback-lifecycle (33s, more than
+//    seamless-renewal's ~28s) before any media-heavy spec, so the three strict
+//    300ms renewal windows never share the CPU. video-receive-health follows.
+// 3. group-calls-large leads worker 0. Worker 1 runs ~64s of non-video-heavy
+//    specs (lost-join-reply, room-collaboration, frameworks, layer-continuity,
+//    camera-publish, audio-startup, moderation, group-speaker, activation, ...)
+//    before live-captions or metering starts, and worker 0 continues on the same
+//    light tail after its 45s lead — so all ten peers finish decoding alone
+//    instead of competing with another shard-sized video suite.
 const plan = [
   [
     'video-health.spec.ts',
     'platform-hooks.spec.ts',
-    'guests-lobby.spec.ts',
-    'metering.spec.ts',
-    'daily-features.spec.ts',
-    'lease-fanout.spec.ts',
-    'sharded-media.spec.ts',
-    'small-session.spec.ts',
-    'group-screen.spec.ts',
     'diagnostics.spec.ts',
-    'permission-renewal.spec.ts',
-    'health-signaling.spec.ts',
+    'group-screen.spec.ts',
     'health-snapshot.spec.ts',
-    'media.spec.ts',
-    'receive-stats.spec.ts',
-    'group-mixed.spec.ts',
-    'recovery-crash.spec.ts',
+    'simulcast-fallback.spec.ts',
+    'lifecycle.spec.ts',
     'roster.spec.ts',
+    'recovery-crash.spec.ts',
+    'lease-fanout.spec.ts',
+    'guests-lobby.spec.ts',
+    'audio-selection.spec.ts',
+    'inventory-faults.spec.ts',
+    'media-health.spec.ts',
+    'inventory-race.spec.ts',
+    'worker-failure.spec.ts',
+    'renewal.spec.ts',
   ],
   [
     'seamless-renewal.spec.ts',
     'readiness.spec.ts',
-    'moderation.spec.ts',
-    'receive-health.spec.ts',
-    'lost-join-reply.spec.ts',
-    'low-fps-layers.spec.ts',
-    'central-local.spec.ts',
+    'health-signaling.spec.ts',
+    'media.spec.ts',
     'playback-lifecycle.spec.ts',
-    'renewal.spec.ts',
-    'repair-authority.spec.ts',
+    'video-receive-health.spec.ts',
     'authority-wire.spec.ts',
     'group-calls.spec.ts',
-    'video-demand.spec.ts',
-    'group-join.spec.ts',
-    'media-health.spec.ts',
-    'recovery-storm.spec.ts',
-    'inventory-faults.spec.ts',
+    'daily-features.spec.ts',
+    'repair-authority.spec.ts',
     'decode-stall.spec.ts',
+    'receive-health.spec.ts',
+    'recovery-storm.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
+    'lost-join-reply.spec.ts',
     'room-collaboration.spec.ts',
     'frameworks.spec.ts',
     'layer-continuity.spec.ts',
-    'group-speaker.spec.ts',
     'camera-publish.spec.ts',
-    'lifecycle.spec.ts',
-    'authority-fault.spec.ts',
-    'activation.spec.ts',
     'audio-startup.spec.ts',
-    'simulcast-fallback.spec.ts',
+    'moderation.spec.ts',
+    'group-speaker.spec.ts',
+    'activation.spec.ts',
+    'permission-renewal.spec.ts',
     'publication.spec.ts',
-    'video-receive-health.spec.ts',
+    'authority-fault.spec.ts',
+    'receive-stats.spec.ts',
+    'central-local.spec.ts',
+    'low-fps-layers.spec.ts',
+    'group-mixed.spec.ts',
     'live-captions.spec.ts',
-    'audio-selection.spec.ts',
+    'metering.spec.ts',
+    'video-demand.spec.ts',
     'recovery.spec.ts',
-    'worker-failure.spec.ts',
-    'inventory-race.spec.ts',
+    'sharded-media.spec.ts',
+    'small-session.spec.ts',
+    'group-join.spec.ts',
   ],
 ];
 

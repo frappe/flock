@@ -31,14 +31,14 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
    };
   },{mode,firefox:browser.browserType().name()==='firefox'});
   if(mode==='expiry'){
-    // The grant must stay valid through the baseline, seven unaffected windows
-    // and the held repair (measured up to ~15s on a loaded shard), then expire
-    // while that repair is still held. ttl 24 keeps both sides of that window
-    // and the matching 26s status wait bounds the wait for the expiry.
+    // The grant must stay valid through the baseline, three unaffected windows
+    // and the held repair (measured up to ~9s on a loaded shard), then expire
+    // while that repair is still held. ttl 14 keeps both sides of that window
+    // and the matching 16s status wait bounds the wait for the expiry.
     const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;let issued=false;
     await a.route('**/join-token',async route=>{
       if(issued){await route.fulfill({status:503,json:{message:'Fixture authority unavailable'}});return;}issued=true;
-      const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...route.request().postDataJSON(),ttl:24})});
+      const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...route.request().postDataJSON(),ttl:14})});
       await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});
     });
   }
@@ -61,13 +61,15 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
       for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expect(v).toBeTruthy();expectMediaProgress(r,v);}
     }
   };
-  if(mode!=="never")for(let i=0;i<7;i++)await unaffected();
+  // Three unaffected windows still prove sustained progression while the
+  // detector is satisfied, and keep the pre-expiry phase well inside ttl 14.
+  if(mode!=="never")for(let i=0;i<3;i++)await unaffected();
   if(mode!=="never")expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   await a.evaluate(async()=>{(window as any).holdRepair=true;(window as any).staticVideo=false;});
   await progressUntil(15000,unaffected,async()=> !!await a.evaluate(()=>(window as any).repairHeld));
   if(mode==='expiry'){
     const own=await b.evaluate(async()=> (window as any).finch.mediaInventory());
-    await expect(a.locator('#status')).toContainText('authority_expired',{timeout:26000});
+    await expect(a.locator('#status')).toContainText('authority_expired',{timeout:16000});
     await a.evaluate(()=>{(window as any).releaseRepair();});
     await expect.poll(async()=> (await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers.length,{timeout:8000}).toBe(0);
     for(let i=0;i<3;i++){

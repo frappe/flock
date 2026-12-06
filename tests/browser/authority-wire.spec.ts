@@ -100,7 +100,10 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   const before={target:count(ssrcs[0].primary)+count(ssrcs[0].rtx),targetPli:sourceBridges[0].state.pli,other:count(ssrcs[1].primary),otherRtx:count(ssrcs[1].rtx),otherPli:sourceBridges[1].state.pli,targetPipeRtcp:pipeRtcp.get(ssrcs[0].pipe)??0,otherPipeRtcp:pipeRtcp.get(ssrcs[1].pipe)??0};
   while(bootMs()<deadline+75)await wait(10);
   const held=endpointBridge.state.held.length;expect(held).toBeGreaterThan(0);endpointBridge.release();
-  while(bootMs()<deadline+2500){for(const s of ssrcs)pli(s.pipe);await wait(100);}
+  // The no-retransmission assertion below filters events after closedAt+2000
+  // (the stock delayed-retry window), so the probe must still run past it.
+  // 2100 keeps that window observable while dropping the old 500ms tail.
+  while(bootMs()<deadline+2100){for(const s of ssrcs)pli(s.pipe);await wait(100);}
   const after={target:count(ssrcs[0].primary)+count(ssrcs[0].rtx),targetPli:sourceBridges[0].state.pli,other:count(ssrcs[1].primary),otherRtx:count(ssrcs[1].rtx),otherPli:sourceBridges[1].state.pli,targetPipeRtcp:pipeRtcp.get(ssrcs[0].pipe)??0,otherPipeRtcp:pipeRtcp.get(ssrcs[1].pipe)??0};
   const closedAt=await native({op:'targetPipeClosedAt'});
   expect(closedAt).toBeLessThanOrEqual(deadline);
