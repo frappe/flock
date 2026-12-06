@@ -31,7 +31,14 @@ media_setup() {
   ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --check-files
   ./scripts/fetch-mediasoup.sh
 
-  node_setup() { yarn setup && node scripts/framework-examples.mjs; }
+  node_setup() {
+    # Build workspace packages once, then pack all five SDK tarballs and build
+    # two-person, react-meeting, and vue-meeting concurrently (all three Browser
+    # shards navigate to reactDemoOrigin, so skipping framework examples breaks
+    # shards 1 and 2).
+    yarn build
+    node scripts/framework-examples.mjs
+  }
 
   local pids=() names=() index failed=0
   run_job media-node node_setup &

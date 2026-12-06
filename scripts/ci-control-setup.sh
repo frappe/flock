@@ -91,6 +91,43 @@ curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1
 if [[ "${CI_CONTROL_STOP_AFTER_INIT:-0}" == 1 ]]; then
   ./scripts/control-bench.sh stop
   rm -f "$bench"/*.pid "$bench"/*.sock "$bench"/logs/*
+
+  # The snapshot is restored by every later job, so archive only what the
+  # stopped bench needs to start again. mysqlclient is already compiled into
+  # .dev/control-bench/env, and control-bench.sh only drives mariadbd,
+  # mariadb, mariadb-admin, mariadb-install-db, mariadb_config and
+  # my_print_defaults, so the headers, docs, static archives and the unused
+  # client/backup/test tools never have to ride in the cache. lib/*.so*,
+  # scripts/ and share/ stay because the server and client load or exec them.
+  rm -rf -- "$CONTROL_MARIADB_HOME/include" "$CONTROL_MARIADB_HOME/man" \
+    "$CONTROL_MARIADB_HOME/mysql-test" "$CONTROL_MARIADB_HOME/sql-bench" \
+    "$CONTROL_MARIADB_HOME/support-files"
+  rm -f -- "$CONTROL_MARIADB_HOME/lib/"*.a "$CONTROL_MARIADB_HOME/lib/plugin/"*.a
+  mariadb_keep_bins='mariadbd mysqld mariadb mysql mariadb-admin mysqladmin mariadb-install-db mysql_install_db mariadb_config mysql_config my_print_defaults resolveip mariadb-upgrade mysql_upgrade mariadb-check mysqlcheck'
+  for entry in "$CONTROL_MARIADB_HOME/bin"/*; do
+    case " $mariadb_keep_bins " in
+      *" ${entry##*/} "*) ;;
+      *) rm -rf -- "$entry" ;;
+    esac
+  done
+  # Unused non-InnoDB storage engine plugins account for >100 MB compressed.
+  rm -f -- \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_rocksdb.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_mroonga.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_spider.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_connect.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_oqgraph.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_s3.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_sphinx.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_federated"*.so \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_archive.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_blackhole.so" \
+    "$CONTROL_MARIADB_HOME/lib/plugin/ha_example.so"
+  if command -v strip >/dev/null 2>&1; then
+    strip --strip-unneeded "$CONTROL_MARIADB_HOME/bin/mariadbd" "$CONTROL_MARIADB_HOME/bin/mariadb" 2>/dev/null || true
+  fi
+  # Compiler archives are link-time only; nothing imports them at runtime.
+  find "$bench/env" -name '*.a' -delete
 fi
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
