@@ -3,13 +3,15 @@ import {test,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
+import {freePort,freeRtcBase} from './free-ports';
 for(const workers of [2,4])test(`one of ${workers} Workers dies: recovery stays below ten seconds and unaffected exact media keeps flowing`,async({browser})=>{
  test.setTimeout(30000);
- const child=spawn(process.execPath,['tests/fixtures/sharded-host.mjs'],{env:{...process.env,SHARDED_WORKERS:String(workers),TURN_SECRET_FILE:process.cwd()+'/.dev/data/turn-secret',TURN_URLS:'turn:127.0.0.1:3478?transport=udp'},stdio:['ignore','pipe','pipe']});
+ const serverPort=await freePort(),rtcPort=await freeRtcBase(workers);
+ const child=spawn(process.execPath,['tests/browser/sharded-host.mjs'],{env:{...process.env,SERVER_PORT:String(serverPort),RTC_PORT:String(rtcPort),SHARDED_WORKERS:String(workers),TURN_SECRET_FILE:process.cwd()+'/.dev/data/turn-secret',TURN_URLS:'turn:127.0.0.1:3478?transport=udp'},stdio:['ignore','pipe','pipe']});
  let childError='';child.stderr.on('data',s=>{childError+=s;});
  const context=await browser.newContext(),pages:any[]=[];await observeReceiveEpochs(context);
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
- const health=async()=>await(await fetch('http://127.0.0.1:7859/health')).json();
+ const health=async()=>await(await fetch(`http://127.0.0.1:${serverPort}/health`)).json();
  try{
   await new Promise<void>((resolve,reject)=>{child.stdout.on('data',s=>{if(String(s).includes('signaling ready'))resolve();});child.once('exit',()=>reject(Error(childError)));});
   const room='sharded-'+Date.now();
@@ -17,8 +19,8 @@ for(const workers of [2,4])test(`one of ${workers} Workers dies: recovery stays 
   for(let i=0;i<(workers===4?6:4);i++){
    const publishes=i===0||i===2;
    const page=await context.newPage();pages.push(page);
-   await page.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7859/signal'}}));
-   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch('http://127.0.0.1:7859/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:publishes?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
+   await page.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${serverPort}/signal`}}));
+   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch(`http://127.0.0.1:${serverPort}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:publishes?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
    await page.goto('http://127.0.0.1:7881?recovery=1');
    if(publishes)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream.clone();};});
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');

@@ -1,9 +1,14 @@
 import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
+import {freePort,freeRtcBase} from './free-ports';
+import {useTurnEnv} from './turn-env';
 test('hidden camera keeps base upload and a pin restores full demand through the packed SDK',async({browser})=>{
+ const restoreTurn=useTurnEnv(turnUdpUrl);
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
- process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS=turnUdpUrl;
- const app=await start({port:7869,rtcPort:50128,testParticipantLimit:3});const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const port=await freePort();
+ let app:Awaited<ReturnType<typeof start>>;
+ try{app=await start({port,rtcPort:await freeRtcBase(1),testParticipantLimit:3});}catch(error){restoreTurn();throw error;}
+ const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  // Keep the 30-fps camera generator local to this quality proof.
  const captureBrowser=browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,args:['--use-fake-device-for-media-stream=fps=30','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']}):browser;
  const context=await captureBrowser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
@@ -16,8 +21,8 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));for(const p of m.result?.producers??[]){if(!p.stats)continue;const old=previous.get(p.id),values=p.stats.map((s:any)=>s.packetsReceived);previous.set(p.id,values);if(old)p.stats=p.stats.map((s:any,i:number)=>({s,delta:values[i]-old[i]})).sort((a:any,b:any)=>a.delta-b.delta).map((v:any)=>v.s);}socket.send(JSON.stringify(m));});});
   const room='video-demand-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b'],[c,'thumbnail']] as const){
-   await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7869/signal'}}));
-   await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7869/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
+   await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
+   await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
    await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   await c.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
@@ -59,7 +64,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   }
   expect(advancing).toBe(1);
   console.log('BASE_ONLY_UPLOAD',JSON.stringify({before:uploadBefore,after:uploadAfter}));
-  await a.waitForTimeout(6500);
+  await a.waitForTimeout(4500);
   const hiddenReport=JSON.parse(await a.evaluate(async()=>(window as any).finch.exportDiagnostics()));
   expect(hiddenReport.recovery.filter((r:any)=>r.action==='replace_track')).toHaveLength(0);
   console.log('LAYER_DOWNSHIFT_MS',downshiftObservedMs,JSON.stringify(await encodings()));
@@ -82,5 +87,5 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   console.log('PIN_LAYERS' ,JSON.stringify(await b.evaluate(async()=>(window as any).finch.mediaInventory())));
   await a.evaluate(async()=>(window as any).finch.unpublish('camera'));
   await expect.poll(()=>b.evaluate((id)=>(window as any).finch.getPublications().some((p:any)=>p.id===id),id)).toBe(false);
- }catch(error){try{console.error('PIN_FAILURE',JSON.stringify(await b.evaluate(async()=>({stats:await(window as any).finch.inboundStats(),inventory:await(window as any).finch.mediaInventory()}))));}catch{}throw error;}finally{try{await context.close();await app.close();}finally{if(captureBrowser!==browser)await captureBrowser.close();}}
+ }catch(error){try{console.error('PIN_FAILURE',JSON.stringify(await b.evaluate(async()=>({stats:await(window as any).finch.inboundStats(),inventory:await(window as any).finch.mediaInventory()}))));}catch{}throw error;}finally{try{await context.close();await app.close();}finally{try{if(captureBrowser!==browser)await captureBrowser.close();}finally{restoreTurn();}}}
 });

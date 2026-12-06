@@ -1,23 +1,32 @@
 import { defineConfig } from "@playwright/test";
+
+// Keep the 7892/7893 defaults, but let a second checkout move the framework
+// example backends when a sibling already owns those ports.
+const reactDemoPort = process.env.REACT_DEMO_PORT ?? "7892";
+const vueDemoPort = process.env.VUE_DEMO_PORT ?? "7893";
+
 export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
-  workers: 1,
+  // Shards run several files concurrently. Two slots keep the media-heavy
+  // files from starving each other on a four-vCPU runner (three caused
+  // latency-budget flakes); PLAYWRIGHT_WORKERS still overrides it.
+  workers: Number(process.env.PLAYWRIGHT_WORKERS || 2),
   reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
     {
       command: "node backend.mjs",
       cwd: "examples/react-meeting",
       // A DEMO_PORT override targets the two-person demo, not these examples.
-      env: { DEMO_PORT: "7892" },
-      url: "http://127.0.0.1:7892/config",
+      env: { DEMO_PORT: reactDemoPort },
+      url: `http://127.0.0.1:${reactDemoPort}/config`,
       reuseExistingServer: false,
     },
     {
       command: "node backend.mjs",
       cwd: "examples/vue-meeting",
-      env: { DEMO_PORT: "7893" },
-      url: "http://127.0.0.1:7893/config",
+      env: { DEMO_PORT: vueDemoPort },
+      url: `http://127.0.0.1:${vueDemoPort}/config`,
       reuseExistingServer: false,
     },
   ],
@@ -33,6 +42,11 @@ export default defineConfig({
         "--use-fake-ui-for-media-stream",
         "--autoplay-policy=no-user-gesture-required",
         "--auto-select-desktop-capture-source=Entire screen",
+        // Keep background call participants at full cadence in the one
+        // Playwright-managed browser instead of launching an extra Chromium.
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
       ],
     },
   },

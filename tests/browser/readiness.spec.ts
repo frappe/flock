@@ -1,5 +1,6 @@
 import {test, expect, type Page} from '@playwright/test';
 import {observeJoins,joinObservations,joinNetworkObservations} from './join-observations';
+test.describe.configure({mode:'parallel'});
 const demo='http://127.0.0.1:7881';
 async function join(page: Page, room: string, subject: string) {
   await page.goto(demo);
@@ -50,7 +51,7 @@ test('failed readiness rolls back and retries before announcing flowing media',a
     });
   });
   try{
-    const room='readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');
+    const room='readiness-'+crypto.randomUUID();await join(a,room,'a');await join(b,room,'b');
     await a.locator('#mic').click();await a.locator('#camera').click();
     await expect.poll(()=>rejected).toBe(true);
     await flowing(b);await expect(b.locator('#status')).toHaveText('joined');
@@ -66,7 +67,7 @@ test('permanent readiness failure reports exhaustion and leaves zero server Cons
   server.onMessage(raw=>{const m=JSON.parse(String(raw));if(resumes.has(m.id)){failures++;socket.send(JSON.stringify({id:m.id,error:{code:'temporary_failure',message:'Permanent injected readiness failure'}}));}else socket.send(raw);});
  });
  try{
-  const room='permanent-'+Date.now();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();
+  const room='permanent-'+crypto.randomUUID();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();
   await expect.poll(()=>failures).toBe(3);await expect(b.locator('#status')).toContainText('Permanent injected');
   await expect.poll(()=>b.evaluate(async()=> (await (window as any).finch.mediaInventory()).consumers.length)).toBe(0);
   expect(await b.evaluate(async()=> (await (window as any).finch.inboundStats()).length)).toBe(0);
@@ -77,7 +78,7 @@ for(const method of ['consume','resume']) test(`lost ${method} reply is cleaned 
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();let dropped=false;
  await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();const resumes=new Set<number>();socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method===method)resumes.add(m.id);server.send(raw);});server.onMessage(raw=>{const m=JSON.parse(String(raw));if(resumes.has(m.id)&&!dropped){dropped=true;return;}socket.send(raw);});});
  try{
-  const room='lost-readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();await a.locator('#camera').click();
+  const room='lost-readiness-'+crypto.randomUUID();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();await a.locator('#camera').click();
   await expect.poll(()=>dropped).toBe(true);
   await expect.poll(()=>b.evaluate(async()=> (await (window as any).finch.inboundStats()).filter((s:any)=>s.bytesReceived>0).length),{timeout:20000}).toBe(2);
   await flowing(b);
@@ -89,7 +90,7 @@ for(const method of ['consume','resume']) test(`lost ${method} reply is cleaned 
 test('native receiver setup rejection rolls back server allocation before retry',async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});await observeJoins(context);const a=await context.newPage(),b=await context.newPage();
  try{
-  const room='local-readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');
+  const room='local-readiness-'+crypto.randomUUID();await join(a,room,'a');await join(b,room,'b');
   await b.evaluate(()=>{const original=RTCPeerConnection.prototype.setRemoteDescription;let first=true;(window as any).rejected=false;RTCPeerConnection.prototype.setRemoteDescription=async function(description){if(first){first=false;(window as any).rejected=true;throw new Error('Injected native setup failure');}return original.call(this,description);};});
   await a.locator('#mic').click();await a.locator('#camera').click();await expect.poll(()=>b.evaluate(()=>(window as any).rejected)).toBe(true);
   await flowing(b);expect((await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers).toHaveLength(2);await expect(b.locator('#status')).toHaveText('joined');

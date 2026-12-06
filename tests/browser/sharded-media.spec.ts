@@ -1,19 +1,24 @@
 import {observeReceiveEpochs,sampleInbound,expectMediaProgress} from './progress';
 import {test,expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
+import {freePort,freeRtcBase} from './free-ports';
+import {useTurnEnv} from './turn-env';
+test.describe.configure({mode:'parallel'});
 test('shared cross-Worker pipes follow receiver demand and preserve unrelated exact media identities',async({browser})=>{
+ const restoreTurn=useTurnEnv();
  const {start}=await import('../../packages/server/dist/index.js');
- process.env.TURN_SECRET_FILE=process.cwd()+'/.dev/data/turn-secret';process.env.TURN_URLS='turn:127.0.0.1:3478?transport=udp';
- const app=await start({port:7858,rtcPort:50172,workerCount:3,roomWorkerParticipantLimit:2,testParticipantLimit:8,testFaults:true});
+ const port=await freePort();
+ let app:Awaited<ReturnType<typeof start>>;
+ try{app=await start({port,rtcPort:await freeRtcBase(3),workerCount:3,roomWorkerParticipantLimit:2,testParticipantLimit:8,testFaults:true});}catch(error){restoreTurn();throw error;}
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext(),pages:any[]=[];await observeReceiveEpochs(context);
- const health=async()=>await(await fetch('http://127.0.0.1:7858/health')).json();
+ const health=async()=>await(await fetch(`http://127.0.0.1:${port}/health`)).json();
  try{
-  const room='sharded-'+Date.now();
+  const room='sharded-'+crypto.randomUUID();
   for(let i=0;i<5;i++){
    const page=await context.newPage();pages.push(page);
-   await page.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7858/signal'}}));
-   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch('http://127.0.0.1:7858/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:i<2?['publish_audio','publish_video','publish_screen']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
+   await page.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
+   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:i<2?['publish_audio','publish_video','publish_screen']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
    await page.goto('http://127.0.0.1:7881');
    if(i<2)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();const native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async constraints=>{if(constraints?.video)return native(constraints);await ctx.resume();return dest.stream;};});
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
@@ -37,22 +42,24 @@ test('shared cross-Worker pipes follow receiver demand and preserve unrelated ex
   await pages[3].evaluate(async()=>(window as any).finch.leave());
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:0,references:0,pairs:0});
   console.log('SHARDED_PIPE_PROOF',JSON.stringify({exact:exact.map((s:any)=>({producerId:s.producerId,consumerId:s.consumerId,bytes:s.bytesReceived})),final:(await health()).pipes,workers:(await health()).workers.map((w:any)=>w.participants)}));
- }finally{await context.close();await app.close();}
+ }finally{try{await context.close();}finally{try{await app.close();}finally{restoreTurn();}}}
 });
 
 for(const size of [2,3,10])test(`room-affine ${size}-person media stays on one of three Workers with zero pipes`,async({browser})=>{
+ const restoreTurn=useTurnEnv();
  const {start}=await import('../../packages/server/dist/index.js');
- process.env.TURN_SECRET_FILE=process.cwd()+'/.dev/data/turn-secret';process.env.TURN_URLS='turn:127.0.0.1:3478?transport=udp';
- const app=await start({port:7858,rtcPort:50172,workerCount:3,testParticipantLimit:10,testFaults:true});
+ const port=await freePort();
+ let app:Awaited<ReturnType<typeof start>>;
+ try{app=await start({port,rtcPort:await freeRtcBase(3),workerCount:3,testParticipantLimit:10,testFaults:true});}catch(error){restoreTurn();throw error;}
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext(),pages:any[]=[];await observeReceiveEpochs(context);
- const health=async()=>await(await fetch('http://127.0.0.1:7858/health')).json();
+ const health=async()=>await(await fetch(`http://127.0.0.1:${port}/health`)).json();
  try{
-  const room='sharded-'+Date.now();
+  const room='sharded-'+crypto.randomUUID();
   for(let i=0;i<size;i++){
    const page=await context.newPage();pages.push(page);
-   await page.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7858/signal'}}));
-   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch('http://127.0.0.1:7858/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:i===0?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
+   await page.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
+   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:i===0?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
    await page.goto('http://127.0.0.1:7881');
    if(i===0)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();const native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async constraints=>{if(constraints?.video)return native(constraints);await ctx.resume();return dest.stream;};});
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
@@ -66,5 +73,5 @@ for(const size of [2,3,10])test(`room-affine ${size}-person media stays on one o
   const observed=await health();
   expect(observed.pipes).toMatchObject({pairs:0,representations:0,references:0});
   console.log('ROOM_AFFINE_MEDIA_PROOF',JSON.stringify({size,workers:observed.workers.map((w:any)=>w.participants),pipes:observed.pipes}));
- }finally{await context.close();await app.close();}
+ }finally{try{await context.close();}finally{try{await app.close();}finally{restoreTurn();}}}
 });

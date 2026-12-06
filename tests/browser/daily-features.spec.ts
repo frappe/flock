@@ -1,16 +1,17 @@
-import {gatewayOrigin} from './stack-urls';
+import {gatewayOrigin,reactDemoOrigin} from './stack-urls';
 import {observeMediaTiming,mediaTiming} from './media-timing';
 import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
+test.describe.configure({mode:'parallel'});
 const snapshot=(p:Page)=>p.evaluate(()=>(window as any).finch.getSnapshot());
 for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands, reactions and input continuity`,async({browser})=>{
  test.setTimeout(180000);
- const context=await browser.newContext(),pages:Page[]=[],room='daily-browser-'+Date.now();
+ const context=await browser.newContext(),pages:Page[]=[],room='daily-browser-'+crypto.randomUUID();
  await observeMediaTiming(context);
  async function join(index:number){
   const p=await context.newPage();pages.push(p);
   await p.addInitScript(()=>{const w=window as any;w.chatEvents=[];const Native=WebSocket;w.WebSocket=class extends Native {constructor(...args:ConstructorParameters<typeof WebSocket>){super(...args);this.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.event==='chat')w.chatEvents.push({message:m.data,at:Date.now()});});}};});
-  await p.goto('http://127.0.0.1:7892');await p.locator('#room').fill(room);await p.locator('#subject').fill('daily-'+index);await p.locator('#join').click();await expect(p.getByLabel('Connection state')).toHaveText('joined');return p;
+  await p.goto(reactDemoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill('daily-'+index);await p.locator('#join').click();await expect(p.getByLabel('Connection state')).toHaveText('joined');return p;
  }
  try{
   for(let i=0;i<size-1;i++)await join(i);
@@ -66,7 +67,7 @@ for(const size of [3,10])test(`polls and pinned chat ${size}: roles, changing vo
   const role=index===0?'host':index===1?'cohost':'guest';
   const response=await fetch(`http://127.0.0.1:${process.env.SERVER_PORT??7880}/v1/grants`,{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject:'poll-'+index,role,...index===0?{meeting_type:'open'}:{}})});
   const grant=await response.json();expect(response.ok).toBe(true);
-  const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7892');
+  const page=await context.newPage();pages.push(page);await page.goto(reactDemoOrigin);
   await page.evaluate(({grant,url})=>(window as any).finch.join(url,grant),{grant,url:`ws://127.0.0.1:${process.env.SERVER_PORT??7880}/signal`});return page;
  }
  try{

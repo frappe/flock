@@ -1,7 +1,10 @@
 import {demoOrigin,gatewayOrigin} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
+import {advancedFrom} from './progress-wait';
 import {readFileSync} from 'node:fs';
+
+test.describe.configure({mode:'parallel'});
 
 for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repair and exact unaffected progression`,async({browser})=>{
  test.setTimeout(90000);
@@ -31,11 +34,11 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
     const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;let issued=false;
     await a.route('**/join-token',async route=>{
       if(issued){await route.fulfill({status:503,json:{message:'Fixture authority unavailable'}});return;}issued=true;
-      const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...route.request().postDataJSON(),ttl:24})});
+      const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...route.request().postDataJSON(),ttl:8})});
       await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});
     });
   }
-  const room='sender-health-'+Date.now();
+  const room='sender-health-'+crypto.randomUUID();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(demoOrigin+(p===a?'?recovery=1':''));await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
   const sample=sampleInbound;
   if(mode!=='never')await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
@@ -43,11 +46,15 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).finch.mediaInventory());const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
   if(mode!=="never")await a.evaluate(async()=>{(window as any).staticVideo=true;});
   await a.evaluate(async({mode,firefox})=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='video'&&w.senderOwners.get(s)?.connectionState!=='closed');if(!sender){if(mode==='never')return;throw Error('No native video sender');}w.hasFault=true;if(firefox||mode==='encoder'){const params=sender.getParameters();params.encodings.forEach(e=>e.active=false);await sender.setParameters(params);}else await sender.replaceTrack(null);if(mode==='transport'||mode==='permanent')w.blockVideo=true;},{mode,firefox:browser.browserType().name()==='firefox'});
+  const advances=(old:any[],next:any[])=>old.every((r:any)=>{const v=next.find((v:any)=>v.producerId===r.producerId);return !!v&&v.bytesReceived>r.bytesReceived&&(r.kind!=='video'||v.framesDecoded>r.framesDecoded);});
   const unaffected=async()=>{
-    const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);
-    for(const [page,old] of [[a,x],[b,y.filter((s:any)=>s.kind!=='video')]] as const){
-      const next=await sample(page);const inventory=page===b?await a.evaluate(async()=> (window as any).finch.mediaInventory()):undefined;expect(old).toHaveLength(page===a?2:1);
-      for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId)??((mode==='transport'||mode==='permanent')&&page===b?next.find((v:any)=>v.producerId===inventory?.producers.find((p:any)=>p.kind===r.kind)?.id):undefined);expect(v).toBeTruthy();if(v.producerId!==r.producerId){expect(v.bytesReceived).toBeGreaterThan(0);continue;}expectMediaProgress(r,v);}
+    const x=await sample(a),y=await sample(b);
+    const oldB=y.filter((s:any)=>s.kind!=='video');
+    const nextA=await advancedFrom(x,()=>sample(a),advances,{label:'sender progress'});
+    const nextB=await advancedFrom(oldB,()=>sample(b),advances,{label:'receiver progress'});
+    for(const [page,old,next] of [[a,x,nextA],[b,oldB,nextB]] as const){
+      expect(old).toHaveLength(page===a?2:1);
+      for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expect(v).toBeTruthy();expectMediaProgress(r,v);}
     }
   };
   if(mode!=="never")for(let i=0;i<7;i++)await unaffected();
@@ -56,9 +63,9 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   await progressUntil(15000,unaffected,async()=> !!await a.evaluate(()=>(window as any).repairHeld));
   if(mode==='expiry'){
     const own=await b.evaluate(async()=> (window as any).finch.mediaInventory());
-    await expect(a.locator('#status')).toContainText('authority_expired',{timeout:30000});
+    await expect(a.locator('#status')).toContainText('authority_expired',{timeout:20000});
     await a.evaluate(()=>{(window as any).releaseRepair();});
-    await expect.poll(async()=> (await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers.length,{timeout:12000}).toBe(0);
+    await expect.poll(async()=> (await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers.length,{timeout:8000}).toBe(0);
     for(let i=0;i<3;i++){
       const report=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));
       for(const p of own.producers){const row=report.media.find((r:any)=>r.producerId===p.id);expect(row.delta.bytesSent).toBeGreaterThan(0);if(p.kind==='video')expect(row.delta.framesEncoded).toBeGreaterThan(0);}
@@ -77,8 +84,11 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
       video.bytesReceived > heldVideo.bytesReceived && video.framesDecoded > heldVideo.framesDecoded;
   });
   for(let i=0;i<3;i++){
-    const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);
-    for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(2);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expectMediaProgress(r,v);}}
+    const x=await sample(a),y=await sample(b);
+    const advances=(old:any[],next:any[])=>old.every((r:any)=>{const v=next.find((v:any)=>v.producerId===r.producerId);return !!v&&v.bytesReceived>r.bytesReceived&&(r.kind!=='video'||v.framesDecoded>r.framesDecoded);});
+    const nextA=await advancedFrom(x,()=>sample(a),advances,{label:'sender progress'});
+    const nextB=await advancedFrom(y,()=>sample(b),advances,{label:'receiver progress'});
+    for(const [old,next] of [[x,nextA],[y,nextB]] as const){expect(old).toHaveLength(2);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expectMediaProgress(r,v);}}
   }
   console.log('renewal during held source repair, restored ms',Date.now()-start);
  }catch(error){console.log('FAULT ERROR',String(error));console.log('RECEIVER_INVENTORY_ON_FAILURE',JSON.stringify(await b.evaluate(async()=>(window as any).finch.mediaInventory())));console.log(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));throw error;}finally{await context.close();}

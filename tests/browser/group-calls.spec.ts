@@ -1,6 +1,7 @@
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {groupNetwork,observeGroupTiming,cameraPixels,armSpeakerWaveform,speakerWaveformTime} from './group-network';
 import {test,expect,type Browser,type Page} from '@playwright/test';
+import {reactDemoOrigin} from './stack-urls';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 async function toggleMicrophone(page:Page){
@@ -12,8 +13,9 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
  test.setTimeout(240000);
  const isolated:Browser[]=[];
  const launch=test.info().project.use.launchOptions??{};
- const capture=browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,...launch,args:[...(launch.args??[]),'--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']}):browser;
- if(capture!==browser)isolated.push(capture);
+ // Playwright's browser inherits the three anti-throttling flags from
+ // playwright.config.ts; no extra Chromium process is needed here.
+ const capture=browser;
  const context=await capture.newContext();await observeReceiveEpochs(context);await observeGroupTiming(context);const pages=[];const joins:number[]=[];
  // Related Firefox popups share serialized JSEP work. Keep the same ten-client
  // media workload while bounding synthetic clients per browser process.
@@ -54,7 +56,7 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
      w.groupAudio=owner.groupToneFactory(index);await w.groupAudio.context.resume();return w.groupAudio.stream;
     };
    },i);
-   await p.goto('http://127.0.0.1:7892');
+   await p.goto(reactDemoOrigin);
    await p.evaluate(()=>{const w=window as any,join=w.finch.join.bind(w.finch);w.finch.join=async(...args:any[])=>{w.groupJoinResult=undefined;try{await join(...args);w.groupJoinResult={ok:true,at:Date.now()};}catch(error:any){w.groupJoinResult={ok:false,code:error.code};throw error;}};w.groupErrors=[];let last:unknown;w.finch.subscribe(()=>{const error=w.finch.getSnapshot().error;if(error&&error!==last){last=error;w.groupErrors.push({name:error.name,code:error.code,message:error.message});}});});
    await p.locator('#room').fill(room);await p.locator('#subject').fill('group-'+i);
    const began=Date.now();await p.locator('#join').click();await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(p.getByLabel('Connection state')).toHaveText('joined');joins.push((await p.evaluate(()=>(window as any).groupJoinResult.at))-began);expect(joins.at(-1)).toBeLessThan(3000);
@@ -81,15 +83,24 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    // the existing setup/stability deadlines; never retry a stable flat window.
    const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
    let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
-   await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:15000}).toBe(videoCount);
+   // Three shards share a four-vCPU runner, so the last cameras can take longer
+   // to produce a decodable frame while the other two shard files are still
+   // running. Passing media still returns at once; this only bounds the wait.
+   await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:60000}).toBe(videoCount);
    let before=initial!,after=before,hasBefore=true;
    const deadline=Date.now()+10000;
+   // Keep the fast 250ms cadence, but accept a window only once every expected
+   // track has genuinely advanced in it. A just-attached video can send its
+   // first frame and then pause before the next slice; requiring progress in
+   // exactly one 250ms window was a race, and the caller's progression
+   // assertions still run once on the accepted window.
+   const progressed=(from:any[],to:any[],kind:'video'|'audio')=>to.filter((r:any)=>r.kind===kind&&from.some((b:any)=>b.producerId===r.producerId&&b.consumerId===r.consumerId&&b.receiveEpoch===r.receiveEpoch&&(kind==='video'?r.framesDecoded>b.framesDecoded:r.totalAudioEnergy>b.totalAudioEnergy))).length;
    for(;;){
-    await p.waitForTimeout(1000);const candidate=await observed();
+    await p.waitForTimeout(250);const candidate=await observed();
     if(Date.now()>deadline)throw Error('No stable receive epoch for measurement');
     if(!candidate){hasBefore=false;continue;}
     after=candidate;
-    if(hasBefore&&after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch)))break;
+    if(hasBefore&&after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch))&&progressed(before,after,'video')>=videoCount&&progressed(before,after,'audio')>=audioCount)break;
     before=after;hasBefore=true;
    }
    const video=after.filter((r:any)=>r.kind==='video'&&before.some((b:any)=>b.producerId===r.producerId&&r.framesDecoded>b.framesDecoded));
@@ -162,7 +173,7 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   const baseline=await sampleInbound(target),otherBefore=await sampleInbound(observer),dropAt=Date.now();network!.state.drop=true;
   await target.waitForTimeout(3000);network!.state.drop=false;
   expect(network!.state.droppedUp).toBeGreaterThan(0);expect(network!.state.droppedDown).toBeGreaterThan(0);
-  await expect.poll(async()=>{const before=await sampleInbound(target);await target.waitForTimeout(1000);const after=await sampleInbound(target);return baseline.every((source:any)=>after.some((r:any)=>r.producerId===source.producerId&&before.some((b:any)=>b.producerId===r.producerId&&b.consumerId===r.consumerId&&b.receiveEpoch===r.receiveEpoch&&(r.kind==='video'?r.framesDecoded>b.framesDecoded:r.totalAudioEnergy>b.totalAudioEnergy))));},{timeout:Math.max(1,10000-(Date.now()-dropAt)),intervals:[100]}).toBe(true);
+  await expect.poll(async()=>{const before=await sampleInbound(target);await target.waitForTimeout(250);const after=await sampleInbound(target);return baseline.every((source:any)=>after.some((r:any)=>r.producerId===source.producerId&&before.some((b:any)=>b.producerId===r.producerId&&b.consumerId===r.consumerId&&b.receiveEpoch===r.receiveEpoch&&(r.kind==='video'?r.framesDecoded>b.framesDecoded:r.totalAudioEnergy>b.totalAudioEnergy))));},{timeout:Math.max(1,10000-(Date.now()-dropAt)),intervals:[100]}).toBe(true);
   const recoveryMs=Date.now()-dropAt;expect(recoveryMs).toBeLessThan(10000);
   const otherAfter=await sampleInbound(observer);
   for(const before of otherBefore.filter((r:any)=>r.kind==='video'&&r.producerId!==targetCameraId)){const after=otherAfter.find((r:any)=>r.producerId===before.producerId);expect(after.consumerId).toBe(before.consumerId);expect(after.framesDecoded).toBeGreaterThan(before.framesDecoded);}

@@ -1,4 +1,4 @@
-import {gatewayOrigin} from './stack-urls';
+import {gatewayOrigin,reactDemoOrigin,vueDemoOrigin} from './stack-urls';
 import {directIce} from './direct-ice';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
@@ -15,7 +15,7 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
  try{
   const room='session-'+randomUUID();
   for(const [i,p] of pages.entries()){
-   await p.goto(`http://127.0.0.1:${7892+i}/${process.env.SESSION_ICE==='relay'?'?ice=relay':''}`);
+   await p.goto(`${[reactDemoOrigin,vueDemoOrigin][i]}/${process.env.SESSION_ICE==='relay'?'?ice=relay':''}`);
    await p.locator('#room').fill(room);await p.locator('#subject').fill('session-'+i);await p.locator('#join').click();
    await expect(p.getByLabel('Connection state')).toHaveText('joined');
    for(const name of ['Microphone','Camera'])await p.getByRole('button',{name,exact:true}).click();
@@ -116,7 +116,7 @@ test('packed two-person call ends and rejoins the same durable room in a new inc
  const pages=[await context.newPage(),await context.newPage()];const room='incarnation-'+randomUUID();
  try{
   for(const [i,p] of pages.entries()){
-   await p.goto(`http://127.0.0.1:${7892+i}/${process.env.SESSION_ICE==='relay'?'?ice=relay':''}`);
+   await p.goto(`${[reactDemoOrigin,vueDemoOrigin][i]}/${process.env.SESSION_ICE==='relay'?'?ice=relay':''}`);
    await p.locator('#room').fill(room);await p.locator('#subject').fill('lifecycle-'+i);
   }
   const identities:any[]=[];

@@ -10,6 +10,9 @@ import {start} from '../../packages/server/src/index.js';
 import {openStore} from '../../packages/server/src/store.js';
 import {captionStandIn} from '../fixtures/caption-server.js';
 import type {CaptionEvent,CaptionsState} from '../../packages/core/src/index.js';
+import {freePort,freeRtcBase} from './free-ports';
+
+test.describe.configure({mode:'parallel'});
 
 const wav=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const tick=()=>new Promise(r=>setTimeout(r,100));
@@ -25,10 +28,6 @@ async function fixture(browser:Browser){
  mkdirSync(workerKeys,{recursive:true,mode:0o700});
  writeFileSync(workerKey,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'});
  const decoder=resolve('.dev/captions/bin/ffmpeg');
- process.env.FLOCK_PROCESSING_POOL=pool;
- process.env.FLOCK_DATA_DIR=directory;
- writeFileSync(key,'local-caption-fixture',{mode:0o600});
- symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
  let worker:ChildProcess|undefined;
  async function startWorker(){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
@@ -84,6 +83,10 @@ async function fixture(browser:Browser){
   }
  };
  try{
+  process.env.FLOCK_PROCESSING_POOL=pool;
+  process.env.FLOCK_DATA_DIR=directory;
+  writeFileSync(key,'local-caption-fixture',{mode:0o600});
+  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
   // The standalone fixture can run without TURN. Firefox cannot pair its
   // host candidates with the loopback-only gateway in that profile.
   if(browser.browserType().name()==='firefox'&&!env.TURN_SECRET_FILE&&!env.RTC_LISTEN_IP&&!env.RTC_ANNOUNCED_IP){
@@ -93,9 +96,10 @@ async function fixture(browser:Browser){
     process.env.RTC_ANNOUNCED_IP=address;
    }
   }
-  app=await start({port:0,rtcPort:50888});
+  const port=await freePort();
+  app=await start({port,rtcPort:await freeRtcBase(1)});
   await startWorker();
-  const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
+  const base='http://127.0.0.1:'+port;
   const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
   const project=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).id;
   const room='caption-'+randomUUID();
