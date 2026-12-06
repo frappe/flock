@@ -105,6 +105,9 @@ function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+class SendTransportReplaced extends Error {
+  constructor(cause: unknown) { super('Send transport replaced during publication', {cause}); }
+}
 export class Call {
   transcription?:TranscriptionState;
   onTranscription?: (state:TranscriptionState|undefined)=>void;
@@ -1353,12 +1356,24 @@ export class Call {
     this.desired.add(source);
     const intent = Symbol(source);
     this.sourceIntents.set(source, intent);
-    const work = this.capture(source, intent, deviceId);
+    const work = this.captureAcrossSendReplacement(source, intent, deviceId);
     this.publishing.set(source, work);
     void work.finally(() => {
       if (this.publishing.get(source) === work) this.publishing.delete(source);
     }).catch(() => {});
     return work;
+  }
+  /** Media health can replace the send transport mid-publication. The
+   * publication belongs to the call, so continue on the replacement. */
+  private async captureAcrossSendReplacement(source: Source, intent: symbol, deviceId?: string): Promise<MediaStreamTrack> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.capture(source, intent, deviceId);
+      } catch (error) {
+        if (!(error instanceof SendTransportReplaced)) throw error;
+        if (attempt === 2) throw error.cause;
+      }
+    }
   }
   private async capture(source: Source, intent: symbol, deviceId?: string): Promise<MediaStreamTrack> {
     if (this.state !== "joined")
@@ -1369,6 +1384,8 @@ export class Call {
     const generation = this.generation, send = this.transports.send;
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.transports.send === send;
+    const sendReplaced = () => generation === this.generation && this.state === "joined" &&
+      this.sourceIntents.get(source) === intent && !!this.transports.send && this.transports.send !== send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
     // Keep the transfer owner until produce commits, including while waiting
     // for an obsolete replacement to release the source tail.
@@ -1382,6 +1399,7 @@ export class Call {
     const raw = stream.getTracks()[0];
     if (source === "screen" && "contentHint" in raw) raw.contentHint = "detail";
     const track = source==='screen'?raw:await this.processInput(source,raw,current);
+    if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(new FinchError("obsolete_capture", "Send transport replaced")); }
     if (!current()) {
       if(source!=='screen' && this.processing.get(source)?.track===track)this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
@@ -1417,6 +1435,8 @@ export class Call {
       });
       return track;
     } catch (e) {
+      // Keep the captured track for the retry on the replacement transport.
+      if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
       if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
