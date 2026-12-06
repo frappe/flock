@@ -15,10 +15,11 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
-// Measured test-body seconds from CI run 47705741610, with the redundant serial
-// observation windows removed from video-health and the group-call helper. New
-// files default to 8s so they are always covered and never unbalance a shard
-// silently.
+// Measured test-body seconds, calibrated against CI run 47708967381 with two
+// workers per shard. group-calls carries a few seconds of headroom because
+// shard 2's serial seamless-renewal job otherwise starts after the critical
+// path and extends the shard. New files default to 8s so they are always
+// covered and never unbalance a shard silently.
 const weights = {
   'activation.spec.ts': 4,
   'audio-selection.spec.ts': 17,
@@ -31,7 +32,7 @@ const weights = {
   'decode-stall.spec.ts': 11,
   'diagnostics.spec.ts': 6,
   'frameworks.spec.ts': 5,
-  'group-calls.spec.ts': 30,
+  'group-calls.spec.ts': 38,
   'group-calls-large.spec.ts': 29,
   'group-join.spec.ts': 15,
   'group-mixed.spec.ts': 1,
@@ -137,7 +138,11 @@ if (print) {
   process.exit(0);
 }
 
-const assigned = [...shards[index - 1].files].sort();
+// Playwright hands files to workers in command-line order, so keep the LPT
+// order produced above (pinned heavy specs first, then heaviest-first) instead
+// of re-sorting alphabetically: an alphabetical tail let shard 2's serial
+// seamless-renewal job start last and extend the shard by ~13s.
+const assigned = [...shards[index - 1].files];
 if (!assigned.length) {
   console.error(`Shard ${shardArg} has no assigned specs`);
   process.exit(2);

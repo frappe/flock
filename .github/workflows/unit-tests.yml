@@ -79,7 +79,9 @@ jobs:
           key: turn-sysossl-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
       # A stopped, fully initialized bench: MariaDB Flock DB, venv, vendors and
       # fleet data. Hashing the control scripts, requirements and app sources
-      # rebuilds it whenever the schema, dependencies or pins change.
+      # rebuilds it whenever the schema, dependencies or pins change. Match only
+      # tracked source extensions so runtime __pycache__/*.pyc and *.egg-info
+      # files created by the setup step never change the key.
       - name: Restore control snapshot
         id: control-cache
         uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
@@ -88,7 +90,7 @@ jobs:
             .dev/ci-control
             .dev/control-bench
             .dev/data
-          key: ci-control-snap-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**') }}
+          key: ci-control-snap-v2-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
       # The Python ledger suite starts a TypeScript spool fixture through Node.
       - name: Install workspace dependencies and control service in parallel
         if: matrix.suite == 'Python'
@@ -147,7 +149,7 @@ jobs:
             .dev/ci-control
             .dev/control-bench
             .dev/data
-          key: ci-control-snap-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**') }}
+          key: ci-control-snap-v2-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
       - name: Start restored control bench
         if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
         env:

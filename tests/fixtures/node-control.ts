@@ -68,8 +68,14 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
  child.stdout.pipe(output,{end:false});child.stderr.pipe(output,{end:false});
  const exited=once(child,'close');
  const proxy=createServer((incoming,response)=>{
+  // The gateway calls this proxy through global fetch, which pools keep-alive
+  // sockets. Node closes idle server sockets after 5s, so a later POST can
+  // reuse a socket that is already gone and surface a transient `write EPIPE`.
+  // Closing every proxied response keeps each request on a fresh connection.
+  response.shouldKeepAlive=false;
   const forwarded=request({agent:false,socketPath:socket,path:incoming.url,method:incoming.method,headers:incoming.headers},upstream=>{
-   response.writeHead(upstream.statusCode??502,upstream.headers);upstream.pipe(response);
+   const headers={...upstream.headers};delete headers.connection;
+   response.writeHead(upstream.statusCode??502,headers);upstream.pipe(response);
   });
   forwarded.on('error',error=>{response.writeHead(502);response.end(JSON.stringify({code:'fixture_control_unavailable',message:error.message}));});
   incoming.pipe(forwarded);
