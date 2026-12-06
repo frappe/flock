@@ -1064,8 +1064,11 @@ export class Call {
     this.health.start(this.generation);
   }
   /** Replace only the exhausted direction; native close remains authority gated. */
+  private sendReplacement?:Promise<unknown>;
   private async replaceMediaTransport(slot:TransportSlot, generation:number) {
     if(this.renewing)return;
+    let replaced!:(value?:unknown)=>void;
+    if(slot==='send'){const pending=new Promise(resolve=>{replaced=resolve;});this.sendReplacement=pending;void pending.then(()=>{if(this.sendReplacement===pending)this.sendReplacement=undefined;});}
     const transport=await this.transports.replace(slot,generation,()=>{
       if(slot==='send'){
         for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
@@ -1082,7 +1085,7 @@ export class Call {
         if(owns(this.announced.get(id)?.kind))this.pendingSubscriptions.delete(id);
       }
       if(owns('audio')&&owns('video'))this.subscriptions=Promise.resolve();
-    });
+    }).finally(()=>replaced?.());
     if(!transport||generation!==this.generation)return;
     if(slot==='send'){
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
@@ -1372,6 +1375,7 @@ export class Call {
       } catch (error) {
         if (!(error instanceof SendTransportReplaced)) throw error;
         if (attempt === 2) throw error.cause;
+        await this.sendReplacement;
       }
     }
   }
@@ -1385,7 +1389,7 @@ export class Call {
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.transports.send === send;
     const sendReplaced = () => generation === this.generation && this.state === "joined" &&
-      this.sourceIntents.get(source) === intent && !!this.transports.send && this.transports.send !== send;
+      this.sourceIntents.get(source) === intent && this.transports.send !== send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
     // Keep the transfer owner until produce commits, including while waiting
     // for an obsolete replacement to release the source tail.
