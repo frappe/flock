@@ -1016,8 +1016,13 @@ export class Call {
       let budgetTimer:ReturnType<typeof setTimeout>|undefined;
       try{
         await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new FinchError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
+      }catch(error){
+        // The app has already seen "joined" and may be publishing. Initial
+        // subscriptions that outlast the budget finish in the background and
+        // deliver their tracks through onTrack; do not tear the call down.
+        if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&(this.state as State)==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
-      if(performance.now()>deadline)throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
+      if(performance.now()>deadline&&(this.state as State)!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
       this.scheduleRenewal(joined.expires_at);
 
     } catch (e) {
