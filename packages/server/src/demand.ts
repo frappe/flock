@@ -33,14 +33,14 @@ export class ReceiverDemand {
 /** Maximum requested layers, with immediate upshift and a cancellable downshift. */
 export class PublisherDemand {
   private sources=new Map<string,{layer:number;revision:number;timer?:NodeJS.Timeout;target:number}>();
-  update(id:string,layer:number,emit:(revision:number,layer:number)=>void){
+  update(id:string,layer:number,emit:(revision:number,layer:number)=>void,downshiftMs=3000){
     let state=this.sources.get(id);
     if(!state){state={layer:2,revision:0,target:2};this.sources.set(id,state);emit(++state.revision,2);}
     if(state.target===layer)return;
     state.target=layer;clearTimeout(state.timer);
     const current=state;
     const apply=()=>{if(this.sources.get(id)!==current)return;current.layer=layer;emit(++current.revision,layer);};
-    if(layer>=state.layer)apply();else{state.timer=setTimeout(apply,3000);state.timer.unref();}
+    if(layer>=state.layer)apply();else{state.timer=setTimeout(apply,downshiftMs);state.timer.unref();}
   }
   remove(id:string){clearTimeout(this.sources.get(id)?.timer);this.sources.delete(id);}
   close(){for(const id of this.sources.keys())this.remove(id);}

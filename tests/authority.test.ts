@@ -1,5 +1,8 @@
 import {nodeControl} from './fixtures/node-control.js';
-const fixture=await nodeControl(import.meta.url);
+// This isolated control fixture uses a short execution lease so takeover is
+// measured in seconds instead of a minute; production defaults stay 60 s/5 s.
+const LEASE_SECONDS=2,SKEW_SECONDS=1;
+const fixture=await nodeControl(import.meta.url,{env:{FLOCK_EXECUTION_LEASE_SECONDS:String(LEASE_SECONDS),FLOCK_EXECUTION_LEASE_SKEW_SECONDS:String(SKEW_SECONDS)}});
 import {test} from 'node:test';
 import {supervisorPids} from './fixtures/supervisor-process.js';
 import assert from 'node:assert/strict';
@@ -47,7 +50,7 @@ test('action grants, fresh reconnect, live renewal and typed moderation receipts
  }finally {for(const ws of sockets)ws.terminate();await app.close();}
 });
 
-test('gateway restart mid-call refuses replacement before margin and rejoins after it', {timeout:90000}, async()=>{
+test('gateway restart mid-call refuses replacement before margin and rejoins after it', {timeout:30000}, async()=>{
  const {spawn}=await import('node:child_process');
  const {once}=await import('node:events');
  const secret=fixture.alpha.secret;
@@ -55,7 +58,7 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
  let child:any;
  const sockets:WebSocket[]=[];
  const launch=async()=>{
-  child=spawn(process.execPath,['packages/server/dist/index.js','--fixture-ports'],{env:{...process.env,SERVER_PORT:String(port),RTC_PORT:'50097'},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['packages/server/dist/index.js','--fixture-ports'],{env:{...process.env,SERVER_PORT:String(port),RTC_PORT:'50097',FLOCK_TEST_NATIVE_LEASE_MS:String(LEASE_SECONDS*1000)},stdio:['ignore','pipe','pipe']});
   child.stderr.pipe(process.stderr);
   await new Promise<void>((resolve,reject)=>{let output='';child.stdout.on('data',(s:Buffer)=>{output+=s;const ready=output.match(/Flock signaling ready on (\{[^\n]+\}); UDP/);if(ready){port=JSON.parse(ready[1]).port;base=`http://127.0.0.1:${port}`;resolve();}});child.once('exit',()=>reject(new Error('gateway exited')));});
  };
@@ -69,13 +72,21 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
   await launch(); const first=await join();
   const started=Date.now();
   assert.ok((await first.c.request('join',first.grant)).result);
+  const leasedAt=Date.now();
   assert.ok((await first.c.request('createTransport',{direction:'send'})).result);
   const exited=once(child,'exit');child.kill('SIGKILL');await exited;
   await launch();const refused=await join();
   const closed=new Promise<string>(r=>refused.c.ws.once('close',(_,reason)=>r(reason.toString())));
   void refused.c.request('join',refused.grant).catch(()=>{});
   assert.equal(await closed,'replacement_unavailable');
-  await new Promise(r=>setTimeout(r,Math.max(0,started+66000-Date.now())));
+  // Still inside the execution lease, so a fresh owner cannot take over yet.
+  await new Promise(r=>setTimeout(r,Math.max(0,leasedAt+(LEASE_SECONDS*1000)-Date.now())));
+  const inside=await join();
+  const insideClosed=new Promise<string>(r=>inside.c.ws.once('close',(_,reason)=>r(reason.toString())));
+  void inside.c.request('join',inside.grant).catch(()=>{});
+  assert.equal(await insideClosed,'replacement_unavailable');
+  // After lease plus skew the same replacement is accepted.
+  await new Promise(r=>setTimeout(r,Math.max(0,leasedAt+(LEASE_SECONDS+SKEW_SECONDS+0.5)*1000-Date.now())));
   console.log('restart recovery after',Date.now()-started);
   const recovered=await join();assert.ok((await recovered.c.request('join',recovered.grant)).result);
  } finally {

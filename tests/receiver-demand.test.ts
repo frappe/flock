@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('receiver demand removes hidden video and ignores obsolete revisions',async()=>{
- const app=await start({port:7865,rtcPort:50125});const sockets:WebSocket[]=[];
+ const app=await start({port:7865,rtcPort:50125,testDemandDownshiftMs:200});const sockets:WebSocket[]=[];
  const secret=fixture.alpha.secret,room='cleanup-'+randomUUID();
  async function client(subject:string){
   const grant=await (await fetch('http://127.0.0.1:7865/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
@@ -32,7 +32,10 @@ test('receiver demand removes hidden video and ignores obsolete revisions',async
   assert.deepEqual((await b.request('mediaInventory')).result.consumers,[]);
   await replace(2,[{producerId:video.id,spatialLayer:0,temporalLayer:0}]);
   assert.equal((await b.request('consume',{transportId:recv.id,producerId:video.id,rtpCapabilities:b.joined.rtpCapabilities})).error?.code,'policy_paused');
-  await new Promise(r=>setTimeout(r,3300));
+  // The downshift debounce is shortened for this fixture; poll its evidence.
+  const layerDown=Date.now()+1500;
+  while(Date.now()<layerDown&&a.events.filter(e=>e.event==='producerDemand'&&e.data.producerId===video.id).at(-1)?.data.spatialLayer!==0)
+   await new Promise(r=>setTimeout(r,25));
   assert.equal(a.events.filter(e=>e.event==='producerDemand'&&e.data.producerId===video.id).at(-1)?.data.spatialLayer,0,'unused video keeps only base layer');
   assert.equal((await replace(4,Array.from({length:26},(_,i)=>({producerId:String(i),spatialLayer:0,temporalLayer:0})))).error?.code,'invalid_demand');
 

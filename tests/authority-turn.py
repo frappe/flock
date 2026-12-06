@@ -80,9 +80,11 @@ class Allocation:
 
 
 def wire():
-    p['probe']()
-    for protocol in PROTOCOLS:
-        expiry = int(time.time()) + 3
+    # The stock-service probes and all three relay protocols are independent;
+    # run them together so the expiry window is observed once, not three times.
+    expiry = int(time.time()) + 2
+
+    def protocol_run(protocol):
         allocation = Allocation(protocol, expiry, protocol)
         try:
             last = 0.
@@ -93,9 +95,17 @@ def wire():
                     assert sent < expiry + CUTOFF_SECONDS, (protocol, 'media after cutoff')
                 time.sleep(.02)
             assert last >= expiry - .2, (protocol, 'relay closed before credential deadline', last-expiry)
-            print(f'{protocol}: advertised={STOCK_LIFETIME}s last_relayed_send_ms={round((last-expiry)*1000)}')
+            return protocol, last
         finally:
             allocation.close()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(PROTOCOLS) + 1) as pool:
+        probe = pool.submit(p['probe'])
+        futures = [pool.submit(protocol_run, protocol) for protocol in PROTOCOLS]
+        for future in concurrent.futures.as_completed(futures):
+            protocol, last = future.result()
+            print(f'{protocol}: advertised={STOCK_LIFETIME}s last_relayed_send_ms={round((last-expiry)*1000)}')
+        probe.result()
 
 
 def load(count):

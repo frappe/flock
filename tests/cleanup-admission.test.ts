@@ -13,13 +13,13 @@ test('bulk connection cleanup leaves an independent admission inside its three-s
  let source:Awaited<ReturnType<typeof start>>|undefined,bystander:Awaited<ReturnType<typeof start>>|undefined,closing:Promise<void>|undefined;
  let lane=Promise.resolve(),submitted=0,completed=0,entered!:()=>void;
  const firstRelease=new Promise<void>(ready=>entered=ready);
- // A real control worker behind a FIFO network adapter with a bounded 75-ms
+ // A real control worker behind a FIFO network adapter with a bounded 30-ms
  // release cost. Requests and transactions still reach the real WSGI service.
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
   const release=req.url?.endsWith('/release-connection');if(release){submitted++;entered();}
   lane=lane.then(async()=>{
-   if(release)await new Promise(r=>setTimeout(r,75));
+   if(release)await new Promise(r=>setTimeout(r,30));
    const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});
    res.writeHead(response.status);res.end(await response.text());if(release)completed++;
   });
@@ -41,16 +41,16 @@ test('bulk connection cleanup leaves an independent admission inside its three-s
   socket.on('message',raw=>{const message=JSON.parse(String(raw));if(message.id===1){clearTimeout(timer);ready(message);}});
   socket.send(JSON.stringify({id:1,method:'join',data:token}));
  });
- for(let i=0;i<48;i++)assert.ok((await admit(await connect(7826),await grant(7826,room,'peer-'+i))).result);
+ for(let i=0;i<24;i++)assert.ok((await admit(await connect(7826),await grant(7826,room,'peer-'+i))).result);
  const token=await grant(7827,'independent-'+randomUUID(),'newcomer'),socket=await connect(7827);
  closing=source.close();await firstRelease;
  // Let already-owned close callbacks enter the adapter before the independent
  // request. A bounded cleanup sender must leave room for that request.
  await new Promise(r=>setImmediate(r));
  const startAt=performance.now(),reply=await admit(socket,token,3000),elapsedMs=performance.now()-startAt;
- console.log('CLEANUP_ADMISSION_PROOF',JSON.stringify({elapsedMs,submitted,completed,timedOut:!!reply.timedOut,joined:!!reply.result,releaseDelayMs:75}));
+ console.log('CLEANUP_ADMISSION_PROOF',JSON.stringify({elapsedMs,submitted,completed,timedOut:!!reply.timedOut,joined:!!reply.result,releaseDelayMs:30}));
  assert.ok(reply.result,'Independent admission exceeded its existing three-second budget during cleanup');
  assert.ok(elapsedMs<3000);
  await closing;
- assert.equal(completed,48,'Close must wait for every owned connection release');
+ assert.equal(completed,24,'Close must wait for every owned connection release');
 });

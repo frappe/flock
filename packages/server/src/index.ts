@@ -64,7 +64,7 @@ type Peer = {
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
 type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number; testDemandDownshiftMs?:number } = {},
 ) {
   const productionParticipantLimit = 1000;
   const participantLimit = options.testParticipantLimit ?? Number(process.env.FLOCK_ROOM_PARTICIPANT_LIMIT ?? productionParticipantLimit);
@@ -93,6 +93,10 @@ export async function start(
   if (!Number.isSafeInteger(rosterCoalesceMs) || rosterCoalesceMs < 0 || rosterCoalesceMs > 1000)
     throw new Error("rosterCoalesceMs must be an integer from 0 to 1000");
   if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
+  // Publisher layer downshift debounce; production default stays 3 seconds.
+  const demandDownshiftMs = options.testDemandDownshiftMs ?? 3000;
+  if (!Number.isSafeInteger(demandDownshiftMs) || demandDownshiftMs < 1 || demandDownshiftMs > 60000)
+    throw new Error("testDemandDownshiftMs must be an integer from 1 to 60000");
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
@@ -252,7 +256,7 @@ export async function start(
     }
     for(const [id,owner] of room.videos){
       if(isScreenVideo(room,id)&&[...room.peers].some(p=>p!==owner&&p.grant.actions.includes('subscribe')))maximum.set(id,2);
-      room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
+      room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}),demandDownshiftMs);
     }
   }
   function audioOwners(room:Room){
@@ -1499,7 +1503,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.FLOCK_WORKERS??1)}:{});
+  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.FLOCK_WORKERS??1),...(process.env.FLOCK_TEST_NATIVE_LEASE_MS?{testFaults:true,testNativeLeaseMs:Number(process.env.FLOCK_TEST_NATIVE_LEASE_MS)}:{})}:{});
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => void app.close().then(() => process.exit(0)));
 }

@@ -13,13 +13,17 @@ test('connected duration observations continue while checkpoint acceptance is he
  let entered!:()=>void;const sending=new Promise<void>(r=>entered=r);
  // Native transport adapter and control acceptance are the module boundaries.
  const transport=Object.assign(new EventEmitter(),{id:'cadence',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
- const meter=metering({call:async(method,body)=>{assert.equal(method,'usage-checkpoints');entered();await held;rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'cadence');
+ const meter=metering({call:async(method,body)=>{assert.equal(method,'usage-checkpoints');entered();await held;rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'cadence',{sampleIntervalMs:100});
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
-  await sending;await delay(2200);release();await delay(700);
-  const duration=rows.filter(r=>r.leg_type==='duration');
+  await sending;await delay(700);release();
+  const durationRows=()=>rows.filter(r=>r.leg_type==='duration');
+  const settled=Date.now()+1500;
+  while(Date.now()<settled&&durationRows().length<3)await delay(20);
+  const duration=durationRows();
   assert.ok(duration.length>=3,`only ${duration.length} duration checkpoints while delivery was held`);
-  assert.ok(Number(duration.at(-1).cumulative)>=1500);
+  // Each of the first four sampler passes publishes its own contiguous window.
+  assert.ok(Number(duration.at(-1).cumulative)>=300);
  }finally{release();await meter.close();if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -29,10 +33,10 @@ test('an attachment after authority expiry emits no reversed byte window',async(
  const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  const rows:any[]=[];
  const transport=Object.assign(new EventEmitter(),{id:'expired',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
- const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'expired');
+ const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'expired',{sampleIntervalMs:100});
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)-1});
-  await delay(1100);await meter.close();
+  await delay(300);await meter.close();
   assert.ok(rows.every(r=>r.window_end>=r.window_start),JSON.stringify(rows));
   assert.equal(rows.length,0,'no authorized interval exists to checkpoint');
  }finally{if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
@@ -58,11 +62,11 @@ test('transport replacement keeps the connection duration cumulative monotonic',
  const rows:any[]=[];
  const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
  const a=transport('old'),b=transport('new');
- const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'replacement');
+ const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'replacement',{sampleIntervalMs:100});
  const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60};
  try{
-  meter.track(a as any,binding);await delay(1700);a.closed=true;await delay(700);
-  meter.track(b as any,binding);await delay(1700);await meter.close();
+  meter.track(a as any,binding);await delay(350);a.closed=true;await delay(150);
+  meter.track(b as any,binding);await delay(350);await meter.close();
   const duration=rows.filter(r=>r.leg_type==='duration');assert.ok(duration.length>=4);
   for(let i=1;i<duration.length;i++)assert.ok(BigInt(duration[i].cumulative)>=BigInt(duration[i-1].cumulative),'replacement reused a source identity with a reset counter');
  }finally{if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}

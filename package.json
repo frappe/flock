@@ -14,6 +14,7 @@
     "setup": "yarn build && yarn pack:sdk && node scripts/setup-example.mjs",
     "test": "tsx --test --test-reporter=tap tests/*.test.ts",
     "test:unit": "bash scripts/test-unit.sh",
+    "test:integration": "bash scripts/test-integration.sh",
     "test:browser": "./scripts/check-stack.sh && playwright test",
     "test:packages": "node scripts/framework-examples.mjs && tsx --test --test-reporter=tap tests/session.test.ts tests/framework*.test.ts"
   },

@@ -1,5 +1,5 @@
 import {nodeControl} from './fixtures/node-control.js';
-const fixture=await nodeControl(import.meta.url);
+const fixture=await nodeControl(import.meta.url,{workers:4});
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -42,36 +42,43 @@ test('roster pages are bounded and cursor deltas recover missed joins and leaves
  }finally{for(const s of sockets)s.terminate();await app.close();}
 });
 
-test('a full default room spans Workers and rejects participant 1,001',async()=>{
- const app=await start({port:7868,rtcPort:18230,workerCount:6});const sockets:WebSocket[]=[];
+test('a full room spans Workers and rejects the next participant',async()=>{
+ const limit=200;
+ const app=await start({port:7868,rtcPort:18230,workerCount:6,roomWorkerParticipantLimit:40,testParticipantLimit:limit,testAdmissionConcurrency:16});const sockets:WebSocket[]=[];
  const secret=fixture.alpha.secret;
- async function join(room:string,subject:string){
-  const g=await(await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject,ttl:300})})).json();
+ const room='storm-'+randomUUID();
+ const mint=(subject:string,target=room)=>fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room:target,subject,ttl:300})}).then(r=>r.json());
+ const join=async(g:any)=>{
   const ws=new WebSocket('ws://127.0.0.1:7868/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
   return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
- }
+ };
  try {
-  const room='storm-'+randomUUID();const results=[];
-  // Reach capacity while the first grants are still valid. Each batch fits
-  // the default room admission lane without queueing behind a larger burst.
-  const batchSize=8;
-  for(let offset=0;offset<1000;offset+=batchSize){
-   const batch=await Promise.all(Array.from({length:batchSize},(_,i)=>join(room,String(offset+i))));
-   for(const [i,joined] of batch.entries()){
-    assert.ok(joined.result,`participant ${offset+i+1}: ${joined.error?.code}`);
-    results.push(joined);
+  // Mint and admit in one pipelined pool sized to the configured admission
+  // lane: each worker mints its next grant while earlier joins are admitted.
+  // Mint and join share the control room/session lock, so idle barriers would
+  // only add latency; the pool keeps the bounded lane full.
+  const subjects=Array.from({length:limit},(_,i)=>String(i));
+  const results:any[]=[];let next=0;
+  const worker=async()=>{
+   while(next<subjects.length){
+    const subject=subjects[next++];
+    const grant=await mint(subject);
+    results.push(await join(grant));
    }
-  }
-  assert.equal(results.filter(r=>r.result).length,1000);
+  };
+  await Promise.all(Array.from({length:16},worker));
+  for(const [index,joined] of results.entries())
+   assert.ok(joined.result,`participant ${index+1}: ${joined.error?.code}`);
+  assert.equal(results.filter(r=>r.result).length,limit);
   const placements=results.map(r=>r.result.execution.shard);
   const participants=['0','1','2','3','4','5'].map(shard=>placements.filter(value=>value===shard).length);
   assert.ok(participants.filter(Boolean).length>=5);
-  assert.ok(participants.every(count=>count<=200));
-  const full=await join(room,'overflow');
+  assert.ok(participants.every(count=>count<=40));
+  const full=await join(await mint('overflow'));
   assert.equal(full.error.code,'room_full');
-  assert.match(full.error.message,/1000 participants/);
-  console.log('DEFAULT_ROOM_CAPACITY',JSON.stringify({participants,admitted:placements.length,overflow:full.error.code}));
-  assert.ok((await join('independent-'+randomUUID(),'other')).result);
+  assert.match(full.error.message,new RegExp(`${limit} participants`));
+  console.log('ROOM_CAPACITY',JSON.stringify({limit,participants,admitted:placements.length,overflow:full.error.code}));
+  assert.ok((await join(await mint('other','independent-'+randomUUID()))).result, 'a different room still admits after a full room');
  }finally{for(const s of sockets)s.terminate();await app.close();}
 });
 

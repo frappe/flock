@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {describe,test} from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import {bootMs,deadlines,pipeStreamDeadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
@@ -41,6 +41,7 @@ const expiryCases:[string,string,number?,('heartbeat'|'deadline')?][]=[
  ['stream-1','authority',0,'heartbeat'],
  ['stream-1','authority',0,'deadline'],
 ];
+describe('pipe authority expiry',{concurrency:4},()=>{
 for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${pause?'SIGSTOP '+pause:'responsive'}: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
  const {fork}=await import('node:child_process');
  const {once}=await import('node:events');
@@ -71,8 +72,9 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   const positiveStarted=bootMs();
   while(packets<=5&&bootMs()-positiveStarted<3000)await wait(10);
   assert.ok(packets>5,'positive cross-Worker RTP control before short deadline');
-  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:700});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
-  while(afterArm<=5&&bootMs()<armed.deadline-100)await wait(10);
+  // The observation delay is part of the measurement window, not the deadline.
+  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:250+receiverDelay});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
+  while(afterArm<=5&&bootMs()<armed.deadline-50)await wait(10);
   console.log('PIPE_POSITIVE_WINDOW',JSON.stringify({target,bound,armStarted,armReceived,positiveStarted,observed:bootMs(),deadline:armed.deadline,packets,afterArm,arrivedPackets,unaffected,lastPacket,lastOrigin,receiverDelay}));
   assert.ok(afterArm>5,'positive cross-Worker RTP control under short deadline');
   assert.ok(bootMs()<armed.deadline,'Short deadline expired before SIGSTOP');
@@ -82,7 +84,7 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   // measure forwarding against the deadline or the last heartbeat window.
   const cutoff=pause==='heartbeat'?pauseAt+1000:armed.deadline;
   await wait(Math.max(0,cutoff+50+receiverDelay-bootMs()));
-  const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(150);
+  const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(80);
   if(pause){
    assert.ok(unaffectedAtDeadline>5,'live neighbour had RTP before the gateway pause');
    assert.equal(unaffected,unaffectedAtDeadline,'unresponsive gateway must lose the Worker and its live neighbour');
@@ -103,10 +105,11 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   assert.ok(lastOrigin<=armed.deadline,`last source timestamp ${lastOrigin}, deadline ${armed.deadline}, receive callback ${lastPacket}`);
   if(stopped){child.kill('SIGCONT');stopped=false;}
   const renewal=await request({op:'renew',target});assert.equal(renewal.ok,false);assert.match(renewal.error,/flock_deadline_expired/);
-  await wait(100);assert.equal(packets,atDeadline,'late renewal revived pipe');
+  await wait(50);assert.equal(packets,atDeadline,'late renewal revived pipe');
   console.log(JSON.stringify({target,bound,packets,deadline:armed.deadline,lastPacket,lastOrigin,lateRenewal:renewal.error,ssrcs:connected.ssrcs,unaffected}));
  }finally{
   if(stopped)child.kill('SIGCONT');if(timer)clearInterval(timer);for(const observer of observerTimers)clearTimeout(observer);sender.close();sink.close();
   if(child.exitCode===null){const exited=once(child,'exit');const timer=setTimeout(()=>child.kill('SIGTERM'),1000);if(child.connected)child.send({op:'close'});else child.kill('SIGTERM');await exited;clearTimeout(timer);}
  }
+});
 });
