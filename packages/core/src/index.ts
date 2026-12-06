@@ -105,7 +105,6 @@ function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-type RejectedOffer={kind?:string;mid?:string;ssrcs:number[]};
 class SendTransportReplaced extends Error {
   constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
 }
@@ -1018,10 +1017,13 @@ export class Call {
       try{
         await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new FinchError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
       }catch(error){
+        // The app has already seen "joined" and may be publishing. Initial
+        // subscriptions that outlast the budget finish in the background and
+        // deliver their tracks through onTrack; do not tear the call down.
         if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&(this.state as State)==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
       if(performance.now()>deadline&&(this.state as State)!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
-      if(generation===this.generation)this.scheduleRenewal(joined.expires_at);
+      this.scheduleRenewal(joined.expires_at);
 
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
@@ -1064,8 +1066,7 @@ export class Call {
       this.queuePublication(p);
     }
     await this.subscriptions;
-    if(generation!==this.generation)return;
-    this.health.start(generation);
+    this.health.start(this.generation);
   }
   /** Replace only the exhausted direction; native close remains authority gated. */
   private sendReplacement?:Promise<unknown>;
@@ -1102,9 +1103,8 @@ export class Call {
   }
   private scheduleRenewal(expires: number, retryDelay?: number) {
     clearTimeout(this.renewalTimer);
-    if (!this.options.recovery || !expires) return;
+    if (!this.options.recovery || !expires || this.resumingSignal) return;
     this.authorityExpires = expires;
-    if (this.resumingSignal) return;
     const remaining = expires * 1000 - Date.now();
     const advance = this.resumeKey ? 80_000 : 30_000;
     const delay = retryDelay ?? remaining - Math.min(advance, remaining / 2) - Math.random()*Math.min(10000, remaining / 4);
@@ -1310,18 +1310,14 @@ export class Call {
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
-        let offered: RejectedOffer | undefined;
         let resuming = false;
         try {
           const options = await this.request("consume", {
             transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
           });
           serverId = options.id;
-          offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap((e: {ssrc?: number; rtx?: {ssrc?: number}}) => [e.ssrc, e.rtx?.ssrc]).filter((x: unknown): x is number => typeof x === 'number')};
           if (!current()) return;
-          this.offersInFlight.add(offered);
           consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
-          this.receivingConsumers.add(consumer);
           if (!current()) return;
           resuming = true;
           await this.request("resume", {consumerId: consumer.id});
@@ -1332,7 +1328,6 @@ export class Call {
           this.onTrack?.(consumer.track, id, connection);
           return;
         } catch (e) {
-          if(serverId && !consumer && (e as Error)?.name==='OperationError')this.noteRejectedOffer(offered);
           if (!current()) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           // The receive PeerConnection rejected its remote offer (for example a
@@ -1349,8 +1344,6 @@ export class Call {
           const terminal = e instanceof AuthorizationError && !(resuming && e.code === 'scope_mismatch');
           if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
         } finally {
-          if (offered) this.offersInFlight.delete(offered);
-          if (consumer) this.receivingConsumers.delete(consumer);
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
             if (generation === this.generation && this.transports.receive(kind)===recv) {
@@ -1590,21 +1583,6 @@ export class Call {
   private reportMedia:{at:number;kind:string;values:Record<string,number>}[]=[];
   private reportStates:{at:number;state:State}[]=[];
   private reportErrors:{at:number;code:string}[]=[];
-  private receiveOfferRejections:{at:number;kind:'audio'|'video';conflict:'mid'|'ssrc'|'none';liveConsumers:number}[]=[];
-  private offersInFlight=new Set<RejectedOffer>();
-  private receivingConsumers=new Set<types.Consumer>();
-  private noteRejectedOffer(offered:RejectedOffer|undefined){
-    const slot=this.transports.receiveSlot(offered?.kind);
-    const consumers=[...this.consumers.values(),...this.receivingConsumers,...[...this.retiredAudio.values()].map(r=>r.consumer)]
-      .filter(c=>!c.closed&&this.transports.receiveSlot(c.kind)===slot);
-    const others:RejectedOffer[]=[...consumers.map(c=>({kind:c.kind,mid:c.rtpParameters?.mid,ssrcs:(c.rtpParameters?.encodings??[]).flatMap(e=>[e.ssrc,e.rtx?.ssrc]).filter((x):x is number=>typeof x==='number')})),
-      ...[...this.offersInFlight].filter(o=>o!==offered&&this.transports.receiveSlot(o.kind)===slot)];
-    const batch=offered?[offered,...[...this.offersInFlight].filter(o=>o!==offered&&this.transports.receiveSlot(o.kind)===slot)]:[];
-    const clash=(a:RejectedOffer,b:RejectedOffer,key:'mid'|'ssrc')=>a!==b&&(key==='mid'?a.mid!==undefined&&a.mid===b.mid:a.ssrcs.some(x=>b.ssrcs.includes(x)));
-    const conflict=(['mid','ssrc'] as const).find(key=>batch.some(a=>others.some(b=>clash(a,b,key))))??'none';
-    this.receiveOfferRejections.push({at:Date.now(),kind:offered?.kind==='video'?'video':'audio',conflict,liveConsumers:consumers.length});
-    this.receiveOfferRejections=this.receiveOfferRejections.slice(-8);
-  }
   private rememberReportError(error:Error){
     const candidate=(error as Error & {code?:string}).code;
     const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','ice_refresh_failed','connection_closed','processor_failed','media_recovery_exhausted','not_connected','request_timeout','invalid_poll','invalid_option','poll_closed','rate_limited'].includes(candidate))?candidate:'other';
@@ -1632,7 +1610,7 @@ export class Call {
     const browser=/Firefox\/(\d+)/.exec(agent)?.[0]??/Chrome\/(\d+)/.exec(agent)?.[0]??(/Version\/(\d+).*Safari/.exec(agent)?.[1]?'Safari':'unknown');
     const history=this.healthPhases.slice(-64).map(e=>({at:e.at,phase:allowedStates.includes(e.phase.split(':').at(-1)!)?e.phase.split(':').at(-1):'other'}));
     const layers=[...this.visibleDemand,...this.pinnedDemand].slice(0,32).map(d=>({spatial:Number.isFinite(d.spatialLayer)?d.spatialLayer:null,temporal:Number.isFinite(d.temporalLayer)?d.temporalLayer:null}));
-    const report={version:1,sdkVersion:'0.1.0',at:Date.now(),browser,state:this.state,states:this.reportStates.slice(-32),connectionHistory:history,media:media.flat(),recentMedia:this.reportMedia.slice(-64),errors:this.reportErrors.slice(-32),receiveOfferRejections:this.receiveOfferRejections.slice(-8),deviceKinds,selection:{visible:this.visibleDemand.length,pinned:this.pinnedDemand.length,layers}};
+    const report={version:1,sdkVersion:'0.1.0',at:Date.now(),browser,state:this.state,states:this.reportStates.slice(-32),connectionHistory:history,media:media.flat(),recentMedia:this.reportMedia.slice(-64),errors:this.reportErrors.slice(-32),deviceKinds,selection:{visible:this.visibleDemand.length,pinned:this.pinnedDemand.length,layers}};
     const encoded=JSON.stringify(report);
     return new TextEncoder().encode(encoded).length<=32768?encoded:JSON.stringify({version:1,sdkVersion:'0.1.0',at:report.at,state:this.state,truncated:true});
   }
