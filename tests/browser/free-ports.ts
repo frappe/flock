@@ -4,10 +4,12 @@ import {createSocket} from 'node:dgram';
 // Every Playwright worker owns a disjoint range so concurrent files (or
 // intra-file parallel tests) can never allocate the same port. The ranges stay
 // below 20000 because the execution pool rejects worker bases in
-// 20000-32000 (and 50090-50478), and they avoid the ephemeral range.
+// 20000-32000 (and 50090-50478), and they avoid the ephemeral range. FIRST
+// starts above the whole 6000-6063 X11 range, which Chromium's restricted-port
+// list can refuse to connect to.
 const BLOCK = 1200;
 const BLOCKS = 11;
-const FIRST = 6000;
+const FIRST = 6100;
 const worker = Number(process.env.TEST_PARALLEL_INDEX ?? 0);
 if (Number.isFinite(worker) && worker >= BLOCKS)
   throw new Error(`Playwright worker ${worker} exceeds the ${BLOCKS} disjoint port ranges`);
@@ -46,7 +48,8 @@ async function udpFree(port: number) {
 }
 
 // WHATWG fetch refuses to connect to these "bad ports", so a fixture that later
-// fetches its own origin must never be handed one (6000 is inside our range).
+// fetches its own origin must never be handed one. FIRST sits above the X11
+// 6000-6063 range, so only the higher entries can ever appear in our blocks.
 const badFetchPorts = new Set([6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
 
 async function available(port: number) {

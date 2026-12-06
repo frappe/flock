@@ -67,18 +67,46 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
   {cwd:resolve('.dev/control-bench/sites'),env:{...fixtureEnv,FLOCK_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
  child.stdout.pipe(output,{end:false});child.stderr.pipe(output,{end:false});
  const exited=once(child,'close');
- const proxy=createServer((incoming,response)=>{
+ const proxy=createServer(async(incoming,response)=>{
   // The gateway calls this proxy through global fetch, which pools keep-alive
   // sockets. Node closes idle server sockets after 5s, so a later POST can
   // reuse a socket that is already gone and surface a transient `write EPIPE`.
   // Closing every proxied response keeps each request on a fresh connection.
   response.shouldKeepAlive=false;
-  const forwarded=request({agent:false,socketPath:socket,path:incoming.url,method:incoming.method,headers:incoming.headers},upstream=>{
-   const headers={...upstream.headers};delete headers.connection;
-   response.writeHead(upstream.statusCode??502,headers);upstream.pipe(response);
-  });
-  forwarded.on('error',error=>{response.writeHead(502);response.end(JSON.stringify({code:'fixture_control_unavailable',message:error.message}));});
-  incoming.pipe(forwarded);
+  let body:Buffer;
+  try{
+   const chunks:Buffer[]=[];
+   for await (const chunk of incoming)chunks.push(typeof chunk==='string'?Buffer.from(chunk):chunk);
+   body=Buffer.concat(chunks);
+  }catch(error){
+   response.writeHead(502);response.end(JSON.stringify({code:'fixture_control_unavailable',message:(error as Error).message}));
+   return;
+  }
+  // Re-send the body as a fresh, self-delimited request: piping the client's
+  // keep-alive/transfer-encoding headers into gunicorn's unix socket makes a
+  // reset mid-body surface as `write EPIPE` on a half-open upstream.
+  const headers:{[name:string]:string|string[]|undefined}={...incoming.headers};
+  for(const name of ['connection','keep-alive','transfer-encoding','expect'])delete headers[name];
+  headers.connection='close';
+  headers['content-length']=String(body.length);
+  const send=(attempt:number)=>{
+   const forwarded=request({agent:false,socketPath:socket,path:incoming.url,method:incoming.method,headers},upstream=>{
+    const forwardedHeaders={...upstream.headers};delete forwardedHeaders.connection;
+    response.writeHead(upstream.statusCode??502,forwardedHeaders);upstream.pipe(response);
+   });
+   forwarded.on('error',(error:NodeJS.ErrnoException)=>{
+    // A pooled or just-accepted unix socket can reset before gunicorn reads the
+    // request; retrying with the buffered body is safe while nothing was sent.
+    if(attempt<2&&!response.headersSent&&['EPIPE','ECONNRESET','ECONNREFUSED'].includes(error.code??'')){
+     setTimeout(()=>send(attempt+1),50);
+     return;
+    }
+    if(!response.headersSent)response.writeHead(502);
+    response.end(JSON.stringify({code:'fixture_control_unavailable',message:error.message}));
+   });
+   forwarded.end(body);
+  };
+  send(0);
  });
  let closing:Promise<void>|undefined;
  const close=()=>closing??=(async()=>{

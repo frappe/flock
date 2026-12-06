@@ -130,18 +130,52 @@ for (const file of [...weighted].sort((a, b) => b.weight - a.weight || a.name.lo
   target.weight += file.weight;
 }
 
+// Playwright hands files to workers in command-line order: the first file starts
+// on worker 0, the second on worker 1, and each worker takes the next file as it
+// frees up. Leading each shard with its most CPU-sensitive multi-participant spec
+// on worker 0 while worker 1 starts on a lightweight, non-media spec keeps the
+// second heavy media spec out of t=0 (run 47711037953: group-calls-large stalled
+// at 8 of 10 video tracks while video-receive-health saturated both shard 3
+// workers from the start). The remaining video-heavy specs launch right after the
+// lead pair, and everything else stays heaviest-first so no long spec is left as
+// a serial tail. Names absent from a shard are ignored.
+const leads = [
+  ['video-health.spec.ts', 'platform-hooks.spec.ts', 'guests-lobby.spec.ts'],
+  ['group-calls.spec.ts', 'readiness.spec.ts', 'seamless-renewal.spec.ts'],
+  ['group-calls-large.spec.ts', 'authority-wire.spec.ts', 'video-receive-health.spec.ts', 'video-demand.spec.ts'],
+];
+function workerOrder(files, offset) {
+  const remaining = [...files];
+  const order = [];
+  const take = name => {
+    const at = remaining.indexOf(name);
+    return at < 0 ? undefined : remaining.splice(at, 1)[0];
+  };
+  for (const name of leads[offset] ?? []) {
+    const lead = take(name);
+    if (lead) order.push(lead);
+  }
+  return order.concat(
+    remaining.sort((a, b) => (weights[b] ?? defaultWeight) - (weights[a] ?? defaultWeight) || a.localeCompare(b)),
+  );
+}
+if (total === 3) {
+  for (const [offset, shard] of shards.entries()) shard.files = workerOrder(shard.files, offset);
+}
+
 if (print) {
   for (const [offset, shard] of shards.entries()) {
     console.log(`Shard ${offset + 1}/${total}: weight=${shard.weight} estimated=${Math.ceil(shard.weight / 2)}s`);
-    for (const name of shard.files) console.log(`  ${name} (${weights[name] ?? defaultWeight}s)`);
+    shard.files.forEach((name, order) =>
+      console.log(`  ${order + 1}. ${name} (${weights[name] ?? defaultWeight}s)`),
+    );
   }
   process.exit(0);
 }
 
-// Playwright hands files to workers in command-line order, so keep the LPT
-// order produced above (pinned heavy specs first, then heaviest-first) instead
-// of re-sorting alphabetically: an alphabetical tail let shard 2's serial
-// seamless-renewal job start last and extend the shard by ~13s.
+// Keep the worker order produced above rather than re-sorting alphabetically: an
+// alphabetical tail let shard 2's serial seamless-renewal job start last and
+// extend the shard by ~13s.
 const assigned = [...shards[index - 1].files];
 if (!assigned.length) {
   console.error(`Shard ${shardArg} has no assigned specs`);
