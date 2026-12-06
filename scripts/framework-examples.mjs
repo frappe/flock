@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
 
 const run = (cmd, args, cwd = ".") =>
   new Promise((resolve, reject) => {
@@ -23,33 +26,51 @@ await Promise.all(
 // Each example owns its node_modules and build output, so install and build
 // them concurrently instead of serially extending the CI media setup.
 const examples = [
-  { cwd: "examples/react-meeting", packages: ["core", "react", "react-ui"] },
-  { cwd: "examples/vue-meeting", packages: ["core", "vue", "vue-ui"] },
+  "examples/react-meeting",
+  "examples/vue-meeting",
   // `yarn setup` already installs and builds examples/two-person; CI sets this
   // so the exact same npm ci + vite build never runs twice.
   ...(process.env.FLOCK_SKIP_TWO_PERSON_EXAMPLE === "1"
     ? []
-    : [{ cwd: "examples/two-person", packages: ["core"] }]),
+    : ["examples/two-person"]),
 ];
 
+const integrityOf = async (path) =>
+  "sha512-" +
+  createHash("sha512").update(await readFile(path)).digest("base64");
+
 await Promise.all(
-  examples.map(async ({ cwd, packages }) => {
-    const tarballs = packages.map(
-      (name) => `../../artifacts/finch-${name}-0.1.0.tgz`,
-    );
+  examples.map(async (cwd) => {
+    const lockPath = `${cwd}/package-lock.json`;
+    const lockText = await readFile(lockPath, "utf8");
+    const lock = JSON.parse(lockText);
     try {
-      // npm install resolves the local tarball integrity into the lockfile and
-      // installs the whole tree in one pass. The old follow-up `npm ci` only
-      // re-ran that same locked install to verify it.
-      await run(
-        "npm",
-        ["install", "--force", "--no-audit", "--no-fund", ...tarballs],
-        cwd,
+      // Only this checkout's freshly packed tarballs differ from the committed
+      // lockfile, so patch just their integrity instead of letting `npm install
+      // --force` rewrite the whole lock, then let `npm ci` verify the pinned tree.
+      await Promise.all(
+        Object.values(lock.packages ?? {}).map(async (entry) => {
+          if (
+            !entry.resolved?.startsWith("file:") ||
+            !entry.resolved.includes("/artifacts/finch-")
+          ) {
+            return;
+          }
+          entry.integrity = await integrityOf(
+            resolvePath(cwd, entry.resolved.slice("file:".length)),
+          );
+        }),
       );
+      await writeFile(lockPath, JSON.stringify(lock, null, 2) + "\n");
+      await run("npm", ["ci", "--no-audit", "--no-fund"], cwd);
       await run("npm", ["run", "build"], cwd);
     } catch (error) {
       console.error(`Example setup failed: ${cwd}`);
       throw error;
+    } finally {
+      // The patched integrity describes this checkout only; leave the lockfile
+      // in the tree untouched so CI and `git status` stay clean.
+      await writeFile(lockPath, lockText);
     }
   }),
 );
