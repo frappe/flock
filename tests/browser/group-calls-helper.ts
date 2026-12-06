@@ -83,48 +83,54 @@ export function groupCallBody(count:number){
    return {subject,producerId:s.publications.find((p:any)=>p.connection===connection&&p.source==='camera')?.id,visibility:document.visibilityState,
     clock:w.groupCamera?.clock??'timer',draws:w.groupCamera?.draws,ownAudioContext:w.groupToneMaster?.context.state};
   })))));
-  // Observe every receiver at once. Order does not matter here and each
-  // receiver only waits on its own media path, so running the loops serially
-  // used to add the whole observation window once per participant.
-  const rows=await Promise.all(pages.map(async(p,receiver)=>{
-   const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
-   const stats=()=>sampleInbound(p);
-   // Unsettled observation is unknown, not a failed progression window. Keep
-   // the existing setup/stability deadlines; never retry a stable flat window.
-   const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
-   let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
-   // The last cameras can take longer to produce a decodable frame while the
-   // shard's other worker is still busy. Passing media still returns at once;
-   // this only bounds the wait.
-   await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:60000}).toBe(videoCount);
-   let before=initial!,after=before,hasBefore=true;
-   const deadline=Date.now()+10000;
-   // Keep the fast 250ms cadence, but accept a window only once every expected
-   // track has genuinely advanced in it. A just-attached video can send its
-   // first frame and then pause before the next slice; requiring progress in
-   // exactly one 250ms window was a race, and the caller's progression
-   // assertions still run once on the accepted window.
-   const progressed=(from:any[],to:any[],kind:'video'|'audio')=>to.filter((r:any)=>r.kind===kind&&from.some((b:any)=>b.producerId===r.producerId&&b.consumerId===r.consumerId&&b.receiveEpoch===r.receiveEpoch&&(kind==='video'?r.framesDecoded>b.framesDecoded:r.totalAudioEnergy>b.totalAudioEnergy))).length;
-   for(;;){
-    await p.waitForTimeout(250);const candidate=await observed();
-    if(Date.now()>deadline)throw Error('No stable receive epoch for measurement');
-    if(!candidate){hasBefore=false;continue;}
-    after=candidate;
-    if(hasBefore&&after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch))&&progressed(before,after,'video')>=videoCount&&progressed(before,after,'audio')>=audioCount)break;
-    before=after;hasBefore=true;
-   }
-   const video=after.filter((r:any)=>r.kind==='video'&&before.some((b:any)=>b.producerId===r.producerId&&r.framesDecoded>b.framesDecoded));
-   const audio=after.filter((r:any)=>r.kind==='audio'&&before.some((b:any)=>b.producerId===r.producerId&&r.totalAudioEnergy>b.totalAudioEnergy));
-   console.log('GROUP_RECEIVER',JSON.stringify({count,receiver,before,after,host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));
-   if(video.length!==videoCount)console.log('GROUP_CAPTURE_PLATEAU',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>({subject:(document.querySelector('#subject') as HTMLInputElement)?.value,visibility:document.visibilityState,draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState,outbound:[...(window as any).nativeOutboundReports.values()]}))))));
-   expect(video.length,`receiver ${receiver} video`).toBe(videoCount);
-   expect(audio.length,`receiver ${receiver} audio`).toBe(audioCount);
-   expect(audio.map((r:any)=>r.producerId).sort(),`receiver ${receiver} expected speakers`).toEqual(microphoneIds.filter((id,i)=>id&&i!==receiver).slice(0,3).sort());
-   const pixels=await cameraPixels(p,videoCount);for(const row of pixels){expect(row.width).toBeGreaterThan(0);expect(row.height).toBeGreaterThan(0);expect(row.paused).toBe(false);expect(row.uniqueFrames,`receiver ${receiver} camera ${row.producerId}`).toBeGreaterThan(1);}
-   const seconds=(after[0].observation.wall-before[0].observation.wall)/1000;
-   const bitrate=after.reduce((sum:number,r:any)=>sum+Math.max(0,r.bytesReceived-(before.find((b:any)=>b.producerId===r.producerId)?.bytesReceived??r.bytesReceived))*8,0)/seconds;
-   return {receiver,video:video.length,audio:audio.length,bitrate,pixels,stats:after};
-  }));
+  // Observe receivers in bounded batches. Running all ten loops at once used to
+  // starve one peer's VP8 decoder/encoder on a four-vCPU runner: every page
+  // polled stats and drew canvases simultaneously, and the last video track
+  // never reached its decoded frame. Three at a time still overlaps the work
+  // (~3x faster than serial) without slamming every renderer at once.
+  const rows=[];
+  for(let batchStart=0;batchStart<pages.length;batchStart+=3){
+   rows.push(...await Promise.all(pages.slice(batchStart,batchStart+3).map(async(p,batchOffset)=>{
+    const receiver=batchStart+batchOffset;
+    const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
+    const stats=()=>sampleInbound(p);
+    // Unsettled observation is unknown, not a failed progression window. Keep
+    // the existing setup/stability deadlines; never retry a stable flat window.
+    const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
+    let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
+    // The last cameras can take longer to produce a decodable frame while the
+    // shard's other worker is still busy. Passing media still returns at once;
+    // this only bounds the wait.
+    await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:60000}).toBe(videoCount);
+    let before=initial!,after=before,hasBefore=true;
+    const deadline=Date.now()+10000;
+    // Keep the fast 250ms cadence, but accept a window only once every expected
+    // track has genuinely advanced in it. A just-attached video can send its
+    // first frame and then pause before the next slice; requiring progress in
+    // exactly one 250ms window was a race, and the caller's progression
+    // assertions still run once on the accepted window.
+    const progressed=(from:any[],to:any[],kind:'video'|'audio')=>to.filter((r:any)=>r.kind===kind&&from.some((b:any)=>b.producerId===r.producerId&&b.consumerId===r.consumerId&&b.receiveEpoch===r.receiveEpoch&&(kind==='video'?r.framesDecoded>b.framesDecoded:r.totalAudioEnergy>b.totalAudioEnergy))).length;
+    for(;;){
+     await p.waitForTimeout(250);const candidate=await observed();
+     if(Date.now()>deadline)throw Error('No stable receive epoch for measurement');
+     if(!candidate){hasBefore=false;continue;}
+     after=candidate;
+     if(hasBefore&&after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch))&&progressed(before,after,'video')>=videoCount&&progressed(before,after,'audio')>=audioCount)break;
+     before=after;hasBefore=true;
+    }
+    const video=after.filter((r:any)=>r.kind==='video'&&before.some((b:any)=>b.producerId===r.producerId&&r.framesDecoded>b.framesDecoded));
+    const audio=after.filter((r:any)=>r.kind==='audio'&&before.some((b:any)=>b.producerId===r.producerId&&r.totalAudioEnergy>b.totalAudioEnergy));
+    console.log('GROUP_RECEIVER',JSON.stringify({count,receiver,before,after,host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));
+    if(video.length!==videoCount)console.log('GROUP_CAPTURE_PLATEAU',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>({subject:(document.querySelector('#subject') as HTMLInputElement)?.value,visibility:document.visibilityState,draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState,outbound:[...(window as any).nativeOutboundReports.values()]}))))));
+    expect(video.length,`receiver ${receiver} video`).toBe(videoCount);
+    expect(audio.length,`receiver ${receiver} audio`).toBe(audioCount);
+    expect(audio.map((r:any)=>r.producerId).sort(),`receiver ${receiver} expected speakers`).toEqual(microphoneIds.filter((id,i)=>id&&i!==receiver).slice(0,3).sort());
+    const pixels=await cameraPixels(p,videoCount);for(const row of pixels){expect(row.width).toBeGreaterThan(0);expect(row.height).toBeGreaterThan(0);expect(row.paused).toBe(false);expect(row.uniqueFrames,`receiver ${receiver} camera ${row.producerId}`).toBeGreaterThan(1);}
+    const seconds=(after[0].observation.wall-before[0].observation.wall)/1000;
+    const bitrate=after.reduce((sum:number,r:any)=>sum+Math.max(0,r.bytesReceived-(before.find((b:any)=>b.producerId===r.producerId)?.bytesReceived??r.bytesReceived))*8,0)/seconds;
+    return {receiver,video:video.length,audio:audio.length,bitrate,pixels,stats:after};
+   })));
+  }
   console.log('GROUP_RESULT',JSON.stringify({cpu:cpu().map(row=>({pid:row.pid,percent:100*(row.ticks-(cpuStart.find(r=>r.pid===row.pid)?.ticks??row.ticks))/(Date.now()-cpuAt)*10})),browser:browser.browserType().name(),count,joins,microphoneIds,receivers:rows}));
   // Promote a previously quiet publisher, then require its decoded audio at
   // every other receiver inside the speaker-selection budget.

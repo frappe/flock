@@ -31,10 +31,14 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
    };
   },{mode,firefox:browser.browserType().name()==='firefox'});
   if(mode==='expiry'){
+    // The grant must stay valid through the baseline, seven unaffected windows
+    // and the held repair (measured up to ~15s on a loaded shard), then expire
+    // while that repair is still held. ttl 24 keeps both sides of that window
+    // and the matching 26s status wait bounds the wait for the expiry.
     const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;let issued=false;
     await a.route('**/join-token',async route=>{
       if(issued){await route.fulfill({status:503,json:{message:'Fixture authority unavailable'}});return;}issued=true;
-      const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...route.request().postDataJSON(),ttl:14})});
+      const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...route.request().postDataJSON(),ttl:24})});
       await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});
     });
   }
@@ -63,7 +67,7 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   await progressUntil(15000,unaffected,async()=> !!await a.evaluate(()=>(window as any).repairHeld));
   if(mode==='expiry'){
     const own=await b.evaluate(async()=> (window as any).finch.mediaInventory());
-    await expect(a.locator('#status')).toContainText('authority_expired',{timeout:20000});
+    await expect(a.locator('#status')).toContainText('authority_expired',{timeout:26000});
     await a.evaluate(()=>{(window as any).releaseRepair();});
     await expect.poll(async()=> (await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers.length,{timeout:8000}).toBe(0);
     for(let i=0;i<3;i++){
@@ -91,5 +95,10 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
     for(const [old,next] of [[x,nextA],[y,nextB]] as const){expect(old).toHaveLength(2);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expectMediaProgress(r,v);}}
   }
   console.log('renewal during held source repair, restored ms',Date.now()-start);
- }catch(error){console.log('FAULT ERROR',String(error));console.log('RECEIVER_INVENTORY_ON_FAILURE',JSON.stringify(await b.evaluate(async()=>(window as any).finch.mediaInventory())));console.log(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));throw error;}finally{await context.close();}
+ }catch(error){console.log('FAULT ERROR',String(error));
+  // Diagnostics must never mask the failure that got us here: once the expiry
+  // grant elapses both SDKs reject further inventory calls with "Connect first".
+  await b.evaluate(async()=>(window as any).finch.mediaInventory()).then(inventory=>console.log('RECEIVER_INVENTORY_ON_FAILURE',JSON.stringify(inventory)),failure=>console.log('RECEIVER_INVENTORY_UNAVAILABLE',String(failure)));
+  await a.evaluate(async()=> (window as any).finch.exportDiagnostics()).then(report=>console.log(report),failure=>console.log('SENDER_DIAGNOSTICS_UNAVAILABLE',String(failure)));
+  throw error;}finally{await context.close();}
 });

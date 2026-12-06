@@ -41,7 +41,9 @@ const expiryCases:[string,string,number?,('heartbeat'|'deadline')?][]=[
  ['stream-1','authority',0,'heartbeat'],
  ['stream-1','authority',0,'deadline'],
 ];
-describe('pipe authority expiry',{concurrency:4},()=>{
+// Three files at a time keeps the 4-vCPU CI runner out of the all-files burst
+// that starved the sibling-stream observation window in run 47712187251.
+describe('pipe authority expiry',{concurrency:3},()=>{
 for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${pause?'SIGSTOP '+pause:'responsive'}: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
  const {fork}=await import('node:child_process');
  const {once}=await import('node:events');
@@ -73,7 +75,7 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   while(packets<=5&&bootMs()-positiveStarted<3000)await wait(10);
   assert.ok(packets>5,'positive cross-Worker RTP control before short deadline');
   // The observation delay is part of the measurement window, not the deadline.
-  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:250+receiverDelay});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
+  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:300+receiverDelay});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
   while(afterArm<=5&&bootMs()<armed.deadline-50)await wait(10);
   console.log('PIPE_POSITIVE_WINDOW',JSON.stringify({target,bound,armStarted,armReceived,positiveStarted,observed:bootMs(),deadline:armed.deadline,packets,afterArm,arrivedPackets,unaffected,lastPacket,lastOrigin,receiverDelay}));
   assert.ok(afterArm>5,'positive cross-Worker RTP control under short deadline');
@@ -84,7 +86,9 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   // measure forwarding against the deadline or the last heartbeat window.
   const cutoff=pause==='heartbeat'?pauseAt+1000:armed.deadline;
   await wait(Math.max(0,cutoff+50+receiverDelay-bootMs()));
-  const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(80);
+  // 150ms tolerates a loaded event loop: the live sibling stream sends every
+  // 10ms, so a slow callback batch still clears the six-packet floor.
+  const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(150);
   if(pause){
    assert.ok(unaffectedAtDeadline>5,'live neighbour had RTP before the gateway pause');
    assert.equal(unaffected,unaffectedAtDeadline,'unresponsive gateway must lose the Worker and its live neighbour');
