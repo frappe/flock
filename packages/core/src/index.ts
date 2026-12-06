@@ -105,6 +105,9 @@ function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+class SendTransportReplaced extends Error {
+  constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
+}
 export class Call {
   transcription?:TranscriptionState;
   onTranscription?: (state:TranscriptionState|undefined)=>void;
@@ -1061,8 +1064,11 @@ export class Call {
     this.health.start(this.generation);
   }
   /** Replace only the exhausted direction; native close remains authority gated. */
+  private sendReplacement?:Promise<unknown>;
   private async replaceMediaTransport(slot:TransportSlot, generation:number) {
     if(this.renewing)return;
+    let replaced!:(value?:unknown)=>void;
+    if(slot==='send'){const pending=new Promise(resolve=>{replaced=resolve;});this.sendReplacement=pending;void pending.then(()=>{if(this.sendReplacement===pending)this.sendReplacement=undefined;});}
     const transport=await this.transports.replace(slot,generation,()=>{
       if(slot==='send'){
         for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
@@ -1079,7 +1085,7 @@ export class Call {
         if(owns(this.announced.get(id)?.kind))this.pendingSubscriptions.delete(id);
       }
       if(owns('audio')&&owns('video'))this.subscriptions=Promise.resolve();
-    });
+    }).finally(()=>replaced?.());
     if(!transport||generation!==this.generation)return;
     if(slot==='send'){
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
@@ -1299,6 +1305,7 @@ export class Call {
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
+        let resuming = false;
         try {
           const options = await this.request("consume", {
             transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
@@ -1307,6 +1314,7 @@ export class Call {
           if (!current()) return;
           consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
           if (!current()) return;
+          resuming = true;
           await this.request("resume", {consumerId: consumer.id});
           if (!current()) return;
           this.consumers.set(id, consumer);
@@ -1317,7 +1325,18 @@ export class Call {
         } catch (e) {
           if (!current()) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
-          const terminal = e instanceof AuthorizationError;
+          // The receive PeerConnection rejected its remote offer (for example a
+          // demux conflict). mediasoup-client's remote SDP is now ahead of the
+          // PeerConnection, so every later consume on it fails. Replace the
+          // transport; its replacement resubscribes current producers.
+          if(serverId && !consumer && (e as Error)?.name==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
+            void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
+            return;
+          }
+          // The gateway may close a fresh consumer before resume (a concurrent
+          // consume evicted its warm slot, or selection moved on). Retry rather
+          // than excluding the producer until the next renewal.
+          const terminal = e instanceof AuthorizationError && !(resuming && e.code === 'scope_mismatch');
           if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
@@ -1348,12 +1367,37 @@ export class Call {
     this.desired.add(source);
     const intent = Symbol(source);
     this.sourceIntents.set(source, intent);
-    const work = this.capture(source, intent, deviceId);
+    const work = this.captureAcrossSendReplacement(source, intent, deviceId);
     this.publishing.set(source, work);
     void work.finally(() => {
       if (this.publishing.get(source) === work) this.publishing.delete(source);
     }).catch(() => {});
     return work;
+  }
+  /** Media health can replace the send transport mid-publication. The
+   * publication belongs to the call, so continue on the replacement. */
+  private async captureAcrossSendReplacement(source: Source, intent: symbol, deviceId?: string): Promise<MediaStreamTrack> {
+    const generation = this.generation;
+    const wanted = () => generation === this.generation && this.state === "joined" && this.sourceIntents.get(source) === intent;
+    if (!this.transports.send && this.sendReplacement) await this.sendReplacement;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.capture(source, intent, deviceId);
+      } catch (error) {
+        if (!(error instanceof SendTransportReplaced)) throw error;
+        if (attempt < 2) {
+          await this.sendReplacement;
+          if (wanted() && this.transports.send) continue;
+        }
+        // A newer publish, unpublish or teardown owns the retained capture.
+        if (!wanted()) throw new FinchError("obsolete_capture", "Publication superseded");
+        // The replacement failed or the retry budget is spent: release the capture.
+        if (this.retained.get(source) === error.track) this.retained.delete(source);
+        if (source !== 'screen' && this.processing.get(source)?.track === error.track && this.previews.get(source) !== error.track && !this.publications.has(source)) this.releaseProcessing(source);
+        for (const track of error.tracks) this.stopUnownedTrack(track);
+        throw error.cause;
+      }
+    }
   }
   private async capture(source: Source, intent: symbol, deviceId?: string): Promise<MediaStreamTrack> {
     if (this.state !== "joined")
@@ -1364,6 +1408,8 @@ export class Call {
     const generation = this.generation, send = this.transports.send;
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.transports.send === send;
+    const wanted = () => generation === this.generation && this.state === "joined" && this.sourceIntents.get(source) === intent;
+    const sendReplaced = () => wanted() && this.transports.send !== send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
     // Keep the transfer owner until produce commits, including while waiting
     // for an obsolete replacement to release the source tail.
@@ -1376,7 +1422,9 @@ export class Call {
           });
     const raw = stream.getTracks()[0];
     if (source === "screen" && "contentHint" in raw) raw.contentHint = "detail";
-    const track = source==='screen'?raw:await this.processInput(source,raw,current);
+    // A send transport replacement does not cancel processing; only a stale intent does.
+    const track = source==='screen'?raw:await this.processInput(source,raw,wanted);
+    if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(new FinchError("obsolete_capture", "Send transport replaced"), track, stream.getTracks()); }
     if (!current()) {
       if(source!=='screen' && this.processing.get(source)?.track===track)this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
@@ -1412,6 +1460,8 @@ export class Call {
       });
       return track;
     } catch (e) {
+      // Keep the captured track for the retry on the replacement transport.
+      if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e, track, stream.getTracks()); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
       if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
