@@ -43,7 +43,7 @@
   },
   {
     "browser": "firefox",
-    "file": "group-calls.spec.ts",
+    "file": "group-calls-large.spec.ts",
     "case": "ordinary group 10 has per-receiver moving video and decoded audio",
     "symptom": "local camera track not present 5 s after Camera under full-suite load; after a speaker promotion fewer than expected cameras visible",
     "observations": "metering-throughput, guests-lobby, media-reliability; the fork reduction comparison passed 10/10 on the branch and 9/10 on main (paired evidence)"
@@ -78,14 +78,14 @@
   },
   {
     "browser": "chromium",
-    "file": "group-calls.spec.ts",
+    "file": "group-calls-large.spec.ts",
     "case": "ordinary group 10 has per-receiver moving video and decoded audio",
     "symptom": "Speaker switch took 1,932 ms against 1,000 ms",
     "observations": "Cursor retirement: isolated retries passed; branch 10/10 per case, main 10/10 per case (evidence) Stock 3.32.1 passed 9/10 and stock 3.31.0 passed 10/10 in the ten-person pin comparison (evidence)."
   },
   {
     "browser": "chromium",
-    "file": "group-calls.spec.ts",
+    "file": "group-calls-large.spec.ts",
     "case": "ordinary group 10 has per-receiver moving video and decoded audio",
     "symptom": "Eight of nine remote cameras decode within the initial 15-second deadline.",
     "observations": "Screen capture resolution gate: the candidate sweep and isolated retry reproduced the shortfall. Ten interleaved pairs passed 1/10 on the candidate and 0/10 on main. The first pair's missing native receive paths all belonged to the last camera publisher and had Consumer replies on both revisions. Room cap gate: ten pairs passed 2/10 on the candidate and 0/10 on main."

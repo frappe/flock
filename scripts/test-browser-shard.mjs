@@ -14,67 +14,68 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
-// Estimated seconds per spec after the multi-worker/wait optimizations, with
-// three workers on the shard. New files default to 8s so they are always
-// covered and never unbalance a shard silently.
+// Measured test-body seconds from CI run 47705741610, with three workers on the
+// shard. New files default to 8s so they are always covered and never unbalance
+// a shard silently.
 const weights = {
-  'activation.spec.ts': 3,
-  'audio-selection.spec.ts': 15,
-  'audio-startup.spec.ts': 6,
+  'activation.spec.ts': 4,
+  'audio-selection.spec.ts': 17,
+  'audio-startup.spec.ts': 4,
   'authority-fault.spec.ts': 2,
-  'authority-wire.spec.ts': 22,
+  'authority-wire.spec.ts': 35,
   'camera-publish.spec.ts': 3,
   'central-local.spec.ts': 1,
-  'daily-features.spec.ts': 16,
-  'decode-stall.spec.ts': 8,
-  'diagnostics.spec.ts': 1,
-  'frameworks.spec.ts': 4,
-  'group-calls.spec.ts': 75,
-  'group-join.spec.ts': 2,
-  'group-mixed.spec.ts': 4,
-  'group-screen.spec.ts': 3,
-  'group-speaker.spec.ts': 3,
-  'guests-lobby.spec.ts': 14,
-  'health-signaling.spec.ts': 10,
+  'daily-features.spec.ts': 17,
+  'decode-stall.spec.ts': 11,
+  'diagnostics.spec.ts': 6,
+  'frameworks.spec.ts': 5,
+  'group-calls.spec.ts': 48,
+  'group-calls-large.spec.ts': 52,
+  'group-join.spec.ts': 15,
+  'group-mixed.spec.ts': 1,
+  'group-screen.spec.ts': 7,
+  'group-speaker.spec.ts': 4,
+  'guests-lobby.spec.ts': 35,
+  'health-signaling.spec.ts': 4,
   'health-snapshot.spec.ts': 3,
-  'inventory-faults.spec.ts': 8,
-  'inventory-race.spec.ts': 4,
+  'inventory-faults.spec.ts': 17,
+  'inventory-race.spec.ts': 9,
   'layer-continuity.spec.ts': 5,
-  'lease-fanout.spec.ts': 14,
-  'lifecycle.spec.ts': 2,
-  'live-captions.spec.ts': 22,
-  'lost-join-reply.spec.ts': 5,
+  'lease-fanout.spec.ts': 15,
+  'lifecycle.spec.ts': 3,
+  'live-captions.spec.ts': 36,
+  'lost-join-reply.spec.ts': 12,
   'low-fps-layers.spec.ts': 1,
-  'media-health.spec.ts': 10,
-  'media.spec.ts': 6,
-  'metering.spec.ts': 24,
-  'moderation.spec.ts': 2,
-  'permission-renewal.spec.ts': 4,
-  'platform-hooks.spec.ts': 8,
-  'playback-lifecycle.spec.ts': 2,
-  'publication.spec.ts': 4,
-  'readiness.spec.ts': 14,
-  'receive-health.spec.ts': 8,
-  'receive-stats.spec.ts': 4,
+  'media-health.spec.ts': 11,
+  'media.spec.ts': 3,
+  'metering.spec.ts': 25,
+  'moderation.spec.ts': 8,
+  'permission-renewal.spec.ts': 5,
+  'platform-hooks.spec.ts': 7,
+  'playback-lifecycle.spec.ts': 1,
+  'publication.spec.ts': 3,
+  'readiness.spec.ts': 29,
+  'receive-health.spec.ts': 6,
+  'receive-stats.spec.ts': 2,
   'recovery-crash.spec.ts': 1,
-  'recovery-storm.spec.ts': 3,
-  'recovery.spec.ts': 10,
-  'renewal.spec.ts': 8,
-  'repair-authority.spec.ts': 20,
-  'room-collaboration.spec.ts': 4,
-  'roster.spec.ts': 3,
-  'seamless-renewal.spec.ts': 55,
-  'sharded-media.spec.ts': 8,
+  'recovery-storm.spec.ts': 8,
+  'recovery.spec.ts': 15,
+  'renewal.spec.ts': 7,
+  'repair-authority.spec.ts': 24,
+  'room-collaboration.spec.ts': 7,
+  'roster.spec.ts': 2,
+  'seamless-renewal.spec.ts': 31,
+  'sharded-media.spec.ts': 12,
   'simulcast-fallback.spec.ts': 4,
-  'small-session.spec.ts': 6,
-  'video-demand.spec.ts': 14,
-  'video-health.spec.ts': 65,
-  'video-receive-health.spec.ts': 30,
-  'worker-failure.spec.ts': 14,
+  'small-session.spec.ts': 9,
+  'video-demand.spec.ts': 17,
+  'video-health.spec.ts': 116,
+  'video-receive-health.spec.ts': 54,
+  'worker-failure.spec.ts': 8,
 };
 const defaultWeight = 8;
 // Keep these CPU-heavy files on different shards even if weights drift.
-const spread = ['video-health.spec.ts', 'group-calls.spec.ts', 'seamless-renewal.spec.ts', 'video-receive-health.spec.ts', 'authority-wire.spec.ts'];
+const spread = ['video-health.spec.ts', 'video-receive-health.spec.ts', 'group-calls-large.spec.ts', 'group-calls.spec.ts', 'live-captions.spec.ts', 'guests-lobby.spec.ts', 'authority-wire.spec.ts', 'seamless-renewal.spec.ts'];
 
 const argv = process.argv.slice(2);
 const print = argv.includes('--print');
@@ -119,12 +120,6 @@ if (print) {
   process.exit(0);
 }
 
-// Renewal continuity asserts a 300ms ingress/egress gap budget across multiple
-// credential and authority renewals. Running it next to another media file on a
-// shared runner starves the timers it is measuring, so give it a worker alone.
-// Everything else still runs in the normal concurrent pool.
-const solo = new Set(['seamless-renewal.spec.ts']);
-
 const assigned = [...shards[index - 1].files].sort();
 if (!assigned.length) {
   console.error(`Shard ${shardArg} has no assigned specs`);
@@ -134,19 +129,12 @@ if (!assigned.length) {
 const stack = spawnSync('./scripts/check-stack.sh', {cwd: root, stdio: 'inherit'});
 if (stack.status !== 0) process.exit(stack.status ?? 1);
 
-function playwright(names, workers) {
-  const args = ['playwright', 'test', ...(workers ? [`--workers=${workers}`] : []), ...names.map(name => `tests/browser/${name}`), ...extra];
-  const result = spawnSync('yarn', args, {cwd: root, stdio: 'inherit'});
-  if (result.error) {
-    console.error(result.error);
-    return 1;
-  }
-  return result.status ?? 1;
+// One Playwright invocation per shard: seamless-renewal.spec.ts already runs
+// its two tests serially inside its own file, so a separate solo process would
+// only add a second webServer startup and serial tail.
+const result = spawnSync('yarn', ['playwright', 'test', ...assigned.map(name => `tests/browser/${name}`), ...extra], {cwd: root, stdio: 'inherit'});
+if (result.error) {
+  console.error(result.error);
+  process.exit(1);
 }
-
-const soloFiles = assigned.filter(name => solo.has(name));
-const pooledFiles = assigned.filter(name => !solo.has(name));
-let status = 0;
-if (soloFiles.length) status = playwright(soloFiles, 1);
-if (status === 0 && pooledFiles.length) status = playwright(pooledFiles, 0);
-process.exit(status);
+process.exit(result.status ?? 1);
