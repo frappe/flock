@@ -90,9 +90,6 @@ test('a rejected remote offer on a transport that cannot be replaced is still re
   assert.equal(f.errors.length, 1, 'the failure stays visible to the app');
 });
 
-// MEET-60: record which demux criterion the rejected offer collided with, so
-// the next large run can name the cause. The report stays enumerated: no SDP,
-// mids, SSRCs or IDs leave the SDK.
 test('a rejected receive offer is classified in the problem report without identifiers', async t => {
   const f = joinedCall(t, () => ({}));
   const lifecycle = Reflect.get(f.call, 'transports');

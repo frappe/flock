@@ -4,10 +4,6 @@ import {once} from 'node:events';
 import {WebSocketServer} from 'ws';
 import {Call} from '../packages/core/src/index.js';
 
-// prepareMedia reports "joined" before the initial subscriptions settle. When a
-// newcomer subscribes to many producers, the 3 s join budget can expire after
-// the app has already seen "joined" and started publishing. Tearing the call
-// down then closes transports under that publication (AwaitQueueStoppedError).
 test('a join budget that expires after the call is joined resolves the join instead of tearing the call down', async t => {
   const server = new WebSocketServer({host: '127.0.0.1', port: 0});
   await once(server, 'listening');
@@ -24,7 +20,6 @@ test('a join budget that expires after the call is joined resolves the join inst
   t.mock.method(lifecycle, 'prepare', async () => {});
   let disposed = 0;
   t.mock.method(lifecycle, 'dispose', () => { disposed++; });
-  // Initial subscriptions outlast the budget, as with many producers under load.
   t.mock.method(call, 'queuePublication' as never, function (this: Call) {
     Reflect.set(this, 'subscriptions', new Promise(resolve => setTimeout(resolve, 3600)));
   } as never);

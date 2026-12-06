@@ -1017,9 +1017,6 @@ export class Call {
       try{
         await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new FinchError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
       }catch(error){
-        // The app has already seen "joined" and may be publishing. Initial
-        // subscriptions that outlast the budget finish in the background and
-        // deliver their tracks through onTrack; do not tear the call down.
         if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&(this.state as State)==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
       if(performance.now()>deadline&&(this.state as State)!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
@@ -1586,10 +1583,8 @@ export class Call {
   private reportMedia:{at:number;kind:string;values:Record<string,number>}[]=[];
   private reportStates:{at:number;state:State}[]=[];
   private reportErrors:{at:number;code:string}[]=[];
-  /** MEET-60: which demux criterion a rejected receive offer collided with. */
   private receiveOfferRejections:{at:number;kind:'audio'|'video';conflict:'mid'|'ssrc'|'none';liveConsumers:number}[]=[];
   private noteRejectedOffer(kind:string|undefined,offered:{mid?:string;ssrcs:number[]}|undefined){
-    // Firefox split receive keeps separate mid spaces per transport; compare within one slot.
     const slot=this.transports.receiveSlot(kind);
     const live=[...this.consumers.values(),...[...this.retiredAudio.values()].map(r=>r.consumer)].filter(c=>!c.closed&&this.transports.receiveSlot(c.kind)===slot);
     const mids=new Set(live.map(c=>c.rtpParameters?.mid)),ssrcs=new Set(live.flatMap(c=>(c.rtpParameters?.encodings??[]).flatMap(e=>[e.ssrc,e.rtx?.ssrc])));
