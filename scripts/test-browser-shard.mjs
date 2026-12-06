@@ -81,27 +81,29 @@ const weights = {
 const defaultWeight = 8;
 const weightOf = name => weights[name] ?? defaultWeight;
 
-// Explicit three-shard membership and worker order (run 47715518864 measured
-// 132/140/155 body seconds, all three rebalanced to 230/234/234 = 116-118s of
-// simulated two-worker makespan each). Playwright hands files to workers in
-// this order: the first file starts on worker 0, the second on worker 1, and
-// each worker takes the next file as it frees up. Light specs come first in
-// every shard so the two strict-isolation leads run beside cheap work.
+// Explicit three-shard membership (run 47717315390 measured 123s suites on
+// shards 1 and 3 and 135s on shard 2). Playwright re-sorts the spec arguments
+// we hand `playwright test`, so membership is all this plan controls: execution
+// follows alphabetical file order — the first file starts on worker 0, the
+// second on worker 1, and each worker takes the next file as it frees up.
+// `makespan()` replays exactly that order, so the seconds it prints are the
+// timeline CI actually sees. Run 47717315390 ended shard 2 with
+// seamless-renewal dispatched beside video-receive-health, which starved the
+// three strict 300ms renewal windows (366ms) and stretched the suite to 135s.
+// Body weights are 230/230/238 seconds and no shard keeps a second video suite
+// adjacent to seamless-renewal's window.
 //
-// 1. video-health leads worker 0 (its nine scenarios run in parallel inside the
-//    file); worker 1 spends that window on signaling-only specs, then the mixed
-//    two-person suites. No ten-peer group suite runs here, so the 3s detector
-//    windows and the 9s transport-repair budget keep their CPU.
-// 2. seamless-renewal leads worker 0 and stays isolated: worker 1 runs
-//    readiness, health-signaling, media and playback-lifecycle (33s, more than
-//    seamless-renewal's ~28s) before any media-heavy spec, so the three strict
-//    300ms renewal windows never share the CPU. video-receive-health follows.
-// 3. group-calls-large leads worker 0. Worker 1 runs ~64s of non-video-heavy
-//    specs (lost-join-reply, room-collaboration, frameworks, layer-continuity,
-//    camera-publish, audio-startup, moderation, group-speaker, activation, ...)
-//    before live-captions or metering starts, and worker 0 continues on the same
-//    light tail after its 45s lead — so all ten peers finish decoding alone
-//    instead of competing with another shard-sized video suite.
+// 1. video-health ('v') is the only video-heavy suite here, so it dispatches
+//    near the end of the alphabetical order and shares that window with nothing
+//    heavier than worker-failure. No ten-peer group suite runs in this shard, so
+//    the 3s detector windows and the 9s transport-repair budget keep their CPU.
+// 2. Shard 2 holds no video-* spec at all. seamless-renewal ('s') is last, so
+//    its three strict renewal windows overlap only the authority/renewal tail —
+//    readiness, receive-health, recovery-storm, repair-authority — never a
+//    competitor decoding video.
+// 3. group-calls-large ('g') dispatches at ~10s and is finished by ~55s, long
+//    before video-receive-health ('v') starts at the very end, so the ten-peer
+//    decode never competes with the receive-health video suite.
 const plan = [
   [
     'video-health.spec.ts',
@@ -128,7 +130,8 @@ const plan = [
     'health-signaling.spec.ts',
     'media.spec.ts',
     'playback-lifecycle.spec.ts',
-    'video-receive-health.spec.ts',
+    'group-join.spec.ts',
+    'live-captions.spec.ts',
     'authority-wire.spec.ts',
     'group-calls.spec.ts',
     'daily-features.spec.ts',
@@ -155,13 +158,12 @@ const plan = [
     'central-local.spec.ts',
     'low-fps-layers.spec.ts',
     'group-mixed.spec.ts',
-    'live-captions.spec.ts',
     'metering.spec.ts',
     'video-demand.spec.ts',
     'recovery.spec.ts',
     'sharded-media.spec.ts',
     'small-session.spec.ts',
-    'group-join.spec.ts',
+    'video-receive-health.spec.ts',
   ],
 ];
 
@@ -217,18 +219,23 @@ if (total === 3) {
   }
 }
 
-// Playwright hands the next file to the first worker that frees up, so
-// replaying that assignment shows the real two-worker makespan instead of
-// total weight / 2 (the plan's leads deliberately leave worker 1 light).
-function makespan(order) {
+// Playwright re-sorts the spec arguments we pass to `playwright test`, so the
+// dispatch order is always alphabetical, never the order of the plan arrays
+// above. Each worker takes the next file as it frees up; replaying that
+// assignment over the sorted list shows the real two-worker makespan instead of
+// total weight / 2 (which hides the tail that one worker inherits).
+function timeline(order) {
   const workers = Math.max(1, Number(process.env.PLAYWRIGHT_WORKERS || 2));
   const free = Array.from({length: workers}, () => 0);
-  for (const name of order) {
+  return [...order].sort().map(name => {
     const at = free.indexOf(Math.min(...free));
+    const start = free[at];
     free[at] += weightOf(name);
-  }
-  return Math.max(...free);
+    return {name, worker: at, start, end: free[at]};
+  });
 }
+
+const makespan = order => Math.max(...timeline(order).map(row => row.end));
 
 if (hasFrameworks) {
   process.exit(shards[index - 1].files.includes('frameworks.spec.ts') ? 0 : 1);
@@ -236,9 +243,9 @@ if (hasFrameworks) {
 
 if (print) {
   for (const [offset, shard] of shards.entries()) {
-    console.log(`Shard ${offset + 1}/${total}: weight=${shard.weight} estimated=${makespan(shard.files)}s`);
-    shard.files.forEach((name, order) =>
-      console.log(`  ${order + 1}. ${name} (${weightOf(name)}s)`),
+    console.log(`Shard ${offset + 1}/${total}: weight=${shard.weight} alphabetical makespan=${makespan(shard.files)}s`);
+    timeline(shard.files).forEach((row, position) =>
+      console.log(`  ${position + 1}. w${row.worker} ${String(row.start).padStart(3)}→${String(row.end).padStart(3)}s ${row.name} (${weightOf(row.name)}s)`),
     );
   }
   process.exit(0);
