@@ -8,6 +8,11 @@ vendor="$PWD/.dev/ci-control"
 mkdir -p "$vendor"
 stage=$(mktemp -d "$vendor/install.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
+bench="$PWD/.dev/control-bench"
+# The bench venv symlinks its base interpreter. Keep uv-managed Pythons inside
+# the cached snapshot tree so a restored venv does not dangle.
+export UV_PYTHON_INSTALL_DIR="$vendor/uv-python"
+export UV_PYTHON_PREFERENCE=only-managed
 
 download() {
   local url="$1" digest="$2" archive="$3"
@@ -81,8 +86,16 @@ curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1
   --header "Authorization: Bearer $(cat "$data_dir/fleet-secret")" --header 'X-Flock-Protocol: 1' \
   --data '{}' "http://127.0.0.1:${CONTROL_PORT:-8020}/internal/v1/health" >/dev/null
 
+# CI archives this bench for later jobs. Stop it so MariaDB flushes InnoDB, and
+# drop volatile pids, sockets and logs so the snapshot restarts cleanly.
+if [[ "${CI_CONTROL_STOP_AFTER_INIT:-0}" == 1 ]]; then
+  ./scripts/control-bench.sh stop
+  rm -f "$bench"/*.pid "$bench"/*.sock "$bench"/logs/*
+fi
+
 if [[ -n "${GITHUB_ENV:-}" ]]; then
-  printf 'CONTROL_MARIADB_HOME=%s\nFLOCK_CONTROL_SERVICE=%s\n' "$CONTROL_MARIADB_HOME" "$FLOCK_CONTROL_SERVICE" >>"$GITHUB_ENV"
+  printf 'CONTROL_MARIADB_HOME=%s\nFLOCK_CONTROL_SERVICE=%s\nUV_PYTHON_INSTALL_DIR=%s\nUV_PYTHON_PREFERENCE=%s\n' \
+    "$CONTROL_MARIADB_HOME" "$FLOCK_CONTROL_SERVICE" "$UV_PYTHON_INSTALL_DIR" "$UV_PYTHON_PREFERENCE" >>"$GITHUB_ENV"
 fi
 if [[ -n "${GITHUB_PATH:-}" ]]; then
   # The TURN supervisor uses Python's timerfd API, including in media jobs.

@@ -25,12 +25,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
-      - name: Restore Yarn cache
-        id: yarn-cache
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.cache/yarn
-          key: yarn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       - name: Install dependencies
         env:
           # Use the mediasoup bindings and bundled CPU runtime without extra native downloads.
@@ -39,12 +33,6 @@ jobs:
         run: |
           corepack enable
           yarn install --frozen-lockfile --non-interactive
-      - name: Save Yarn cache
-        if: steps.yarn-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.cache/yarn
-          key: yarn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       - name: Install Python linter
         run: |
           python3 -m venv "$RUNNER_TEMP/lint-env"
@@ -82,12 +70,6 @@ jobs:
         with:
           enable-cache: false
       - run: corepack enable
-      - name: Restore Yarn cache
-        id: yarn-cache
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.cache/yarn
-          key: yarn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       - name: Restore native TURN installation
         if: matrix.suite != 'Python'
         id: turn-cache
@@ -95,33 +77,28 @@ jobs:
         with:
           path: .dev/turn
           key: turn-sysossl-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
-      - name: Restore control vendor and Frappe clone
+      # A stopped, fully initialized bench: MariaDB Flock DB, venv, vendors and
+      # fleet data. Hashing the control scripts, requirements and app sources
+      # rebuilds it whenever the schema, dependencies or pins change.
+      - name: Restore control snapshot
         id: control-cache
         uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: |
             .dev/ci-control
-            .dev/control-bench/apps/frappe
-          key: ci-control-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh') }}
-      - name: Restore uv cache
-        id: uv-cache
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.cache/uv
-          key: uv-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/control-requirements.lock') }}
-      - name: Restore Playwright Chromium
-        if: matrix.suite == 'Browser'
-        id: playwright-cache
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+            .dev/control-bench
+            .dev/data
+          key: ci-control-snap-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**') }}
       # The Python ledger suite starts a TypeScript spool fixture through Node.
       - name: Install workspace dependencies and control service in parallel
         if: matrix.suite == 'Python'
         env:
           MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
           ONNXRUNTIME_NODE_INSTALL: skip
+          # A cold bench is initialized, stopped and archived by the next two
+          # steps; a restored snapshot already has the schema applied.
+          CI_CONTROL_STOP_AFTER_INIT: ${{ steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
+          CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/parallel-python"
@@ -152,6 +129,7 @@ jobs:
         if: matrix.suite != 'Python'
         env:
           CI_SETUP_PLAYWRIGHT: ${{ matrix.suite == 'Browser' && '1' || '0' }}
+          CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bash scripts/ci-setup-media.sh
       - name: Save native TURN installation
         if: matrix.suite == 'Node integration' && steps.turn-cache.outputs.cache-hit != 'true'
@@ -159,26 +137,22 @@ jobs:
         with:
           path: .dev/turn
           key: turn-sysossl-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
-      - name: Save control vendor and Frappe clone
+      # ci-control-setup.sh stopped the freshly initialized bench and removed
+      # its pids, sockets and logs, so this archives a consistent snapshot.
+      - name: Save control snapshot
         if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: |
             .dev/ci-control
-            .dev/control-bench/apps/frappe
-          key: ci-control-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh') }}
-      - name: Save uv cache
-        if: matrix.suite == 'Python' && steps.uv-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.cache/uv
-          key: uv-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/control-requirements.lock') }}
-      - name: Save Playwright Chromium
-        if: matrix.suite == 'Browser' && matrix.shard == '1/3' && steps.playwright-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+            .dev/control-bench
+            .dev/data
+          key: ci-control-snap-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**') }}
+      - name: Start restored control bench
+        if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
+        env:
+          CONTROL_SKIP_MIGRATE: "1"
+        run: ./scripts/control-bench.sh start
       # GITHUB_ENV/GITHUB_PATH from ci-control-setup.sh only apply from this
       # step onward, so the stack starts here with the right PATH and vendor home.
       - name: Start media stack

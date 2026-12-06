@@ -11,6 +11,15 @@ export LD_LIBRARY_PATH="${CONTROL_REDIS_LIBS:-$HOME/.local/opt/system/usr/lib/x8
 [[ ! -f "$BENCH/root-password" ]] || export MYSQL_PWD="$(cat "$BENCH/root-password")"
 export FRAPPE_SITE=control.localhost
 cli() { (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m frappe.utils.bench_helper frappe "$@"); }
+# The venv lives in the cached CI snapshot. A restored environment is only
+# reusable while it still imports the app; otherwise init-style repair rebuilds
+# it before anything starts serving from it.
+env_python() { "$BENCH/env/bin/python" -c 'import frappe, flock_control.api' >/dev/null 2>&1; }
+ensure_env() {
+  [[ -x "$BENCH/env/bin/python" ]] || { rm -rf -- "$BENCH/env"; uv venv --python 3.14 "$BENCH/env"; }
+  uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/flock_control" -r "$ROOT/scripts/control-requirements.lock"
+  ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
+}
 alive() {
   local pid cwd
   [[ -f "$BENCH/$1.pid" ]] || return 1
@@ -139,9 +148,7 @@ init)
     )
   fi
   [[ "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" == "$frappe_revision" ]]
-  [[ -x "$BENCH/env/bin/python" ]] || uv venv --python 3.14 "$BENCH/env"
-  uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/flock_control" -r "$ROOT/scripts/control-requirements.lock"
-  ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
+  ensure_env
   printf 'frappe\nflock_control\n' > "$BENCH/sites/apps.txt"
   "$BENCH/env/bin/python" - <<'PY'
 import json, os
@@ -167,10 +174,26 @@ start)
     "$0" init
     ran_init=1
   fi
+  # A cached bench restores under the same absolute $ROOT, but re-point the app
+  # symlink and restore secret modes in case the archive changed them.
+  if [[ -L "$BENCH/apps/flock_control" || ! -e "$BENCH/apps/flock_control" ]]; then
+    ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
+  fi
+  for secret in "$BENCH/root-password" "$BENCH/config/mariadb-memory.cnf" \
+    "$BENCH/sites/common_site_config.json" "$BENCH/sites/control.localhost/site_config.json"; do
+    [[ ! -f "$secret" ]] || chmod 600 "$secret"
+  done
   services
+  # The restored venv must still import the app before migrate or gunicorn run;
+  # rebuild it in place otherwise.
+  if (( ran_init == 0 )) && ! env_python; then
+    echo 'Control environment is stale; rebuilding it' >&2
+    ensure_env
+  fi
   # init's new-site --install-app and bootstrap.run already applied the schema,
-  # so the immediately following migrate would be redundant work.
-  if (( ran_init == 0 )); then
+  # so the immediately following migrate would be redundant work. CI restores
+  # an already-migrated snapshot, whose key busts on any source or dep change.
+  if (( ran_init == 0 )) && [[ "${CONTROL_SKIP_MIGRATE:-0}" != 1 ]]; then
     cli --site control.localhost migrate
   fi
   was_alive=0

@@ -25,13 +25,34 @@ run_job() { # name command...
 }
 
 media_setup() {
-  ./scripts/install.sh
-  node scripts/framework-examples.mjs
-  python3 scripts/install-caption-decoder.py
+  # Mirrors scripts/install.sh through the verified mediasoup worker, then runs
+  # the remaining independent setup jobs concurrently.
+  export MEDIASOUP_WORKER_BIN="$PWD/node_modules/mediasoup/worker/out/Release/mediasoup-worker"
+  ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --check-files
+  ./scripts/fetch-mediasoup.sh
+
+  node_setup() { yarn setup && node scripts/framework-examples.mjs; }
+
+  local pids=() names=() index failed=0
+  run_job media-node node_setup &
+  pids+=("$!")
+  names+=(media-node)
+  run_job captions python3 scripts/install-caption-decoder.py &
+  pids+=("$!")
+  names+=(captions)
   # Browser jobs need Chromium in the Playwright cache before the shard runs.
   if [[ "${CI_SETUP_PLAYWRIGHT:-0}" == 1 ]]; then
-    yarn playwright install chromium
+    run_job playwright yarn playwright install chromium &
+    pids+=("$!")
+    names+=(playwright)
   fi
+  for index in "${!pids[@]}"; do
+    if ! wait "${pids[$index]}"; then
+      printf '%s setup failed\n' "${names[$index]}" >&2
+      failed=1
+    fi
+  done
+  (( failed == 0 ))
 }
 
 pids=() names=()
