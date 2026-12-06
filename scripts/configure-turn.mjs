@@ -10,7 +10,12 @@ const secret = resolve(data, 'turn-secret');
 if (!existsSync(secret)) writeFileSync(secret, randomBytes(32).toString('hex'), {mode:0o600});
 chmodSync(secret, 0o600);
 const cert = resolve(data,'turn-cert.pem'), key=resolve(data,'turn-key.pem');
-if (!existsSync(cert) || !existsSync(key)) execFileSync(resolve(process.env.TURN_INSTALL_PREFIX ?? '.dev/turn','bin/openssl'), ['req','-config','/dev/null','-x509','-newkey','rsa:2048','-nodes','-days','30','-subj',`/CN=${process.env.PUBLIC_IP ?? '103.48.90.246'}`,'-keyout',key,'-out',cert], {stdio:'ignore'});
+if (!existsSync(cert) || !existsSync(key)) {
+  // TURN_USE_SYSTEM_OPENSSL builds symlink the system binary into the prefix;
+  // fall back to PATH for prefixes installed before that symlink existed.
+  const prefixed = resolve(process.env.TURN_INSTALL_PREFIX ?? '.dev/turn','bin/openssl');
+  execFileSync(existsSync(prefixed) ? prefixed : 'openssl', ['req','-config','/dev/null','-x509','-newkey','rsa:2048','-nodes','-days','30','-subj',`/CN=${process.env.PUBLIC_IP ?? '103.48.90.246'}`,'-keyout',key,'-out',cert], {stdio:'ignore'});
+}
 chmodSync(key,0o600);
 const publicProfile = process.env.FLOCK_PROFILE === 'public';
 const local = process.env.TURN_LISTEN_IP ?? (publicProfile ? '172.16.0.2' : '127.0.0.1');

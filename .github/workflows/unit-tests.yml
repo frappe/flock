@@ -2,10 +2,13 @@ name: Pull request CI
 
 on:
   pull_request:
+  push:
+    branches: [main, chore/ci-job-time-under-3min]
+  workflow_dispatch:
 
 concurrency:
-  group: pr-ci-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -22,6 +25,12 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
+      - name: Restore Yarn cache
+        id: yarn-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.cache/yarn
+          key: yarn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       - name: Install dependencies
         env:
           # Use the mediasoup bindings and bundled CPU runtime without extra native downloads.
@@ -30,6 +39,12 @@ jobs:
         run: |
           corepack enable
           yarn install --frozen-lockfile --non-interactive
+      - name: Save Yarn cache
+        if: steps.yarn-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.cache/yarn
+          key: yarn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       - name: Install Python linter
         run: |
           python3 -m venv "$RUNNER_TEMP/lint-env"
@@ -67,14 +82,108 @@ jobs:
         with:
           enable-cache: false
       - run: corepack enable
+      - name: Restore Yarn cache
+        id: yarn-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.cache/yarn
+          key: yarn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+      - name: Restore native TURN installation
+        if: matrix.suite != 'Python'
+        id: turn-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: .dev/turn
+          key: turn-sysossl-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
+      - name: Restore control vendor and Frappe clone
+        id: control-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: |
+            .dev/ci-control
+            .dev/control-bench/apps/frappe
+          key: ci-control-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh') }}
+      - name: Restore uv cache
+        id: uv-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.cache/uv
+          key: uv-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/control-requirements.lock') }}
+      - name: Restore Playwright Chromium
+        if: matrix.suite == 'Browser'
+        id: playwright-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       # The Python ledger suite starts a TypeScript spool fixture through Node.
-      - name: Install workspace dependencies for Python integration fixtures
+      - name: Install workspace dependencies and control service in parallel
         if: matrix.suite == 'Python'
         env:
           MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
           ONNXRUNTIME_NODE_INSTALL: skip
-        run: yarn install --frozen-lockfile --non-interactive
-      - run: bash scripts/ci-control-setup.sh
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/parallel-python"
+          rm -rf -- "$work"
+          mkdir -p "$work"
+          yarn_start=$SECONDS
+          ( yarn install --frozen-lockfile --non-interactive >"$work/yarn.log" 2>&1; status=$?; echo "$status" >"$work/yarn.status"; exit "$status" ) &
+          yarn_pid=$!
+          control_start=$SECONDS
+          ( bash scripts/ci-control-setup.sh >"$work/control.log" 2>&1; status=$?; echo "$status" >"$work/control.status"; exit "$status" ) &
+          control_pid=$!
+          yarn_status=0
+          control_status=0
+          wait "$yarn_pid" || yarn_status=$?
+          wait "$control_pid" || control_status=$?
+          echo "yarn install: $((SECONDS - yarn_start))s"
+          echo "control setup: $((SECONDS - control_start))s"
+          if [[ "$yarn_status" != 0 ]]; then
+            echo '::error::yarn install failed'
+            cat "$work/yarn.log"
+          fi
+          if [[ "$control_status" != 0 ]]; then
+            echo '::error::control setup failed'
+            cat "$work/control.log"
+          fi
+          [[ "$yarn_status" == 0 && "$control_status" == 0 ]]
+      - name: Install media stack, TURN and control service in parallel
+        if: matrix.suite != 'Python'
+        env:
+          CI_SETUP_PLAYWRIGHT: ${{ matrix.suite == 'Browser' && '1' || '0' }}
+        run: bash scripts/ci-setup-media.sh
+      - name: Save native TURN installation
+        if: matrix.suite == 'Node integration' && steps.turn-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: .dev/turn
+          key: turn-sysossl-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
+      - name: Save control vendor and Frappe clone
+        if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: |
+            .dev/ci-control
+            .dev/control-bench/apps/frappe
+          key: ci-control-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh') }}
+      - name: Save uv cache
+        if: matrix.suite == 'Python' && steps.uv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.cache/uv
+          key: uv-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/control-requirements.lock') }}
+      - name: Save Playwright Chromium
+        if: matrix.suite == 'Browser' && matrix.shard == '1/3' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+      # GITHUB_ENV/GITHUB_PATH from ci-control-setup.sh only apply from this
+      # step onward, so the stack starts here with the right PATH and vendor home.
+      - name: Start media stack
+        if: matrix.suite != 'Python'
+        run: ./scripts/dev.sh start
       - name: Test Python control app, transcription worker and TURN supervisor
         if: matrix.suite == 'Python'
         run: |
@@ -92,29 +201,10 @@ jobs:
           echo "6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf  $opus/opus.deb" | sha256sum --check
           dpkg-deb -x "$opus/opus.deb" "$opus"
           LD_LIBRARY_PATH="$opus/usr/lib/x86_64-linux-gnu" python3 tests/scripts/capture-decoder.test.py
-      - name: Cache native TURN installation
-        if: matrix.suite != 'Python'
-        id: turn-cache
-        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: .dev/turn
-          key: turn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
-      - name: Build native TURN installation
-        if: matrix.suite != 'Python' && steps.turn-cache.outputs.cache-hit != 'true'
-        env:
-          TURN_BUILD_PARENT: ${{ runner.temp }}
-        run: ./scripts/build-coturn.sh
-      - name: Install media stack and build packed SDK examples
-        if: matrix.suite != 'Python'
-        run: |
-          ./scripts/install.sh
-          node scripts/framework-examples.mjs
-          python3 scripts/install-caption-decoder.py
-          ./scripts/dev.sh start
-      - name: Run full Node suite and control readiness test
+      - name: Run integration suite and control readiness test
         if: matrix.suite == 'Node integration'
         run: |
-          yarn test
+          yarn test:integration
           yarn tsx --test tests/scripts/control-start.test.ts
       - name: Run real TURN wire tests
         if: matrix.suite == 'Node integration'
@@ -123,9 +213,7 @@ jobs:
           python3 tests/turn-supervisor-wire.py wire
       - name: Run Chromium suite
         if: matrix.suite == 'Browser'
-        run: |
-          yarn playwright install chromium
-          yarn test:browser --shard="${{ matrix.shard }}"
+        run: node scripts/test-browser-shard.mjs "${{ matrix.shard }}"
 
   go-tests:
     name: Go tests

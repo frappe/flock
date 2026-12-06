@@ -11,32 +11,62 @@ trap 'rm -rf -- "$stage"' EXIT
 
 download() {
   local url="$1" digest="$2" archive="$3"
-  curl --fail --silent --show-error --location --retry 3 "$url" --output "$archive"
+  if command -v aria2c >/dev/null 2>&1; then
+    if ! aria2c --quiet=true --max-connection-per-server=16 --split=16 --min-split-size=1M \
+      --allow-overwrite=true --max-tries=3 -d "$(dirname "$archive")" -o "$(basename "$archive")" "$url"; then
+      rm -f -- "$archive" "$archive.aria2"
+      curl --fail --silent --show-error --location --retry 3 "$url" --output "$archive"
+    fi
+  else
+    curl --fail --silent --show-error --location --retry 3 "$url" --output "$archive"
+  fi
   printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --strict
 }
 
 mariadb_version=11.8.6
 mariadb="mariadb-$mariadb_version-linux-systemd-x86_64"
 export CONTROL_MARIADB_HOME="$vendor/$mariadb"
-if [[ ! -x "$CONTROL_MARIADB_HOME/bin/mariadbd" ]]; then
+install_mariadb() {
   download "https://archive.mariadb.org/mariadb-$mariadb_version/bintar-linux-systemd-x86_64/$mariadb.tar.gz" \
     9367b26f63a7f4936acf914a987d15f37e2449ef568552b70d3c4ffa48896f8b "$stage/mariadb.tar.gz"
   tar -xzf "$stage/mariadb.tar.gz" -C "$stage" --exclude='*/mariadb-test' --exclude='*/sql-bench'
   rm -- "$stage/mariadb.tar.gz"
   mv -T "$stage/$mariadb" "$CONTROL_MARIADB_HOME"
-fi
+}
 
 redis=redis-7.2.17
 redis_home="$vendor/$redis"
-if [[ ! -x "$redis_home/bin/redis-server" ]]; then
+install_redis() {
   download "https://download.redis.io/releases/$redis.tar.gz" \
     07c679c013fd82513299733bddf91999bbbc830351ec9ea985a533b09a595d76 "$stage/redis.tar.gz"
   tar -xzf "$stage/redis.tar.gz" -C "$stage"
-  make -s -C "$stage/$redis/src" -j 4 MALLOC=libc OPTIMIZATION=-O2 BUILD_TLS=no USE_SYSTEMD=no redis-server redis-cli
+  make -s -C "$stage/$redis/src" -j"$(nproc 2>/dev/null || echo 4)" MALLOC=libc OPTIMIZATION=-O2 BUILD_TLS=no USE_SYSTEMD=no redis-server redis-cli
   mkdir -p "$stage/redis-bin/bin"
   install "$stage/$redis/src/redis-server" "$stage/$redis/src/redis-cli" "$stage/redis-bin/bin/"
   mv -T "$stage/redis-bin" "$redis_home"
+}
+
+# MariaDB and Redis vendors are independent; fetch and build them together on
+# cold runners. Either failure fails setup after both finish.
+pids=() labels=()
+if [[ ! -x "$CONTROL_MARIADB_HOME/bin/mariadbd" ]]; then
+  install_mariadb &
+  pids+=("$!")
+  labels+=('MariaDB vendor')
 fi
+if [[ ! -x "$redis_home/bin/redis-server" ]]; then
+  install_redis &
+  pids+=("$!")
+  labels+=('Redis vendor')
+fi
+failed=0
+for index in "${!pids[@]}"; do
+  if ! wait "${pids[$index]}"; then
+    printf '%s setup failed\n' "${labels[$index]}" >&2
+    failed=1
+  fi
+done
+(( failed == 0 )) || exit 1
 
 export PATH="$redis_home/bin:$PATH"
 export FLOCK_CONTROL_SERVICE=1

@@ -19,6 +19,52 @@ alive() {
   cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || return 1
   [[ "$cwd" == "$BENCH" || "$cwd" == "$BENCH/"* ]]
 }
+control_children() {
+  local pid
+  pid=$(cat "$BENCH/control.pid" 2>/dev/null) || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  cat "/proc/$pid/task/$pid/children" 2>/dev/null
+}
+control_worker_count() {
+  local pids
+  pids=$(control_children 2>/dev/null) || { echo 0; return 0; }
+  set -- $pids
+  echo "$#"
+}
+control_accepting() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$CONTROL_PORT") 2>/dev/null
+}
+# Fresh gunicorn: the master binds before workers finish importing the app, so
+# wait for a listening socket and both serving workers instead of a fixed sleep.
+wait_control_accepting() {
+  local tries="$1" try
+  for ((try = 0; try < tries; try++)); do
+    if control_accepting && (( $(control_worker_count) >= 2 )); then return 0; fi
+    sleep .1
+  done
+  return 1
+}
+# Graceful reload: HUP keeps old workers until replacements are forked. Track
+# the pre-HUP worker PIDs and wait for their exit plus two new workers instead
+# of blindly sleeping.
+wait_control_reloaded() {
+  local old="$1" tries="$2" try child remaining children
+  for ((try = 0; try < tries; try++)); do
+    if alive control; then
+      remaining=0
+      for child in $old; do
+        kill -0 "$child" 2>/dev/null && remaining=1
+      done
+      if (( remaining == 0 )) && control_accepting; then
+        children=$(control_children 2>/dev/null) || children=""
+        set -- $children
+        (( $# >= 2 )) && return 0
+      fi
+    fi
+    sleep .1
+  done
+  return 1
+}
 # Central shares this DB/Redis. Keep control outside the media stack's cgroup.
 control_unit="flock-control-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
 if [[ "${1:-status}" == start && "${FLOCK_CONTROL_SERVICE:-0}" != 1 ]]; then
@@ -69,9 +115,10 @@ refresh() {
   # Migrate before reloading: old workers keep serving until the schema is ready.
   cli --site control.localhost migrate
   if alive control; then
-    kill -HUP "$(cat "$BENCH/control.pid")"
-    # HUP replaces workers asynchronously; do not announce readiness early.
-    sleep 2
+    pid=$(cat "$BENCH/control.pid")
+    old_workers=$(control_children || true)
+    kill -HUP "$pid"
+    wait_control_reloaded "$old_workers" 50 || echo 'Control reload still settling; continuing' >&2
   fi
   python3 "$ROOT/scripts/control-readiness.py" record
 }
@@ -115,16 +162,32 @@ PY
   cli --site control.localhost execute flock_control.bootstrap.run
   ;;
 start)
-  [[ -f "$BENCH/sites/control.localhost/.installed" ]] || "$0" init
+  ran_init=0
+  if [[ ! -f "$BENCH/sites/control.localhost/.installed" ]]; then
+    "$0" init
+    ran_init=1
+  fi
   services
-  cli --site control.localhost migrate
-  if ! alive control; then
+  # init's new-site --install-app and bootstrap.run already applied the schema,
+  # so the immediately following migrate would be redundant work.
+  if (( ran_init == 0 )); then
+    cli --site control.localhost migrate
+  fi
+  was_alive=0
+  if alive control; then was_alive=1; fi
+  if (( was_alive == 0 )); then
     (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers 2 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
   fi
   for i in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
-  kill -HUP "$(cat "$BENCH/control.pid")"
-  sleep 2
+  if (( was_alive == 1 )); then
+    pid=$(cat "$BENCH/control.pid")
+    old_workers=$(control_children || true)
+    kill -HUP "$pid"
+    wait_control_reloaded "$old_workers" 50 || echo 'Control reload still settling; continuing' >&2
+  else
+    wait_control_accepting 100 || { echo 'Control did not accept connections; see control-bench/logs/control.log'; exit 1; }
+  fi
   python3 "$ROOT/scripts/control-readiness.py" record
   ;;
 stop)
