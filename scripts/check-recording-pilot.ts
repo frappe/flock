@@ -19,7 +19,7 @@ async function join(i:number){
  const page=await (await browser.newContext()).newPage();
  pages.push(page);
  await page.addInitScript(({speech})=>{
-  (globalThis as any).__name=(fn:unknown)=>fn;
+  Object.assign(globalThis,{__name:(fn:unknown)=>fn});
   const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia=async options=>{
    if(!options?.audio||options.video)return original(options);

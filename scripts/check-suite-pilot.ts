@@ -39,7 +39,7 @@ try{
    });
   });
   if(relay)await context.addInitScript(()=>{
-   const Native=window.RTCPeerConnection,peers:RTCPeerConnection[]=[];(window as any).__pilotPeers=peers;
+   const Native=window.RTCPeerConnection,peers:RTCPeerConnection[]=[];Object.assign(window,{__pilotPeers:peers});
    window.RTCPeerConnection=class extends Native {
     constructor(config?:RTCConfiguration){super({...config,iceTransportPolicy:'relay'});peers.push(this);}
     setConfiguration(config:RTCConfiguration){super.setConfiguration({...config,iceTransportPolicy:'relay'});}
@@ -79,10 +79,13 @@ try{
   if(relay){
    let selected: {protocol?:string;kind?:string;port?:number}[]=[];
    await expect.poll(async()=>{
-    selected=await pages[i].evaluate(async()=>Promise.all(((window as any).__pilotPeers as RTCPeerConnection[]).filter(pc=>pc.connectionState==='connected').map(async pc=>{
-     const stats=await pc.getStats();const transport=[...stats.values()].find(s=>s.type==='transport'&&s.selectedCandidatePairId);const pair=transport&&stats.get(transport.selectedCandidatePairId),local=pair&&stats.get(pair.localCandidateId);
-     return {protocol:local?.relayProtocol,kind:local?.candidateType,port:local?.port};
-    })));
+    selected=await pages[i].evaluate(async()=>{
+     const peers='__pilotPeers'in window&&Array.isArray(window.__pilotPeers)?window.__pilotPeers.filter((pc):pc is RTCPeerConnection=>pc instanceof RTCPeerConnection&&pc.connectionState==='connected'):[];
+     return Promise.all(peers.map(async pc=>{
+      const stats=await pc.getStats();const transport=[...stats.values()].find(s=>s.type==='transport'&&s.selectedCandidatePairId);const pair=transport&&stats.get(transport.selectedCandidatePairId),local=pair&&stats.get(pair.localCandidateId);
+      return {protocol:local?.relayProtocol,kind:local?.candidateType,port:local?.port};
+     }));
+    });
     return selected.length===2&&selected.every(row=>row.protocol==='udp'&&
      ['relay','prflx'].includes(row.kind??'')&&row.port!==undefined&&row.port>=relayMin&&row.port<=relayMax);
    },{timeout:10000}).toBe(true);

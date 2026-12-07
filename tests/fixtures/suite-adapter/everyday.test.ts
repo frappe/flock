@@ -34,7 +34,7 @@ test('everyday Suite calls rejoin, remove/readmit, expire login and start the ne
     const server=ws.connectToServer();
     sockets[position]=()=>{
      const close={code:4008,reason:'Fresh grant required'};
-     server.close(close);ws.close(close);
+     void server.close(close);void ws.close(close);
     };
    });
    const login=await ctx.request.post(url+'/api/method/login',{form:{usr:user,pwd:state.password}});if(!login.ok())throw Error('Isolated login failed: '+login.status());

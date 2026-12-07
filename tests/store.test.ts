@@ -6,7 +6,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { openStore } from '../packages/server/src/store.js';
 test('control API requires fleet protocol; bootstrap backend files are private', async () => {
   const store = openStore();
-  assert.equal((await store.call('health', {})).protocol, 1);
+  assert.equal((await store.call<{protocol: number}>('health', {})).protocol, 1);
   const data = JSON.parse(readFileSync(fixture.directory+'/credentials.json', 'utf8'));
   for (const project of data.projects) {
     const file = `${fixture.directory}/backend-${project.id}.json`;
@@ -19,7 +19,7 @@ test('control API requires fleet protocol; bootstrap backend files are private',
 test('two control requests cannot consume the same grant', async () => {
   const control = openStore();
   const credential = fixture.alpha;
-  const issued = await control.call('issue-grant', {
+  const issued = await control.call<{token: string}>('issue-grant', {
     backend_authorization: `Bearer ${credential.secret}`,
     request: {room: 'concurrent', subject: 'concurrent'},
   });

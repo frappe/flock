@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 for(const limit of [1,2])test(`one Media Session spills at ${limit} participants and assigns endpoint ports by Worker index`,async()=>{
  const app=await start({port:0,rtcPort:50170,workerCount:2,roomWorkerParticipantLimit:limit,testParticipantLimit:6});
  const port=(app.server.address() as any).port,base=`http://127.0.0.1:${port}`;
@@ -43,7 +44,7 @@ test('ordinary 2-, 3- and 10-person rooms stay on one Worker without pipes; new 
    for(let i=0;i<size;i++){
     const grant=await(await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject:'p'+i,actions:['subscribe']})})).json();
     const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
-    const joined=await new Promise<any>((resolve,reject)=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1){if(m.error)reject(Error(JSON.stringify(m.error)));else resolve(m.result);}});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
+    const joined=await new Promise<any>((resolve,reject)=>{ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1){if(m.error)reject(Error(JSON.stringify(m.error)));else resolve(m.result);}});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
     homes.push(joined.execution.shard);
    }
    assert.equal(new Set(homes).size,1);
@@ -63,7 +64,7 @@ test('a spilled room fills its next eligible home before opening another Worker'
   for(let i=0;i<6;i++){
    const grant=await(await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify({room,subject:'p'+i,actions:['subscribe']})})).json();
    const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));let sequence=0;
-   const request=(method:string,data:any)=>new Promise<any>((resolve,reject)=>{const id=++sequence;const receive=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){ws.off('message',receive);m.error?reject(Error(JSON.stringify(m.error))):resolve(m.result)}};ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
+   const request=(method:string,data:any)=>new Promise<any>((resolve,reject)=>{const id=++sequence;const receive=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){ws.off('message',receive);if(m.error)reject(Error(JSON.stringify(m.error)));else resolve(m.result)}};ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
    await request('join',{...grant,protocol:1});
    const t=await request('createTransport',{direction:'recv'});ports.push(t.iceCandidates.find((c:any)=>c.protocol==='udp').port);
   }

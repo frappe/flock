@@ -1,6 +1,5 @@
 import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
 import {Device} from 'mediasoup-client';
-const wait=ms=>new Promise(r=>setTimeout(r,ms));
 window.startProbe=async({room,publisher=false,publisherSubject='publisher',microphone=true,camera=true,screen=false,microphoneGain=1})=>{
  const endpoints=[],times=[],caps=new Map();let capTail=Promise.resolve();
  const applyCap=(source,d)=>{capTail=capTail.then(async()=>{if(!source.closed&&caps.get(source.id)?.revision===d.revision)await source.setMaxSpatialLayer(d.spatialLayer);}).catch(console.error);return capTail;};
@@ -53,10 +52,10 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher',micro
   }
   return endpoint;
  }
- const sample=async()=>Promise.all(endpoints.filter(e=>e.consumers.length).map(async(e)=>({receiver:e.index,paths:await Promise.all(e.consumers.map(async c=>{
+ const sample=async()=>Promise.all(endpoints.flatMap(e=>e.consumers.length?[Promise.all(e.consumers.map(async c=>{
   const report=await c.getStats();const inbound=[...report.values()].find(s=>s.type==='inbound-rtp');
   return {producer:c.producerId,kind:c.kind,...inbound};
- }))})));
+ })).then(paths=>({receiver:e.index,paths}))]:[]));
  if(publisher)await endpoint(publisherSubject,true);
  window.controller={
   setGain(value){for(const e of endpoints)if(e.gain)e.gain.gain.setValueAtTime(value,e.audio.currentTime);},
@@ -84,20 +83,21 @@ window.startSpot=async({room,subject})=>{
  };
  const began=Date.now();
  const grant=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:['subscribe']})})).json();
- await call.connect('ws://'+location.host+'/signal');await call.join({...grant,initialReceiverDemand:{revision:1,visible:[],pins:[]}});await demandPromise;
+ const waitDemand=()=>demandPromise;
+ await call.connect('ws://'+location.host+'/signal');await call.join({...grant,initialReceiverDemand:{revision:1,visible:[],pins:[]}});await waitDemand();
  const pubs=call.getPublications(),cameras=pubs.filter(p=>p.kind==='video'&&p.source==='camera'),screens=pubs.filter(p=>p.source==='screen');
  const visible=cameras.slice(0,1).map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}));
  const pins=[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))];
- await demandPromise;
+ await waitDemand();
  window.spot={call,
  frame(id){const el=elements.get(id);if(!el?.videoWidth)return null;const c=document.createElement('canvas');c.width=el.videoWidth;c.height=el.videoHeight;c.getContext('2d').drawImage(el,0,0);return c.toDataURL('image/png');},
  async record(){
   if(![...elements.values()].some(el=>el.tagName==='VIDEO'&&el.videoWidth>0))throw Error('Recorder has no decoded selected video');
   mixer=new AudioContext();destination=mixer.createMediaStreamDestination();for(const el of elements.values())for(const t of el.srcObject.getAudioTracks())mix(t);await mixer.resume();
-  recordingCanvas=document.createElement('canvas');recordingCanvas.width=1280;recordingCanvas.height=720;const draw=()=>{const ctx=recordingCanvas.getContext('2d');ctx.fillStyle='#111';ctx.fillRect(0,0,1280,720);const videos=[...elements].filter(([,el])=>el.tagName==='VIDEO').slice(0,4);videos.forEach(([id,el],i)=>{if(el.videoWidth)ctx.drawImage(el,(i%2)*640,Math.floor(i/2)*360,640,360)});ctx.fillStyle='white';ctx.font='16px sans-serif';ctx.fillText('Flock Shared Stage '+Date.now(),12,24);layoutFrames++};draw();recordingTimer=setInterval(draw,1000/15);
+  recordingCanvas=document.createElement('canvas');recordingCanvas.width=1280;recordingCanvas.height=720;const draw=()=>{const ctx=recordingCanvas.getContext('2d');ctx.fillStyle='#111';ctx.fillRect(0,0,1280,720);const videos=[...elements].filter(([,el])=>el.tagName==='VIDEO').slice(0,4);videos.forEach(([_id,el],i)=>{if(el.videoWidth)ctx.drawImage(el,(i%2)*640,Math.floor(i/2)*360,640,360)});ctx.fillStyle='white';ctx.font='16px sans-serif';ctx.fillText('Flock Shared Stage '+Date.now(),12,24);layoutFrames++};draw();recordingTimer=setInterval(draw,1000/15);
   const stream=recordingCanvas.captureStream(15);stream.addTrack(destination.stream.getAudioTracks()[0]);recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:1800000});chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recordingStarted=Date.now();recorder.start(1000);return {startedAt:recordingStarted,width:1280,height:720,fps:15};
  },
  async stopRecording(){if(!recorder)return null;await new Promise(r=>{recorder.onstop=r;recorder.stop()});clearInterval(recordingTimer);await mixer.close();const blob=new Blob(chunks,{type:recorder.mimeType});const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});return {startedAt:recordingStarted,stoppedAt:Date.now(),layoutFrames,mime:recorder.mimeType,bytes:blob.size,data};},
- async sample(){return {at:Date.now(),began,arrivals,publications:call.getPublications(),inbound:await call.inboundStats(),inventory:await call.mediaInventory(),videos:[...elements].filter(([,el])=>el.tagName==='VIDEO').map(([id,el])=>({id,width:el.videoWidth,height:el.videoHeight,frames:el.getVideoPlaybackQuality().totalVideoFrames}))}},async close(){await call.leave();for(const el of elements.values())el.remove();}};
+ async sample(){return {at:Date.now(),began,arrivals,publications:call.getPublications(),inbound:await call.inboundStats(),inventory:await call.mediaInventory(),videos:Array.from(elements).flatMap(([id,el])=>el.tagName==='VIDEO'?[{id,width:el.videoWidth,height:el.videoHeight,frames:el.getVideoPlaybackQuality().totalVideoFrames}]:[])}},async close(){await call.leave();for(const el of elements.values())el.remove();}};
  return {joinedMs:Date.now()-began,visible,pins};
 };

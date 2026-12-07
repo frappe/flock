@@ -61,14 +61,14 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
     const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia=async options=>{probe.calls++;const stream=await original(options);probe.tracks.push(...stream.getTracks());return stream;};
    },relay);
-   const socket={disconnect:(_rebuild=false)=>{},connections:0,refuse:0};sockets.push(socket);
+   const socket={disconnect:(_rebuild?:boolean)=>{},connections:0,refuse:0};sockets.push(socket);
    await ctx.routeWebSocket('**/signal',ws=>{
     socket.connections++;
-    if(socket.refuse>0){socket.refuse--;ws.close({code:1001,reason:'Link still down'});return;}
+    if(socket.refuse>0){socket.refuse--;void ws.close({code:1001,reason:'Link still down'});return;}
     const remote=ws.connectToServer();
-    socket.disconnect=(rebuild=false)=>{
+    socket.disconnect=(rebuild?:boolean)=>{
      const close={code:rebuild?4008:1001,reason:'Owned network interruption'};
-     remote.close(close);ws.close(close);
+     void remote.close(close);void ws.close(close);
     };
    });
    const login=await ctx.request.post(url+'/api/method/login',{form:{usr:user,pwd:state.password}});if(!login.ok())throw Error('Isolated login failed: '+login.status());
@@ -107,11 +107,11 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
    for(const page of pages){
     const paths=await page.evaluate(async()=>{
      const peers:RTCPeerConnection[]=(window as any).__recoveryPeers;
-     return Promise.all(peers.filter(pc=>pc.connectionState==='connected').map(async pc=>{
+     return Promise.all(peers.flatMap(pc=>pc.connectionState==='connected'?[(async()=>{
       const stats=await pc.getStats();const transport=[...stats.values()].find(row=>row.type==='transport'&&row.selectedCandidatePairId);
       const pair=transport&&stats.get(transport.selectedCandidatePairId), local=pair&&stats.get(pair.localCandidateId);
       return {type:local?.candidateType,port:local?.port,relayProtocol:local?.relayProtocol};
-     }));
+     })()]:[]));
     });
     expect(paths.length).toBe(2);
     for(const path of paths){

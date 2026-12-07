@@ -16,11 +16,12 @@ export class RoomData {
  private record(delta:Omit<DataDelta,'sequence'>){const d={...delta,sequence:++this.sequence};this.deltas.push(d);if(this.deltas.length>512)this.deltas.shift();return structuredClone(d);}
  configure(g:Grant,channel:string,policy:DataPolicy){
   this.host(g);this.name(channel);
-  if(!policy||Object.keys(policy).some(k=>!['mode','write','history','maxLength','values','once','guestWrite','closed','presence'].includes(k))||!['append','state'].includes(policy.mode)||!['all','host','self'].includes(policy.write)||!Number.isInteger(policy.history??200)||(policy.history??200)<1||(policy.history??200)>200||!Number.isInteger(policy.maxLength??2000)||(policy.maxLength??2000)<1||(policy.maxLength??2000)>8192||['once','guestWrite','closed','presence'].some(k=>k in policy&&typeof policy[k as keyof DataPolicy]!=='boolean')||policy.values!==undefined&&(!Array.isArray(policy.values)||policy.values.length>32)||Buffer.byteLength(JSON.stringify(policy))>8192)throw new AuthError('invalid_data','Invalid channel policy');
+  const policyFlags: readonly (keyof DataPolicy)[] = ['once','guestWrite','closed','presence'];
+  if(!policy||Object.keys(policy).some(k=>!['mode','write','history','maxLength','values','once','guestWrite','closed','presence'].includes(k))||!['append','state'].includes(policy.mode)||!['all','host','self'].includes(policy.write)||!Number.isInteger(policy.history??200)||(policy.history??200)<1||(policy.history??200)>200||!Number.isInteger(policy.maxLength??2000)||(policy.maxLength??2000)<1||(policy.maxLength??2000)>8192||policyFlags.some(k=>k in policy&&typeof policy[k]!=='boolean')||policy.values!==undefined&&(!Array.isArray(policy.values)||policy.values.length>32)||Buffer.byteLength(JSON.stringify(policy))>8192)throw new AuthError('invalid_data','Invalid channel policy');
   const old=this.channels.get(channel);
   if(!old&&this.channels.size>=32)throw new AuthError('data_limit','Channel limit');
   if(old&&old.policy.mode!==policy.mode)throw new AuthError('invalid_data','Channel mode is immutable');
-  if(Buffer.byteLength(JSON.stringify([...this.channels].filter(([name])=>name!==channel).map(([,c])=>c.policy)))+Buffer.byteLength(JSON.stringify(policy))>16384)throw new AuthError('data_limit','Room policy capacity reached');
+  if(Buffer.byteLength(JSON.stringify(Array.from(this.channels.entries()).flatMap(([name,c])=>name!==channel?[c.policy]:[])))+Buffer.byteLength(JSON.stringify(policy))>16384)throw new AuthError('data_limit','Room policy capacity reached');
   this.limit(g);this.channels.set(channel,{policy:structuredClone(policy),entries:old?.entries.slice(-(policy.history??200))??[]});
   return this.record({policy:{channel,value:policy}});
  }
@@ -62,7 +63,10 @@ export class RoomData {
   const projected=[...this.channels.values()].flatMap(c=>c.entries).filter(e=>!(e.channel===b.channel&&e.key===key&&key!==undefined));
   if(!b.remove&&Buffer.byteLength(JSON.stringify(projected))+Buffer.byteLength(JSON.stringify(b.value))+1024>98304)throw new AuthError('data_limit','Room state capacity reached');
   this.limit(g);
-  const entry:DataEntry={sequence:this.sequence+1,id:randomUUID(),time:Date.now(),subject:g.subject,connection:g.connection,channel:b.channel,value:structuredClone(b.value??null),...key!==undefined?{key}:{},...b.clientId?{clientId:b.clientId}:{},...b.target?{target:b.target}:{}};
+  const entry:DataEntry={sequence:this.sequence+1,id:randomUUID(),time:Date.now(),subject:g.subject,connection:g.connection,channel:b.channel,value:structuredClone(b.value??null)};
+  if(key!==undefined)entry.key=key;
+  if(b.clientId)entry.clientId=b.clientId;
+  if(b.target)entry.target=b.target;
   if(b.remove){if(index>=0)channel.entries.splice(index,1);this.record({deleted:{channel:b.channel,key:key!}});}
   else {if(index>=0)channel.entries.splice(index,1);channel.entries.push(entry);if(channel.entries.length>(p.history??200))channel.entries.shift();this.record({entry});}
   return structuredClone(entry);

@@ -52,7 +52,7 @@ export function startProxy(room:string,port=18085,upstreamPorts={suite:18082,cal
   const upstream=http.request({host:'127.0.0.1',port:upstreamPorts.call,path:'/signal',headers:headers(req)});
   upstream.on('upgrade',(response,peer,rest)=>{
    sockets.add(peer);peer.on('close',()=>sockets.delete(peer));
-   socket.write('HTTP/1.1 101 Switching Protocols\r\n'+Object.entries(response.headers).map(([k,v])=>`${k}: ${v}`).join('\r\n')+'\r\n\r\n');
+   socket.write('HTTP/1.1 101 Switching Protocols\r\n'+Object.entries(response.headers).map(([k,v])=>`${k}: ${Array.isArray(v)?v.join(', '):(v??'')}`).join('\r\n')+'\r\n\r\n');
    if(rest.length)socket.write(rest);if(head.length)peer.write(head);socket.pipe(peer).pipe(socket);socket.on('error',()=>peer.destroy());peer.on('error',()=>socket.destroy());socket.on('close',()=>peer.destroy());peer.on('close',()=>socket.destroy());
   });upstream.on('response',r=>{socket.end(`HTTP/1.1 ${r.statusCode} Rejected\r\n\r\n`);r.resume()});upstream.on('error',()=>socket.destroy());upstream.end();
  });

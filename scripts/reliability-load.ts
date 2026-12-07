@@ -52,7 +52,13 @@ async function readBrowserCounters(pages: Page[]) {
     audioActive: Set<string>;
   }[] = [];
   for (const p of pages) {
-    const stats: any[] = await p.evaluate(() => (window as any).finch.inboundStats()).catch(() => []);
+    type InboundRow = {consumerId?: unknown; statsId?: unknown; producerId?: unknown; kind?: unknown; framesDecoded?: unknown; packetsReceived?: unknown; totalAudioEnergy?: unknown; active?: unknown};
+    const stats: InboundRow[] = await p.evaluate(async () => {
+      const client = 'finch' in window ? window.finch : undefined;
+      if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
+      const rows: unknown = await client.inboundStats();
+      return Array.isArray(rows) ? rows : [];
+    }).catch(() => []);
     const video = new Map<string, number>();
     const audioPackets = new Map<string, number>();
     const audioEnergy = new Map<string, number>();
@@ -197,8 +203,13 @@ try {
   while (Date.now() < mediaDeadline) {
     let decoding = 0;
     for (const p of pages) {
-      const stats = await p.evaluate(() => (window as any).finch.inboundStats()).catch(() => []);
-      if (stats.some((s: any) => s.kind === 'video' && s.framesDecoded > 0)) decoding++;
+      const stats = await p.evaluate(async () => {
+        const client = 'finch' in window ? window.finch : undefined;
+        if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
+        const rows: unknown = await client.inboundStats();
+        return Array.isArray(rows) ? rows : [];
+      }).catch(() => []);
+      if (stats.some((s) => typeof s === 'object' && s !== null && 'kind' in s && 'framesDecoded' in s && s.kind === 'video' && typeof s.framesDecoded === 'number' && s.framesDecoded > 0)) decoding++;
     }
     if (decoding === pages.length) break;
     await new Promise(r => setTimeout(r, 250));
@@ -296,7 +307,14 @@ try {
       s.close();
     }),
   );
-  for (const p of pages) await p.evaluate(() => (window as any).finch?.leave?.()).catch(() => {});
+  for (const p of pages) {
+    await p.evaluate(async () => {
+      const client = 'finch' in window ? window.finch : undefined;
+      if (typeof client === 'object' && client !== null && 'leave' in client && typeof client.leave === 'function') {
+        await client.leave();
+      }
+    }).catch(() => {});
+  }
   await context.close();
   await browser.close();
   proxy?.server.close();

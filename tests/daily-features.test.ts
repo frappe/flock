@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {Call} from '@finch/core';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 const fixture=await nodeControl(import.meta.url);
 test('room chat is stamped, ordered, bounded and delivered across Workers',async()=>{
  const app=await start({port:0,rtcPort:50601,workerCount:4,roomWorkerParticipantLimit:1});
@@ -12,7 +13,7 @@ test('room chat is stamped, ordered, bounded and delivered across Workers',async
  const post=async(path:string,data:any)=> (await fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify(data)})).json();
  async function join(subject:string,extra:any={}){
   const grant=await post('/v1/grants',{room,subject,...extra});const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);
-  await new Promise(r=>ws.once('open',r));let id=0;const events:any[]=[];ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.event)events.push(m);});
+  await new Promise(r=>ws.once('open',r));let id=0;const events:any[]=[];ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.event)events.push(m);});
   const rpc=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const key=++id,t=setTimeout(()=>reject(Error(method+' timeout')),5000);const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===key){clearTimeout(t);ws.off('message',on);resolve(m);}};ws.on('message',on);ws.send(JSON.stringify({id:key,method,data}));});
   const joined=(await rpc('join',grant)).result;assert.ok(joined);return {rpc,joined,events,ws};
  }

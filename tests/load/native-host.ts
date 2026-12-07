@@ -21,7 +21,7 @@ const server=createServer(async(req,res)=>{
 server.on('upgrade',(req,socket,head)=>{
  if(!['127.0.0.1','172.16.0.2','103.48.90.155'].includes((socket as Socket).remoteAddress??'')){socket.destroy();return;}
  const upstream=httpRequest({host:'127.0.0.1',port:7899,path:'/signal',headers:req.headers});
- upstream.on('upgrade',(response,stream,data)=>{socket.write('HTTP/1.1 101 Switching Protocols\r\n'+Object.entries(response.headers).map(([k,v])=>`${k}: ${v}\r\n`).join('')+'\r\n');if(data.length)socket.write(data);if(head.length)stream.write(head);socket.pipe(stream);stream.pipe(socket);socket.on('error',()=>stream.destroy());stream.on('error',()=>socket.destroy());});
+ upstream.on('upgrade',(response,stream,data)=>{socket.write('HTTP/1.1 101 Switching Protocols\r\n'+Object.entries(response.headers).map(([k,v])=>`${k}: ${Array.isArray(v)?v.join(', '):(v??'')}\r\n`).join('')+'\r\n');if(data.length)socket.write(data);if(head.length)stream.write(head);socket.pipe(stream);stream.pipe(socket);socket.on('error',()=>stream.destroy());stream.on('error',()=>socket.destroy());});
  upstream.on('error',()=>socket.destroy());upstream.end();
 });
 server.listen(7898,process.env.PROBE_BIND??'127.0.0.1');

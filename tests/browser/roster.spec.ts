@@ -26,7 +26,7 @@ test('SDK repairs a dropped roster departure without retaining a ghost connectio
   await expect.poll(()=>a.evaluate(()=>(window as any).rosterReplayed)).toBe(true);
   await expect.poll(()=>a.evaluate(old=>(window as any).roster.some((p:any)=>p.connection===old),old)).toBe(false);
   const pages=await a.evaluate(async()=>{const pages=[];for await(const page of (window as any).finch.participants())pages.push(page);return pages;});
-  expect(pages.flat().map((p:any)=>p.subject).sort()).toEqual(['a','b']);
+  expect(pages.flat().map((p:any)=>p.subject).sort((a:any,b:any)=>String(a).localeCompare(String(b)))).toEqual(['a','b']);
  }finally{await context.close();}
 });
 

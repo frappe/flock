@@ -23,16 +23,17 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   const turnLogStart=turnLog?(await turnLog.stat()).size:0;
   await a.addInitScript(({mode,firefox})=>{
    const w=window as any;w.senders=[];w.blockVideo=mode==='never';
-   const owners=new WeakMap<RTCRtpSender,RTCPeerConnection>();w.senderOwners=owners;let first:RTCPeerConnection|undefined;
+   const owners=new WeakMap<RTCRtpSender,RTCPeerConnection>();w.senderOwners=owners;const impaired=new Set<RTCPeerConnection>();
    const stats=RTCRtpSender.prototype.getStats;
    RTCRtpSender.prototype.getStats=async function(){if(w.hideSourceStats&&this.track?.kind==='video')return new Map() as any;const report=await stats.call(this);return w.counterOffset&&this.track?.kind==='video'?new Map([...report].map(([id,r]:[string,any])=>[id,r.type==='outbound-rtp'?{...r,packetsSent:r.packetsSent+1000000}:r])):report;};
    const replace=RTCRtpSender.prototype.replaceTrack;
-   RTCRtpSender.prototype.replaceTrack=function(track){if(mode==='never'&&track)w.blockVideo=false;return replace.call(this,w.blockVideo&&track?.kind==='video'&&(mode==='permanent'||owners.get(this)===first)?null:track);};
+   RTCRtpSender.prototype.replaceTrack=function(track){if(mode==='never'&&track)w.blockVideo=false;const owner=owners.get(this);return replace.call(this,w.blockVideo&&track?.kind==='video'&&(mode==='permanent'||(owner!==undefined&&impaired.has(owner)))?null:track);};
    const local:(description?:RTCLocalSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setLocalDescription;
    RTCPeerConnection.prototype.setLocalDescription=async function(this:RTCPeerConnection,description?:RTCLocalSessionDescriptionInit){
     await local.call(this,description);
-    if(this.getSenders().some(s=>s.track?.kind==='video')&&!w.hasFault&&(!first||first.connectionState==='closed'))first=this;
-    if(w.blockVideo&&(mode==='permanent'||this===first))for(const sender of this.getSenders())if(sender.track?.kind==='video'){
+    for(const pc of impaired)if(pc.connectionState==='closed')impaired.delete(pc);
+    if(this.getSenders().some(s=>s.track?.kind==='video')&&!w.hasFault&&impaired.size===0)impaired.add(this);
+    if(w.blockVideo&&(mode==='permanent'||impaired.has(this)))for(const sender of this.getSenders())if(sender.track?.kind==='video'){
       w.hasFault=true;
       if(firefox){const params=sender.getParameters();params.encodings.forEach(e=>e.active=false);await sender.setParameters(params);}else await replace.call(sender,null);if(!w.impairedAt)w.impairedAt=Date.now();
     }

@@ -29,7 +29,7 @@ export async function waitForUsageEvidence(
         pending = `last response HTTP ${response.status}`;
       }
     } catch (error) {
-      if (!signal.aborted || (error as Error).name !== 'TimeoutError' && (error as Error).name !== 'AbortError') throw error;
+      if (!signal.aborted || !(error instanceof Error) || (error.name !== 'TimeoutError' && error.name !== 'AbortError')) throw error;
       pending = 'last request timed out';
     }
     await delay(Math.min(delayMs, Math.max(0, deadline - performance.now())));

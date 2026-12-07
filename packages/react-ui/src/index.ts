@@ -54,7 +54,6 @@ export function Track({
 }
 export function ParticipantTile({
   participant,
-  strings,
 }: {
   participant: Participant;
   strings?: Partial<Strings>;
@@ -161,11 +160,11 @@ export function DeviceChooser({ strings }: Labels) {
           {
             "aria-label": s[source] + " device",
             value: snapshot.localTracks[source]?.getSettings().deviceId ?? "",
-            onChange: (e) =>
+            onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
               void run(() =>
                 session.selectDevice(
                   source,
-                  (e.currentTarget as HTMLSelectElement).value,
+                  e.currentTarget.value,
                 ),
               ),
           },

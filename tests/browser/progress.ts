@@ -109,7 +109,10 @@ export function expectMediaProgress(before:any, after:any) {
     if(before.kind==='video')expect(after.framesDecoded).toBeGreaterThan(before.framesDecoded);
   }
  }catch(error){
-    console.error('MEDIA_PROGRESS_WINDOW',JSON.stringify({before,after:after??null,...(!after?{afterWindow:latestWindows.get(before.observation?.peer)}:{})}));
+    type ProgressFailure={before:unknown;after:unknown;afterWindow?:unknown};
+    const payload:ProgressFailure={before,after:after??null};
+    if(!after)payload.afterWindow=latestWindows.get(before.observation?.peer);
+    console.error('MEDIA_PROGRESS_WINDOW',JSON.stringify(payload));
     throw error;
   }
 }

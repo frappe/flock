@@ -24,7 +24,8 @@ test('public SDK joins backend-issued identity through a prefixed signaling endp
     assert.equal(res.status, 200, path)
     return res.json()
   }
-  let active: ReturnType<typeof createActivation> | undefined
+  type ActivationHandle = { join(): Promise<void>; leave(): Promise<void>; session: { getSnapshot(): { state: string; localTracks: { mic: unknown } } } }
+  let active: ActivationHandle | undefined
   try {
     const selected = await call('/v1/sessions/ensure', { room, operation_id: crypto.randomUUID() })
     const admission = async () => ({

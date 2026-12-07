@@ -115,20 +115,34 @@ const manifest = {
   clientPackages: Object.fromEntries(["core","react","vue","react-ui","vue-ui"].map(name=>["@finch/"+name,{version:"0.1.0",path:"artifacts/finch-"+name+"-0.1.0.tgz",sha256:sha("artifacts/finch-"+name+"-0.1.0.tgz")} ])),
   dependencies,
   nativeSources,
-  artifacts: {
-    ...(coturn ? { coturn } : {}),
-    sdk: {
-      path: "artifacts/finch-core-0.1.0.tgz",
-      sha256: sha("artifacts/finch-core-0.1.0.tgz"),
-    },
-    worker: {
-      version: mediasoupRelease.version,
-      license: "ISC",
-      release: mediasoupRelease,
-      source: "release",
-      sha256: workerSha256,
-    },
-  },
+  artifacts: coturn
+    ? {
+        coturn,
+        sdk: {
+          path: "artifacts/finch-core-0.1.0.tgz",
+          sha256: sha("artifacts/finch-core-0.1.0.tgz"),
+        },
+        worker: {
+          version: mediasoupRelease.version,
+          license: "ISC",
+          release: mediasoupRelease,
+          source: "release",
+          sha256: workerSha256,
+        },
+      }
+    : {
+        sdk: {
+          path: "artifacts/finch-core-0.1.0.tgz",
+          sha256: sha("artifacts/finch-core-0.1.0.tgz"),
+        },
+        worker: {
+          version: mediasoupRelease.version,
+          license: "ISC",
+          release: mediasoupRelease,
+          source: "release",
+          sha256: workerSha256,
+        },
+      },
   limits: [
     "development only; real external media qualification pending",
     "no Datum, real Atlas fencing, E2EE or production qualification",

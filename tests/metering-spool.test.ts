@@ -60,7 +60,7 @@ test('restart records an explicit zero-charge unprovable tail',async(t)=>{
  const rows:any[]=[];await spool.flush(async b=>{rows.push(b);return {accepted:true};});
  assert.equal(rows.length,2);assert.equal(rows[1].waived,true);assert.equal(rows[1].reason,'gateway_restart');assert.equal(rows[1].cumulative,'100');spool.close();
 });
-test('SIGKILL after checkpoint commit preserves exact pending custody and restart tail',async(t)=>{
+test('SIGKILL after checkpoint commit preserves exact pending custody and restart tail',async()=>{
  const {spawn}=await import('node:child_process');
  const {rmSync}=await import('node:fs');
  const directory=mkdtempSync(join(process.cwd(),'.dev','spool-crash-'));
@@ -249,7 +249,7 @@ test('finishing one source retains each boot identity and its latest deferred co
  spool.retainMany([{...sample,boot_id:'b'},{...sample,cumulative:'200'},{...sample,boot_id:'b',cumulative:'300'}]);
  spool.finish('s');
  const rows:any[]=[];await spool.flushBatch(async checkpoints=>{rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
- assert.deepEqual(rows.filter(r=>r.reason==='unprovable_close_tail').map(r=>[r.boot_id,r.sequence,r.cumulative]),[['a','3','200'],['b','3','300']]);
+ assert.deepEqual(rows.flatMap(r=>r.reason==='unprovable_close_tail'?[[r.boot_id,r.sequence,r.cumulative]]:[]),[['a','3','200'],['b','3','300']]);
  assert.equal(rows.length,6);
 });
 
@@ -258,6 +258,6 @@ test('UTF-8 payload bytes bound large batches without truncating or reordering c
  const spool=new Spool(join(dir,'spool.sqlite'));t.after(()=>spool.close());
  const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100',padding:'µ'.repeat(40000)};
  spool.appendMany([sample,sample,sample]);const sent:string[]=[];let calls=0;
- await spool.flushBatch(async rows=>{calls++;assert.ok(Buffer.byteLength(JSON.stringify({checkpoints:rows}))<=131072);for(const r of rows){assert.equal(r.padding,sample.padding);sent.push(r.sequence);}return {results:rows.map(()=>({accepted:true}))};},128);
+ await spool.flushBatch(async rows=>{calls++;assert.ok(Buffer.byteLength(JSON.stringify({checkpoints:rows}))<=131072);for(const r of rows){assert.equal('padding'in r?r.padding:undefined,sample.padding);sent.push(r.sequence);}return {results:rows.map(()=>({accepted:true}))};},128);
  assert.equal(calls,3);assert.deepEqual(sent,['1','2','3']);assert.equal(spool.health().pending,0);
 });

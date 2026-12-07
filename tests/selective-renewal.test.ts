@@ -13,8 +13,9 @@ test('publisher renewal does not wait for an unrelated source Worker',{timeout:1
  const mint=async(subject:string,actions:string[])=>await(await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify({room,subject,actions})})).json();
  async function client(subject:string,actions:string[],intent?:unknown){
   const grant=await mint(subject,actions),ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));let sequence=0;
-  const request=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>reject(Error(method+' timeout')),6000);const receive=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(timer);ws.off('message',receive);m.error?reject(Error(JSON.stringify(m.error))):resolve(m.result)}};ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
-  const joined=await request('join',{...grant,protocol:1,receiverDemandProtocol:1,...(intent?{initialReceiverDemand:intent}:{})});return {request,joined,subject,actions};
+  const request=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>reject(Error(method+' timeout')),6000);const receive=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(timer);ws.off('message',receive);if(m.error)reject(Error(JSON.stringify(m.error)));else resolve(m.result)}};ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
+  const joinData=intent?{...grant,protocol:1,receiverDemandProtocol:1,initialReceiverDemand:intent}:{...grant,protocol:1,receiverDemandProtocol:1};
+  const joined=await request('join',joinData);return {request,joined,subject,actions};
  }
  try{
   const sources=[];

@@ -29,7 +29,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
  try{
   await expect.poll(()=>outputs.get(host),{timeout:15000}).toContain('GROUP_HOST_READY');
   const hostPid=JSON.parse(outputs.get(host)!.split('GROUP_HOST_READY ')[1].split('\n')[0]).pid;
-  const cpu=()=>[String(hostPid),...readFileSync(`/proc/${hostPid}/task/${hostPid}/children`,'utf8').trim().split(/\s+/)].filter(Boolean).map(pid=>{const f=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ');return {pid,ticks:Number(f[11])+Number(f[12])};});
+  const cpu=()=>[String(hostPid),...readFileSync(`/proc/${hostPid}/task/${hostPid}/children`,'utf8').trim().split(/\s+/)].flatMap(pid=>{if(!pid)return [];const f=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ');return [{pid,ticks:Number(f[11])+Number(f[12])}];});
   const cpuBefore=cpu(),cpuAt=Date.now();
   const tone=root+'/tone.wav';writeTone(tone);
   const sourceBrowser=await browser.browserType().launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--use-file-for-fake-audio-capture='+tone]});
@@ -110,9 +110,9 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
     const decoded=JSON.parse(execFileSync('.dev/control-bench/env/bin/python',['scripts/verify-group-captures.py','--directory',captures+'/'+i,'--expected-audio',nativePublisherCount?'4':'3','--expected-video',String(nativePublisherCount?17:4),...(retiredId?['--retired-audio',retiredId]:[])],{encoding:'utf8'}));
     const events=outputs.get(c)!.split('\n').flatMap(line=>{try{return [JSON.parse(line)]}catch{return []}});
     const admission=events.find(e=>e.timings)?.timings;expect(admission.admittedMs).toBeLessThan(3000);
-    expect(decoded.audio.filter((a:any)=>!a.retired).map((v:any)=>v.file.slice(6,-7)).sort()).toEqual([...expectedAudio].sort());
+    expect(decoded.audio.flatMap((a:any)=>a.retired?[]:[a.file.slice(6,-7)]).sort((a:any,b:any)=>String(a).localeCompare(String(b)))).toEqual([...expectedAudio].sort((a,b)=>String(a).localeCompare(String(b))));
     const demanded=events.find(e=>e.requestedDemand).requestedDemand;
-    expect(decoded.video.map((v:any)=>v.file.slice(6,-7)).sort()).toEqual([...demanded.visible,...demanded.pins].map((v:any)=>v.producerId).sort());
+    expect(decoded.video.map((v:any)=>v.file.slice(6,-7)).sort((a:any,b:any)=>String(a).localeCompare(String(b)))).toEqual([...demanded.visible,...demanded.pins].map((v:any)=>v.producerId).sort((a:any,b:any)=>String(a).localeCompare(String(b))));
     const media=events.filter(e=>e.kind&&e.holdBytes!==undefined),video=media.find(e=>e.holdFps>0),seconds=video.holdFrames/video.holdFps;
     if(promotedId){const first=media.find(e=>e.producer===promotedId);expect(first.firstAt).toBeGreaterThanOrEqual(switchAt);expect(first.firstAt-switchAt).toBeLessThan(1000);console.log('GROUP_NATIVE_SWITCH',JSON.stringify({receiver:i,ms:first.firstAt-switchAt}));}
     nativeRows.push({receiver:i,admission,switchMs:promotedId?media.find(e=>e.producer===promotedId).firstAt-switchAt:undefined,bitrate:media.reduce((n:number,m:any)=>n+m.holdBytes*8/seconds,0),decoded});
@@ -123,6 +123,6 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
   }finally{await sourceBrowser.close();network?.close();}
  }finally{
   for(const c of [...children].reverse())if(c.exitCode===null&&c.signalCode===null){c.kill('SIGTERM');const timer=setTimeout(()=>c.kill('SIGKILL'),10000);await exits.get(c);clearTimeout(timer);}
-  for(const c of children)console.log('GROUP_CHILD_EXIT',JSON.stringify({code:c.exitCode,signal:c.signalCode,...(!printed.has(c)?{output:outputs.get(c)}:{})}));
+  for(const c of children)console.log('GROUP_CHILD_EXIT',JSON.stringify(printed.has(c)?{code:c.exitCode,signal:c.signalCode}:{code:c.exitCode,signal:c.signalCode,output:outputs.get(c)}));
  }
 });

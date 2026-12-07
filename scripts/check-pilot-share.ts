@@ -19,8 +19,11 @@ try{
   const browser=await type.launch(launchOptions);browsers.push(browser);
   const context=await browser.newContext(type===chromium?{permissions:['camera','microphone']}:{});
   await context.addInitScript(()=>{
-   const w=window as any;w.__name=(fn:any)=>fn;w.__pilotPeers=[];const Native=RTCPeerConnection;
-   w.RTCPeerConnection=class extends Native{constructor(config?:RTCConfiguration){super(config);w.__pilotPeers.push(this)}};
+   const peers:RTCPeerConnection[]=[];
+   Object.assign(globalThis,{__name:(fn:unknown)=>fn});
+   Object.assign(window,{__pilotPeers:peers});
+   const Native=RTCPeerConnection;
+   window.RTCPeerConnection=class extends Native{constructor(config?:RTCConfiguration){super(config);peers.push(this);}};
   });
   const page=await context.newPage();pages.push(page);const signals:string[]=[];
   page.on('websocket',socket=>{if(new URL(socket.url()).pathname==='/signal'){signals.push(socket.url());console.log('PILOT_SIGNAL',socket.url())}});
@@ -49,9 +52,16 @@ try{
    return videos.map((v,i)=>({frames:frames[i],unique:hashes[i].size}));
   });
   expect(rows).toHaveLength(count-1);
-  await expect.poll(()=>page.locator('audio').evaluateAll((elements:HTMLAudioElement[])=>elements.filter(a=>!a.muted&&!a.paused&&a.srcObject instanceof MediaStream&&(a.srcObject as MediaStream).getAudioTracks().some(t=>t.readyState==='live')).length),{timeout:15000}).toBe(count-1);
+  await expect.poll(()=>page.locator('audio').evaluateAll((elements:HTMLAudioElement[])=>elements.filter(a=>!a.muted&&!a.paused&&a.srcObject instanceof MediaStream&&a.srcObject.getAudioTracks().some(t=>t.readyState==='live')).length),{timeout:15000}).toBe(count-1);
   const audioStats=()=>page.evaluate(async()=>{
-   const stats=await Promise.all((window as any).__pilotPeers.filter((pc:RTCPeerConnection)=>pc.connectionState==='connected').map(async(pc:RTCPeerConnection)=>[...(await pc.getStats()).values()].filter((s:any)=>s.type==='inbound-rtp'&&(s.kind??s.mediaType)==='audio').map((s:any)=>({id:s.id,energy:s.totalAudioEnergy,samples:s.totalSamplesReceived,duration:s.totalSamplesDuration}))));return stats.flat() as {id:string;energy:number;samples:number;duration:number}[];
+   type InboundStat={type?:unknown;kind?:unknown;mediaType?:unknown;id?:unknown;totalAudioEnergy?:unknown;totalSamplesReceived?:unknown;totalSamplesDuration?:unknown};
+   const peers='__pilotPeers'in window&&Array.isArray(window.__pilotPeers)?window.__pilotPeers.filter((pc):pc is RTCPeerConnection=>pc instanceof RTCPeerConnection&&pc.connectionState==='connected'):[];
+   const stats=await Promise.all(peers.map(async pc=>Array.from((await pc.getStats()).values()).flatMap((s:InboundStat)=>
+    s.type==='inbound-rtp'&&(s.kind??s.mediaType)==='audio'
+      ? [{id:typeof s.id==='string'?s.id:'',energy:Number(s.totalAudioEnergy??0),samples:Number(s.totalSamplesReceived??0),duration:Number(s.totalSamplesDuration??0)}]
+      : [],
+   )));
+   return stats.flat();
   });
   await expect.poll(async()=>{const stats=await audioStats();return stats.filter(r=>r.energy>0&&r.samples>0).length},{timeout:15000}).toBe(count-1);
   const before=await audioStats();await new Promise(r=>setTimeout(r,1000));const after=await audioStats();
@@ -62,7 +72,19 @@ try{
  }
  console.log('PILOT_SHARE_BROWSER_PASS',type.name(),count);
 }catch(error){
- for(const [receiver,page] of pages.entries())console.log('PILOT_PROBE_FAILURE_STATE',JSON.stringify({receiver,state:await page.evaluate(async()=>({audio:[...document.querySelectorAll('audio')].map(a=>({muted:a.muted,paused:a.paused,src:!!a.srcObject,tracks:(a.srcObject as MediaStream|null)?.getTracks().map(t=>({kind:t.kind,state:t.readyState,enabled:t.enabled}))})),pc:(window as any).__pilotPeers.map((pc:RTCPeerConnection)=>pc.connectionState),stats:await Promise.all((window as any).__pilotPeers.filter((pc:RTCPeerConnection)=>pc.connectionState==='connected').map(async(pc:RTCPeerConnection)=>[...(await pc.getStats()).values()].filter((s:any)=>s.type==='inbound-rtp'&&(s.kind??s.mediaType)==='audio').map((s:any)=>({energy:s.totalAudioEnergy,samples:s.totalSamplesReceived,duration:s.totalSamplesDuration}))))})).catch(()=>({unavailable:true}))}));
+ for(const [receiver,page] of pages.entries())console.log('PILOT_PROBE_FAILURE_STATE',JSON.stringify({receiver,state:await page.evaluate(async()=>{
+  type InboundStat={type?:unknown;kind?:unknown;mediaType?:unknown;totalAudioEnergy?:unknown;totalSamplesReceived?:unknown;totalSamplesDuration?:unknown};
+  const peers='__pilotPeers'in window&&Array.isArray(window.__pilotPeers)?window.__pilotPeers.filter((pc):pc is RTCPeerConnection=>pc instanceof RTCPeerConnection):[];
+  return {
+   audio:[...document.querySelectorAll('audio')].map(a=>({muted:a.muted,paused:a.paused,src:!!a.srcObject,tracks:a.srcObject instanceof MediaStream?a.srcObject.getTracks().map(t=>({kind:t.kind,state:t.readyState,enabled:t.enabled})):undefined})),
+   pc:peers.map(pc=>pc.connectionState),
+   stats:await Promise.all(peers.filter(pc=>pc.connectionState==='connected').map(async pc=>Array.from((await pc.getStats()).values()).flatMap((s:InboundStat)=>
+    s.type==='inbound-rtp'&&(s.kind??s.mediaType)==='audio'
+      ? [{energy:s.totalAudioEnergy,samples:s.totalSamplesReceived,duration:s.totalSamplesDuration}]
+      : [],
+   ))),
+  };
+ }).catch(()=>({unavailable:true}))}));
  throw error;
 }finally{
  for(const page of pages)await page.getByRole('button',{name:'Leave',exact:true}).click({timeout:2000}).catch(()=>{});

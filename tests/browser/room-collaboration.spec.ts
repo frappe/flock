@@ -3,7 +3,9 @@ import {readFileSync} from 'node:fs';
 test('three participants: room data chat, pin, restriction, reaction, hand, poll and late snapshot',async({browser})=>{
  const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')),room='collab-'+crypto.randomUUID(),contexts=[] as any[],pages=[] as any[];
  async function join(subject:string,role:string){
-  const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,actions:['read_data','send_data',...role==='host'?['manage_data']:[]],...role==='host'?{meeting_type:'open'}:{}})});expect(response.ok).toBe(true);const grant=await response.json();
+  const actions=role==='host'?['read_data','send_data','manage_data']:['read_data','send_data'];
+  const grantRequest=role==='host'?{room,subject,role,actions,meeting_type:'open'}:{room,subject,role,actions};
+  const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify(grantRequest)});expect(response.ok).toBe(true);const grant=await response.json();
   const context=await browser.newContext();contexts.push(context);const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7881');await page.evaluate(async(g:any)=>{const c=(window as any).finch;await c.connect('ws://127.0.0.1:7880/signal');await c.join(g);},grant);return page;
  }
  const configure=(p:any,channel:string,policy:any)=>p.evaluate(({channel,policy}:any)=>(window as any).finch.roomData.configure(channel,policy),{channel,policy});

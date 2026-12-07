@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 const fixture=await nodeControl(import.meta.url);
 
 test('parallel bans fence two group members while four renew and retain their own transports',async()=>{
@@ -14,7 +15,7 @@ test('parallel bans fence two group members while four renew and retain their ow
  const grant=(subject:string)=>post('/v1/grants',{room,subject,actions:['subscribe']});
  const client=async()=>{
   const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);let next=0;const pending=new Map<number,(m:any)=>void>();
-  ws.on('message',raw=>{const m=JSON.parse(String(raw));pending.get(m.id)?.(m);pending.delete(m.id);});
+  ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));pending.get(m.id)?.(m);pending.delete(m.id);});
   ws.on('close',()=>{for(const resolve of pending.values())resolve({error:{code:'socket_closed'}});pending.clear();});
   await new Promise<void>(resolve=>ws.once('open',resolve));
   return {ws,request:(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const id=++next,timer=setTimeout(()=>{pending.delete(id);reject(Error(method+' timed out'));},5000);pending.set(id,result=>{clearTimeout(timer);resolve(result);});ws.send(JSON.stringify({id,method,data}));})};

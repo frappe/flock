@@ -66,5 +66,5 @@ test('encoded-frame loss stops decode while RTP advances; owned keyframe restore
   await progressUntil(15000,unaffected,async()=> (await sample(b)).find((s:any)=>s.producerId===video.producerId).framesDecoded>stopped.framesDecoded);
   expect(keyframes).toBe(1);console.log('decode stall keyframe recovery ms',Date.now()-start);console.log('DECODE_FAULT_PROOF',JSON.stringify(await b.evaluate(()=>(window as any).decodeFaultTrace)));
   for(let i=0;i<3;i++){const x=(await sample(b)).find((s:any)=>s.producerId===video.producerId);await unaffected();const y=(await sample(b)).find((s:any)=>s.producerId===video.producerId);expect(y.consumerId).toBe(video.consumerId);expect(y.framesDecoded).toBeGreaterThan(x.framesDecoded);}
- }catch(error){console.log('DECODE_FAULT_FAILURE',JSON.stringify(await b.evaluate(()=>(window as any).decodeFaultTrace).catch(()=>[])));throw error;}finally{closing=true;releaseKeyframe();await Promise.all([...releases]);await context.close();}
+ }catch(error){console.log('DECODE_FAULT_FAILURE',JSON.stringify(await b.evaluate(()=>(window as any).decodeFaultTrace).catch(()=>[])));throw error;}finally{closing=true;releaseKeyframe();await Promise.all(releases);await context.close();}
 });

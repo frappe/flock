@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,type WebSocket} from 'ws';
 import {Call} from '../packages/core/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('roster pagination reconciles a known cursor gap before returning members',async()=>{
  const server=new WebSocketServer({port:0});
@@ -9,7 +10,7 @@ test('roster pagination reconciles a known cursor gap before returning members',
  let socket!:WebSocket,cursor=2;
  let members=[{connection:'self',subject:'a'},{connection:'old',subject:'b'}];
  server.on('connection',ws=>{socket=ws;ws.on('message',raw=>{
-  const message=JSON.parse(String(raw));let result:any={};
+  const message=JSON.parse(decodeRawData(raw));let result:any={};
   if(message.method==='join')result={connection:'self',session:'s',incarnation:1,participants:members,memberCount:2,rosterProtocol:1,actions:[],producers:[],protocol:1};
   if(message.method==='rosterSnapshot')result={items:members,cursor,next:null};
   if(message.method==='rosterDeltas')result={items:[],cursor,more:false};

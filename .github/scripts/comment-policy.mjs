@@ -10,7 +10,9 @@ import ts from 'typescript'
 import { parse as parseVue } from 'vue/compiler-sfc'
 
 const scriptExtensions = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'])
-const supported = (path) => scriptExtensions.has(extname(path)) || /\.(py|vue|html|css)$/.test(path)
+const skipped = /^tools\/oxlint\/anti-slop\//
+const supported = (path) =>
+  !skipped.test(path) && (scriptExtensions.has(extname(path)) || /\.(py|vue|html|css)$/.test(path))
 
 function git(...args) {
   return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })

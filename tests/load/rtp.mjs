@@ -42,7 +42,6 @@ try{
   for(const s of sources)await t.consume({producerId:s.producer.id,rtpCapabilities:caps});
   joins.push(performance.now()-begin);if(i%100===0)safe();
  }
- let ticks=0;
  function send(){for(const [j,s]of sources.entries())for(let k=0;k<burst;k++){
   const b=Buffer.alloc(15);b[0]=0x80;b[1]=111;b.writeUInt16BE(s.seq++%65536,2);
   const ts=s.seq*960+j;s.times.set(ts,performance.now());b.writeUInt32BE(ts,4);b.writeUInt32BE(s.ssrc,8);b.set([0xf8,0xff,0xfe],12);

@@ -6,6 +6,13 @@ import {createServer} from 'node:http';
 import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium,firefox,type Browser,type Page} from '@playwright/test';
+import type {Call} from '../packages/core/src/index.js';
+
+declare global {
+  interface Window {
+    recordingCheck?: Call;
+  }
+}
 
 const gateway='http://127.0.0.1:7880';
 const {secret}=JSON.parse(readFileSync('.dev/data/backend-beta.json','utf8'));
@@ -46,7 +53,7 @@ async function join(i:number){
  browsers.push(browser);
  const page=await browser.newPage();
  pages.push(page);
- await page.addInitScript(()=>{(globalThis as any).__name=(fn:unknown)=>fn;});
+ await page.addInitScript(()=>{Object.assign(globalThis,{__name:(fn:unknown)=>fn});});
  await page.goto('http://127.0.0.1:7881');
  await page.addScriptTag({content:bundle});
  await page.evaluate(({i,clip})=>{
@@ -80,7 +87,8 @@ async function join(i:number){
  const grant=await (await post('/v1/grants',{room,subject:'fixture-'+i,display_name:'Fixture '+i,
   role:i===0?'host':'member',caption_title:'Recording fixture'})).json();
  await page.evaluate(async({grant,signal})=>{
-  const client=(window as any).recordingCheck;
+  const client=window.recordingCheck;
+  if(!client)throw Error('Missing recordingCheck client');
   await client.connect(signal);await client.join(grant);await client.publish('camera');
  },{grant,signal:gateway.replace('http','ws')+'/signal'});
  return page;
@@ -110,35 +118,42 @@ function mediaProof(path:string,duration:number){
 }
 try{
  await new Promise<void>(resolve=>receiver.listen(0,'127.0.0.1',resolve));
- const port=(receiver.address() as {port:number}).port;
+ const addr=receiver.address();
+ assert.ok(addr&&typeof addr==='object');
+ const port=addr.port;
  await post('/v1/webhooks',{url:'http://127.0.0.1:'+port,secret:key});
  const [host,member]=[await join(0),await join(1)];
  const late=await join(2);
  const selection={video:true,transcription:true};
  await member.evaluate(async outputs=>{
-  try{await (window as any).recordingCheck.toggleCapture(true,outputs);return false;}
-  catch(error){return (error as {code:string}).code==='action_denied';}
+  const client=window.recordingCheck;
+  if(!client)return false;
+  try{await client.toggleCapture(true,outputs);return false;}
+  catch(error){return error instanceof Error&&'code'in error&&error.code==='action_denied';}
  },selection).then(value=>assert.ok(value,'member could start capture'));
- const capture=await host.evaluate(outputs=>(window as any).recordingCheck.toggleCapture(true,outputs),selection);
+ const capture=await host.evaluate(outputs=>window.recordingCheck?.toggleCapture(true,outputs),selection);
+ assert.ok(capture);
  console.log('Capture ready');
  const start=performance.now();
  for(const page of pages){
   const snapshot=await page.evaluate(async()=>{
-   const call=(window as any).recordingCheck;
-   return {transcription:call.transcription,people:(await call.participants().next()).value.length};
+   const call=window.recordingCheck;
+   if(!call)throw Error('Missing recordingCheck client');
+   const next=await call.participants().next();
+   return {transcription:call.transcription,people:next.done?0:next.value.length};
   });
-  assert.equal(snapshot.transcription.capture,capture.capture);
+  assert.equal(snapshot.transcription?.capture,capture.capture);
   assert.equal(snapshot.people,3);
  }
- await member.evaluate(()=>(window as any).recordingCheck.publish('mic'));
+ await member.evaluate(()=>window.recordingCheck?.publish('mic'));
  await delay(8000);
- await late.evaluate(()=>(window as any).recordingCheck.publish('screen'));
+ await late.evaluate(()=>window.recordingCheck?.publish('screen'));
  if(restart){
   await delay(3500);
   execFileSync('systemctl',['--user','kill','--signal=SIGKILL','--kill-whom=all','flock-recording-dev.service']);
   await delay(6500);
  }else await delay(Math.max(0,30_000-(performance.now()-start)));
- await host.evaluate(()=>(window as any).recordingCheck.toggleCapture(false));
+ await host.evaluate(()=>window.recordingCheck?.toggleCapture(false));
  const recordedSeconds=(performance.now()-start)/1000;
  const event=async(type:string)=>{
   const until=Date.now()+120_000;
@@ -172,7 +187,7 @@ try{
  await post('/v1/transcription/ack',scope);
  console.log('Signed webhook delivered both outputs. Recording deletion preserved the transcript.');
 }finally{
- for(const page of pages)await page.evaluate(()=>(window as any).recordingCheck?.leave()).catch(()=>{});
+ for(const page of pages)await page.evaluate(()=>window.recordingCheck?.leave()).catch(()=>{});
  await Promise.all(browsers.map(browser=>browser.close()));
  await post('/v1/webhooks',{url:null}).catch(()=>{});
  await new Promise<void>(resolve=>receiver.close(()=>resolve()));

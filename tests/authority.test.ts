@@ -8,10 +8,11 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 function client(url:string) {
  const ws=new WebSocket(url); let id=0;
  const waits=new Map<number,(v:any)=>void>();
- ws.on('message',raw=>{const m=JSON.parse(raw.toString()); waits.get(m.id)?.(m);waits.delete(m.id);});
+ ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw)); waits.get(m.id)?.(m);waits.delete(m.id);});
  return {ws,ready:new Promise<void>(r=>ws.once('open',r)),request:(method:string,data:any)=>new Promise<any>((r,j)=>{const n=++id;const timer=setTimeout(()=>j(new Error('timeout: '+method)),5000);waits.set(n,m=>{clearTimeout(timer);r(m);});ws.send(JSON.stringify({id:n,method,data}));})};
 }
 test('action grants, fresh reconnect, live renewal and typed moderation receipts',async()=>{

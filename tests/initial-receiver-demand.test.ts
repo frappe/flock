@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('initial receiver demand is committed with admission without a full-layer upload pulse',async()=>{
  const app=await start({port:7830,rtcPort:50145,testParticipantLimit:4}),sockets:WebSocket[]=[];
@@ -11,9 +12,10 @@ test('initial receiver demand is committed with admission without a full-layer u
  async function client(subject:string,actions:string[],initialReceiverDemand?:unknown){
   const grant=await(await fetch('http://127.0.0.1:7830/v1/grants',{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify({room,subject,actions})})).json();
   const ws=new WebSocket('ws://127.0.0.1:7830/signal');sockets.push(ws);await new Promise<void>(r=>ws.once('open',r));let next=0;const events:any[]=[];
-  ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.event)events.push(m)});
+  ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.event)events.push(m)});
   const request=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const id=++next;const timer=setTimeout(()=>reject(Error(method+' timeout')),5000);const receive=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(timer);ws.off('message',receive);resolve(m);}};ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
-  const joined=await request('join',{...grant,protocol:1,receiverDemandProtocol:1,...(initialReceiverDemand===undefined?{}:{initialReceiverDemand})});
+  const joinPayload=initialReceiverDemand===undefined?{...grant,protocol:1,receiverDemandProtocol:1}:{...grant,protocol:1,receiverDemandProtocol:1,initialReceiverDemand};
+  const joined=await request('join',joinPayload);
   return {joined,request,events};
  }
  try{

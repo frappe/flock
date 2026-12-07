@@ -10,6 +10,38 @@ type Receiver = StatsSource & {
 };
 type ReceiveSlot = 'recv' | 'recv-audio';
 
+const counterFields = [
+  'packetsLost',
+  'packetsSent',
+  'bytesSent',
+  'packetsReceived',
+  'bytesReceived',
+  'jitter',
+  'roundTripTime',
+  'freezeCount',
+  'totalFreezesDuration',
+  'framesEncoded',
+  'framesDecoded',
+  'totalAudioEnergy',
+] as const;
+type CounterField = typeof counterFields[number];
+export type StatsRow = {
+  id?: string;
+  type?: string;
+  kind?: string;
+  isRemote?: boolean;
+  ssrc?: number;
+  trackIdentifier?: string;
+  selectedCandidatePairId?: string;
+  selected?: boolean;
+  nominated?: boolean;
+  state?: string;
+  localCandidateId?: string;
+  remoteCandidateId?: string;
+  candidateType?: string;
+  protocol?: string;
+} & Partial<Record<CounterField, number>>;
+
 export type SenderRepair = 'replace_track' | 'restart_send_ice' | 'republish' | 'replace_send_transport';
 export type ReceiverRepair = 'request_keyframe' | 'recreate_consumer' | 'replace_recv_transport';
 export type ProducerEvidence = {
@@ -18,10 +50,10 @@ export type ProducerEvidence = {
   kind: 'audio' | 'video';
   expected?: boolean;
   paused?: boolean;
-  stats: any[];
+  stats: StatsRow[];
 };
 
-type Evidence = {
+export type Evidence = {
   connection: string;
   producers: ProducerEvidence[];
   consumers: {id: string; paused: boolean}[];
@@ -66,7 +98,7 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   now?: () => number;
   finishSample(): void;
   measure<T>(id: string, phase: string, work: () => Promise<T>): Promise<T>;
-  observeStats(rows: any[]): void;
+  observeStats(rows: StatsRow[]): void;
   onUpdate(): void;
   record(id: string, action: SenderRepair | ReceiverRepair | 'exhausted'): void;
   exhausted(): void;
@@ -78,7 +110,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   private paths = new Map<string, Path>();
   private ingress = new Map<string, number>();
   private seen = new Set<string>();
-  private reads = new WeakMap<StatsSource, Promise<any[]>>();
+  private reads = new WeakMap<StatsSource, Promise<StatsRow[]>>();
   private evidenceSnapshot?: Evidence;
   private timer?: ReturnType<typeof setTimeout>;
   private epoch = 0;
@@ -135,7 +167,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     this.timer = setTimeout(tick, 500);
   }
 
-  async readStats(media: StatsSource): Promise<any[]> {
+  async readStats(media: StatsSource): Promise<StatsRow[]> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pending = this.reads.get(media);
     if (!pending) {
@@ -146,7 +178,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     }
     try {
       const rows = await this.adapters.measure('id' in media ? String(media.id) : 'native', 'native_stats',
-        () => Promise.race([pending!, new Promise<any[]>(resolve => { timer = setTimeout(() => resolve([]), 1500); })]));
+        () => Promise.race([pending!, new Promise<StatsRow[]>(resolve => { timer = setTimeout(() => resolve([]), 1500); })]));
       this.adapters.observeStats(rows);
       return rows;
     } catch { return []; }
@@ -214,7 +246,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         const ssrcs = new Set(consumer.rtpParameters.encodings?.flatMap(e => typeof e.ssrc === 'number' ? [e.ssrc] : []) ?? []);
         const receiveRows = adapters.receiveSlot(consumer.kind) === 'recv-audio' ? audioRows : videoRows;
         const rows = receiveRows.length ? receiveRows.filter(row => row.type === 'inbound-rtp'
-          && (ssrcs.has(row.ssrc) || row.trackIdentifier === consumer.track.id)) : await this.readStats(consumer);
+          && ((row.ssrc !== undefined && ssrcs.has(row.ssrc)) || row.trackIdentifier === consumer.track.id)) : await this.readStats(consumer);
         if (!adapters.isCurrent(generation)) return;
         const rtp = rows.find(row => row.type === 'inbound-rtp');
         const minIngressPackets = consumer.kind === 'video' ? 2 : 5;
@@ -255,7 +287,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         bySlot.get(path.slot)!.push(path);
       }
       for (const [slot, paths] of bySlot) {
-        if (paths.length === 0 || paths.every(p => p.state === 'healthy' && p.healthySince !== undefined && now - p.healthySince >= resetMs)) {
+        if (paths.every(p => p.state === 'healthy' && p.healthySince !== undefined && now - p.healthySince >= resetMs)) {
           adapters.onSlotHealthy?.(slot);
         }
       }
@@ -309,11 +341,14 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   }
 }
 
-export function sourceCounters(rows:any[],type:string){
+export function sourceCounters(rows:StatsRow[],type:string){
   const reports=rows.filter(r=>r.type===type&&!r.isRemote);
   const result:Record<string,number|undefined>={};
-  for(const field of ['packetsSent','bytesSent','packetsReceived','bytesReceived','framesEncoded','framesDecoded','totalAudioEnergy']){
-    const values=reports.map(r=>r[field]).filter((v):v is number=>typeof v==='number'&&Number.isFinite(v));
+  for(const field of counterFields){
+    const values=reports.flatMap(r=>{
+      const value=r[field];
+      return typeof value==='number'&&Number.isFinite(value)?[value]:[];
+    });
     result[field]=values.length?values.reduce((a,b)=>a+b,0):undefined;
   }
   return result;

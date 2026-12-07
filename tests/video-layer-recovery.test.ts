@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import type { Consumer, ConsumerLayers, Producer, WebRtcTransport } from 'mediasoup/types';
+import type { Consumer, ConsumerLayers } from 'mediasoup/types';
 import { supports332Receive, VideoAllocation } from '../packages/server/src/video-layer-recovery.js';
 
 class FakeClock {
@@ -53,7 +53,7 @@ class FakeConsumer extends EventEmitter {
     this.layerRequests.push(layers);
     this.preferredLayers = layers;
   }
-  currentLayers?: { spatialLayer: number } = { spatialLayer: 0 };
+  currentLayers?: ConsumerLayers = { spatialLayer: 0 };
   requests: number[] = [];
 
   constructor(readonly type = 'simulcast') { super(); }
@@ -83,12 +83,12 @@ class FakeConsumer extends EventEmitter {
     this.observer.emit('close');
   }
 
-  asConsumer() { return this as unknown as Consumer; }
+  asConsumer(): Consumer { return this as never; }
 }
 
 function setup(clock = new FakeClock(), version = '3.32.1') {
   const transport = new FakeTransport();
-  const allocation = VideoAllocation.create(transport as unknown as WebRtcTransport, supports332Receive(version), clock);
+  const allocation = VideoAllocation.create(transport as never, supports332Receive(version), clock);
   function add(consumer = new FakeConsumer()) {
     allocation?.register(consumer.asConsumer(), () => consumer.canForward);
     allocation?.ready(consumer.asConsumer());
@@ -406,8 +406,8 @@ test('a silent Firefox camera layer falls back once for all affected receivers a
         rid, packetCount: packets[[2, 0, 1][i]], packetsRepaired: 0, score: 10,
       }));
     },
-  } as unknown as Producer;
-  const ingress = VideoAllocation.watchFirefoxCamera(producer, true, clock);
+  };
+  const ingress = VideoAllocation.watchFirefoxCamera(producer as never, true, clock);
   const receivers = [2, 2, 0].map(layer => {
     const c = new FakeConsumer();
     c.layersChanged(layer);

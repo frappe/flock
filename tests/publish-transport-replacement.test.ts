@@ -2,6 +2,24 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 
+type SendStub = {
+  id: string;
+  closed?: boolean;
+  produce: (opts?: unknown) => Promise<unknown>;
+};
+
+type CallInternals = {
+  retained: Map<string, unknown>;
+  publications: Map<string, {id: string}>;
+  transports: {send?: SendStub};
+  generation: number;
+  replaceMediaTransport: (slot: string, generation: number) => Promise<void>;
+};
+
+function internals(call: Call): CallInternals {
+  return call as never;
+}
+
 test('a publication in flight when the send transport is replaced continues on the replacement', async t => {
   if (!('MediaStream' in globalThis)) {
     Reflect.set(globalThis, 'MediaStream', class { constructor(private tracks: unknown[]) {} getTracks() { return this.tracks; } });
@@ -15,24 +33,24 @@ test('a publication in flight when the send transport is replaced continues on t
   t.mock.method(call, 'processInput' as never, (async (_source: string, raw: unknown) => raw) as never);
   let stopped = 0;
   const track = {kind: 'audio', readyState: 'live', enabled: true, stop() { stopped++; }, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }};
-  (Reflect.get(call, 'retained') as Map<string, unknown>).set('mic', track);
+  (internals(call).retained).set('mic', track);
 
   const produced: string[] = [];
-  const replacement = {id: 'send-2', closed: false, async produce() {
+  const replacement: SendStub = {id: 'send-2', closed: false, async produce() {
     produced.push('send-2');
     return {id: 'producer-2', kind: 'audio', track, on() {}, close() {}};
   }};
-  let send: {id: string} = {id: 'send-1', closed: false, async produce() {
+  let send: SendStub | undefined = {id: 'send-1', closed: false, async produce() {
     produced.push('send-1');
     send = replacement;
     throw Object.assign(new Error('queue stopped'), {name: 'AwaitQueueStoppedError'});
-  }} as never;
-  t.mock.getter(Reflect.get(call, 'transports'), 'send', () => send);
+  }};
+  t.mock.getter(internals(call).transports, 'send', () => send);
 
   const published = await call.publish('mic');
   assert.equal(published, track);
   assert.deepEqual(produced, ['send-1', 'send-2'], 'the publication moves to the replacement transport');
-  assert.equal((Reflect.get(call, 'publications') as Map<string, {id: string}>).get('mic')?.id, 'producer-2');
+  assert.equal(internals(call).publications.get('mic')?.id, 'producer-2');
   assert.equal(stopped, 0, 'the captured track is kept');
 });
 
@@ -48,28 +66,28 @@ test('a publication waits out a send transport replacement that has detached the
   t.mock.method(call as never, 'request' as never, (async () => ({})) as never);
   t.mock.method(call, 'processInput' as never, (async (_source: string, raw: unknown) => raw) as never);
   const track = {kind: 'video', readyState: 'live', enabled: true, stop() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }};
-  (Reflect.get(call, 'retained') as Map<string, unknown>).set('camera', track);
+  internals(call).retained.set('camera', track);
 
   let stopQueue!: (error: Error) => void;
-  const replacement = {id: 'send-2', async produce() { return {id: 'producer-2', kind: 'video', track, on() {}, close() {}}; }};
-  let send: unknown = {id: 'send-1', produce: () => new Promise((_, reject) => { stopQueue = reject; })};
-  const lifecycle = Reflect.get(call, 'transports');
+  const replacement: SendStub = {id: 'send-2', async produce() { return {id: 'producer-2', kind: 'video', track, on() {}, close() {}}; }};
+  let send: SendStub | undefined = {id: 'send-1', produce: () => new Promise((_, reject) => { stopQueue = reject; })};
+  const lifecycle = internals(call).transports;
   t.mock.getter(lifecycle, 'send', () => send);
-  t.mock.method(lifecycle, 'replace', async (_slot: string, _generation: number, releaseMedia: () => void) => {
+  t.mock.method(lifecycle, 'replace' as never, (async (_slot: string, _generation: number, releaseMedia: () => void) => {
     releaseMedia();
     send = undefined;
     stopQueue(Object.assign(new Error('queue stopped'), {name: 'AwaitQueueStoppedError'}));
     await new Promise(resolve => setTimeout(resolve, 20));
     send = replacement;
     return replacement;
-  });
+  }) as never);
 
   const published = call.publish('camera');
   await new Promise(resolve => setImmediate(resolve));
-  const replaceMediaTransport = Reflect.get(call, 'replaceMediaTransport') as (slot: string, generation: number) => Promise<void>;
-  await Promise.all([replaceMediaTransport.call(call, 'send', Reflect.get(call, 'generation')), published]);
+  const replaceMediaTransport = internals(call).replaceMediaTransport;
+  await Promise.all([replaceMediaTransport.call(call, 'send', internals(call).generation), published]);
   assert.equal(await published, track);
-  assert.equal((Reflect.get(call, 'publications') as Map<string, {id: string}>).get('camera')?.id, 'producer-2');
+  assert.equal(internals(call).publications.get('camera')?.id, 'producer-2');
 });
 
 function replacing(t: import('node:test').TestContext) {
@@ -84,18 +102,18 @@ function replacing(t: import('node:test').TestContext) {
   t.mock.method(call as never, 'request' as never, (async () => ({})) as never);
   let stopped = 0;
   const track = {kind: 'video', readyState: 'live', enabled: true, stop() { stopped++; this.readyState = 'ended'; }, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }};
-  const retained = Reflect.get(call, 'retained') as Map<string, unknown>;
+  const retained = internals(call).retained;
   retained.set('camera', track);
   const produced: string[] = [];
-  const replacement = {id: 'send-2', async produce() { produced.push('send-2'); return {id: 'producer-2', kind: 'video', track, on() {}, close() {}}; }};
+  const replacement: SendStub = {id: 'send-2', async produce() { produced.push('send-2'); return {id: 'producer-2', kind: 'video', track, on() {}, close() {}}; }};
   let finish!: () => void;
-  let send: unknown = {id: 'send-1', async produce() {
+  let send: SendStub | undefined = {id: 'send-1', async produce() {
     produced.push('send-1');
     send = undefined;
     Reflect.set(call, 'sendReplacement', new Promise<void>(resolve => { finish = resolve; }));
     throw Object.assign(new Error('queue stopped'), {name: 'AwaitQueueStoppedError'});
   }};
-  t.mock.getter(Reflect.get(call, 'transports'), 'send', () => send);
+  t.mock.getter(internals(call).transports, 'send', () => send);
   const settle = async (ok: boolean) => { await new Promise(resolve => setTimeout(resolve, 5)); if (ok) send = replacement; finish(); };
   return {call, track, retained, produced, settle, stopped: () => stopped, detach: () => { send = undefined; Reflect.set(call, 'sendReplacement', new Promise<void>(resolve => { finish = resolve; })); }};
 }

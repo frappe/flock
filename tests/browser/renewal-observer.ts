@@ -48,7 +48,9 @@ export function startRenewalObserver({denied, collectIntervals}: {denied: string
     return publication && (publication.connection + ':' + publication.source);
   };
   const progress = (key: string, producerId: string, kind: TrackGap['kind'], count: number, now: number, rtp?: number) => {
-    const gap = gaps[key] ??= {kind, producerId, count, last: now, startedAt: performance.timeOrigin + now, worst: 0, ...(collectIntervals ? {lastRtp: rtp} : {})};
+    const nextGap: TrackGap = {kind, producerId, count, last: now, startedAt: performance.timeOrigin + now, worst: 0};
+    if (collectIntervals) nextGap.lastRtp = rtp;
+    const gap = gaps[key] ??= nextGap;
     if (gap.stopped || now <= gap.last || (producerId === gap.producerId && count === gap.count)) return;
     recordGap(gap, now, rtp, kind === 'video' && producerId === gap.producerId ? count - gap.count : undefined);
     if (collectIntervals) gap.lastRtp = rtp;
@@ -119,7 +121,7 @@ export function startRenewalObserver({denied, collectIntervals}: {denied: string
 
   w.renewalObservation = () => ({
     gaps, closed, status: document.querySelector('#status')?.textContent,
-    sampleError: sampleError === undefined ? undefined : String(sampleError),
+    sampleError: sampleError === undefined ? undefined : sampleError instanceof Error ? `${sampleError.name}: ${sampleError.message}` : typeof sampleError === 'string' ? sampleError : JSON.stringify(sampleError),
   });
   w.finishRenewalObservation = async () => {
     stopped = true;

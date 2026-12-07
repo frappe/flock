@@ -3,7 +3,7 @@ import {AuthError, type Grant} from './auth.js';
 
 type Producer = {
   kind: string;
-  appData: Record<string, unknown>;
+  appData: {source?: unknown};
   close(): void;
 };
 
@@ -96,7 +96,7 @@ function closeDeniedMedia<Peer extends Receiver>(
       : actions.includes('publish_video') && actions.includes('publish_screen');
     if (allowed) continue;
     for (const receiver of peers) {
-      for (const consumer of [...receiver.consumers.values()]) {
+      for (const consumer of Array.from(receiver.consumers.values())) {
         if (consumer.producerId === id) consumer.close();
       }
     }

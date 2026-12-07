@@ -6,21 +6,22 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 import {Call} from '@finch/core';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 type Rec={event:string;bytes:number;data:any};
 async function joinRaw(port:number,secret:string,room:string,subject:string,box:Rec[]){
   const grant=await(await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
   const ws=new WebSocket(`ws://127.0.0.1:${port}/signal`);
   await new Promise(r=>ws.once('open',r));
-  ws.on('message',raw=>{const s=raw.toString();try{const m=JSON.parse(s);if(m.event)box.push({event:m.event,bytes:Buffer.byteLength(s),data:m.data});}catch{}});
-  const reply=await new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
+  ws.on('message',raw=>{const s=decodeRawData(raw);try{const m=JSON.parse(s);if(m.event)box.push({event:m.event,bytes:Buffer.byteLength(s),data:m.data});}catch{}});
+  const reply=await new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
   assert.ok(reply.result,'join admitted: '+JSON.stringify(reply.error));
   return {ws,grant,joined:reply.result};
 }
 function rpc(ws:WebSocket,id:number,method:string,data:any={}){
   return new Promise<any>((resolve,reject)=>{
     const t=setTimeout(()=>reject(Error(method+' timeout')),5000);
-    const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(t);ws.off('message',on);m.error?reject(Error(m.error.code)):resolve(m.result);}};
+    const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(t);ws.off('message',on);if(m.error)reject(Error(m.error.code));else resolve(m.result);}};
     ws.on('message',on);ws.send(JSON.stringify({id,method,data}));
   });
 }
@@ -51,8 +52,8 @@ test('large rooms coalesce roster fan-out into count summaries with cursor recov
     assert.equal(last?.data.count,N,'summary carries the member count');
     assert.ok(typeof last?.data.cursor==='number');
     const probe=sockets[0];
-    let items:any[]=[],next:string|null=null,cursor=0;
-    do{const page=await rpc(probe,1000+Math.floor(Math.random()*1000), 'rosterSnapshot',next?{next}:{limit:16});items.push(...page.items);next=page.next;cursor=page.cursor;}while(next);
+    let items:any[]=[],next:string|null=null;
+    do{const page=await rpc(probe,1000+Math.floor(Math.random()*1000), 'rosterSnapshot',next?{next}:{limit:16});items.push(...page.items);next=page.next;}while(next);
     assert.equal(items.length,N);
     let rebuilt=new Map<string,any>(),c=0;
     for(;;){const page=await rpc(probe,2000,'rosterDeltas',{cursor:c,limit:64});for(const d of page.items){if(d.removed)rebuilt.delete(d.removed);else rebuilt.set(d.participant.connection,d.participant);}c=page.cursor;if(!page.more)break;}

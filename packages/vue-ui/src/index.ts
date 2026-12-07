@@ -4,7 +4,6 @@ import {
   ref,
   computed,
   type PropType,
-  type VNode,
 } from "vue";
 import { useMeeting, useTrack, type Participant } from "@finch/vue";
 export interface Strings {
@@ -39,11 +38,16 @@ export const defaultStrings: Strings = {
     })[code] ?? message,
 };
 const stringProp = {
+  // SAFETY: Vue runtime prop constructor carries PropType metadata only.
   type: Object as PropType<Partial<Strings>>,
   default: () => ({}),
 };
 export const Track = defineComponent({
-  props: { track: Object as PropType<MediaStreamTrack>, local: Boolean },
+  props: {
+    // SAFETY: Vue runtime prop constructor carries PropType metadata only.
+    track: Object as PropType<MediaStreamTrack>,
+    local: Boolean,
+  },
   setup(props) {
     const element = ref<HTMLMediaElement | null>(null);
     useTrack(
@@ -65,6 +69,7 @@ export const Track = defineComponent({
 });
 export const ParticipantTile = defineComponent({
   props: {
+    // SAFETY: Vue runtime prop constructor carries PropType metadata only.
     participant: { type: Object as PropType<Participant>, required: true },
     strings: stringProp,
   },
@@ -186,7 +191,7 @@ export const DeviceChooser = defineComponent({
             },
             s.refresh,
           ),
-          session.speakerSupported?h('label',['Speaker',h('select',{'aria-label':'Speaker device',onChange:(e:Event)=>run(()=>session.selectSpeaker((e.target as HTMLSelectElement).value))},[h('option',{value:''},'Default'),...devices.value.filter(d=>d.kind==='audiooutput').map(d=>h('option',{key:d.deviceId,value:d.deviceId},d.label||'Speaker'))])]):null,
+          session.speakerSupported?h('label',['Speaker',h('select',{'aria-label':'Speaker device',onChange:(e:Event)=>{const target=e.target;if(target instanceof HTMLSelectElement)void run(()=>session.selectSpeaker(target.value));}},[h('option',{value:''},'Default'),...devices.value.filter(d=>d.kind==='audiooutput').map(d=>h('option',{key:d.deviceId,value:d.deviceId},d.label||'Speaker'))])]):null,
           ...(["mic", "camera"] as const).map((source) =>
             h("label", [
               s[source],
@@ -195,13 +200,12 @@ export const DeviceChooser = defineComponent({
                 {
                   "aria-label": s[source] + " device",
                   value: snapshot.value.localTracks[source]?.getSettings().deviceId ?? "",
-                  onChange: (e: Event) =>
-                    run(() =>
-                      session.selectDevice(
-                        source,
-                        (e.target as HTMLSelectElement).value,
-                      ),
-                    ),
+                  onChange: (e: Event) => {
+                    const target = e.target;
+                    if (target instanceof HTMLSelectElement) {
+                      void run(() => session.selectDevice(source, target.value));
+                    }
+                  },
                 },
                 [
                   h("option", { value: "", disabled: true }, s.devices),
@@ -277,12 +281,12 @@ export const DailyPanel=defineComponent({setup(){
  return ()=>h('aside',{'aria-label':'In-call activity'},[
   snapshot.value.daily.pinned?h('section',{'aria-label':'Pinned message'},[snapshot.value.daily.pinned.text,host()?h('button',{onClick:()=>run(session.pinChat(null))},'Unpin'):null]):null,
   ...(snapshot.value.daily.polls??[]).map(p=>h('section',{key:p.id,'aria-label':'Poll'},[h('p',null,p.question),...p.options.map((option,i)=>h('button',{key:i,disabled:p.closed,onClick:()=>run(session.votePoll(p.id,i))},`${option}: ${p.tallies[i]}`)),host()&&!p.closed?h('button',{onClick:()=>run(session.closePoll(p.id))},'Close poll'):null])),
-  host()?h('form',{onSubmit:(e:Event)=>{e.preventDefault();run(session.createPoll(question.value,options.value.split('\n')).then(()=>{question.value='';options.value='';}));}},[h('input',{'aria-label':'Poll question',value:question.value,onInput:(e:Event)=>question.value=(e.target as HTMLInputElement).value}),h('textarea',{'aria-label':'Poll options, one per line',value:options.value,onInput:(e:Event)=>options.value=(e.target as HTMLTextAreaElement).value}),h('button',{type:'submit'},'Create poll')]):null,
+  host()?h('form',{onSubmit:(e:Event)=>{e.preventDefault();run(session.createPoll(question.value,options.value.split('\n')).then(()=>{question.value='';options.value='';}));}},[h('input',{'aria-label':'Poll question',value:question.value,onInput:(e:Event)=>{if(e.target instanceof HTMLInputElement)question.value=e.target.value;}}),h('textarea',{'aria-label':'Poll options, one per line',value:options.value,onInput:(e:Event)=>{if(e.target instanceof HTMLTextAreaElement)options.value=e.target.value;}}),h('button',{type:'submit'},'Create poll')]):null,
 
   h('button',{onClick:()=>{open.value=!open.value;session.setChatOpen(open.value);}},`Chat (${snapshot.value.unreadChat})`),
   open.value?h('section',{'aria-label':'Chat'},[
    ...snapshot.value.daily.messages.map(m=>h('p',{key:m.id},[`${m.subject}: ${m.text}`,host()?h('button',{onClick:()=>run(session.pinChat(m.id))},'Pin message'):null])),
-   h('form',{onSubmit:(e:Event)=>{e.preventDefault();run(session.sendChat(text.value).then(()=>text.value=''));}},[h('input',{'aria-label':'Message',value:text.value,maxLength:4096,onInput:(e:Event)=>text.value=(e.target as HTMLInputElement).value}),h('button',{type:'submit'},'Send')])]):null,
+   h('form',{onSubmit:(e:Event)=>{e.preventDefault();run(session.sendChat(text.value).then(()=>text.value=''));}},[h('input',{'aria-label':'Message',value:text.value,maxLength:4096,onInput:(e:Event)=>{if(e.target instanceof HTMLInputElement)text.value=e.target.value;}}),h('button',{type:'submit'},'Send')])]):null,
   h('button',{onClick:()=>run(session.setHand(!snapshot.value.daily.hands.some(x=>snapshot.value.participants.some(p=>p.local&&p.connection===x.connection))))},'Raise or lower hand'),
   h('ol',{'aria-label':'Raised hands'},snapshot.value.daily.hands.map(hand=>h('li',{key:hand.connection},[hand.subject,h('button',{onClick:()=>run(session.setHand(false,hand.connection))},'Lower hand')]))),
   ...(['👍','👏','❤️','😂','🎉'] as const).map(emoji=>h('button',{key:emoji,'aria-label':`React ${emoji}`,onClick:()=>run(session.react(emoji))},emoji)),

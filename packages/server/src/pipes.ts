@@ -5,6 +5,7 @@ import {bootMs,deadlines,streamDeadlines,deadlineBatch,createAuthorizedStream} f
 export type Origin={shard:ExecutionShard;producer:types.Producer;authority:()=>number};
 type Pair={source:types.PipeTransport;destination:types.PipeTransport;entries:number;from:ExecutionShard;to:ExecutionShard};
 type Entry={origin:Origin;destination:ExecutionShard;references:Set<string>;ready:Promise<void>;pair?:Pair;consumer?:types.Consumer;producer?:types.Producer;closed:boolean;detachOrigin?:()=>void};
+type SocketObservation={port:number}&Awaited<ReturnType<typeof udpObservation>>;
 export class RoomPipes{
  private pairs=new Map<string,Promise<Pair>>();
  private claims=new Map<string,number>();
@@ -54,13 +55,14 @@ export class RoomPipes{
   if(origin.shard===destination)return {release:()=>{},producer:origin.producer};
   const key=this.key(origin,destination);let entry=this.entries.get(key);
   if(!entry){
-   entry={origin,destination,references:new Set(),ready:undefined as any,closed:false};
-   const current=entry;this.entries.set(key,entry);
+   const created:Entry={origin,destination,references:new Set(),ready:Promise.resolve(),closed:false};
+   entry=created;
+   const current=created;this.entries.set(key,created);
    const ensureDemand=()=>{
     if(current.closed||!current.references.size)throw Error('Pipe demand became obsolete');
     return authorize();
    };
-   entry.ready=(async()=>{
+   created.ready=(async()=>{
     const pair=await this.pair(origin.shard,destination);current.pair=pair;pair.entries++;
     try{
      ensureDemand();
@@ -102,12 +104,12 @@ export class RoomPipes{
  }
  async refresh(publications?:ReadonlySet<string>){
   const entries=[...this.entries.values()].filter(entry=>!publications||publications.has(entry.origin.producer.id));
-  const pairs=publications?[...new Set(entries.flatMap(entry=>entry.pair?[entry.pair]:[]))]:await Promise.all([...this.pairs.values()]);
+  const pairs=publications?[...new Set(entries.flatMap(entry=>entry.pair?[entry.pair]:[]))]:await Promise.all(this.pairs.values());
   await Promise.all(pairs.map(p=>this.armPair(p)));
   await deadlineBatch(entries.map(entry=>async()=>{await entry.ready;if(!entry.closed)await this.arm(entry);}),32);
  }
  async workers(){
-  const rows=new Map<number,{transports:number;consumers:number;producers:number;references:number;sockets:any[]}>();
+  const rows=new Map<number,{transports:number;consumers:number;producers:number;references:number;sockets:SocketObservation[]}>();
   const row=(index:number)=>{if(!rows.has(index))rows.set(index,{transports:0,consumers:0,producers:0,references:0,sockets:[]});return rows.get(index)!;};
   for(const pending of this.pairs.values()){
    const p=await pending.catch(()=>undefined);if(!p)continue;
@@ -117,5 +119,5 @@ export class RoomPipes{
   return rows;
  }
  snapshot(){return {pairs:this.pairs.size,representations:this.entries.size,references:[...this.entries.values()].reduce((n,e)=>n+e.references.size,0)};}
- close(){this.stopped=true;for(const [key,e]of [...this.entries])this.remove(key,e);}
+ close(){this.stopped=true;for(const [key,e]of Array.from(this.entries))this.remove(key,e);}
 }

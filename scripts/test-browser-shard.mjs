@@ -29,7 +29,7 @@ if (!Number.isInteger(index) || !Number.isInteger(total) || index < 1 || index >
 const extra = argv.filter(arg => arg !== '--print' && arg !== shardArg);
 
 const files = readdirSync(specDir).filter(name => name.endsWith('.spec.ts')).sort();
-const shards = Array.from({length: total}, () => []);
+const shards = Array.from({length: total}, () => files.slice(0, 0));
 
 if (total === 3) {
   const planned = new Set();

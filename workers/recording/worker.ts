@@ -3,13 +3,16 @@ import {access,mkdir,readFile,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
-import {chromium,type Browser,type Page} from '@playwright/test';
-import {WebSocket} from 'ws';
+import {chromium,type Page} from '@playwright/test';
+import {WebSocket,type RawData} from 'ws';
 import {Segments,finalize} from './media.js';
 
 type Status={live:boolean;collect:boolean;ended_ms:number|null;stop_reason:string|null;remaining_ms:number};
 type Job=Status&{run:string;attempt:string;credential:string;capture:string;url:string;allowance:number;
  min_free:number;started_ms:number;project:string};
+type WorkerFence={run:string;attempt:string;credential:string};
+type FinishGap={start_ms:number;end_ms:number;reason:string};
+type ControlPayload=Partial<WorkerFence&{duration_ms:number;partial:boolean;gaps:FinishGap[];retry:boolean}>;
 const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
 const control=new URL(process.env.CONTROL_URL??'http://127.0.0.1:8020');
 if(control.protocol!=='http:'||control.hostname!=='127.0.0.1')throw Error('Recording worker needs loopback control');
@@ -29,13 +32,13 @@ const shutdown=()=>{stopping=true;};
 process.once('SIGTERM',shutdown);
 process.once('SIGINT',shutdown);
 
-async function call(action:string,payload:Record<string,unknown>={}){
+async function call<T>(action:string,payload:ControlPayload={}):Promise<T>{
  const response=await fetch(new URL('/internal/v1/recording-'+action,control),{
   method:'POST',headers:{authorization:'Bearer '+key,'x-flock-protocol':'1','content-type':'application/json'},
   body:JSON.stringify({...payload,pool:'recording',worker}),signal:AbortSignal.timeout(4000),
  });
  if(!response.ok)throw Error('recording_control_'+response.status);
- return response.json();
+ return await response.json();
 }
 
 function connect(job:Job){
@@ -53,8 +56,9 @@ function connect(job:Job){
  };
  ws.on('close',disconnect);
  ws.on('error',disconnect);
- ws.on('message',raw=>{
-  const {id,result,error}=JSON.parse(raw.toString());
+ ws.on('message',(raw:RawData)=>{
+  const text=Buffer.isBuffer(raw)?raw.toString('utf8'):Array.isArray(raw)?Buffer.concat(raw).toString('utf8'):Buffer.from(raw).toString('utf8');
+  const {id,result,error}=JSON.parse(text);
   const request=pending.get(id);
   if(!request)return;
   pending.delete(id);
@@ -137,14 +141,14 @@ async function work(job:Job){
   await mkdir(directory,{recursive:true,mode:0o700});
   if(job.collect){
    capture=await renderer(job,segments);
-   await call('ready',fence);
+   await call<void>('ready',fence);
    tookMedia=true;
    while(status.live&&!stopping&&!abort.signal.aborted){
     const failure=await capture.failure();
     if(failure){
      try{
       const began=performance.now();
-      status=await call('heartbeat',fence);
+      status=await call<Status>('heartbeat',fence);
       lastLease=began+status.remaining_ms;
      }catch{}
      partial=status.live;
@@ -161,7 +165,7 @@ async function work(job:Job){
   if(abort.signal.aborted)return;
   const recovered=await segments.recover();
   if(!recovered){
-   await call('finish',fence);
+   await call<void>('finish',fence);
    console.log('Recording outcome: failed (no committed media)');
    return;
   }
@@ -173,11 +177,11 @@ async function work(job:Job){
   const relativeEnd=Math.min(14_400_000,Math.max(0,(status.ended_ms??Date.now())-job.started_ms));
   partial||=relativeEnd-duration>2000;
   const gaps=partial?[{start_ms:Math.min(relativeEnd,duration),end_ms:relativeEnd,reason:'source_interrupted'}]:[];
-  const outcome=await call('finish',{...fence,duration_ms:duration,partial,gaps});
+  const outcome=await call<{state:string}>('finish',{...fence,duration_ms:duration,partial,gaps});
   console.log('Recording outcome: '+outcome.state);
  }catch(error){
   const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
-  if(!abort.signal.aborted)await call('finish',{...fence,retry:tookMedia||!job.collect}).catch(()=>{});
+  if(!abort.signal.aborted)await call<void>('finish',{...fence,retry:tookMedia||!job.collect}).catch(()=>{});
   console.log('Recording attempt interrupted'+(detail?' ('+detail+')':''));
  }finally{
   abort.abort();

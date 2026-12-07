@@ -1,5 +1,17 @@
 import {randomUUID} from 'node:crypto';
 import {AuthError,type Grant} from './auth.js';
+const REACTIONS=new Set(['👍','👏','❤️','😂','🎉']);
+function inputEntries(value:unknown,code:string,message:string):Map<string,unknown>{
+ if(!value||typeof value!=='object'||Array.isArray(value))throw new AuthError(code,message);
+ return new Map(Object.entries(value));
+}
+function stringField(fields:Map<string,unknown>,key:string):string|undefined{
+ const value=fields.get(key);
+ return typeof value==='string'?value:undefined;
+}
+function rejectUnknownKeys(fields:Map<string,unknown>,allowed:ReadonlySet<string>,code:string,message:string){
+ for(const key of fields.keys())if(!allowed.has(key))throw new AuthError(code,message);
+}
 export class Daily {
  private messages:{id:string;connection:string;subject:string;time:number;text:string}[]=[];
  private rates=new Map<string,number[]>();
@@ -9,23 +21,37 @@ export class Daily {
  private order=0;
  private host(g:Grant){if(g.role_policy?!['host','cohost'].includes(g.role??''):!g.actions.includes('moderate_hands'))throw new AuthError('action_denied','Host or cohost required');}
  private pollView(p:NonNullable<ReturnType<typeof this.polls.get>>){const {votes,...view}=p;return {...view,options:[...p.options],tallies:p.options.map((_,i)=>[...votes.values()].filter(v=>v===i).length)};}
- createPoll(g:Grant,b:any){
+ createPoll(g:Grant,raw:unknown){
   this.host(g);
-  if(Object.keys(b).some(k=>!['question','options'].includes(k)) || typeof b.question!=='string' || !b.question.trim() || Buffer.byteLength(b.question)>1024 || !Array.isArray(b.options) || b.options.length<2 || b.options.length>10 || b.options.some((o:any)=>typeof o!=='string'||!o.trim()||Buffer.byteLength(o)>256) || new Set(b.options).size!==b.options.length)throw new AuthError('invalid_poll','Provide a question and 2–10 distinct options');
+  const b=inputEntries(raw,'invalid_poll','Provide a question and 2–10 distinct options');
+  rejectUnknownKeys(b,new Set(['question','options']),'invalid_poll','Provide a question and 2–10 distinct options');
+  const question=stringField(b,'question');
+  const rawOptions=b.get('options');
+  const options:string[]=[];
+  if(Array.isArray(rawOptions)){
+   for(const option of rawOptions){
+    if(typeof option!=='string'||!option.trim()||Buffer.byteLength(option)>256){options.length=0;break;}
+    options.push(option);
+   }
+  }
+  if(!question || !question.trim() || Buffer.byteLength(question)>1024 || options.length<2 || options.length>10 || new Set(options).size!==options.length)throw new AuthError('invalid_poll','Provide a question and 2–10 distinct options');
   this.limit(g,'poll',3,10000);
   if(this.polls.size>=20){const closed=[...this.polls.values()].find(p=>p.closed);if(!closed)throw new AuthError('poll_limit','Close a poll first');this.polls.delete(closed.id);}
-  const poll={id:randomUUID(),question:b.question,options:[...b.options] as string[],subject:g.subject,connection:g.connection,time:Date.now(),closed:false,votes:new Map<string,number>()};
+  const poll={id:randomUUID(),question,options,subject:g.subject,connection:g.connection,time:Date.now(),closed:false,votes:new Map<string,number>()};
   this.polls.set(poll.id,poll);return this.pollView(poll);
  }
- votePoll(g:Grant,b:any){
-  if(Object.keys(b).some(k=>!['poll','option'].includes(k)))throw new AuthError('invalid_poll','Unknown fields');
-  const poll=this.polls.get(b.poll);if(!poll)throw new AuthError('invalid_poll','Unknown poll');
+ votePoll(g:Grant,raw:unknown){
+  const b=inputEntries(raw,'invalid_poll','Unknown fields');
+  rejectUnknownKeys(b,new Set(['poll','option']),'invalid_poll','Unknown fields');
+  const pollId=stringField(b,'poll');
+  const poll=pollId?this.polls.get(pollId):undefined;if(!poll)throw new AuthError('invalid_poll','Unknown poll');
   if(poll.closed)throw new AuthError('poll_closed','Poll is closed');
-  if(!Number.isInteger(b.option)||b.option<0||b.option>=poll.options.length)throw new AuthError('invalid_option','Unknown option');
-  this.limit(g,'vote',10,10000);poll.votes.set(g.subject,b.option);return this.pollView(poll);
+  const option=b.get('option');
+  if(typeof option!=='number'||!Number.isInteger(option)||option<0||option>=poll.options.length)throw new AuthError('invalid_option','Unknown option');
+  this.limit(g,'vote',10,10000);poll.votes.set(g.subject,option);return this.pollView(poll);
  }
- closePoll(g:Grant,b:any){this.host(g);if(Object.keys(b).some(k=>k!=='poll'))throw new AuthError('invalid_poll','Unknown fields');const poll=this.polls.get(b.poll);if(!poll)throw new AuthError('invalid_poll','Unknown poll');this.limit(g,'close_poll',10,10000);poll.closed=true;return this.pollView(poll);}
- pinChat(g:Grant,b:any){this.host(g);if(Object.keys(b).some(k=>k!=='message'))throw new AuthError('invalid_message','Unknown fields');const message=b.message===null?null:this.messages.find(m=>m.id===b.message);if(message===undefined)throw new AuthError('invalid_message','Unknown message');this.limit(g,'pin',10,10000);this.pinned=message;return message;}
+ closePoll(g:Grant,raw:unknown){this.host(g);const b=inputEntries(raw,'invalid_poll','Unknown fields');rejectUnknownKeys(b,new Set(['poll']),'invalid_poll','Unknown fields');const pollId=stringField(b,'poll');const poll=pollId?this.polls.get(pollId):undefined;if(!poll)throw new AuthError('invalid_poll','Unknown poll');this.limit(g,'close_poll',10,10000);poll.closed=true;return this.pollView(poll);}
+ pinChat(g:Grant,raw:unknown){this.host(g);const b=inputEntries(raw,'invalid_message','Unknown fields');rejectUnknownKeys(b,new Set(['message']),'invalid_message','Unknown fields');const messageId=stringField(b,'message');const message=b.get('message')===null?null:messageId?this.messages.find(m=>m.id===messageId):undefined;if(message===undefined)throw new AuthError('invalid_message','Unknown message');this.limit(g,'pin',10,10000);this.pinned=message;return message;}
 
  snapshot(){return {polls:[...this.polls.values()].map(p=>this.pollView(p)),pinned:this.pinned,messages:[...this.messages],hands:[...this.hands.values()].sort((a,b)=>a.order-b.order)};}
  private limit(g:Grant,kind:string,count:number,window:number){
@@ -38,28 +64,36 @@ export class Daily {
  private key(g:Grant){return JSON.stringify([g.subject,g.endpoint]);}
  attach(g:Grant){const hand=this.hands.get(this.key(g));if(hand)hand.connection=g.connection;}
  forget(g:Grant){return this.hands.delete(this.key(g));}
- hand(g:Grant,b:any){
-  if(typeof b.raised!=='boolean')throw new AuthError('invalid_hand','Specify raised');
+ hand(g:Grant,raw:unknown){
+  const b=inputEntries(raw,'invalid_hand','Specify raised');
+  const raised=b.get('raised');
+  if(typeof raised!=='boolean')throw new AuthError('invalid_hand','Specify raised');
   let key=this.key(g);
-  if(b.connection && b.connection!==g.connection){
-   if(b.raised || !g.actions.includes('moderate_hands'))throw new AuthError('action_denied','Only hosts can lower another hand');
-   const entry=[...this.hands.entries()].find(([,h])=>h.connection===b.connection);if(entry)key=entry[0];else return this.snapshot().hands;
+  const connection=stringField(b,'connection');
+  if(connection && connection!==g.connection){
+   if(raised || !g.actions.includes('moderate_hands'))throw new AuthError('action_denied','Only hosts can lower another hand');
+   const entry=[...this.hands.entries()].find(([,h])=>h.connection===connection);if(entry)key=entry[0];else return this.snapshot().hands;
   }
   this.limit(g,'hand',10,10000);
-  if(b.raised){if(!this.hands.has(key))this.hands.set(key,{subject:g.subject,endpoint:g.endpoint,connection:g.connection,time:Date.now(),order:++this.order});}
+  if(raised){if(!this.hands.has(key))this.hands.set(key,{subject:g.subject,endpoint:g.endpoint,connection:g.connection,time:Date.now(),order:++this.order});}
   else this.hands.delete(key);
   return this.snapshot().hands;
  }
- reaction(g:Grant,b:any){
-  if(!['👍','👏','❤️','😂','🎉'].includes(b.emoji))throw new AuthError('invalid_reaction','Choose a supported reaction');
+ reaction(g:Grant,raw:unknown){
+  const b=inputEntries(raw,'invalid_reaction','Choose a supported reaction');
+  const emoji=stringField(b,'emoji');
+  if(!emoji||!REACTIONS.has(emoji))throw new AuthError('invalid_reaction','Choose a supported reaction');
   this.limit(g,'reaction',3,5000);
-  return {connection:g.connection,subject:g.subject,emoji:b.emoji,time:Date.now(),expiresAt:Date.now()+3000};
+  return {connection:g.connection,subject:g.subject,emoji,time:Date.now(),expiresAt:Date.now()+3000};
  }
- chat(g:Grant,b:any){
-  if(Object.keys(b).some(k=>k!=='text')||typeof b.text!=='string'||!b.text.trim())throw new AuthError('invalid_message','Send nonempty text only');
-  if(Buffer.byteLength(b.text,'utf8')>4096)throw new AuthError('message_too_large','Maximum chat size is 4096 UTF-8 bytes');
+ chat(g:Grant,raw:unknown){
+  const b=inputEntries(raw,'invalid_message','Send nonempty text only');
+  rejectUnknownKeys(b,new Set(['text']),'invalid_message','Send nonempty text only');
+  const text=stringField(b,'text');
+  if(!text||!text.trim())throw new AuthError('invalid_message','Send nonempty text only');
+  if(Buffer.byteLength(text,'utf8')>4096)throw new AuthError('message_too_large','Maximum chat size is 4096 UTF-8 bytes');
   this.limit(g,'chat',5,10000);
-  const message={id:randomUUID(),connection:g.connection,subject:g.subject,time:Date.now(),text:b.text};
+  const message={id:randomUUID(),connection:g.connection,subject:g.subject,time:Date.now(),text};
   this.messages.push(message);if(this.messages.length>100)this.messages.shift();return message;
  }
 }

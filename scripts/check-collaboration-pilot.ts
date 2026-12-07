@@ -14,7 +14,7 @@ try{
  async function join(user:string,password:unknown){
   const context=await browser.newContext({permissions:['microphone','camera']});
   if(process.env.PILOT_CHECK_ICE==='relay')await context.addInitScript(()=>{
-   const Native=window.RTCPeerConnection,peers:RTCPeerConnection[]=[];(window as any).__pilotPeers=peers;
+   const Native=window.RTCPeerConnection,peers:RTCPeerConnection[]=[];Object.assign(window,{__pilotPeers:peers});
    window.RTCPeerConnection=class extends Native {
     constructor(config?:RTCConfiguration){super({...config,iceTransportPolicy:'relay'});peers.push(this);}
     setConfiguration(config:RTCConfiguration){super.setConfiguration({...config,iceTransportPolicy:'relay'});}

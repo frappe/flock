@@ -2,6 +2,27 @@ import {chromium, expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 
+type RenewalGap = {
+  kind: string;
+  count: number;
+  last: number;
+  sampled: number;
+  worst: number;
+  samplingGap: number;
+  worstAt?: number;
+};
+
+declare global {
+  interface Window {
+    renewalPeers?: RTCPeerConnection[];
+    renewalGaps?: Record<string, RenewalGap>;
+    renewalReading?: boolean;
+    renewalSample?: Promise<void>;
+    renewalMonitor?: ReturnType<typeof setInterval>;
+    renewalSamplingError?: string;
+  }
+}
+
 const share=execFileSync('./scripts/suite-pilot.sh',['share-status'],{encoding:'utf8'});
 if(!share.startsWith('Pilot not shared'))throw Error('Pilot is still shared');
 const state=JSON.parse(readFileSync('.dev/suite-pilot/state.json','utf8'));
@@ -19,8 +40,8 @@ try{
   const browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});browsers.push(browser);
   const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage();pages.push(page);
   await page.addInitScript(index=>{
-   const w=window as any,Native=RTCPeerConnection;w.renewalPeers=[];
-   w.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);w.renewalPeers.push(this);}};
+   const Native=RTCPeerConnection,peers:RTCPeerConnection[]=[];window.renewalPeers=peers;
+   window.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);peers.push(this);}};
    const capture=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
    navigator.mediaDevices.getUserMedia=async options=>{
     if(options?.video)return capture({video:{width:640,height:360,frameRate:20}});
@@ -45,23 +66,23 @@ try{
  await pages[0].getByRole('button',{name:'Share screen',exact:true}).click();
  for(const page of pages)await expect.poll(()=>page.getByRole('region',{name:'Screen sharing'}).locator('video').evaluateAll((els:HTMLVideoElement[])=>els.filter(v=>v.videoWidth>0&&!v.paused).length),{timeout:10000}).toBe(1);
  for(const [index,page] of pages.entries())await expect.poll(()=>page.evaluate(async()=>{
-  const w=window as any;let n=0;for(const pc of w.renewalPeers)for(const receiver of pc.getReceivers())if(receiver.track.readyState==='live')for(const row of (await receiver.getStats()).values())if(row.type==='inbound-rtp'&&(row.framesDecoded>0||row.totalSamplesReceived>0))n++;return n;
+  let n=0;for(const pc of window.renewalPeers??[])for(const receiver of pc.getReceivers())if(receiver.track.readyState==='live')for(const row of (await receiver.getStats()).values())if(row.type==='inbound-rtp'&&(row.framesDecoded>0||row.totalSamplesReceived>0))n++;return n;
  }),{timeout:10000}).toBe(index===0?4:5);
  const holdStarted=Date.now(),started=[...renewals],initialResources=[...resources];closures.forEach(rows=>rows.splice(0));
  for(const page of pages)await page.evaluate(()=>{
-  const w=window as any;w.renewalGaps={};w.renewalReading=false;
-  w.renewalMonitor=setInterval(()=>{
-   if(w.renewalReading)return;
-   w.renewalReading=true;
-   w.renewalSample=(async()=>{
-    for(const pc of w.renewalPeers){
+  const gaps:Record<string,RenewalGap>={};window.renewalGaps=gaps;window.renewalReading=false;
+  window.renewalMonitor=setInterval(()=>{
+   if(window.renewalReading)return;
+   window.renewalReading=true;
+   window.renewalSample=(async()=>{
+    for(const pc of window.renewalPeers??[]){
      if(pc.signalingState==='closed')continue;
      const tracks=new Set(pc.getReceivers().filter((r:RTCRtpReceiver)=>r.track.readyState==='live').map((r:RTCRtpReceiver)=>r.track.id));
      for(const row of (await pc.getStats()).values())if(row.type==='inbound-rtp'&&tracks.has(row.trackIdentifier)){
       const kind=row.kind,count=kind==='video'?row.framesDecoded:row.totalSamplesReceived;
       if(!Number.isFinite(count)||count<=0)continue;
       const now=row.timestamp-performance.timeOrigin;
-      const state=w.renewalGaps[row.trackIdentifier]??={kind,count,last:now,sampled:now,worst:0,samplingGap:0};
+      const state=gaps[row.trackIdentifier]??={kind,count,last:now,sampled:now,worst:0,samplingGap:0};
       if(now<state.sampled)continue;
       state.samplingGap=Math.max(state.samplingGap,now-state.sampled);state.sampled=now;
       if(now-state.last>state.worst){state.worst=now-state.last;state.worstAt=Date.now();}
@@ -69,25 +90,25 @@ try{
      }
     }
     const now=performance.now();
-    for(const state of Object.values(w.renewalGaps) as any[]){
+    for(const state of Object.values(gaps)){
      state.samplingGap=Math.max(state.samplingGap,now-state.sampled);
      if(now-state.last>state.worst){state.worst=now-state.last;state.worstAt=Date.now();}
     }
-   })().catch(()=>{w.renewalSamplingError='native_receive_stats_unavailable';}).finally(()=>{w.renewalReading=false;});
+   })().catch(()=>{window.renewalSamplingError='native_receive_stats_unavailable';}).finally(()=>{window.renewalReading=false;});
   },20);
  });
- for(const [index,page] of pages.entries())await expect.poll(()=>page.evaluate(()=>Object.keys((window as any).renewalGaps).length),{timeout:3000}).toBe(index===0?4:5);
+ for(const [index,page] of pages.entries())await expect.poll(()=>page.evaluate(()=>Object.keys(window.renewalGaps??{}).length),{timeout:3000}).toBe(index===0?4:5);
  progressTimer=setInterval(()=>{
-  void Promise.all(pages.map(page=>page.evaluate(()=>{const w=window as any,rows=Object.values(w.renewalGaps) as any[];return {tracks:rows.length,gap:Math.max(...rows.map(s=>s.worst)),sampling:Math.max(...rows.map(s=>s.samplingGap)),error:w.renewalSamplingError};})))
+  void Promise.all(pages.map(page=>page.evaluate(()=>{const rows=Object.values(window.renewalGaps??{});return {tracks:rows.length,gap:Math.max(...rows.map(s=>s.worst)),sampling:Math.max(...rows.map(s=>s.samplingGap)),error:window.renewalSamplingError};})))
    .then(metrics=>console.log('PILOT_HOLD_PROGRESS',JSON.stringify({elapsedSeconds:Math.round((Date.now()-holdStarted)/1000),renewals,metrics}))).catch(()=>{});
  },60000);
  const deadline=Date.now()+1000000;
  while(Math.min(...renewals.map((n,i)=>n-started[i]))<3){
-  const windows=await Promise.all(pages.map(page=>page.evaluate(()=>{const w=window as any;return {error:w.renewalSamplingError,tracks:w.renewalGaps};})));
+  const windows=await Promise.all(pages.map(page=>page.evaluate(()=>({error:window.renewalSamplingError,tracks:window.renewalGaps??{}}))));
   try{
-   for(const window of windows){
-    expect(window.error).toBeUndefined();
-    for(const gap of Object.values(window.tracks) as any[]){
+   for(const win of windows){
+    expect(win.error).toBeUndefined();
+    for(const gap of Object.values(win.tracks)){
      expect(gap.samplingGap,'Native sampling coverage').toBeLessThanOrEqual(100);
      expect(gap.worst,'Decoded media gap').toBeLessThanOrEqual(300);
     }
@@ -96,14 +117,14 @@ try{
   if(Date.now()>=deadline)throw Error('Three scheduled pilot renewals did not complete');
   await new Promise(resolve=>setTimeout(resolve,1000));
  }
- const observations=await Promise.all(pages.map(page=>page.evaluate(async()=>{const w=window as any;clearInterval(w.renewalMonitor);await w.renewalSample;return {tracks:w.renewalGaps,error:w.renewalSamplingError};})));
+ const observations=await Promise.all(pages.map(page=>page.evaluate(async()=>{clearInterval(window.renewalMonitor);await window.renewalSample;return {tracks:window.renewalGaps??{},error:window.renewalSamplingError};})));
  const proof=observations.map(row=>row.tracks);
  expect(observations.map(row=>row.error)).toEqual([undefined,undefined,undefined]);
  console.log('PILOT_SEAMLESS_RENEWAL_PROOF',JSON.stringify({elapsedSeconds:Math.round((Date.now()-holdStarted)/1000),renewals,started,acknowledgements,initialResources,resources,closures,proof}));
  expect(resources).toEqual(initialResources);expect(closures).toEqual([[],[],[]]);
  for(const [index,tracks] of proof.entries()){
   expect(Object.keys(tracks)).toHaveLength(index===0?4:5);
-  for(const gap of Object.values(tracks) as any[]){
+  for(const gap of Object.values(tracks)){
    expect(gap.samplingGap,'Native sampling coverage: '+JSON.stringify(gap)).toBeLessThanOrEqual(100);
    expect(gap.worst,JSON.stringify(gap)).toBeLessThanOrEqual(300);
   }

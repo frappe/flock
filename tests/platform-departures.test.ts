@@ -8,6 +8,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('lost gateway expiry delivers exactly one durable departure',async()=>{
  const receiver=createServer(async(req,res)=>{let body='';for await(const c of req)body+=c;events.push(JSON.parse(body));res.end('ok');});
@@ -22,7 +23,7 @@ test('lost gateway expiry delivers exactly one durable departure',async()=>{
   const port=await new Promise<number>((resolve,reject)=>{let out='';const t=setTimeout(()=>reject(Error('gateway startup timeout')),10000);child.stdout.on('data',c=>{out+=c;const m=out.match(/FAULT_PORT (\d+)/);if(m){clearTimeout(t);resolve(Number(m[1]));}});});
   const room='lost-'+randomUUID(),grant=await post('/v1/grants',{room,subject:'lost',ttl:10});
   socket=new WebSocket(`ws://127.0.0.1:${port}/signal`);await once(socket,'open');
-  const joined=new Promise<any>(r=>socket!.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);}));socket.send(JSON.stringify({id:1,method:'join',data:grant}));const reply=await joined;assert.ok(reply.result,JSON.stringify(reply));
+  const joined=new Promise<any>(r=>socket!.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);}));socket.send(JSON.stringify({id:1,method:'join',data:grant}));const reply=await joined;assert.ok(reply.result,JSON.stringify(reply));
   child.kill('SIGKILL');await exited;
   const killedAt=Date.now(),deliveryBoundMs=30000+10000+5000;
   while(Date.now()-killedAt<deliveryBoundMs&&!events.some(e=>e.type==='participant_left'))await new Promise(r=>setTimeout(r,250));
@@ -38,14 +39,14 @@ test('all departure paths preserve current attendance role and deduplicate compe
  await new Promise<void>(r=>receiver.listen(0,'127.0.0.1',r));
  const app=await start({port:0,rtcPort:50159});const base=`http://127.0.0.1:${(app.server.address() as any).port}`;
  const post=async(path:string,b:any)=>{const r=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify(b)});assert.equal(r.status,200,await r.clone().text());return r.json();};
- async function socket(){const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await once(ws,'open');let id=0;return {ws,rpc:(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const key=++id,t=setTimeout(()=>reject(Error(method+' timeout')),5000);const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===key){clearTimeout(t);ws.off('message',on);m.error?reject(Error(JSON.stringify(m.error))):resolve(m.result);}};ws.on('message',on);ws.send(JSON.stringify({id:key,method,data}));})};}
+ async function socket(){const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await once(ws,'open');let id=0;return {ws,rpc:(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const key=++id,t=setTimeout(()=>reject(Error(method+' timeout')),5000);const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===key){clearTimeout(t);ws.off('message',on);if(m.error)reject(Error(JSON.stringify(m.error)));else resolve(m.result);}};ws.on('message',on);ws.send(JSON.stringify({id:key,method,data}));})};}
  try{
   await post('/v1/webhooks',{url:`http://127.0.0.1:${(receiver.address() as any).port}`,secret:randomUUID()+randomUUID()});
   for(const path of ['promote','demote','remove_participant','ban_subject','end_room','end_session','race','lobby_leave','lobby_expiry','lobby_reentry']){
    const room=path+'-'+randomUUID(),host=await socket(),member=await socket();
    const hg=await post('/v1/grants',{room,subject:'host',role:'host',meeting_type:path.startsWith('lobby_')?'restricted':'open'});
    await host.rpc('join',hg);
-   const mg=await post('/v1/grants',{room,subject:'member',role:'member',...(path==='lobby_expiry'?{ttl:2}:{})});
+   const mg=await post('/v1/grants',path==='lobby_expiry'?{room,subject:'member',role:'member',ttl:2}:{room,subject:'member',role:'member'});
    if(path.startsWith('lobby_')){
     assert.equal((await member.rpc('enterLobby',mg)).status,'waiting');
     if(path==='lobby_leave'||path==='lobby_reentry')member.ws.close();

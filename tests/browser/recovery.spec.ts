@@ -24,7 +24,7 @@ for(let iteration=0;iteration<Number(process.env.RECOVERY_LOOP??1);iteration++)f
   return route.continue();
  });
  pages[0].on('response',response=>{if(response.url().endsWith('/join-token'))grantEvents.push({at:Date.now(),event:'response',status:response.status()});});
- await pages[0].routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{server.close({code:4008,reason:'Owned signaling fault'});socket.close({code:4008,reason:'Owned signaling fault'});};});
+ await pages[0].routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{void server.close({code:4008,reason:'Owned signaling fault'});void socket.close({code:4008,reason:'Owned signaling fault'});};});
  await pages[1].routeWebSocket('**/signal',socket=>{
   const server=socket.connectToServer();const consumes=new Set<number>();
   socket.onMessage(raw=>{if(closingContext)return;const m=JSON.parse(String(raw));if(m.method==='consume')consumes.add(m.id);server.send(raw);});
@@ -81,8 +81,8 @@ test('muting while a fresh grant is delayed prevents microphone recapture', asyn
     const remote = socket.connectToServer();
     disconnect = () => {
       const close = {code: 4008, reason: 'Rebuild'};
-      remote.close(close);
-      socket.close(close);
+      void remote.close(close);
+      void socket.close(close);
     };
   });
   await page.addInitScript(() => {

@@ -1,5 +1,5 @@
 import {nodeControl} from './fixtures/node-control.js';
-const fixture=await nodeControl(import.meta.url);
+await nodeControl(import.meta.url);
 import {once} from 'node:events';
 import {test} from 'node:test';
 import {supervisorPids} from './fixtures/supervisor-process.js';

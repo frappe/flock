@@ -13,7 +13,7 @@ test('5000 sequential closed sources reconcile without exhausting a 50-source bu
  let total=0n;
  for(let i=0;i<5000;i++){
   spool.append({...sample,source_id:String(i)});spool.finish(String(i));
-  await spool.flushBatch(async rows=>{for(const row of rows)if(!row.waived)total+=BigInt(row.cumulative);return accepted(rows);});
+  await spool.flushBatch(async rows=>{for(const row of rows)if(!row.waived)total+=BigInt(row.cumulative??'0');return accepted(rows);});
   await spool.retire(async(rows:any[])=>({retired:rows}));
  }
  assert.equal(total,500000n);assert.equal(spool.health().pending,0);assert.equal(spool.health().cursors.used,0);

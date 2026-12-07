@@ -1,26 +1,43 @@
 import { AuthorizationError, Call, attachTrack } from "@finch/core";
 const params = new URLSearchParams(location.search);
 const requestTimeout = Number(params.get("requestTimeout"));
+const $ = (id: string) => document.getElementById(id)!;
+const $input = (id: string) => {
+  const el = $(id);
+  if (!(el instanceof HTMLInputElement)) throw new Error(`Expected input#${id}`);
+  return el;
+};
+const $video = (id: string) => {
+  const el = $(id);
+  if (!(el instanceof HTMLVideoElement)) throw new Error(`Expected video#${id}`);
+  return el;
+};
+const $button = (id: string) => {
+  const el = $(id);
+  if (!(el instanceof HTMLButtonElement)) throw new Error(`Expected button#${id}`);
+  return el;
+};
+const turnParam = params.get("turn");
+const turnTransport = turnParam === "udp" || turnParam === "tcp" || turnParam === "tls" ? turnParam : undefined;
 const call = new Call({
   requestTimeoutMs: Number.isSafeInteger(requestTimeout) && requestTimeout > 0 ? requestTimeout : undefined,
   recovery: params.has("recovery") ? {
     recapture: true,
     freshGrant: async (_reason, signal) => {
       const response = await fetch("/join-token", {signal, method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
-        room: (document.getElementById("room") as HTMLInputElement).value,
-        subject: (document.getElementById("subject") as HTMLInputElement).value,
+        room: $input("room").value,
+        subject: $input("subject").value,
       })});
       if (response.status === 401 || response.status === 403)
         throw new AuthorizationError("action_denied", "Meeting access denied");
       if (!response.ok) throw new Error("Fresh authority unavailable");
       return response.json();
     },
-  } : undefined, iceTransportPolicy: params.get("ice") === "relay" ? "relay" : "all", turnTransport: (params.get("turn") ?? undefined) as "udp" | "tcp" | "tls" | undefined });
-const $ = (id: string) => document.getElementById(id)!;
+  } : undefined, iceTransportPolicy: params.get("ice") === "relay" ? "relay" : "all", turnTransport });
 const status = (s: string) => {
   $("status").textContent = s;
 };
-($("subject") as HTMLInputElement).value = crypto.randomUUID();
+$input("subject").value = crypto.randomUUID();
 const error = (e: Error & { code?: string }) =>
   status(`${e.name}: ${e.code ?? ""} ${e.message}`);
 call.onError = error;
@@ -34,7 +51,7 @@ call.onStateChange = (state) => {
   status(state);
   if (state === "closed") {
     clearRemote();
-    ($("local") as HTMLVideoElement).srcObject = null;
+    $video("local").srcObject = null;
   }
 };
 call.onTrack = (track, id) => {
@@ -61,8 +78,8 @@ const action = (id: string, fn: () => Promise<unknown>) => {
   };
 };
 action("join", async () => {
-  const room = ($("room") as HTMLInputElement).value,
-    subject = ($("subject") as HTMLInputElement).value;
+  const room = $input("room").value,
+    subject = $input("subject").value;
   const res = await fetch("/join-token", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -76,18 +93,18 @@ action("join", async () => {
 });
 action("camera", async () => {
   const track = await call.publishCamera();
-  ($("local") as HTMLVideoElement).srcObject = new MediaStream([track]);
+  $video("local").srcObject = new MediaStream([track]);
 });
 action("mic", () => call.publishMic());
 action("screen", () => call.publishScreen());
 action("stopScreen", () => call.unpublish("screen"));
 action("leave", async () => {
-  const buttons = [$("join"), $("leave")] as HTMLButtonElement[];
+  const buttons = [$button("join"), $button("leave")];
   for (const button of buttons) button.disabled = true;
   try {
     await call.leave();
     clearRemote();
-    ($("local") as HTMLVideoElement).srcObject = null;
+    $video("local").srcObject = null;
   } finally {
     for (const button of buttons) button.disabled = false;
   }

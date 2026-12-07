@@ -120,13 +120,19 @@ export class MeetingSession {
     call.onRecoveryChange = recovery => this.update({recovery});
     call.onLocalTracks = localTracks => this.update({localTracks});
     call.onMediaHealth = mediaHealth => this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
-    call.onStateChange = (state) =>
-      this.update({
-        state,
-        ...(state === "closed"
-          ? { roomData:undefined, captions:CAPTIONS_OFF, transcription:undefined, admission:undefined, daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
-          : {}),
-      });
+    call.onStateChange = (state) => {
+      if (state === "closed") {
+        this.update({
+          state,
+          roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
+          daily: {messages: [], hands: [], reactions: [], polls: [], pinned: null}, unreadChat: 0,
+          participants: [], publications: [], localTracks: {}, remoteTracks: [],
+          sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
+        });
+        return;
+      }
+      this.update({ state });
+    };
     call.onError = (error) => this.reportError(error);
     call.onSharedStage = (sharedStage) => this.update({ sharedStage });
     call.onPublications=(publications)=>this.update({publications});
@@ -331,7 +337,7 @@ export function attachTrack(
       if (current()) { blocked = false; onBlocked?.(false); }
     } catch (error) {
       if (current()) {
-        blocked = (error as {name?: string})?.name === 'NotAllowedError';
+        blocked = typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotAllowedError';
         onBlocked?.(blocked);
         onError(error);
       }

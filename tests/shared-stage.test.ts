@@ -5,16 +5,17 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 const PORT=7840,RTC=50040,THRESHOLD=5;
 let app:Awaited<ReturnType<typeof start>>|undefined;
 const sockets:WebSocket[]=[];
 after(async()=>{for(const ws of sockets)try{ws.terminate();}catch{} if(app)await app.close();});
 async function client(room:string,subject:string,actions?:string[]){
-  const grant=await (await fetch(`http://127.0.0.1:${PORT}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify({room,subject,...(actions?{actions}:{})})})).json();
+  const grant=await (await fetch(`http://127.0.0.1:${PORT}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify(actions?{room,subject,actions}:{room,subject})})).json();
   assert.ok(grant.token,'grant issued: '+JSON.stringify(grant));
   const ws=new WebSocket(`ws://127.0.0.1:${PORT}/signal`);sockets.push(ws);await new Promise<void>(r=>ws.once('open',r));
-  const events:any[]=[];ws.on('message',raw=>{try{const m=JSON.parse(String(raw));if(m.event)events.push(m);}catch{}});
+  const events:any[]=[];ws.on('message',raw=>{try{const m=JSON.parse(decodeRawData(raw));if(m.event)events.push(m);}catch{}});
   let sequence=0;
   const request=(method:string,data:unknown={})=>new Promise<any>((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{ws.off('message',receive);reject(new Error(method+' timed out'));},8000);function receive(raw:Buffer){const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(timer);ws.off('message',receive);resolve(m);}}ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
   const joined=await (async()=>{const deadline=Date.now()+10000;for(;;){const m=await request('join',{...grant,protocol:1});if(m.result)return m;if(m.error?.code!=='room_busy'||Date.now()>deadline)throw new Error('join failed: '+JSON.stringify(m.error));await new Promise(r=>setTimeout(r,50+Math.random()*100));}})();

@@ -1,10 +1,24 @@
 import {existsSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {Worker} from 'node:worker_threads';
+import {Worker,type WorkerOptions} from 'node:worker_threads';
 import type {Spool} from './spool.js';
+import type {FlushBatchSender, MeteringSample, NextBatch, RetirementCursor} from './types.js';
 
 type BaseSpoolHealth = ReturnType<Spool['health']>;
+type TimeoutEvent =
+  | {event: 'metering_spool_ready_timeout'; timeoutMs: number}
+  | {event: 'metering_spool_hang_timeout'; op: string; timeoutMs: number};
+export type SpoolWorkerCall =
+  | {id: number; op: 'observeMany'; args: [samples: MeteringSample[], force: boolean, promptConnections: string[]]}
+  | {id: number; op: 'checkpoint'; args: []}
+  | {id: number; op: 'finish'; args: [source: string]}
+  | {id: number; op: 'complete'; args: [sample: MeteringSample]}
+  | {id: number; op: 'nextBatch'; args: [maxBatch: number]}
+  | {id: number; op: 'ackBatch'; args: [ids: number[], acceptedCount: number, requestMs: number, errorCode?: string]}
+  | {id: number; op: 'retirementCandidates'; args: []}
+  | {id: number; op: 'commitRetirement'; args: [candidates: RetirementCursor[], retired: RetirementCursor[]]}
+  | {id: number; op: 'close'; args: []};
 export type AsyncSpoolHealth = BaseSpoolHealth & {
   spoolAlive: boolean;
   lastWriteAt: number | null;
@@ -32,7 +46,7 @@ export class AsyncSpool {
   private readonly maxPending: number;
   private readonly limits: SpoolLimits;
   private sequence = 0;
-  private pending = new Map<number, {resolve: (value: any) => void; reject: (error: Error) => void}>();
+  private pending = new Map<number, {resolve: (value: unknown) => void; reject: (error: Error) => void}>();
   private closed = false;
   private alive = false;
   private lastWriteAt: number | null = null;
@@ -91,7 +105,7 @@ export class AsyncSpool {
     worker: Worker,
     timeoutMs: number,
     timeoutError: string,
-    timeoutEvent: Record<string, unknown>,
+    timeoutEvent: TimeoutEvent,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -105,7 +119,11 @@ export class AsyncSpool {
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(id, {
-        resolve: value => { clearTimeout(timer); resolve(value); },
+        resolve: value => {
+          clearTimeout(timer);
+          // SAFETY: Worker response matches the op's typed AsyncSpool request contract.
+          resolve(value as T);
+        },
         reject: err => { clearTimeout(timer); reject(err); },
       });
     });
@@ -114,10 +132,11 @@ export class AsyncSpool {
   private spawnWorker(isRespawn: boolean): Promise<void> {
     const epoch = ++this.workerEpoch;
     const execArgv = process.execArgv.filter((arg, i, all) => !arg.startsWith('--input-type') && all[i - 1] !== '--input-type');
-    const worker = new Worker(this.workerScript, {
+    const workerOptions: WorkerOptions = {
       workerData: {path: this.dbPath, maxPending: this.maxPending, limits: this.limits, recover: !isRespawn},
-      ...(execArgv.length === process.execArgv.length ? {} : {execArgv}),
-    });
+    };
+    if (execArgv.length !== process.execArgv.length) workerOptions.execArgv = execArgv;
+    const worker = new Worker(this.workerScript, workerOptions);
     this.worker = worker;
     const readyPromise = this.awaitReply<void>(
       0, epoch, worker, this.readyTimeoutMs, 'metering_spool_ready_timeout',
@@ -214,7 +233,7 @@ export class AsyncSpool {
     return this.callDirect<T>(op, ...args);
   }
 
-  observeMany(samples: Record<string, unknown>[], force = false, promptConnections: ReadonlySet<string> = new Set()) {
+  observeMany(samples: MeteringSample[], force = false, promptConnections: ReadonlySet<string> = new Set()) {
     return this.call('observeMany', samples, force, [...promptConnections]);
   }
 
@@ -222,15 +241,15 @@ export class AsyncSpool {
 
   finish(source: string) { return this.call('finish', source); }
 
-  complete(sample: Record<string, unknown>) { return this.call('complete', sample); }
+  complete(sample: MeteringSample) { return this.call('complete', sample); }
 
   async flushBatch(
-    send: (checkpoints: any[]) => Promise<{results: {accepted: boolean}[]; error?: {code: string}}>,
+    send: FlushBatchSender,
     maxBatch = 128,
     keepGoing = () => true,
   ) {
     while (keepGoing() && this.alive && !this.closed) {
-      const next = await this.call<{ids: number[]; checkpoints: any[]} | null>('nextBatch', maxBatch);
+      const next = await this.call<NextBatch | null>('nextBatch', maxBatch);
       if (!next) break;
       const started = performance.now();
       const result = await send(next.checkpoints);
@@ -245,9 +264,9 @@ export class AsyncSpool {
     }
   }
 
-  async retire(confirm: (sources: {identity: string; sequence: string}[]) => Promise<{retired: {identity: string; sequence: string}[]}>) {
+  async retire(confirm: (sources: RetirementCursor[]) => Promise<{retired: RetirementCursor[]}>) {
     if (!this.alive || this.closed) return;
-    const candidates = await this.call<{identity: string; sequence: string}[]>('retirementCandidates');
+    const candidates = await this.call<RetirementCursor[]>('retirementCandidates');
     if (!candidates.length) return;
     const result = await confirm(candidates);
     if (!Array.isArray(result.retired)) throw Error('invalid_retirement_receipt');

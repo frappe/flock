@@ -7,7 +7,8 @@ test('host, three members and two guests: fenced lobby, admission, denial and li
  const room='browser-lobby-'+crypto.randomUUID(),context=await browser.newContext(),pages:Page[]=[];
  const snap=(p:Page)=>p.evaluate(()=>(window as any).finch.getSnapshot());
  async function join(subject:string,role:string){
-  const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,display_name:subject,...role==='host'?{meeting_type:'restricted'}:{}})});
+  const grantBody=role==='host'?{room,subject,role,display_name:subject,meeting_type:'restricted'}:{room,subject,role,display_name:subject};
+  const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify(grantBody)});
   const grant=await response.json();expect(response.ok,grant.code).toBe(true);
   const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(([grant,signal])=>{const w=window as any;w.joinError=undefined;w.joining=w.finch.join(signal,grant).catch((e:any)=>{w.joinError=e.code});},[grant,signalUrl] as const);
@@ -41,7 +42,7 @@ test('waiting survives absent host and host departure; live cohost can admit',as
  const room='absent-host-'+crypto.randomUUID(),context=await browser.newContext(),pages:Page[]=[];
  const snap=(p:Page)=>p.evaluate(()=>(window as any).finch.getSnapshot());
  async function join(subject:string,role:string){
-  const grant=await(await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,...role==='host'?{meeting_type:'restricted'}:{}})})).json();
+  const grant=await(await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify(role==='host'?{room,subject,role,meeting_type:'restricted'}:{room,subject,role})})).json();
   const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(([g,signal])=>{const w=window as any;w.joining=w.finch.join(signal,g).catch((e:any)=>w.joinError=e.code)},[grant,signalUrl] as const);
   return p;
@@ -74,7 +75,7 @@ test('ten six-person admissions deliver decoded video and rotating-speaker audio
  const room='admit-timing-'+crypto.randomUUID(),context=await browser.newContext(),pages:Page[]=[],measurements:any[]=[];
  const snap=(p:Page)=>p.evaluate(()=>(window as any).finch.getSnapshot());
  async function prepare(subject:string,role:string){
-  const grant=await(await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,...role==='host'?{meeting_type:'restricted'}:{}})})).json();
+  const grant=await(await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify(role==='host'?{room,subject,role,meeting_type:'restricted'}:{room,subject,role})})).json();
   const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(()=>{
    const w=window as any,native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices),ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=0;osc.connect(gain).connect(dest);osc.start();w.lobbyTone={ctx,gain};

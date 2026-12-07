@@ -5,6 +5,9 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {metering} from '../packages/server/src/metering/gateway.js';
+import type {MeteringCheckpoint, RetirementCursor} from '../packages/server/src/metering/types.js';
+type MeteringCall = Parameters<typeof metering>[0]['call'];
+type MeteringCallBody = {checkpoints?: MeteringCheckpoint[]; sources?: RetirementCursor[]};
 
 test('connected duration observations continue while checkpoint acceptance is held',async()=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/cadence-'));
@@ -12,7 +15,7 @@ test('connected duration observations continue while checkpoint acceptance is he
  let release!:()=>void;const held=new Promise<void>(r=>release=r);const rows:any[]=[];
  let entered!:()=>void;const sending=new Promise<void>(r=>entered=r);
  const transport=Object.assign(new EventEmitter(),{id:'cadence',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
- const meter=await metering({call:async(method,body)=>{assert.equal(method,'usage-checkpoints');entered();await held;rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'cadence');
+ const meter=await metering({call:(async(method:string,body:MeteringCallBody)=>{assert.equal(method,'usage-checkpoints');entered();await held;const checkpoints=body.checkpoints??[];rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};}) as MeteringCall},'cadence');
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
   await sending;await delay(2200);release();await delay(700);
@@ -28,7 +31,7 @@ test('an attachment after authority expiry emits no reversed byte window',async(
  const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  const rows:any[]=[];
  const transport=Object.assign(new EventEmitter(),{id:'expired',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
- const meter=await metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'expired');
+ const meter=await metering({call:(async(_:string,body:MeteringCallBody)=>{const checkpoints=body.checkpoints??[];rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};}) as MeteringCall},'expired');
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)-1});
   await delay(1100);await meter.close();
@@ -42,7 +45,7 @@ test('state changes publish durable evidence without moving the native observati
  const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  let reads=0;
  const transport=Object.assign(new EventEmitter(),{id:'events',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{reads++;return [{bytesSent:1000}];}});
- const meter=await metering({call:async(_,body)=>({results:body.checkpoints.map(()=>({accepted:true}))})},'events');
+ const meter=await metering({call:(async(_:string,body:MeteringCallBody)=>({results:(body.checkpoints??[]).map(()=>({accepted:true}))})) as MeteringCall},'events');
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
   transport.emit('iceselectedtuplechange');transport.emit('icestatechange');transport.emit('dtlsstatechange');
@@ -57,7 +60,7 @@ test('transport replacement keeps the connection duration cumulative monotonic',
  const rows:any[]=[];
  const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
  const a=transport('old'),b=transport('new');
- const meter=await metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'replacement');
+ const meter=await metering({call:(async(_:string,body:MeteringCallBody)=>{const checkpoints=body.checkpoints??[];rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};}) as MeteringCall},'replacement');
  const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60};
  try{
   meter.track(a as any,binding);await delay(1700);a.closed=true;await delay(700);
@@ -72,7 +75,7 @@ test('one sampler pass stages one contiguous connection interval across overlapp
  const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  let resolve!: (rows:any[])=>void;const observed=new Promise<any[]>(r=>resolve=r);
  const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{await delay(2);return [{bytesSent:1000}];}});
- const meter=await metering({call:async(_,body)=>{const duration=body.checkpoints.filter((r:any)=>r.leg_type==='duration');if(duration.length)resolve(duration);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'union-cadence');
+ const meter=await metering({call:(async(_:string,body:MeteringCallBody)=>{const checkpoints=body.checkpoints??[];const duration=checkpoints.filter((r)=>r.leg_type==='duration');if(duration.length)resolve(duration);return {results:checkpoints.map(()=>({accepted:true}))};}) as MeteringCall},'union-cadence');
  const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60};
  try{
   meter.track(transport('a') as any,binding);meter.track(transport('b') as any,binding);
@@ -89,11 +92,12 @@ test('one SFU egress counter follows the transport across direct and relay paths
  let sent=100;
  const transport=Object.assign(new EventEmitter(),{id:'send',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:sent}]});
  const rows:any[]=[];
- const meter=await metering({call:async(method,body)=>{
+ const meter=await metering({call:(async(method:string,body:MeteringCallBody)=>{
   if(method==='usage-retirement')return {retired:[]};
-  rows.push(...body.checkpoints);
-  return {results:body.checkpoints.map(()=>({accepted:true}))};
- }},'sfu-egress');
+  const checkpoints=body.checkpoints??[];
+  rows.push(...checkpoints);
+  return {results:checkpoints.map(()=>({accepted:true}))};
+ }) as MeteringCall},'sfu-egress');
  const sample=async(bytes:number)=>{
   sent=bytes;t.mock.timers.tick(500);await meter.tick();
  };
@@ -123,11 +127,12 @@ test('renewal extends SFU egress for both transports sharing a grant',async t=>{
  let sent=100;
  const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:sent}]});
  const rows:any[]=[];
- const meter=await metering({call:async(method,body)=>{
+ const meter=await metering({call:(async(method:string,body:MeteringCallBody)=>{
   if(method==='usage-retirement')return {retired:[]};
-  rows.push(...body.checkpoints);
-  return {results:body.checkpoints.map(()=>({accepted:true}))};
- }},'renewed-egress');
+  const checkpoints=body.checkpoints??[];
+  rows.push(...checkpoints);
+  return {results:checkpoints.map(()=>({accepted:true}))};
+ }) as MeteringCall},'renewed-egress');
  const sample=async()=>{t.mock.timers.tick(500);await meter.tick();};
  const exp=Math.floor(Date.now()/1000)+1;
  const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp};

@@ -2,12 +2,13 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,WebSocket} from 'ws';
 import {Call} from '../packages/core/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 test('SDK admission retries retain the caller initial demand snapshot',async()=>{
  const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
  const server=new WebSocketServer({port:7831});const seen:any[]=[];
  const initial={revision:1,visible:[] as {producerId:string;spatialLayer:number;temporalLayer:number}[],pins:[]};
  server.on('connection',ws=>ws.on('message',raw=>{
-  const m=JSON.parse(String(raw));seen.push(m.data.initialReceiverDemand);
+  const m=JSON.parse(decodeRawData(raw));seen.push(m.data.initialReceiverDemand);
   if(seen.length===1){initial.visible.push({producerId:'later-caller-selection',spatialLayer:2,temporalLayer:2});ws.send(JSON.stringify({id:m.id,error:{code:'room_busy'}}));}
   else ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'presence',session:'s',incarnation:1,receiverDemandRevision:1}}));
  }));

@@ -146,7 +146,9 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
           await injected;
           await new Promise(resolve => setTimeout(resolve, 2000));
         }
-        const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:control?300:9,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
+        const ttl=control?300:9;
+        const grantRequest=reduced&&i===0&&monitoring&&renewals[0]>=1?{...data,ttl,actions:['publish_audio','subscribe']}:{...data,ttl};
+        const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify(grantRequest)});
         const body=await response.text();
         phase(i,'grant:response');
         await route.fulfill({status:response.status,contentType:'application/json',body});
@@ -314,7 +316,8 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     let matchedLayerStop = false;
     for(let i=0;i<pages.length;i++){
       const expectedClosed=i===0?[]:denied;
-      expect(proof[i].closed.sort()).toEqual([...expectedClosed].sort());expect(closed[i].sort()).toEqual([...expectedClosed].sort());
+      const cmp=(left:string,right:string)=>left.localeCompare(right);
+      expect(proof[i].closed.sort(cmp)).toEqual([...expectedClosed].sort(cmp));expect(closed[i].sort(cmp)).toEqual([...expectedClosed].sort(cmp));
       for(const key of ['producers','consumers','transports'])expect(after[i][key].map((v:any)=>v.id).sort()).toEqual(before[i][key].filter((v:any)=>!denied.includes(key==='consumers'?v.producerId:v.id)).map((v:any)=>v.id).sort());
       expect(proof[i].sampleError).toBeUndefined();
       expect(Object.keys(proof[i].gaps)).toHaveLength(i===0?4:5);

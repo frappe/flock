@@ -10,7 +10,7 @@ test('packed SDK reports typed moderation and authority expiry reasons',async({b
  try {
   for(const [kind,reason] of [['remove_participant','removed'],['ban_subject','banned'],['end_room','room_ended'],['expiry','authority_expired']]) {
    const room='sdk-'+randomUUID(); const page=await context.newPage(); await page.goto(demo);
-   const grant=await post('/v1/grants',{room,subject:'alice',...(kind==='expiry'?{ttl:3}:{})});
+   const grant=await post('/v1/grants',kind==='expiry'?{room,subject:'alice',ttl:3}:{room,subject:'alice'});
    await page.evaluate(async({grant,server})=>{
     const call=(window as any).finch;
     call.onError=(e:any)=>{(window as any).closure={name:e.name,code:e.code};};

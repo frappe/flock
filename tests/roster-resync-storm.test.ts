@@ -34,7 +34,7 @@ test('roster resync stays bounded during a summary storm', async () => {
       }
       reply({});
     });
-    (async () => {
+    void (async () => {
       for (let i = 0; i < 1200; i++) {
         if (ws.readyState !== WebSocket.OPEN) return;
         cursor++;

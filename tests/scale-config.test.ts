@@ -1,5 +1,5 @@
 import {nodeControl} from './fixtures/node-control.js';
-const fixture=await nodeControl(import.meta.url);
+await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import {start} from '../packages/server/src/index.js';
 test('test-only capacity accommodates 1000 receivers plus four publishers',async()=>{

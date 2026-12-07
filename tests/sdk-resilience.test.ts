@@ -16,13 +16,13 @@ test('TransportLifecycle.replace enforces per-slot token bucket and exponential 
   let nextId = 0;
   let failClose = true;
   let clock = 1_000_000;
-  const device = {
+  const device: Device = {
     handlerName: 'Chrome111',
     rtpCapabilities: {codecs: []},
     load: async () => {},
     createSendTransport: (opts: {id: string}) => new ScriptedTransport(opts.id, 'send'),
     createRecvTransport: (opts: {id: string}) => new ScriptedTransport(opts.id, 'recv'),
-  } as unknown as Device;
+  } as never;
   const lifecycle = new TransportLifecycle({
     createDevice: async () => device,
     isCurrent: () => true,
@@ -76,7 +76,7 @@ test('TransportLifecycle refunds budget when allocate throws and unblocks by wal
     on() {},
     observer: {on() {}},
     restartIce: async () => {},
-    getStats: async () => new Map() as unknown as RTCStatsReport,
+    getStats: async () => new Map<string, unknown>(),
   });
   const lifecycle = new TransportLifecycle({
     createDevice: async () => ({
@@ -127,19 +127,19 @@ test('MediaHealth ignores unknown/DTX-silent paths when determining slot health 
     kind: 'video',
     track: {id: 'track-v', muted: false},
     rtpParameters: {encodings: [{ssrc: 1001}]},
-    getStats: async () => new Map([['r', {type: 'inbound-rtp', ssrc: 1001, framesDecoded: frames}]]) as unknown as RTCStatsReport,
+    getStats: async () => new Map<string, unknown>([['r', {type: 'inbound-rtp', ssrc: 1001, framesDecoded: frames}]]),
   };
   const silentAudioConsumer = {
     id: 'c-aud',
     kind: 'audio',
     track: {id: 'track-a', muted: true},
     rtpParameters: {encodings: [{ssrc: 1002}]},
-    getStats: async () => new Map() as unknown as RTCStatsReport,
+    getStats: async () => new Map<string, unknown>(),
   };
   const recvTransport = {
-    getStats: async () => new Map([
+    getStats: async () => new Map<string, unknown>([
       ['rv', {type: 'inbound-rtp', ssrc: 1001, framesDecoded: frames}],
-    ]) as unknown as RTCStatsReport,
+    ]),
   };
   const health = new MediaHealth<'camera', any, typeof videoConsumer>({
     isCurrent: () => true,
@@ -216,7 +216,7 @@ test('TransportLifecycle retries produce across default >1000 ms spool restart w
     on(event: string, fn: any) { if (event === 'produce') produceHandler = fn; },
     observer: {on() {}},
     restartIce: async () => {},
-    getStats: async () => new Map() as unknown as RTCStatsReport,
+    getStats: async () => new Map<string, unknown>(),
   });
   let recoverAt = 2400;
   const lifecycle = new TransportLifecycle({
@@ -272,11 +272,11 @@ test('MediaHealth video ingress boundary: <=2 pkt/500ms stays unknown (zero repa
       kind: 'video',
       track: {id: `t-delta-${delta}`, muted: true},
       rtpParameters: {encodings: [{ssrc: 5000 + delta}]},
-      getStats: async () => new Map() as unknown as RTCStatsReport,
+      getStats: async () => new Map<string, unknown>(),
     };
     const recvTransport = {
       id: `recv-delta-${delta}`,
-      getStats: async () => new Map() as unknown as RTCStatsReport,
+      getStats: async () => new Map<string, unknown>(),
     };
     const health = new MediaHealth<'camera', any, typeof videoConsumer>({
       now: () => clock,

@@ -14,9 +14,9 @@ export function writeTone(path: string) {
 
 export async function expectRemoteAudio(page: Page, count: 0 | 1, timeout = 5000) {
  await expect.poll(() => page.locator('audio').evaluateAll((elements: HTMLAudioElement[]) =>
-  elements.filter(element => !element.muted).map(element =>
+  elements.flatMap(element => !element.muted ? [
    (element.srcObject as MediaStream | null)?.getAudioTracks().some(track => track.readyState === 'live') ?? false
-  )
+  ] : [])
  ), {timeout}).toEqual(count ? [true] : []);
 }
 
@@ -65,7 +65,8 @@ export async function checkMovingVideo(page: Page) {
   const before=element.getVideoPlaybackQuality().totalVideoFrames;
   const initialTrack=(element.srcObject as MediaStream)?.getVideoTracks()[0];
   let presented=0,callback=0;
-  const watcher={} as {frame:VideoFrameRequestCallback};
+  type FrameWatcher = {frame: VideoFrameRequestCallback};
+  const watcher: FrameWatcher = {frame: () => {}};
   watcher.frame=()=>{presented++;callback=element.requestVideoFrameCallback(watcher.frame);};
   callback=element.requestVideoFrameCallback(watcher.frame);
   const hashes:number[]=[],ranges:number[]=[];

@@ -43,10 +43,11 @@ for(const size of (process.env.GROUP_PILOT_SIZES??'3,6').split(',').map(Number))
    for(;;){
    audio=await page.locator('audio').evaluateAll(async(els:HTMLAudioElement[])=>{
     const context=new AudioContext();await context.resume();
-    try{return await Promise.all(els.filter(e=>!e.muted).map(async e=>{
+    const sampleAudio=async(e:HTMLAudioElement)=>{
      const input=context.createMediaStreamSource(e.srcObject as MediaStream),analyser=context.createAnalyser();input.connect(analyser);const samples=new Float32Array(analyser.fftSize),rms=[];
      try{for(let i=0;i<6;i++){await new Promise(r=>setTimeout(r,150));analyser.getFloatTimeDomainData(samples);rms.push(Math.sqrt(samples.reduce((sum,v)=>sum+v*v,0)/samples.length));}return {rms,paused:e.paused,context:context.state,connected:e.isConnected,enabled:(e.srcObject as MediaStream)?.getAudioTracks()[0]?.enabled,track:(e.srcObject as MediaStream)?.getAudioTracks()[0]?.id};}finally{input.disconnect();}
-    }));}finally{await context.close();}
+    };
+    try{return await Promise.all(els.flatMap(e=>e.muted?[]:[sampleAudio(e)]));}finally{await context.close();}
    });
    if(audio.length===Math.min(3,size-1)&&audio.every(row=>row.connected))break;
    console.log('PILOT_AUDIO_EPOCH_RESET',JSON.stringify({size,receiver,audio}));if(Date.now()>audioDeadline)throw Error('Pilot audio attachments did not settle');

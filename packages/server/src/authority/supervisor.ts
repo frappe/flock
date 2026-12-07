@@ -47,6 +47,9 @@ function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T>
 }
 
 type Resource = types.Transport | types.Producer | types.Consumer;
+class ReservationToken {}
+type TrackedTarget = Resource | ReservationToken;
+type WorkerControlMessage = {pid: number; started: string} | {pid: number; deadline: number | null};
 type Reply = {resolve: () => void; reject: (error: Error) => void};
 type Registration = {arm: (deadline: number) => Promise<void>};
 const tracked = new WeakMap<types.Transport, {
@@ -114,7 +117,7 @@ export class AuthoritySupervisor {
     this.onFailure?.();
   }
 
-  private request(message: object) {
+  private request(message: WorkerControlMessage) {
     if (!this.available) return Promise.reject(this.failure ?? expired());
     const id = ++this.sequence;
     const acknowledged = new Promise<void>((resolve, reject) => this.pending.set(id, {resolve, reject}));
@@ -133,8 +136,8 @@ export class AuthoritySupervisor {
     });
     await this.request({pid, started});
 
-    const deadlines = new Map<object, number>();
-    const closed = new Set<object>();
+    const deadlines = new Map<TrackedTarget, number>();
+    const closed = new Set<TrackedTarget>();
     let first: number | null = null;
     let acknowledged = Promise.resolve();
     let confirming = false;
@@ -151,7 +154,7 @@ export class AuthoritySupervisor {
     const configuredCloseMargin = configuredMs('FLOCK_RESOURCE_CLOSE_MARGIN_MS', defaultCloseMarginMs, 75, 5000);
     const adaptiveCloseMargin = (remaining: number) =>
       remaining > 150 ? Math.min(configuredCloseMargin, Math.max(75, Math.floor(remaining * 0.5))) : 75;
-    function confirmClose(key: object) {
+    function confirmClose(key: TrackedTarget) {
       if (!deadlines.has(key) || worker.closed) return;
       closed.add(key);
       if (confirming) return;
@@ -195,7 +198,7 @@ export class AuthoritySupervisor {
       router.observer.on('newtransport', transport => {
         const resources = new Map<string, Registration>();
         tracked.set(transport, {resources, reserve: async (deadline, create) => {
-          const pending = {};
+          const pending = new ReservationToken();
           const now = bootMs();
           const closeMargin = adaptiveCloseMargin(deadline - now);
           const cutoff = deadline - closeMargin;

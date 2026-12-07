@@ -52,8 +52,9 @@ export async function finalize(source:string,target:string,tools:{ffmpeg:string;
  const temporary=target+'.tmp';
  try{
   const {stdout:inputProbeOut}=await execute(tools.ffprobe,['-v','error','-show_streams','-of','json',source],{timeout:15000,signal});
-  const inputStreams=(JSON.parse(inputProbeOut).streams??[]) as {codec_type?:string}[];
-  const hasAudio=inputStreams.some(s=>s.codec_type==='audio');
+  const parsedInput:unknown=JSON.parse(inputProbeOut);
+  const rawStreams=typeof parsedInput==='object'&&parsedInput!==null&&'streams' in parsedInput?parsedInput.streams:undefined;
+  const hasAudio=Array.isArray(rawStreams)&&rawStreams.some(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='audio');
   const args=['-hide_banner','-v','error','-nostdin','-y','-threads','2','-i',source];
   if(!hasAudio)args.push('-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=48000');
   args.push(

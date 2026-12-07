@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.typecheck.json",
+  "include": [
+    "**/*.d.ts",
+    "**/*.ts",
+    "**/*.mts",
+    "**/*.js",
+    "**/*.mjs",
+    "**/*.cjs"
+  ],
+  "exclude": [
+    "fixtures/suite-adapter/handshake.test.ts"
+  ]
+}

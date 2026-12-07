@@ -6,6 +6,7 @@ import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('bounded lane admits concurrent joins through slow control without overload',async(t)=>{
   const original=process.env.CONTROL_URL;
@@ -23,7 +24,7 @@ test('bounded lane admits concurrent joins through slow control without overload
   const join=async(subject:string)=>{
     const grant=await(await fetch('http://127.0.0.1:7883/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
     const ws=new WebSocket('ws://127.0.0.1:7883/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
-    const reply=await new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
+    const reply=await new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
     return {grant,reply};
   };
   const began=performance.now();
@@ -55,7 +56,7 @@ test('concurrent lane keeps grant single-use',async(t)=>{
   const grant=await(await fetch('http://127.0.0.1:7884/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject:'once'})})).json();
   const joinWith=async()=>{
     const ws=new WebSocket('ws://127.0.0.1:7884/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
-    return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
+    return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
   };
   const [first,second]=await Promise.all([joinWith(),joinWith()]);
   const admitted=[first,second].filter(m=>m.result),rejected=[first,second].filter(m=>m.error);

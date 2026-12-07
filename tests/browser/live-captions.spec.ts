@@ -51,7 +51,8 @@ async function fixture(browser:Browser){
     child.off('exit',closed);
     stdout.off('data',read);
     stdout.resume();
-    error?reject(error):resolve();
+    if(error){reject(error);return;}
+    resolve();
    }
    child.once('exit',closed);
    stdout.on('data',read);
@@ -109,7 +110,8 @@ async function fixture(browser:Browser){
    return response.json();
   }
   async function join(subject:string,role:string,actions:string[]=['publish_audio','subscribe','use_captions']){
-   const grant=await post('/v1/grants',{room,subject,role,actions,display_name:subject+' Example',caption_title:'Caption workshop',...role==='host'?{meeting_type:'open'}:{}});
+   const grantRequest=role==='host'?{room,subject,role,actions,display_name:subject+' Example',caption_title:'Caption workshop',meeting_type:'open'}:{room,subject,role,actions,display_name:subject+' Example',caption_title:'Caption workshop'};
+   const grant=await post('/v1/grants',grantRequest);
    session=grant.session;
    const context=await browser.newContext();contexts.push(context);
    const page=await context.newPage();pages.push(page);
@@ -243,10 +245,10 @@ test('caption access is explicit, demotion clears a subscription and encrypted p
   await a.evaluate(()=>(window as any).finch.moderateParticipant('Bilal','remove_participant'));
   expect((await state(b)).enabled).toBe(false);
   const call=f.store.call.bind(f.store);
-  f.store.call=async(method,body,observe)=>{
-   const result=await call(method,body,observe);
-   return method==='admit'&&result.subject==='Encrypted'?{...result,e2ee_required:true}:result;
-  };
+  f.store.call=(async<T>(method:string,body:unknown,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>{
+   const result=await call<unknown>(method,body,observe);
+   return (method==='admit'&&typeof result==='object'&&result!==null&&'subject'in result&&result.subject==='Encrypted'?{...result,e2ee_required:true}:result) as T;
+  }) as typeof f.store.call;
   const grant=await f.post('/v1/grants',{room:f.room+'-encrypted',subject:'Encrypted',actions:['use_captions']});
   const encrypted=await c.evaluate(async grant=>{
    const call=(window as any).finch;

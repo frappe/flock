@@ -1,9 +1,47 @@
+type TraceRow = {
+  event: string;
+  pc?: number;
+  state?: string;
+  kind?: string;
+  detach?: boolean;
+  type?: string;
+  producerId?: string;
+  presented?: number;
+  presentationTime?: number;
+  receiveTime?: number;
+  captureTime?: number;
+  rtpTimestamp?: number;
+  mediaTime?: number;
+  demand?: unknown;
+  encodings?: unknown;
+  statsAt?: number;
+  pair?: string;
+  candidateType?: string;
+  bytesSent?: number;
+  bytesReceived?: number;
+  source?: string;
+  ssrc?: number;
+  rid?: string;
+  packets?: number;
+  frames?: number;
+  framesSent?: number;
+  width?: number;
+  height?: number;
+  targetBitrate?: number;
+  qualityLimitationReason?: string;
+  keyFrames?: number;
+  sourceFrames?: unknown;
+  active?: boolean;
+  plis?: number;
+  nacks?: number;
+};
+
 export function installRenewalTrace() {
-  const trace: object[] = [];
+  const trace: (TraceRow & {at: number})[] = [];
   const peerIndices = new WeakMap<RTCPeerConnection, number>();
   let nextPeer = 0;
   const now = () => performance.timeOrigin + performance.now();
-  const mark = (row: object) => trace.push({at: now(), ...row});
+  const mark = (row: TraceRow) => trace.push({at: now(), ...row});
   const identify = (pc: RTCPeerConnection) => {
     let index = peerIndices.get(pc);
     if (index === undefined) {
@@ -44,7 +82,7 @@ export function installRenewalTrace() {
     proto[method] = function(this: RTCPeerConnection, ...args: unknown[]) {
       const pc = identify(this);
       mark({event: method + ':begin', pc, type: (args[0] as RTCSessionDescriptionInit)?.type});
-      const work: Promise<void> | undefined = Reflect.apply(original, this, args);
+      const work = (original as (...callArgs: unknown[]) => Promise<void>).apply(this, args);
       void work?.then(() => mark({event: method + ':end', pc}),
         () => mark({event: method + ':error', pc}));
       return work;

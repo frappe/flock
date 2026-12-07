@@ -19,7 +19,7 @@ test('late group listener receives an existing screenshare with explicit empty c
   const after=await listener.evaluate(()=>(window as any).finch.inboundStats());expect(after.find((s:any)=>s.producerId===screen).framesDecoded).toBeGreaterThan(before.find((s:any)=>s.producerId===screen).framesDecoded);
   const camera=await listener.evaluate(()=>(window as any).finch.getPublications().find((p:any)=>p.source==='camera').id);
   await listener.evaluate(async camera=>{await (window as any).finch.setReceiverDemand(2,{visible:[{producerId:camera,spatialLayer:0,temporalLayer:0}]});},camera);
-  await expect.poll(async()=>(await listener.evaluate(()=>(window as any).finch.inboundStats())).filter((s:any)=>s.kind==='video'&&s.framesDecoded>0).map((s:any)=>s.producerId).sort()).toEqual([camera,screen].sort());
+  await expect.poll(async()=>(await listener.evaluate(()=>(window as any).finch.inboundStats())).flatMap((s:any)=>s.kind==='video'&&s.framesDecoded>0?[s.producerId]:[]).sort((a:any,b:any)=>String(a).localeCompare(String(b)))).toEqual([camera,screen].sort((a,b)=>String(a).localeCompare(String(b))));
 
  }finally{for(const p of pages)await p.locator('#leave').click({timeout:1000}).catch(()=>{});await context.close();}
 });

@@ -11,7 +11,7 @@ import {basename,join,resolve} from 'node:path';
 export function closeHttp(server:Server){
  return new Promise<void>((ready,reject)=>{
   const timer=setTimeout(()=>{server.closeAllConnections();reject(Error('Owned HTTP fixture did not drain'));},7000);
-  server.close(error=>{clearTimeout(timer);error&&('code' in error?error.code:undefined)!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready();});
+  server.close(error=>{clearTimeout(timer);if(error&&('code' in error?error.code:undefined)!=='ERR_SERVER_NOT_RUNNING'){reject(error);return;}ready();});
   server.closeIdleConnections();
  });
 }
@@ -72,7 +72,7 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
    response.writeHead(502);response.end(JSON.stringify({code:'fixture_control_unavailable',message:(error as Error).message}));
    return;
   }
-  const headers:{[name:string]:string|string[]|undefined}={...incoming.headers};
+  const headers={...incoming.headers};
   for(const name of ['connection','keep-alive','transfer-encoding','expect'])delete headers[name];
   headers.connection='close';
   headers['content-length']=String(body.length);
@@ -112,7 +112,7 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
    let log='';const timer=setTimeout(()=>reject(Error(`Control fixture failed to boot; see ${directory}/control.log`)),10000);
    child.stderr.on('data',chunk=>{log+=chunk;if(log.includes('Booting worker')){clearTimeout(timer);ready();}});
    child.once('error',error=>{clearTimeout(timer);reject(error);});
-   exited.then(()=>{clearTimeout(timer);reject(Error(`Control fixture exited; see ${directory}/control.log`));});
+   void exited.then(()=>{clearTimeout(timer);reject(Error(`Control fixture exited; see ${directory}/control.log`));});
   });
   await new Promise<void>((ready,reject)=>{proxy.once('error',reject);proxy.listen(0,'127.0.0.1',()=>ready());});
   const url=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;

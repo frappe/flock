@@ -23,7 +23,7 @@ try{
   console.log('SPOT_JOIN',JSON.stringify(await p.evaluate(({room,i})=>window.startSpot({room,subject:i===0?'sample-receiver':'recorder-shared-stage'}),{room,i})));
  }
  const n=total-publishers-spots.length;
- let ready=0,failures=0,qualityBegan=false;const samples=[];
+ let ready=0,failures=0,qualityBegan=false;
  async function quality(){if(qualityBegan)return;qualityBegan=true;for(let i=0;i<3;i++){console.log('SPOT_SAMPLE',JSON.stringify(await Promise.all(spots.map(p=>p.evaluate(()=>window.spot.sample())))));await new Promise(r=>setTimeout(r,2000));}}
  child=spawn('.dev/scale-batch-2/receivers',['-url',direct,'-room',room,'-n',String(n),'-burst',process.env.BURST??'10','-hold','30s','-camera-layer','0','-pin-extra'],{stdio:['ignore','pipe','inherit']});
  for await(const line of createInterface({input:child.stdout})){

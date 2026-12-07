@@ -10,7 +10,7 @@ test('default TURN capacity covers 1,000 participants and overlapping send ICE r
  try{
   const data=join(root,'data');mkdirSync(data);mkdirSync(join(root,'.dev'));
   for(const name of ['turn-cert.pem','turn-key.pem'])writeFileSync(join(data,name),'fixture');
-  const env:Record<string,string|undefined>={...process.env,FLOCK_DATA_DIR:data};
+  const env:NodeJS.ProcessEnv={...process.env,FLOCK_DATA_DIR:data};
   delete env.TURN_MIN_PORT;delete env.TURN_MAX_PORT;
   execFileSync(process.execPath,[resolve('scripts/configure-turn.mjs')],{cwd:root,env});
   const config=readFileSync(join(root,'.dev/turnserver.conf'),'utf8');

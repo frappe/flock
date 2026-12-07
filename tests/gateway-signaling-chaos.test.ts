@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 import {nodeControl} from './fixtures/node-control.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 const fixture = await nodeControl(import.meta.url);
 
@@ -15,7 +16,7 @@ function connectWs(url: string) {
   const waiters = new Map<number, (message: any) => void>();
   let seq = 0;
   ws.on('message', raw => {
-    const m = JSON.parse(raw.toString());
+    const m = JSON.parse(decodeRawData(raw));
     if (m.id !== undefined && waiters.has(m.id)) {
       const done = waiters.get(m.id)!;
       waiters.delete(m.id);

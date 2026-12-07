@@ -29,7 +29,7 @@ export function openStore() {
       throw new AuthError('control_unavailable', error instanceof Error ? error.message : String(error));
     }
     const text = await response.text().catch(() => '');
-    let result: any;
+    let result: unknown;
     try {
       result = text ? JSON.parse(text) : {};
     } catch {
@@ -38,13 +38,17 @@ export function openStore() {
     observe?.({elapsedMs:performance.now()-started,serverTiming:response.headers.get('server-timing')});
     if(process.env.SCALE_TRACE==='1')console.log('SCALE_CONTROL',JSON.stringify({method,elapsedMs:performance.now()-started,serverTiming:response.headers.get('server-timing'),status:response.status}));
     if (!response.ok) {
-      const code = typeof result?.code === 'string' && result.code ? result.code : (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
-      throw new AuthError(code, typeof result?.message === 'string' && result.message ? result.message : code);
+      const errorRecord = typeof result === 'object' && result !== null ? result : undefined;
+      const rawCode = errorRecord && 'code' in errorRecord ? errorRecord.code : undefined;
+      const rawMessage = errorRecord && 'message' in errorRecord ? errorRecord.message : undefined;
+      const code = typeof rawCode === 'string' && rawCode ? rawCode : (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
+      throw new AuthError(code, typeof rawMessage === 'string' && rawMessage ? rawMessage : code);
     }
+    // SAFETY: control endpoint JSON schema matches the caller-requested store method contract.
     return result as T;
   }
   return {
-    async call<T = any>(method: string, body: unknown, observe?: (timing: {elapsedMs:number;serverTiming:string|null})=>void): Promise<T> {
+    async call<T = unknown>(method: string, body: unknown, observe?: (timing: {elapsedMs:number;serverTiming:string|null})=>void): Promise<T> {
       try {
         return await invoke<T>(method, body, observe);
       } catch (error) {

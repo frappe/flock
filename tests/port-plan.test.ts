@@ -8,7 +8,7 @@ const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap
 test('test fixture ports stay outside the TURN relay range',()=>{
  const literalPort=/(?:\b(?:\w*Port|port|\w*_PORT)\s*[:=]\s*['"]?|\.(?:bind|listen)\(\s*|(?:localhost|127\.0\.0\.1):)(\d{5})\b/g;
  const hits=files('tests').flatMap(f=>[...readFileSync(f,'utf8').matchAll(literalPort)]
-  .map(m=>Number(m[1])).filter(p=>p>=turnMin&&p<=turnMax).map(p=>`${f}:${p}`));
+  .flatMap(m=>{const p=Number(m[1]);return p>=turnMin&&p<=turnMax?[`${f}:${p}`]:[];}));
  assert.deepEqual(hits,[]);
 });
 
@@ -33,6 +33,6 @@ test('the additional Suite pilot relay ports avoid tracked fixture sockets',asyn
  const hits=[...files('tests'),...files('scripts')]
   .filter(f=>!f.endsWith('port-plan.test.ts')&&!f.endsWith('turn-config.mjs'))
   .flatMap(f=>[...readFileSync(f,'utf8').matchAll(/\b(50\d{3})\b/g)]
-   .map(m=>Number(m[1])).filter(p=>p>=50800&&p<=suitePilotTurn.maxPort).map(p=>`${f}:${p}`));
+   .flatMap(m=>{const p=Number(m[1]);return p>=50800&&p<=suitePilotTurn.maxPort?[`${f}:${p}`]:[];}));
  assert.deepEqual(hits,[]);
 });

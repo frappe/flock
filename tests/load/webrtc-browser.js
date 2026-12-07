@@ -1,5 +1,4 @@
 import {Device} from 'mediasoup-client';
-const wait=ms=>new Promise(r=>setTimeout(r,ms));
 window.startProbe=async({room,publisher=false,publisherSubject='publisher',microphone=true,camera=true,screen=false,microphoneGain=1})=>{
  const endpoints=[],times=[],caps=new Map();let capTail=Promise.resolve();
  const applyCap=(source,d)=>{capTail=capTail.then(async()=>{if(!source.closed&&caps.get(source.id)?.revision===d.revision)await source.setMaxSpatialLayer(d.spatialLayer);}).catch(console.error);return capTail;};
@@ -52,10 +51,10 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher',micro
   }
   return endpoint;
  }
- const sample=async()=>Promise.all(endpoints.filter(e=>e.consumers.length).map(async(e)=>({receiver:e.index,paths:await Promise.all(e.consumers.map(async c=>{
+ const sample=async()=>Promise.all(endpoints.flatMap(e=>e.consumers.length?[async()=>({receiver:e.index,paths:await Promise.all(e.consumers.map(async c=>{
   const report=await c.getStats();const inbound=[...report.values()].find(s=>s.type==='inbound-rtp');
   return {producer:c.producerId,kind:c.kind,...inbound};
- }))})));
+ }))})]:[]) .map(fn=>fn()));
  if(publisher)await endpoint(publisherSubject,true);
  window.controller={
   async join(offset,count){await Promise.all(Array.from({length:count},(_,j)=>endpoint('receiver-'+(offset+j))));return times;},

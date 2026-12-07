@@ -6,7 +6,7 @@ class BrowserEvents {
  visibilityState='visible';
  addEventListener(name:string,fn:any){if(!this.listeners.has(name))this.listeners.set(name,new Set());this.listeners.get(name)!.add(fn);}
  removeEventListener(name:string,fn:any){this.listeners.get(name)?.delete(fn);}
- fire(name:string,isTrusted=true){for(const fn of [...this.listeners.get(name)??[]])fn({isTrusted});}
+ fire(name:string,isTrusted=true){for(const fn of new Set(this.listeners.get(name)))fn({isTrusted});}
  count(){return [...this.listeners.values()].reduce((n,s)=>n+s.size,0);}
 }
 test('blocked playback resumes on ordinary trusted input, deduplicates bursts and tears down',async()=>{

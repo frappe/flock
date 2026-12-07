@@ -85,7 +85,7 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
    const socket={disconnect:()=>{},connections:0};sockets.push(socket);
    await ctx.routeWebSocket('**/signal',ws=>{
     const remote=ws.connectToServer();socket.connections++;
-    socket.disconnect=()=>{remote.close();ws.close({code:1001,reason:'Owned network interruption'});};
+    socket.disconnect=()=>{void remote.close();void ws.close({code:1001,reason:'Owned network interruption'});};
    });
    const login=await ctx.request.post(url+'/api/method/login',{form:{usr:user,pwd:state.password}});if(!login.ok())throw Error('Isolated login failed: '+login.status());
    const page=await ctx.newPage();page.on('request',r=>{if(r.url().endsWith('/suite.meet.api.internal_sdk.join'))admissionRequests.push(r);});page.on('pageerror', e=>console.log('PAGE_ERROR',e.name,e.message));page.on('response',async r=>{if(r.url().includes('suite.meet.api.internal_sdk.')){const d=await r.json().catch(()=>({}));console.log('ADAPTER_STATUS',r.status(),d.exc_type,typeof d.message==='string'&&/^[a-z_]+$/.test(d.message)?d.message:'');}});await page.goto(url+'/meet/internal-sdk/'+state.room);
@@ -125,12 +125,12 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
    for(const page of pages){
     const paths=await page.evaluate(async()=>{
      const peers:RTCPeerConnection[]=(window as any).__recoveryPeers;
-     return Promise.all(peers.filter(pc=>pc.connectionState==='connected').map(async pc=>{
+     return Promise.all(peers.flatMap(pc=>pc.connectionState==='connected'?[(async()=>{
       const stats=await pc.getStats();const transport=[...stats.values()].find(row=>row.type==='transport'&&row.selectedCandidatePairId);
       const pair=transport&&stats.get(transport.selectedCandidatePairId), local=pair&&stats.get(pair.localCandidateId);
       const remote=pair&&stats.get(pair.remoteCandidateId);
       return {type:local?.candidateType,relayProtocol:local?.relayProtocol,policy:pc.getConfiguration().iceTransportPolicy,localAddress:local?.address??local?.ip,remoteAddress:remote?.address??remote?.ip};
-     }));
+     })()]:[]));
     });
     expect(paths.length).toBe(2);
     for(const path of paths){expect(path.remoteAddress).toBe('103.48.90.246');if(relay){expect(path.policy).toBe('relay');expect(path.relayProtocol).toBe('udp');}else expect(['host','srflx','prflx']).toContain(path.type);}

@@ -60,8 +60,10 @@ for (const action of ['disconnect', 'leave'] as const) {
         }
 
         send(data: Parameters<WebSocket['send']>[0]) {
-          const request = JSON.parse(String(data));
-          if (request.method === 'join' && ++joins === 2) this.heldRequestId = request.id;
+          if (typeof data === 'string') {
+            const request = JSON.parse(data);
+            if (request.method === 'join' && ++joins === 2) this.heldRequestId = request.id;
+          }
           super.send(data);
         }
       };

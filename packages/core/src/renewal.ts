@@ -75,7 +75,7 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
       void refresh[0].catch(error => {
         if (isCurrent()) {
           adapters.close();
-          adapters.reportError(error as Error);
+          adapters.reportError(error instanceof Error ? error : Error(String(error)));
         }
       });
       await Promise.all(refresh.slice(1));

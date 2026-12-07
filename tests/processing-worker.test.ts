@@ -13,6 +13,7 @@ import {WebSocket} from 'ws';
 import type {CaptionStatus,CaptionText,Claim,TrackMessage} from '@flock/processing-protocol';
 import {ProcessingGateway} from '../packages/server/src/captions/processing.js';
 import {RtpTap} from '../packages/server/src/captions/rtp-tap.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 import {openStore} from '../packages/server/src/store.js';
 import {ProcessingMeter} from '../packages/server/src/metering/processing.js';
 import {captionStandIn} from './fixtures/caption-server.js';
@@ -34,7 +35,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
  mkdirSync(dir,{recursive:true,mode:0o700});
  writeFileSync(keyPath,key,{flag:'wx',mode:0o600});
  const control=process.env.CONTROL_URL??'http://127.0.0.1:'+(process.env.CONTROL_PORT??8020);
- const call=async(method:string,body:object,credential=key)=>{
+ const call=async(method:string,body:Record<string,unknown>,credential=key)=>{
   const response=await fetch(control+'/internal/v1/processing-'+method,{
    method:'POST',headers:{authorization:'Bearer '+credential,'x-flock-protocol':'1'},
    body:JSON.stringify({pool,...body}),signal:AbortSignal.timeout(3000),
@@ -56,7 +57,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
   });
   sockets.add(ws);
   const messages:TrackMessage[]=[];
-  ws.on('message',(raw,binary)=>{if(!binary)messages.push(JSON.parse(String(raw)));});
+  ws.on('message',(raw,binary)=>{if(!binary)messages.push(JSON.parse(decodeRawData(raw)));});
   const ready=Promise.race([
    once(ws,'open').then(()=>true),
    once(ws,'unexpected-response').then(([,response])=>{response.resume();ws.terminate();return false;}),
@@ -88,7 +89,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
 
   async function room(producer:types.Producer,active:()=>boolean,withVideo=false){
    const room='processing-'+randomUUID();
-   const selected=await store.call('ensure-session',{backend_authorization:'Bearer '+secret,request:{room,operation_id:randomUUID()}});
+   const selected=await store.call<{project:string;session:string}>('ensure-session',{backend_authorization:'Bearer '+secret,request:{room,operation_id:randomUUID()}});
    const run=gateway.room({project:selected.project,room,session:selected.session});
    const track=(source:types.Producer)=>run.track({
     router,producer:source,authorized:active,hints,
@@ -133,7 +134,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
    assert.equal(received[0].stream,stream);
   }
   await expectPackets(channel,firstTrack.stream);
-  const send=(ws:WebSocket,event:object)=>ws.send(JSON.stringify(event));
+  const send=(ws:WebSocket,event:Record<string,unknown>)=>ws.send(JSON.stringify(event));
   const caption=(stream:number,text:string)=>({type:'text',stream,text:{id:'item',text,final:true}});
   send(channel.ws,{type:'status',stream:firstTrack.stream,status:'ready'});
   send(channel.ws,caption(firstTrack.stream+1,'outside scope'));
@@ -216,7 +217,7 @@ test('killing the live speech process mid-utterance preserves the media path and
 
   const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
   const room='worker-kill-'+randomUUID();
-  const selected=await store.call('ensure-session',{backend_authorization:'Bearer '+secret,request:{room,operation_id:randomUUID()}});
+  const selected=await store.call<{project:string;session:string}>('ensure-session',{backend_authorization:'Bearer '+secret,request:{room,operation_id:randomUUID()}});
   const run=gateway.room({project:selected.project,room,session:selected.session});
   const meter=new ProcessingMeter({observeMany:()=>{},finish:()=>{}},'fixture');
   const captions:CaptionText[]=[],status:CaptionStatus[]=[];

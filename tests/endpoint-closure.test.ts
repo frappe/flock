@@ -7,10 +7,11 @@ import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 const fixture=await nodeControl(import.meta.url);
 function client(url:string){
  const ws=new WebSocket(url);let id=0;const waits=new Map<number,(m:any)=>void>();
- ws.on('message',raw=>{const m=JSON.parse(String(raw));waits.get(m.id)?.(m);waits.delete(m.id);});
+ ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));waits.get(m.id)?.(m);waits.delete(m.id);});
  ws.on('close',()=>{for(const reply of waits.values())reply({error:{code:'socket_closed'}});waits.clear();});
  return {ws,ready:new Promise<void>(r=>ws.once('open',r)),request:(method:string,data:any)=>new Promise<any>((resolve,reject)=>{
   const next=++id,timer=setTimeout(()=>reject(Error('Timed out '+method)),8000);
