@@ -441,6 +441,7 @@ export class Call {
     closeConsumer:(id,consumer)=>this.closeHealthConsumer(id,consumer),
     repairSender:(action,source,producer,track,generation)=>this.repairHealthSender(action,source,producer,track,generation),
     repairReceiver:(action,producer,consumer,generation)=>this.repairHealthReceiver(action,producer,consumer,generation),
+    onSlotHealthy:slot=>this.transports.markHealthy(slot),
     finishSample:()=>this.pruneActivityMeters(),
     measure:(id,phase,work)=>this.measureHealthPhase(id,phase,work),
     observeStats:rows=>this.recordNativeStats(rows),
@@ -454,13 +455,19 @@ export class Call {
   private healthPhases: {at:number;endedAt:number;ms:number;activation:number;id:string;phase:string}[] = [];
   private layerSyncs = new Map<string,{spatial?:number;changedAt:number;revision:number;pending:boolean;timer?:ReturnType<typeof setTimeout>}>();
   private keyframeRequests = new Map<string,Promise<void>>();
-  private requestVideoKeyFrame(consumer:types.Consumer):Promise<void> {
+  private lastKeyFrameAt = new Map<string,number>();
+  private requestVideoKeyFrame(consumer:types.Consumer, coalesceRecent = false):Promise<void> {
     const generation=this.generation;
     const current=()=>generation===this.generation&&this.state==='joined'&&!consumer.closed&&this.consumers.get(consumer.producerId)===consumer&&!this.policyPaused.has(consumer.producerId);
     if(!current())return Promise.reject(new FinchError('obsolete_activation','Decoder ownership changed'));
     const existing=this.keyframeRequests.get(consumer.id);if(existing)return existing;
+    if(coalesceRecent){
+      const lastAt=this.lastKeyFrameAt.get(consumer.id);
+      if(lastAt!==undefined&&Date.now()-lastAt<250)return Promise.resolve();
+    }
     const work=this.request('requestKeyFrame',{consumerId:consumer.id}).then(()=>{
       if(!current())throw new FinchError('obsolete_activation','Decoder ownership changed');
+      this.lastKeyFrameAt.set(consumer.id,Date.now());
     });
     this.keyframeRequests.set(consumer.id,work);
     void work.finally(()=>{if(this.keyframeRequests.get(consumer.id)===work)this.keyframeRequests.delete(consumer.id);}).catch(()=>{});
@@ -485,7 +492,7 @@ export class Call {
       state.timer=setTimeout(()=>{
         state.timer=undefined;if(!owned())return;
         const revision=state.revision;state.pending=true;
-        void this.requestVideoKeyFrame(consumer).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{
+        void this.requestVideoKeyFrame(consumer, true).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{
           state.pending=false;
           // A different spatial update during an in-flight request still earns
           // its own settled reference; keep at most one request in flight.
@@ -498,6 +505,7 @@ export class Call {
   private clearDecoderLayer(id:string) {
     clearTimeout(this.layerSyncs.get(id)?.timer);this.layerSyncs.delete(id);
     this.keyframeRequests.delete(id);
+    this.lastKeyFrameAt.delete(id);
   }
   private recordHealthPhase(id:string,phase:string,at:number,activation:number) {
     const endedAt=Date.now();
@@ -636,6 +644,7 @@ export class Call {
   private signalCursor = 0;
   private resumingSignal = false;
   private pendingProducerCloses = new Set<string>();
+  private pendingConsumerCloses = new Set<string>();
   private authorityExpires = 0;
   private renewalTimer?: ReturnType<typeof setTimeout>;
   private renewing?: Promise<void>;
@@ -666,8 +675,22 @@ export class Call {
       resolve: (v: any) => void;
       reject: (e: Error) => void;
       timer: ReturnType<typeof setTimeout>;
+      method: string;
+      data: unknown;
+      timeoutMs: number;
+      opId?: string;
+      requeue?: () => void;
     }
   >();
+  private deferredIdempotent: Array<{
+    method: string;
+    data: unknown;
+    timeoutMs: number;
+    opId: string;
+    resolve: (v: any) => void;
+    reject: (e: Error) => void;
+  }> = [];
+  private deferredPhantomReconcile = false;
   private sourceTails = new Map<Source, Promise<void>>();
   private announced=new Map<string,RemotePublication>();
   getPublications():readonly RemotePublication[]{return Object.freeze([...this.announced.values()]);}
@@ -749,7 +772,9 @@ export class Call {
   private bindSignalMessages(socket: WebSocket) {
     socket.onmessage = (e) => {
       if (this.socket !== socket) return;
-      const m = JSON.parse(e.data);
+      let m: any;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (!m || typeof m !== "object") return;
       if (typeof m.seq === "number") {
         if (m.seq <= this.signalCursor) return;
         this.signalCursor = m.seq;
@@ -796,6 +821,8 @@ export class Call {
         this.queuePublication(m.data);
       } else if(m.event==='lobbyChanged'){
         this.onLobbyChanged?.();
+      } else if(m.event==='lobbyWake'){
+        this.lobbyWake?.();
       } else if(m.event==='roleChanged'){
         if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {
@@ -863,7 +890,8 @@ export class Call {
     }
     if (this.options.recovery && !this.recovering) {
       const sources = [...this.desired].filter(source => source !== "screen");
-      if (this.state === "joined" && this.resumeKey && event.code !== 4003 && event.code !== 4008 &&
+      const goingAway = event.code === 1001 && event.reason === "gateway_shutdown";
+      if (this.state === "joined" && this.resumeKey && !goingAway && event.code !== 4003 && event.code !== 4008 &&
           event.reason !== "worker_replaced") {
         void this.resumeSignal(sources);
       } else {
@@ -883,13 +911,15 @@ export class Call {
     this.resumingSignal = true;
     const wasRenewing = !!this.renewing;
     clearTimeout(this.renewalTimer);
-    this.rejectPending(new FinchError("connection_closed", "Signaling interrupted"));
+    this.suspendPendingForResume(new FinchError("connection_closed", "Signaling interrupted"));
     this.onRecoveryChange?.("recovering");
     const deadline = Date.now() + 65_000;
     try {
       for (let attempt = 0; epoch === this.recoveryEpoch && Date.now() < deadline; attempt++) {
         const remaining = () => Math.max(0, deadline - Date.now());
-        await new Promise(resolve => setTimeout(resolve, Math.min(remaining(), 250 * 2 ** Math.min(attempt, 4))));
+        const baseBackoff = 250 * 2 ** Math.min(attempt, 4);
+        const jittered = Math.floor(baseBackoff * (0.5 + Math.random() * 0.5));
+        await new Promise(resolve => setTimeout(resolve, Math.min(remaining(), jittered)));
         if (epoch !== this.recoveryEpoch || !remaining()) break;
         let socket: WebSocket | undefined;
         try {
@@ -899,20 +929,24 @@ export class Call {
           if (epoch !== this.recoveryEpoch) return;
           await this.sendSignalRequest("resumeSignal", {key, cursor: this.signalCursor}, Math.min(5_000, remaining()));
           if (epoch !== this.recoveryEpoch) return;
-          // A mute stops capture immediately. Finish any unacknowledged closes
-          // on the same Participant Connection before exposing it as resumed.
-          if (this.pendingProducerCloses.size) {
-            const inventory = await this.sendSignalRequest("mediaInventory", {}, Math.min(5_000, remaining()));
-            const live = new Set(inventory.producers.map((p: {id: string}) => p.id));
-            for (const producerId of this.pendingProducerCloses) {
-              if (epoch !== this.recoveryEpoch) return;
-              // An earlier close may have succeeded before its reply was lost.
-              if (live.has(producerId)) {
-                await this.sendSignalRequest("closeProducer", {producerId}, Math.min(5_000, remaining()));
-              }
-              this.pendingProducerCloses.delete(producerId);
-            }
+          const onReplayClose = () => {
+            this.suspendPendingForResume(new FinchError("connection_closed", "Signaling interrupted during replay"));
+          };
+          socket.onclose = onReplayClose;
+          const protectedProducers = new Set<string>();
+          const protectedConsumers = new Set<string>();
+          const protectedTransports = new Set<string>();
+          const replayed = this.deferredIdempotent.splice(0);
+          if (replayed.length) {
+            const settled = replayed.map(item => this.resendDeferredRequest(item, Math.min(item.timeoutMs, Math.max(1000, remaining()))).then(res => {
+              if (item.method === "produce" && typeof res?.id === "string") protectedProducers.add(res.id);
+              if (item.method === "consume" && typeof res?.id === "string") protectedConsumers.add(res.id);
+              if (item.method === "createTransport" && typeof res?.id === "string") protectedTransports.add(res.id);
+            }).catch(() => {}));
+            await Promise.allSettled(settled);
+            if (epoch !== this.recoveryEpoch || socket.readyState !== WebSocket.OPEN) continue;
           }
+          await this.reconcileInventory(epoch, protectedProducers, protectedConsumers, protectedTransports, Math.min(5_000, remaining()), true);
           if (epoch !== this.recoveryEpoch || socket.readyState !== WebSocket.OPEN) continue;
           this.resumingSignal = false;
           socket.onclose = event => this.signalClosed(socket!, event);
@@ -920,6 +954,7 @@ export class Call {
           this.scheduleRenewal(this.authorityExpires, wasRenewing ? 1 : undefined);
           return;
         } catch (error) {
+          this.suspendPendingForResume(error instanceof Error ? error : new FinchError("connection_closed", "Signaling interrupted"));
           socket?.close();
           if (error instanceof FinchError && error.code === "resume_unavailable") break;
         }
@@ -931,24 +966,133 @@ export class Call {
       }
     }
   }
+  private async reconcileInventory(
+    epoch = this.recoveryEpoch,
+    protectedProducers: ReadonlySet<string> = new Set(),
+    protectedConsumers: ReadonlySet<string> = new Set(),
+    protectedTransports: ReadonlySet<string> = new Set(),
+    timeoutMs = 5_000,
+    allowDuringResume = false,
+  ) {
+    if (!allowDuringResume && this.resumingSignal) return;
+    if (epoch !== this.recoveryEpoch || this.socket?.readyState !== WebSocket.OPEN) return;
+    if (this.pendingSubscriptions.size) {
+      await Promise.race([
+        this.subscriptions.catch(() => {}),
+        new Promise(resolve => setTimeout(resolve, 250)),
+      ]);
+      if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch || this.socket?.readyState !== WebSocket.OPEN) return;
+    }
+    const inventory = await this.sendSignalRequest("mediaInventory", {}, timeoutMs);
+    if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
+    const ownedProducers = new Set([
+      ...[...this.publications.values()].map(p => p.id),
+      ...protectedProducers,
+    ]);
+    const liveProducers = new Set<string>(inventory.producers.map((p: {id: string}) => p.id));
+    for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers])) {
+      if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
+      if (!ownedProducers.has(producerId) && liveProducers.has(producerId)) {
+        if (this.pendingProducerCloses.has(producerId) || this.sourceTails.size === 0) {
+          await this.sendSignalRequest("closeProducer", {producerId}, timeoutMs).catch(() => {});
+          this.pendingProducerCloses.delete(producerId);
+        } else {
+          this.deferredPhantomReconcile = true;
+        }
+      } else {
+        this.pendingProducerCloses.delete(producerId);
+      }
+    }
+    const ownedConsumers = new Set([
+      ...[...this.consumers.values()].map(c => c.id),
+      ...this.retiredAudio.keys(),
+      ...protectedConsumers,
+    ]);
+    const liveConsumers = new Map<string, string>(
+      inventory.consumers.map((c: {id: string; producerId: string}) => [c.id, c.producerId]),
+    );
+    for (const consumerId of new Set([...this.pendingConsumerCloses, ...liveConsumers.keys()])) {
+      if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
+      const producerId = liveConsumers.get(consumerId);
+      const inFlightSub = producerId !== undefined && this.pendingSubscriptions.has(producerId);
+      if (!ownedConsumers.has(consumerId) && liveConsumers.has(consumerId) && !inFlightSub) {
+        await this.sendSignalRequest("closeConsumer", {consumerId}, timeoutMs).catch(() => {});
+      }
+      this.pendingConsumerCloses.delete(consumerId);
+    }
+    const creatingTransport = [...this.pending.values()].some(p => p.method === "createTransport")
+      || this.deferredIdempotent.some(p => p.method === "createTransport");
+    if (!creatingTransport && Array.isArray(inventory.transports)) {
+      const ownedTransports = new Set([
+        ...this.transports.all().filter((t): t is types.Transport => !!t).map(t => t.id),
+        ...protectedTransports,
+      ]);
+      for (const tx of inventory.transports as {id: string}[]) {
+        if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
+        if (!ownedTransports.has(tx.id)) {
+          await this.sendSignalRequest("closeTransport", {transportId: tx.id}, timeoutMs).catch(() => {});
+        }
+      }
+    }
+  }
+  private resendDeferredRequest(
+    item: Call["deferredIdempotent"][number],
+    timeoutMs: number,
+  ): Promise<any> {
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      this.deferredIdempotent.push(item);
+      return Promise.resolve(undefined);
+    }
+    const id = ++this.sequence;
+    const epoch = this.recoveryEpoch;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const err = new FinchError("request_timeout", `${item.method} timed out`);
+        this.rememberReportError(err);
+        item.reject(err);
+        reject(err);
+        if (!this.resumingSignal && epoch === this.recoveryEpoch) {
+          void this.reconcileInventory(epoch).catch(() => {});
+        }
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: value => { item.resolve(value); resolve(value); },
+        reject: error => { this.rememberReportError(error); item.reject(error); reject(error); },
+        requeue: () => { this.deferredIdempotent.push(item); resolve(undefined); },
+        timer,
+        method: item.method,
+        data: item.data,
+        timeoutMs: item.timeoutMs,
+        opId: item.opId,
+      });
+      this.socket!.send(JSON.stringify({ id, method: item.method, opId: item.opId, data: item.data }));
+    });
+  }
   private request(method: string, data: unknown = {},timeoutMs?:number): Promise<any> {
     if (this.resumingSignal){
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
-    return this.sendSignalRequest(method, data, timeoutMs??this.options.requestTimeoutMs??10000);
+    const idempotent = this.resumeKey && (method === 'produce' || method === 'createTransport' || method === 'consume' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
+    const opId = idempotent && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined;
+    return this.sendSignalRequest(method, data, timeoutMs??this.options.requestTimeoutMs??10000, opId);
   }
-  private sendSignalRequest(method: string, data: unknown, timeoutMs: number): Promise<any> {
+  private sendSignalRequest(method: string, data: unknown, timeoutMs: number, opId?: string): Promise<any> {
     if (this.socket?.readyState !== WebSocket.OPEN) {
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
     const id = ++this.sequence;
+    const epoch = this.recoveryEpoch;
     return this.measureHealthPhase(String(id),`signal:${method}`,()=>new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new FinchError("request_timeout", `${method} timed out`));
+        if (opId && !this.resumingSignal && epoch === this.recoveryEpoch) {
+          void this.reconcileInventory(epoch).catch(() => {});
+        }
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject:(error:Error)=>{this.rememberReportError(error);reject(error);}, timer });
-      this.socket!.send(JSON.stringify({ id, method, data }));
+      this.pending.set(id, { resolve, reject:(error:Error)=>{this.rememberReportError(error);reject(error);}, timer, method, data, timeoutMs, opId });
+      this.socket!.send(JSON.stringify(opId ? { id, method, opId, data } : { id, method, data }));
     }));
   }
   private applySenderDemand(id:string){
@@ -968,6 +1112,7 @@ export class Call {
     if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.demandConfigured=true;this.visibleDemand=snapshot.visible;this.pinnedDemand=snapshot.pins;}
     return result;
   }
+  private lobbyWake?: () => void;
   setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
   async join(options: JoinGrant & { initialReceiverDemand?:{revision:number;visible:LayerDemand[];pins?:LayerDemand[]} }) {
     options={...options};
@@ -988,7 +1133,12 @@ export class Call {
         try{this.updateAdmission(await this.request('enterLobby',options));}
         catch(error){if(error instanceof FinchError && error.code==='lobby_denied')this.updateAdmission({status:'denied',role:this.admission?.role??'guest'});throw error;}
         if(this.admission?.status==='admitted')break;
-        await new Promise(resolve=>setTimeout(resolve,250));
+        await new Promise<void>(resolve=>{
+          const wake=()=>{done();};
+          const timer=setTimeout(()=>done(),250);
+          const done=()=>{clearTimeout(timer);if(this.lobbyWake===wake)this.lobbyWake=undefined;resolve();};
+          this.lobbyWake=wake;
+        });
       }
       const deadline=performance.now()+3000;
       let joined:any,attempt=0;
@@ -997,7 +1147,7 @@ export class Call {
         try{joined=await this.request("join",{...options,...(initialDemand?{initialReceiverDemand:initialDemand}:{}),protocol:1,receiverDemandProtocol:1,...(this.options.recovery?{signalingContinuity:1}:{})},Math.max(1,deadline-performance.now()));break;}
         catch(e){
           if(e instanceof FinchError&&e.code==='request_timeout')throw new FinchError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
-          if(!(e instanceof FinchError)||e.code!=='room_busy')throw e;
+          if(!(e instanceof FinchError)||!['room_busy','metering_unavailable'].includes(e.code))throw e;
           const remaining=deadline-performance.now();
           if(remaining<=0)throw new FinchError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
           await new Promise(r=>setTimeout(r,Math.min(remaining,Math.min(200,50*2**Math.min(attempt++,3))*(0.5+Math.random()*0.5))));
@@ -1037,10 +1187,7 @@ export class Call {
     };
     check();
     this.roomData.reset();
-    if (joined.actions?.includes("read_data")) {
-      await this.roomData.sync();
-      check();
-    }
+    const roomDataSync = joined.actions?.includes("read_data") ? this.roomData.sync() : Promise.resolve();
     this.registerPublications(joined.producers??[]);
     if(typeof joined.maxVisibleCameras==='number'&&Number.isSafeInteger(joined.maxVisibleCameras)&&joined.maxVisibleCameras>=1&&joined.maxVisibleCameras<=49)this.visibleCameraLimit=joined.maxVisibleCameras;
     this.applySharedStage(joined.sharedStage);
@@ -1050,13 +1197,14 @@ export class Call {
       this.transports.ice=ice;
       this.localConnection=joined.connection;
       this.applySharedStage(joined.sharedStage);
-      await this.trackRosterSize(joined);
+      await Promise.all([this.trackRosterSize(joined), roomDataSync]);
       check();this.buffered=[];this.change('joined');return;
     }
     this.localConnection=joined.connection;
     await Promise.all([
       this.transports.prepare(joined,this.actions,ice,generation),
       this.trackRosterSize(joined),
+      roomDataSync,
     ]);
     check();
     if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
@@ -1073,9 +1221,16 @@ export class Call {
   /** Replace only the exhausted direction; native close remains authority gated. */
   private sendReplacement?:Promise<unknown>;
   private async replaceMediaTransport(slot:TransportSlot, generation:number) {
-    if(this.renewing)return;
     let replaced!:(value?:unknown)=>void;
     if(slot==='send'){const pending=new Promise(resolve=>{replaced=resolve;});this.sendReplacement=pending;void pending.then(()=>{if(this.sendReplacement===pending)this.sendReplacement=undefined;});}
+    if(this.renewing){
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        this.renewing.catch(()=>{}),
+        new Promise<void>(resolve=>{ timer = setTimeout(resolve, 10_000); }),
+      ]).finally(()=>clearTimeout(timer));
+      if(generation!==this.generation||this.state!=='joined'){replaced?.();return;}
+    }
     const transport=await this.transports.replace(slot,generation,()=>{
       if(slot==='send'){
         for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
@@ -1156,6 +1311,7 @@ export class Call {
     }
     if (generation !== this.generation) return;
     this.authorityExpires = renewed.expires_at;
+    this.exhaustedSubscriptions.clear();
     await renewMedia(renewed,{
       isCurrent:()=>generation===this.generation,
       applyActions:actions=>this.applyRenewedActions(actions),
@@ -1357,11 +1513,19 @@ export class Call {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
             if (generation === this.generation && this.transports.receive(kind)===recv) {
-              try {
-                await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
-              } catch (error) {
-                if (generation === this.generation) {
-                  this.socket?.close(); this.dispose(); this.reportError(error as Error);
+              if (this.resumingSignal || (this.socket !== undefined && this.socket.readyState !== WebSocket.OPEN)) {
+                if (serverId) this.pendingConsumerCloses.add(serverId);
+              } else {
+                try {
+                  await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
+                } catch (error) {
+                  if (generation === this.generation) {
+                    if (this.resumingSignal || (this.resumeKey && error instanceof FinchError && (error.code === 'not_connected' || error.code === 'connection_closed'))) {
+                      if (serverId) this.pendingConsumerCloses.add(serverId);
+                    } else {
+                      this.socket?.close(); this.dispose(); this.reportError(error as Error);
+                    }
+                  }
                 }
               }
             }
@@ -1484,6 +1648,10 @@ export class Call {
     } finally {
       release();
       if (this.sourceTails.get(source) === tail) this.sourceTails.delete(source);
+      if (this.deferredPhantomReconcile && this.sourceTails.size === 0 && !this.resumingSignal) {
+        this.deferredPhantomReconcile = false;
+        void this.reconcileInventory(this.recoveryEpoch).catch(() => {});
+      }
     }
   }
   /** Acquire first; replace the existing Producer track only after validation.
@@ -1700,6 +1868,7 @@ export class Call {
           statsId: v.id as string,
           consumerId: entries[index][1].id,
           kind: v.kind,
+          active: !entries[index][1].paused && entries[index][1].track.enabled,
           packetsReceived: v.packetsReceived as number,
           framesDecoded: v.framesDecoded as number | undefined,
           totalAudioEnergy: v.totalAudioEnergy as number | undefined,
@@ -1809,8 +1978,10 @@ export class Call {
     this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
+    this.lobbyWake?.();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
+    this.lastKeyFrameAt.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();
     this.health.reset();
     for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
@@ -1822,7 +1993,10 @@ export class Call {
     this.pendingSubscriptions.clear();
     this.socket = undefined;
     this.resumeKey = undefined;
+    if (!this.recovering) ++this.recoveryEpoch;
     this.pendingProducerCloses.clear();
+    this.pendingConsumerCloses.clear();
+    this.deferredPhantomReconcile = false;
     this.signalCursor = 0;
     this.authorityExpires = 0;
     clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
@@ -1837,12 +2011,35 @@ export class Call {
     this.rejectPending(reason ?? new FinchError("connection_closed", "Connection closed"));
     this.change("closed");
   }
+  private suspendPendingForResume(error: Error) {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      if (pending.requeue) {
+        pending.requeue();
+      } else if (pending.opId && (pending.method === 'produce' || pending.method === 'createTransport' || pending.method === 'consume')) {
+        this.deferredIdempotent.push({
+          method: pending.method,
+          data: pending.data,
+          timeoutMs: pending.timeoutMs,
+          opId: pending.opId,
+          resolve: pending.resolve,
+          reject: pending.reject,
+        });
+      } else {
+        pending.reject(error);
+      }
+    }
+    this.pending.clear();
+  }
   private rejectPending(error: Error) {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(error);
     }
     this.pending.clear();
+    for (const deferred of this.deferredIdempotent.splice(0)) {
+      deferred.reject(error);
+    }
   }
 
 }

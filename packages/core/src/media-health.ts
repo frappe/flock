@@ -29,6 +29,8 @@ type Evidence = {
 
 type Path = {
   since: number;
+  healthySince?: number;
+  slot?: 'send' | ReceiveSlot;
   packets?: number;
   flat: number;
   moving: number;
@@ -59,6 +61,9 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   closeConsumer(producerId: string, consumer: C): Promise<unknown>;
   repairSender(action: SenderRepair, source: Source, producer: P, track: NonNullable<P['track']>, generation: number): Promise<P | undefined>;
   repairReceiver(action: ReceiverRepair, producer: ProducerEvidence, consumer: C, generation: number): Promise<C | undefined>;
+  onSlotHealthy?(slot: 'send' | ReceiveSlot): void;
+  healthyResetMs?: number;
+  now?: () => number;
   finishSample(): void;
   measure<T>(id: string, phase: string, work: () => Promise<T>): Promise<T>;
   observeStats(rows: any[]): void;
@@ -175,7 +180,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       if (!adapters.isCurrent(generation)) return;
       const sender = sourceCounters(rows, 'outbound-rtp');
       const active = adapters.sourceActive(producer);
-      const path = this.observeHealth(producer.id, ingress ?? sender.packetsSent, active, typeof ingress === 'number' ? 'ingress' : 'sender');
+      const path = this.observeHealth(producer.id, ingress ?? sender.packetsSent, active, typeof ingress === 'number' ? 'ingress' : 'sender', 'send');
 
       // Initial confidence takes six observations. After republish, one fresh
       // flat observation with ongoing capture confirms the previous failures.
@@ -218,14 +223,14 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
           && (ssrcs.has(row.ssrc) || row.trackIdentifier === consumer.track.id)) : await this.readStats(consumer);
         if (!adapters.isCurrent(generation)) return;
         const rtp = rows.find(row => row.type === 'inbound-rtp');
-        // Sparse DTX and static sources provide insufficient positive evidence.
-        const eligible = !producer.paused && typeof packets === 'number' && typeof previous === 'number' && packets - previous > 5;
+        const minIngressPackets = consumer.kind === 'video' ? 2 : 5;
+        const eligible = !producer.paused && typeof packets === 'number' && typeof previous === 'number' && packets - previous > minIngressPackets;
         // Positive ingress and a paused or natively muted receiver can establish
         // absent delivery before the first RTP report.
         const paused = evidence.consumers.find(c => c.id === consumer.id)?.paused === true;
         const count = (consumer.kind === 'video' ? rtp?.framesDecoded : rtp?.packetsReceived)
           ?? ((paused || consumer.track.muted) ? 0 : undefined);
-        const path = this.observeHealth(consumer.id, count, eligible);
+        const path = this.observeHealth(consumer.id, count, eligible, 'receiver', adapters.receiveSlot(consumer.kind));
 
         // Video asks for a keyframe first and recreates its Consumer once.
         path.maxAttempts = consumer.kind === 'video' ? 3 : 4;
@@ -247,6 +252,22 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       }
       for (const id of this.ingress.keys()) if (!known.has(id)) this.ingress.delete(id);
       for (const id of this.seen) if (!known.has(id)) this.seen.delete(id);
+      const now = adapters.now?.() ?? Date.now();
+      const resetMs = adapters.healthyResetMs ?? 30_000;
+      const bySlot = new Map<'send' | ReceiveSlot, Path[]>([
+        ['send', []],
+        ['recv', []],
+        ['recv-audio', []],
+      ]);
+      for (const path of this.paths.values()) {
+        if (!path.slot || path.expectedActivity !== 'active') continue;
+        bySlot.get(path.slot)!.push(path);
+      }
+      for (const [slot, paths] of bySlot) {
+        if (paths.length === 0 || paths.every(p => p.state === 'healthy' && p.healthySince !== undefined && now - p.healthySince >= resetMs)) {
+          adapters.onSlotHealthy?.(slot);
+        }
+      }
     }
     adapters.finishSample();
   }
@@ -259,12 +280,14 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   }
 
   private carryPath(id: string, path: Path) {
-    this.paths.set(id, {...path, packets: undefined, since: Date.now()});
+    this.paths.set(id, {...path, packets: undefined, since: this.adapters.now?.() ?? Date.now()});
   }
 
-  private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver") {
+  private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver", slot?:'send'|ReceiveSlot) {
+    const now=this.adapters.now?.()??Date.now();
     let path=this.paths.get(id);
-    if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.paths.set(id,path);}
+    if(!path){path={since:now,flat:0,moving:0,attempts:0,state:"checking",slot};this.paths.set(id,path);}
+    if(slot)path.slot=slot;
     // A positive counter proves this activation has started; subsequent stalls
     // need confidence, not a fresh initial-media startup grace.
     if(typeof packets==="number" && packets>0)path.started=true;
@@ -273,9 +296,19 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     path.expectedActivity=eligible?"active":"unknown";
     if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;
     if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
-    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible || path.reset){if(path.state!=="exhausted")path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
-    if(packets>path.packets){path.flat=0;if(++path.moving>=3){path.state="healthy";path.confirmed=false;}}
-    else if(path.started || path.attempts>0 || Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
+    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible || path.reset){if(path.state!=="exhausted")path.state="unknown";path.flat=0;path.moving=0;path.healthySince=undefined;path.packets=packets;return path;}
+    if(packets>path.packets){
+      path.flat=0;
+      if(++path.moving>=3){
+        path.state="healthy";path.confirmed=false;
+        path.healthySince??=now;
+        const resetMs=this.adapters.healthyResetMs??30_000;
+        if((path.attempts>0 || path.reported) && now-path.healthySince>=resetMs){
+          path.attempts=0;path.reported=false;
+        }
+      }
+    }
+    else if(path.started || path.attempts>0 || now-path.since>=3000){path.moving=0;path.healthySince=undefined;path.flat++;path.state="degraded";}
     path.packets=packets;
     if(path.flat>=(path.confirmed?2:6) && path.attempts>=(path.maxAttempts??4)){
       path.state="exhausted";
