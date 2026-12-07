@@ -1473,7 +1473,7 @@ export class Call {
       const batch=this.consumeBatch.get(recv);
       if(batch)batch.push({options,resolve,reject});else this.consumeBatch.set(recv,[{options,resolve,reject}]);
       if(!this.consumeBatchTimers.has(recv)){
-        const timer=setTimeout(()=>{this.consumeBatchTimers.delete(recv);this.flushConsumeBatch(recv);},3000);
+        const timer=setTimeout(()=>{this.consumeBatchTimers.delete(recv);this.flushConsumeBatch(recv);},300);
         timer.unref?.();
         this.consumeBatchTimers.set(recv,timer);
       }
