@@ -71,7 +71,7 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
             if (fresh) break;
           }
           if (Date.now() >= deadline) throw adapters.selectionFailed();
-          await new Promise(resolve => setTimeout(resolve, 20));
+          await new Promise(resolve => setTimeout(resolve, 100));
         }
       }
     });
@@ -99,7 +99,20 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
 }
 
 async function relayState(transport: RefreshTransport): Promise<{id: string; ufrag?: string; port?: number; relay: boolean} | undefined> {
-  const stats = await transport.getStats(), rows = [...stats.values()];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stats: RTCStatsReport | undefined;
+  try {
+    stats = await Promise.race([
+      transport.getStats(),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 500); }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!stats) return undefined;
+  const rows = [...stats.values()];
   const active = rows.find(row => row.type === 'transport' && row.selectedCandidatePairId);
   const pair = active ? stats.get(active.selectedCandidatePairId)
     : rows.find(row => row.type === 'candidate-pair' && row.selected === true)

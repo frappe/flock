@@ -38,6 +38,7 @@ exec tsx --test --test-reporter=tap \
   tests/room-data.test.ts \
   tests/roster-gap-pagination.test.ts \
   tests/roster-resync-storm.test.ts \
+  tests/sdk-resilience.test.ts \
   tests/selection-levels.test.ts \
   tests/session.test.ts \
   tests/shared-stage-sdk.test.ts \

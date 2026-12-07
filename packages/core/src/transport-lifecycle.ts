@@ -18,6 +18,20 @@ type Adapters = {
   obsoleteSetup(): Error;
   request(method: string, data: unknown): Promise<any>;
   recordPhase(id: string, phase: string, at: number, generation: number): void;
+  now?: () => number;
+  maxReplacementsPerWindow?: number;
+  replacementWindowMs?: number;
+  baseReplacementCooldownMs?: number;
+  produceRetryDeadlineMs?: number;
+  produceRetryBaseMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+type RepairBudgetState = {
+  blocked: boolean;
+  history: number[];
+  lastAt: number;
+  consecutive: number;
 };
 
 export class TransportLifecycle {
@@ -25,9 +39,32 @@ export class TransportLifecycle {
   private device?: Device;
   private splitReceive = false;
   private transports: Partial<Record<TransportSlot, types.Transport>> = {};
-  private repaired = new Set<TransportSlot>();
+  private allocatedSlots = new Set<TransportSlot>();
+  private repairBudgets = new Map<TransportSlot, RepairBudgetState>();
 
   constructor(private readonly adapters: Adapters) {}
+
+  private now() { return this.adapters.now?.() ?? Date.now(); }
+  private maxReplacements() { return this.adapters.maxReplacementsPerWindow ?? 3; }
+  private windowMs() { return this.adapters.replacementWindowMs ?? 10 * 60_000; }
+  private baseCooldownMs() { return this.adapters.baseReplacementCooldownMs ?? 30_000; }
+
+  private budgetFor(slot: TransportSlot): RepairBudgetState {
+    let state = this.repairBudgets.get(slot);
+    if (!state) {
+      state = {blocked: false, history: [], lastAt: 0, consecutive: 0};
+      this.repairBudgets.set(slot, state);
+    }
+    const cutoff = this.now() - this.windowMs();
+    while (state.history.length && state.history[0] < cutoff) state.history.shift();
+    if (!state.history.length && !state.blocked) state.consecutive = 0;
+    return state;
+  }
+
+  private cooldownMs(state: RepairBudgetState) {
+    if (state.consecutive <= 0) return 0;
+    return Math.min(this.windowMs(), this.baseCooldownMs() * 2 ** (state.consecutive - 1));
+  }
 
   get send() { return this.transports.send; }
   get rtpCapabilities() { return this.device?.rtpCapabilities; }
@@ -78,26 +115,72 @@ export class TransportLifecycle {
   }
 
   /** Whether replace() would replace this slot now (once per slot per generation). */
-  canReplace(slot: TransportSlot) { return !this.repaired.has(slot) && !!this.transports[slot] && !!this.device; }
+  canReplace(slot: TransportSlot) {
+    if (!this.transports[slot] || !this.device) return false;
+    const state = this.budgetFor(slot);
+    const now = this.now();
+    if (state.blocked && now - state.lastAt < this.cooldownMs(state)) return false;
+    if (state.history.length >= this.maxReplacements()) return false;
+    if (state.lastAt > 0 && now - state.lastAt < this.cooldownMs(state)) return false;
+    return true;
+  }
+
+  markHealthy(slot: TransportSlot) {
+    const state = this.budgetFor(slot);
+    if (!state.blocked) return;
+    if (this.now() - state.lastAt >= this.cooldownMs(state)) {
+      state.blocked = false;
+    }
+  }
 
   async replace(slot: TransportSlot, generation: number, releaseMedia: () => void) {
-    if (!this.adapters.isCurrent(generation) || this.repaired.has(slot)) return;
-    this.repaired.add(slot);
+    if (!this.adapters.isCurrent(generation)) return;
+    if (!this.device) return;
     const old = this.transports[slot];
-    if (!old || !this.device) return;
+    if (!old && !this.allocatedSlots.has(slot)) return;
+    const state = this.budgetFor(slot);
+    const now = this.now();
+    if (state.blocked) {
+      if (now - state.lastAt < this.cooldownMs(state)) return;
+      state.blocked = false;
+    }
+    if (state.history.length >= this.maxReplacements()) return;
+    if (state.lastAt > 0 && now - state.lastAt < this.cooldownMs(state)) return;
+    const prevLastAt = state.lastAt;
+    const prevConsecutive = state.consecutive;
+    state.blocked = true;
+    state.history.push(now);
+    state.lastAt = now;
+    state.consecutive++;
 
-    // Producers retain their tracks before the send slot is detached. Receivers
-    // lose routing before their callbacks can enqueue more subscriptions.
-    if (slot === 'send') releaseMedia();
-    delete this.transports[slot];
-    if (slot !== 'send') releaseMedia();
-    old.close();
-    await this.adapters.request('closeTransport', {transportId: old.id});
-    return this.allocate(slot, generation, 'active');
+    if (old) {
+      // Producers retain their tracks before the send slot is detached. Receivers
+      // lose routing before their callbacks can enqueue more subscriptions.
+      if (slot === 'send') releaseMedia();
+      delete this.transports[slot];
+      if (slot !== 'send') releaseMedia();
+      old.close();
+      await this.adapters.request('closeTransport', {transportId: old.id}).catch(() => {});
+    }
+    const refund = () => {
+      state.blocked = false;
+      state.history.pop();
+      state.lastAt = prevLastAt;
+      state.consecutive = prevConsecutive;
+    };
+    try {
+      const replacement = await this.allocate(slot, generation, 'active');
+      if (!replacement) refund();
+      return replacement;
+    } catch (error) {
+      refund();
+      throw error;
+    }
   }
 
   dispose() {
-    this.repaired.clear();
+    this.repairBudgets.clear();
+    this.allocatedSlots.clear();
     for (const transport of this.all()) transport?.close();
     this.transports = {};
     this.splitReceive = false;
@@ -134,6 +217,7 @@ export class TransportLifecycle {
     const transportOptions = {...options, ...(ice ?? this.ice)};
     const transport = slot === 'send' ? device.createSendTransport(transportOptions) : device.createRecvTransport(transportOptions);
     this.transports[slot] = transport;
+    this.allocatedSlots.add(slot);
     if (operation === 'active') this.wire(transport, slot, generation, false);
     return transport;
   }
@@ -150,9 +234,42 @@ export class TransportLifecycle {
       else connecting.then(ok, fail);
     });
     if (transport.direction === 'send') {
+      const sleep = this.adapters.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+      const retryDeadlineMs = this.adapters.produceRetryDeadlineMs ?? 3500;
+      const retryBaseMs = this.adapters.produceRetryBaseMs ?? 250;
       transport.on('produce', ({kind, rtpParameters, appData}, ok, fail) => {
         if (!isCurrent(generation)) return fail(new Error('Obsolete transport'));
-        request('produce', {transportId: id, kind, rtpParameters, source: appData.source}).then(ok, fail);
+        const payload = {transportId: id, kind, rtpParameters, source: appData.source};
+        void (async () => {
+          const deadline = this.now() + retryDeadlineMs;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              const reply = await request('produce', payload);
+              ok(reply);
+              return;
+            } catch (error: any) {
+              const remaining = deadline - this.now();
+              if (
+                remaining > 50 &&
+                !transport.closed &&
+                isCurrent(generation) &&
+                error?.code === 'metering_unavailable'
+              ) {
+                const rawDelay = Math.min(1000, retryBaseMs * 2 ** attempt);
+                const jittered = Math.round(rawDelay * (0.8 + Math.random() * 0.4));
+                const waitMs = Math.min(jittered, remaining);
+                await sleep(waitMs);
+                if (transport.closed || !isCurrent(generation)) {
+                  fail(new Error('Obsolete transport'));
+                  return;
+                }
+                continue;
+              }
+              fail(error);
+              return;
+            }
+          }
+        })();
       });
     }
   }
