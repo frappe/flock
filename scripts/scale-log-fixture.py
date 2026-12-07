@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the collector with child records larger than PIPE_BUF."""
-import json,subprocess,sys
+import json
+import subprocess
+import sys
 child='import json,time\nfor i in range(40):\n print(json.dumps(dict(fixtureRecord=i,payload="x"*100000)),flush=True)\n time.sleep(.04)'
 p=subprocess.run([sys.executable,'scripts/scale-admission.py',sys.executable,'-c',child],capture_output=True,text=True)
 assert p.returncode==0,(p.returncode,p.stderr)

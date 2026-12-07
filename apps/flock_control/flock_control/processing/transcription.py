@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from uuid import uuid4
 
 import frappe
@@ -288,10 +288,10 @@ def _segment(body):
 def _decode(opus, samples):
     try:
         return audio.decode(opus, samples)
-    except audio.Undecodable:
-        raise ControlError('invalid_capture_request')
-    except (OSError, subprocess.SubprocessError):
-        raise ControlError('control_unavailable')
+    except audio.Undecodable as exc:
+        raise ControlError('invalid_capture_request') from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ControlError('control_unavailable') from exc
 
 
 def _gateway(action, body, now):
@@ -478,7 +478,7 @@ def _worker(action, body, now):
                       (now // 60_000, entry.size // 2))
         binding = _row('select * from jb_capture_source_binding where capture=%s and source=%s', (row.id, source))
         if binding:
-            observed = datetime.fromtimestamp(binding.observed / 1000, timezone.utc).isoformat(timespec='milliseconds')
+            observed = datetime.fromtimestamp(binding.observed / 1000, UTC).isoformat(timespec='milliseconds')
             observed = observed.replace('T', ' ').removesuffix('+00:00')
             payload = dict(project=row.project, connection=binding.connection, execution_generation=binding.generation,
                            source_id='transcription-' + source, boot_id=row.id, leg_type='transcription',

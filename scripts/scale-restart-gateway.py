@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Reload only the repo-owned gateway before qualification gates; preserve its env."""
-import os, signal, subprocess, time, json, urllib.request
+import os
+import signal
+import subprocess
+import time
+import json
+import urllib.request
 from pathlib import Path
 root=Path.cwd().resolve()
 pid=int(Path('.dev/server.pid').read_text())

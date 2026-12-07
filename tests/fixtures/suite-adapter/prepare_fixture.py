@@ -5,7 +5,6 @@ Requires the exact Suite dependency installation for Frappe UI, Vite and Vitest.
 import argparse
 import hashlib
 import json
-import os
 import pathlib
 import subprocess
 import shutil

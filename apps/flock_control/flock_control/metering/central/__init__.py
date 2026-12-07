@@ -29,7 +29,7 @@ class Central:
     def report(self,payload):
         if set(payload)!={'service','quantity','cluster','sequence','period'}: raise ValueError('Central report contract')
         try: quantity=Decimal(str(payload['quantity']))
-        except InvalidOperation: raise ValueError('invalid quantity')
+        except InvalidOperation as exc: raise ValueError('invalid quantity') from exc
         if not quantity.is_finite() or quantity<0 or quantity>=Decimal('1000000000000') or float(quantity)>=1e12:
             raise ValueError('quantity outside Central storage')
         if type(payload['sequence']) is not int or not -2147483648<=payload['sequence']<=2147483647:

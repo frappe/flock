@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Stage only this repo's disposable runtime; never print private config/dump."""
-import os,subprocess,json,tarfile,shutil
+import os
+import subprocess
+import json
+import tarfile
 from pathlib import Path
 root=Path.cwd();work=root/'.dev/scale-batch-6';stage=work/'stage';stage.mkdir(exist_ok=True)
 b=root/'.dev/control-bench';conf=json.loads((b/'sites/control.localhost/site_config.json').read_text());pwd=(b/'root-password').read_text().strip()

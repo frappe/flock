@@ -1,4 +1,6 @@
-import os,time,signal
+import os
+import time
+import signal
 from pathlib import Path
 pids=[]
 for p in Path('/proc').iterdir():

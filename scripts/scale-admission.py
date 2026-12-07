@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """Own and bound the entire admission probe process group, including its native Worker."""
-import json, os, signal, subprocess, time, sys, threading, builtins, urllib.request, re, shlex, hashlib
+import json
+import os
+import signal
+import subprocess
+import time
+import sys
+import threading
+import builtins
+import urllib.request
+import re
+import shlex
+import hashlib
 from pathlib import Path
 
 def pressure():

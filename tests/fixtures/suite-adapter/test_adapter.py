@@ -11,13 +11,16 @@ import threading
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from typing import ClassVar
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 OVERLAY = pathlib.Path(os.environ.get('SUITE_ADAPTER_FIXTURE', ROOT / '.dev/suite-adapter/full-source'))
 class Denied(Exception): pass
 class Room:
     name='pilot'; title='Pilot'; owner='alice'; meeting_type='restricted'; allow_guest=0; e2ee_enabled=0
-    members=['alice','bob']; banned=[]; active_capture=False
+    members: ClassVar[list[str]] = ['alice', 'bob']
+    banned: ClassVar[list[str]] = []
+    active_capture = False
     def get(self,k): return getattr(self,k,None)
     def get_members(self): return self.members
     def is_user_banned(self,u): return u in self.banned
@@ -73,7 +76,7 @@ class AdapterTest(unittest.TestCase):
                         return copy.deepcopy(outer.live)
                     if path in ('/v1/sessions/end','/v1/moderation'):
                         result=dict(outer.live,accepted=True)
-                        outer.operations[payload['operation_id']]={'result':result,'enforcement':{'delivered_at':('proof' if payload.get('kind')=='close_endpoint' and outer.closure_delivered or outer.moderation_delivered else None)}}
+                        outer.operations[payload['operation_id']]={'result':result,'enforcement':{'delivered_at':('proof' if (payload.get('kind')=='close_endpoint' and outer.closure_delivered) or outer.moderation_delivered else None)}}
                         return result
                     if path=='/v1/grants':
                         outer.token+=1
@@ -93,7 +96,7 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(first['route'],second['route']);self.assertNotEqual(first['grant']['token'],fresh['grant']['token'])
         grants=[b for p,b in self.calls if p=='/v1/grants']
         member_actions=['publish_audio','publish_video','publish_screen','subscribe','read_data','send_data','use_captions']
-        self.assertEqual(grants[0]['actions'], member_actions+['moderate_hands','manage_data'])
+        self.assertEqual(grants[0]['actions'], [*member_actions, 'moderate_hands', 'manage_data'])
         self.assertEqual(grants[1]['actions'], member_actions)
         self.assertNotIn('@',grants[0]['subject']);self.assertEqual(grants[0]['session'],'s1')
     def test_concurrent_first_joins_share_ensure_operation_and_route(self):

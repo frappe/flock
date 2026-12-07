@@ -3,7 +3,7 @@
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 import frappe
@@ -14,7 +14,7 @@ sites = pilot / 'bench/sites'
 os.chdir(sites)
 frappe.init(site=state['site'], sites_path=str(sites))
 frappe.connect()
-after = datetime.fromtimestamp(int(sys.argv[1]) / 1000, timezone.utc).replace(tzinfo=None)
+after = datetime.fromtimestamp(int(sys.argv[1]) / 1000, UTC).replace(tzinfo=None)
 jobs = frappe.get_all('Meet Transcription Job', filters={
     'meet_room': state['room'], 'capture_started_at': ['>=', after]
 }, fields=['name', 'capture', 'status', 'artifact', 'notification_sent_at'], order_by='creation desc', limit=1)

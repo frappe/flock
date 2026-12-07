@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual publisher encoder intervals, distinct from configured caps."""
-import json,sys
+import json
+import sys
 from pathlib import Path
 from scale_records import publisher_snapshots
 for name in sys.argv[1:]:

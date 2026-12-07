@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Rates from timestamped /proc samples; CPU percent is relative to one core."""
-import json,sys,os,re
+import json
+import sys
+import os
+from itertools import pairwise
 from pathlib import Path
 from scale_records import read_records
 
@@ -12,8 +15,8 @@ def nic(text):
 
 def udp(text):
  lines=text.splitlines()
- for i,l in enumerate(lines[:-1]):
-  if l.startswith('Udp:') and 'InDatagrams'in l:return dict(zip(l.split()[1:],map(int,lines[i+1].split()[1:])))
+ for i, line in enumerate(lines[:-1]):
+  if line.startswith('Udp:') and 'InDatagrams'in line:return dict(zip(line.split()[1:],map(int,lines[i+1].split()[1:]),strict=True))
  return {}
 
 def report(samples):
@@ -21,7 +24,7 @@ def report(samples):
  totals={};intervals={};rss={};nicrates=[]
  for s in samples:
   for group,rows in s['groups'].items():rss[group]=max(rss.get(group,0),sum(r['rssKiB'] for r in rows))
- for a,b in zip(samples,samples[1:]):
+ for a,b in pairwise(samples):
   dt=b['t']-a['t']
   if dt<=0:continue
   for group,rows in b['groups'].items():

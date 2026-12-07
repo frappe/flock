@@ -70,7 +70,7 @@ try:
             payload = dict(service=service, quantity=str(quantity), cluster=None, sequence=7, period=period)
             frappe.init(site='central.flock.localhost'); frappe.connect()
             subject = config['subscriptions'][family]['service_subject']
-            def total():
+            def total(subject=subject):
                 rows = frappe.get_all('Usage Rollup', filters=dict(resource_id=subject, period_start=period+'-01'), fields=['quantity','sequence'])
                 return rows[0] if rows else frappe._dict(quantity=0, sequence=0)
             before = total()
@@ -78,7 +78,7 @@ try:
             payload['sequence'] = int(before.sequence) + 1
             if mode == 'Authoritative': payload['quantity'] = str(baseline + quantity)
             frappe.destroy()
-            def used():
+            def used(service=service):
                 return Decimal(str(adapter.request('GET', PREFIX+'check_service_allowance', adapter.headers, dict(service=service))['used']))
             expected_first = baseline + quantity
             assert adapter.report(payload)['state'] == 'recorded'

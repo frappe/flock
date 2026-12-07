@@ -25,7 +25,7 @@ if args.cleanup:
     code = ('import pathlib,shutil;p=pathlib.Path(' + repr(remote) + ');'
             'assert (p/"owner-marker").read_text()==' + repr(marker) + ';shutil.rmtree(p)')
     import shlex
-    subprocess.run(ssh + ['python3 -c ' + shlex.quote(code)], check=True)
+    subprocess.run([*ssh, 'python3 -c ' + shlex.quote(code)], check=True)
     (base / 'remote-path').unlink()
     (base / 'runtime.tgz').unlink(missing_ok=True)
     print('Owned remote runtime and local transfer archive removed')
@@ -55,6 +55,6 @@ else:
         entry.size = len(marker)
         archive.addfile(entry, io.BytesIO(marker.encode()))
     with (base / 'runtime.tgz').open('rb') as stream:
-        subprocess.run(ssh + ['mkdir -m 700 ' + remote + ' && tar xzf - -C ' + remote], stdin=stream, check=True)
+        subprocess.run([*ssh, 'mkdir -m 700 ' + remote + ' && tar xzf - -C ' + remote], stdin=stream, check=True)
     (base / 'remote-path').write_text(remote)
     print('Prepared marked native runtime on experiment VM')

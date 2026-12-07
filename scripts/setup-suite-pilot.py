@@ -10,7 +10,6 @@ import pathlib
 import secrets
 import shutil
 import subprocess
-import sys
 import uuid
 from pilot_assets import ensure_framework_assets
 

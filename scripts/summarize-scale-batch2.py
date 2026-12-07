@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Summarize only observed receiver output. Missing measurements remain absent."""
-import json,sys,re
+import json
+import sys
+import re
 from pathlib import Path
 from scale_records import read_records
 

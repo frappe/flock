@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Extract recorded repair spans without inferring missing historical timings."""
-import argparse,json,re,subprocess
+import argparse
+import json
+import re
+import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 p=argparse.ArgumentParser()
@@ -40,7 +44,7 @@ for path in a.logs:
                 d=json.loads(line);events=d.get('recovery',[])
                 if not any(e['action']=='replace_recv_transport' for e in events):continue
                 spans=[dict(phase='detection',ms=None)]
-                spans += [dict(phase=x['action']+' → '+y['action'],ms=y['at']-x['at']) for x,y in zip(events,events[1:])]
+                spans += [dict(phase=x['action']+' → '+y['action'],ms=y['at']-x['at']) for x,y in pairwise(events)]
                 spans += [dict(phase='replace_recv_transport → observed decode',ms=None)]
                 rows.append(dict(log=str(path),**meta,direction='receive',scenario='historical failed gate',start=None,observedDecodeAt=None,totalMs=int(failure[1]),actions=events,spans=spans,work=[]))
                 break

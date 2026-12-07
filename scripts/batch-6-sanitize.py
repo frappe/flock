@@ -1,4 +1,5 @@
-import json,subprocess
+import json
+import subprocess
 from pathlib import Path
 repo=Path('/home/t3code/projects/flock')
 sites=repo/'.dev/control-bench/sites'

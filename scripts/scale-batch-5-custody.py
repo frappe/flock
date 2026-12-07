@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read-only final ownership audit; never signal a discovered process."""
 from pathlib import Path
-import json,subprocess,os
+import json
+import subprocess
+import os
 root=Path.cwd();server=int((root/'.dev/server.pid').read_text());expected=int(os.environ.get('FLOCK_WORKERS','3'))
 owned=[]
 for proc in Path('/proc').iterdir():

@@ -32,11 +32,10 @@ def main():
     for name,expected in manifest['files'].items():
         if expected is not None:
             target=fixture/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source/name,target)
-    prefix=str(fixture)+'/'
     for check in (True,False):
         command=['git','apply','--unsafe-paths','--directory='+str(fixture)]
         if check:command+=['--check']
-        subprocess.run(command+[str(patch)],cwd=ROOT,check=True)
+        subprocess.run([*command, str(patch)],cwd=ROOT,check=True)
     for name,expected in manifest['result_sha256'].items():
         if sha(fixture/name)!=expected:raise SystemExit('Patched output mismatch: '+name)
     print('Exact baseline verified; patch check and application passed in '+str(fixture))

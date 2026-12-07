@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Summarize raw batch-6 records; preserve coverage and censored observations."""
-import json,math,re,sys,collections
+import json
+import math
+import re
+import sys
+import collections
+from itertools import pairwise
 from pathlib import Path
 
 def pct(xs):
  xs=sorted(v for v in xs if isinstance(v,(int,float)) and math.isfinite(v))
  return dict(n=len(xs),p50=xs[math.ceil(len(xs)*.5)-1],p95=xs[math.ceil(len(xs)*.95)-1],max=xs[-1]) if xs else dict(n=0)
 def net(raw):
- row=next((l for l in raw.splitlines() if l.strip().startswith('eth0:')),None)
+ row=next((line for line in raw.splitlines() if line.strip().startswith('eth0:')),None)
  if row:
   v=row.split(':')[1].split();return [int(v[0]),int(v[8])]
 def summarize(path):
@@ -44,7 +49,7 @@ def summarize(path):
    if r['id']in old and dt>0:
     q=old[r['id']];emission.append(dict(publisher=r['publisher'],source=r['source'],producerId=r['id'],layerFps=[(v-q['layerFrames'][i])/dt for i,v in enumerate(r['layerFrames'])],layerMbit=[(v-q['layerBytes'][i])*8/dt/1e6 for i,v in enumerate(r['layerBytes'])]))
  rates=[]
- for a,b in zip(hs,hs[1:]):
+ for a,b in pairwise(hs):
   a=a.get('hostMetrics',{});b=b.get('hostMetrics',{});an=net(a.get('network',{}).get('dev',''));bn=net(b.get('network',{}).get('dev',''));dt=(b.get('observedAt',0)-a.get('observedAt',0))/1000
   if an and bn and dt>0:rates.append([(bn[j]-an[j])*8/dt/1e6 for j in range(2)])
  control={stage:pct([x['serverTiming'].get(stage,{}).get('elapsedMs') for x in ready.values()]) for stage in ['activate','consume']}

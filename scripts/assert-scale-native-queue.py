@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression replay of native queue observations under the actual public load."""
-import re,sys
+import re
+import sys
 from pathlib import Path
 text=Path(sys.argv[1]).read_text()
 observed=[(int(a),int(b)) for a,b in re.findall(r'\[DEBUG-scale-udp\] queued=(\d+) count=(\d+)',text)]

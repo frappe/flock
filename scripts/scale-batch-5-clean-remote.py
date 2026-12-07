@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Remote stdin program: remove only one path/container proven owned by a row."""
-import json,os,resource,shutil,signal,subprocess,sys,time
+import json
+import os
+import resource
+import shutil
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 work=Path(sys.argv[1]);sha=sys.argv[2]
 assert work.parent==Path('/tmp') and work.name.startswith('flock-batch5.') and not work.is_symlink()
 marker=work/'.flock-batch5-source'
 name=work.name
-command=lambda args:subprocess.run(args,text=True,capture_output=True)
+def command(args):
+    return subprocess.run(args,text=True,capture_output=True)
 inspection=command(['docker','inspect',name]);owned_container=None
 if inspection.returncode==0:owned_container=json.loads(inspection.stdout)[0]
 if not work.exists() and owned_container is None:

@@ -1,12 +1,12 @@
 """Lifecycle contract exercised against the installed MariaDB, not a fake store."""
-import uuid
 import pytest
 import frappe
-from .test_join_concurrency import connect, run_concurrent, storm_room
+from .test_join_concurrency import connect, run_concurrent
 from flock_control.authority import sessions
 from flock_control.authority.grants import issue, consume
 from flock_control.authority.enforcement import lease, retire, moderate
 from flock_control.authority.operations import ControlError
+from datetime import UTC
 
 
 @pytest.mark.parametrize('action', ['admit', 'consume', 'renew', 'activate', 'lease', 'inspect',
@@ -95,7 +95,7 @@ def test_end_waits_for_owner_proof_and_fences_old_authority(storm_room):
         for action in [lambda: consume(dict(token=grant['token'], project=p, room=r, protocol=1)),
                        lambda: issue(p, dict(room=r, subject='alice', session=first['session'])),
                        lambda: lease(owner)]:
-            with pytest.raises(ControlError, match='session_ended|project/room'):
+            with pytest.raises(ControlError, match=r'session_ended|project/room'):
                 action()
         assert sessions.end(p, end)['session'] == first['session']
         assert sessions.get(p, dict(room=r)) == second
@@ -148,7 +148,7 @@ def test_end_races_authority_without_resurrection(storm_room, action):
         frappe.db.rollback(); frappe.destroy()
 
 def test_legacy_adoption_expiry_margin_and_meter_scope(storm_room):
-    from datetime import datetime, timezone
+    from datetime import datetime
     import time
     from flock_control.authority.enforcement import activate
     from flock_control.metering import ledger
@@ -163,7 +163,7 @@ def test_legacy_adoption_expiry_margin_and_meter_scope(storm_room):
             c = consume(dict(token=grant['token'], project=p, room=r, protocol=1))
             lease(dict(project=p, session=c['session'], generation=generation, node_id='n', worker_id='w'))
             activate(dict(project=p, connection=c['connection'], generation=generation))
-            stamp = str(datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0))
+            stamp = str(datetime.now(UTC).replace(tzinfo=None, microsecond=0))
             return dict(project=p, connection=c['connection'], execution_generation=generation,
                         source_id='transport', boot_id='boot', leg_type='direct', sequence='1',
                         cumulative='100', window_start=stamp, window_end=stamp)
@@ -172,7 +172,7 @@ def test_legacy_adoption_expiry_margin_and_meter_scope(storm_room):
         sessions.end(p, dict(room=r, session=first['session'], operation_id='end'))
         assignment = digest([p, first['session'], 'owner'])
         frappe.db.set_value('Execution Assignment', assignment, 'lease_expires_at',
-                            datetime.fromtimestamp(time.time()-1, timezone.utc).replace(tzinfo=None))
+                            datetime.fromtimestamp(time.time()-1, UTC).replace(tzinfo=None))
         with pytest.raises(ControlError, match='session_ending'):
             sessions.ensure(p, dict(room=r, operation_id='early'))
         frappe.db.set_value('Execution Assignment', assignment, 'lease_expires_at', '2000-01-01 00:00:00')
@@ -195,7 +195,7 @@ def test_pending_delivery_selects_live_incarnation_before_batch_limit(storm_room
     try:
         first = sessions.ensure(p, dict(room=r, operation_id='ensure'))
         for i in range(101):
-            moderate(p, dict(kind='spotlight', room=r, subject=None, operation_id='old%d' % i))
+            moderate(p, dict(kind='spotlight', room=r, subject=None, operation_id=f'old{i}'))
         sessions.end(p, dict(room=r, session=first['session'], operation_id='end'))
         second = sessions.ensure(p, dict(room=r, operation_id='next'))
         moderate(p, dict(kind='spotlight', room=r, session=second['session'], subject=None, operation_id='new'))

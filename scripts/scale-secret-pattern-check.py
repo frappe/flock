@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Avoid printing any candidate secret value while auditing retained logs."""
 from pathlib import Path
-import re,sys,gzip,json
+import re
+import sys
+import gzip
+import json
 patterns=[r'"token"\s*:\s*"[A-Za-z0-9_-]{32,}"',r'Bearer\s+[A-Za-z0-9_-]{32,}',r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',r'"credential"\s*:\s*"[^"\s]{12,}"']
 found=[]
 secrets=[]

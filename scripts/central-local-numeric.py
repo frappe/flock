@@ -25,7 +25,7 @@ for unit in ('GB','Minutes'):
         cluster='numeric-'+uuid4().hex
         enrolled=adapter.enroll('flock-incremental-'+unit.lower(),cluster)
         outcomes=[]
-        for quantity,sequence in zip(quantities,sequences):
+        for quantity,sequence in zip(quantities,sequences,strict=True):
             payload=dict(service='Flock Incremental '+unit,quantity=quantity,sequence=sequence,period='2026-10',cluster=cluster)
             try:
                 receipt=adapter.request('POST',PREFIX+'report_usage',adapter.headers,payload)

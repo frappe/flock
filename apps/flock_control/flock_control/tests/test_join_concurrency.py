@@ -9,7 +9,7 @@ import threading
 import uuid
 import frappe
 import pytest
-from flock_control.authority.operations import insert, ControlError
+from flock_control.authority.operations import ControlError
 from flock_control.authority.grants import issue, consume
 from flock_control.authority.enforcement import lease, activate, moderate
 
@@ -30,10 +30,10 @@ def run_concurrent(ops):
             barrier.wait(timeout=30)
             results[i] = ('ok', ops[i]())
             frappe.db.commit()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             try:
                 frappe.db.rollback()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             results[i] = ('error', e)
         finally:
@@ -47,20 +47,10 @@ def run_concurrent(ops):
     return results
 
 
-@pytest.fixture()
-def storm_room():
-    connect()
-    project = 'test-' + uuid.uuid4().hex
-    insert('Project', project, status='active', resource_version=0)
-    frappe.db.commit()
-    frappe.destroy()
-    return project, 'storm'
-
-
 def test_concurrent_consume_keeps_grant_single_use_and_idempotency(storm_room):
     project, room = storm_room
     connect()
-    issued = [issue(project, {'room': room, 'subject': 's%d' % i}) for i in range(8)]
+    issued = [issue(project, {'room': room, 'subject': f's{i}'}) for i in range(8)]
     frappe.db.commit()
     frappe.destroy()
     op_ids = [uuid.uuid4().hex for _ in range(8)]
@@ -115,7 +105,7 @@ def test_concurrent_same_grant_admits_exactly_once(storm_room):
 def test_concurrent_activate_then_ban_still_fences(storm_room):
     project, room = storm_room
     connect()
-    issued = [issue(project, {'room': room, 'subject': 'a%d' % i}) for i in range(4)]
+    issued = [issue(project, {'room': room, 'subject': f'a{i}'}) for i in range(4)]
     claims = [consume({'token': g['token'], 'project': project, 'room': room, 'protocol': 1}) for g in issued]
     lease(dict(project=project, session=claims[0]['session'], generation='owner',
                node_id='node', worker_id='worker'))

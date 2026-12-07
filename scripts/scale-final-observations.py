@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Cross-check every requested receiver and expose one actual join's stage timings."""
-import json,re,sys,collections
+import json
+import re
+import sys
+import collections
 from pathlib import Path
 from scale_records import read_records
 for name in sys.argv[1:]:
@@ -9,7 +12,8 @@ for name in sys.argv[1:]:
  paths=[r for r in records if 'packets' in r and 'receiver' in r];joins=[r for r in records if 'timings' in r and 'receiver' in r]
  by=collections.defaultdict(list)
  for p in paths:by[p['receiver']].append(p)
- healthy=lambda p:p['holdPackets']>=2 and p['timestampChanges']>0 and p['payloadChanges']>0 and (p['kind']!='video' or p['holdFrames']>=2 and p['keyframes']>0)
+ def healthy(p):
+  return p['holdPackets']>=2 and p['timestampChanges']>0 and p['payloadChanges']>0 and (p['kind']!='video' or (p['holdFrames']>=2 and p['keyframes']>0))
  full=sum(len(v)==pubs*2 and all(healthy(p) for p in v) for v in by.values())
  connected=sum(len(v)==pubs*2 and all(p.get('connectionState')=='connected' for p in v) for v in by.values())
  stateCounts=collections.Counter('|'.join(sorted({p.get('connectionState','unobserved') for p in v})) for v in by.values())
@@ -27,4 +31,4 @@ for name in sys.argv[1:]:
  if result:
   assert len(paths)==result['paths'],f'Cannot attest all paths in {name}'
   assert len(joins)+sum(errors.values())==result['requested'],f'Cannot attest all attempts in {name}'
- print(json.dumps(dict(logRecovery=recovery,artifact=name,publishers=pubs,requested=n,joined=len(joins),observedPaths=len(paths),expectedAdmittedPaths=len(joins)*pubs*2,pathsWithHoldPackets=sum(p['holdPackets']>=2 for p in paths),receiversAllPathsAdvancing=full,receiversConnected=connected,receiverConnectionStates=stateCounts,errors=errors,quiet=quiet and dict(competing=quiet['competing'],pressure=quiet['pressure']),p95ActualJoin=example,sourceExecutionSeconds=max((r.get('elapsedSeconds',0) for r in records),default=0),publisherRenewals=sum(l.startswith('PUBLISHER_AUTHORITY_RENEWED') for l in text.splitlines()),result=result,twccFeedbackReportsObserved=sum(feedback.values()),receiversEmittingTwccFeedback=sum(n>0 for n in feedback.values()),provenance=meta),sort_keys=True))
+ print(json.dumps(dict(logRecovery=recovery,artifact=name,publishers=pubs,requested=n,joined=len(joins),observedPaths=len(paths),expectedAdmittedPaths=len(joins)*pubs*2,pathsWithHoldPackets=sum(p['holdPackets']>=2 for p in paths),receiversAllPathsAdvancing=full,receiversConnected=connected,receiverConnectionStates=stateCounts,errors=errors,quiet=quiet and dict(competing=quiet['competing'],pressure=quiet['pressure']),p95ActualJoin=example,sourceExecutionSeconds=max((r.get('elapsedSeconds',0) for r in records),default=0),publisherRenewals=sum(line.startswith('PUBLISHER_AUTHORITY_RENEWED') for line in text.splitlines()),result=result,twccFeedbackReportsObserved=sum(feedback.values()),receiversEmittingTwccFeedback=sum(n>0 for n in feedback.values()),provenance=meta),sort_keys=True))

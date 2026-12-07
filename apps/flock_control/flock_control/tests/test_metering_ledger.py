@@ -1,6 +1,5 @@
 from datetime import datetime
 import os
-import uuid
 import frappe
 import pytest
 from flock_control.tests.test_authority_enforcement import setup

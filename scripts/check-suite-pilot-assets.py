@@ -26,7 +26,7 @@ def check_sdk():
     embedded = []
     for path in assets.glob('*.js.map'):
         source_map = json.loads(path.read_text())
-        for name, content in zip(source_map.get('sources', []), source_map.get('sourcesContent', [])):
+        for name, content in zip(source_map.get('sources', []), source_map.get('sourcesContent', []), strict=False):
             if name.endswith('@finch/core/dist/index.js'):
                 embedded.append(content)
     if not embedded or any(content != expected.read_text() for content in embedded):

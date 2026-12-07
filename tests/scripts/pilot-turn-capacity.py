@@ -48,7 +48,7 @@ try:
                 realm, nonce = challenge[20], challenge[21]
                 key = hashlib.md5(username + b':' + realm + b':' + password).digest()
                 auth = [attribute(6, username), attribute(20, realm), attribute(21, nonce)]
-                result, values = request(sock, 3, [attribute(25, b'\x11\0\0\0')] + auth, key)
+                result, values = request(sock, 3, [attribute(25, b'\x11\0\0\0'), *auth], key)
                 error = ((values[9][2] & 7) * 100 + values[9][3]) if 9 in values else None
                 assert result == 0x103, f'allocation {len(owned) + 1}/50 refused: {error}'
                 owned.append((sock, auth, key))
@@ -59,7 +59,7 @@ try:
 finally:
     for sock, auth, key in owned:
         try:
-            result, _ = request(sock, 4, [attribute(13, struct.pack('!I', 0))] + auth, key)
+            result, _ = request(sock, 4, [attribute(13, struct.pack('!I', 0)), *auth], key)
             assert result == 0x104, 'owned allocation release failed'
         finally:
             sock.close()

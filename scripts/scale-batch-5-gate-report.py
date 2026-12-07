@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Project raw gate results without concealing incomplete or failed commands."""
 from pathlib import Path
-import json,re,sys
+import json
+import re
+import sys
 root=Path(sys.argv[1]);expected=['control','build','packages','node-1','node-2','chromium-1','chromium-2','firefox-1','firefox-2','crash']
 rows=[]
 ansi=re.compile(r'\x1b\[[0-9;]*m')
@@ -12,7 +14,8 @@ for name in expected:
  for line in lines:
   if any(line.startswith(k+'=') for k in ('HOST','SHA','COMMAND','EXIT')):
    key,value=line.split('=',1);meta[key]=value
- results=[l for l in lines if re.search(r'^# (tests|pass|fail|cancelled|skipped|duration_ms) |\b\d+ (passed|failed|skipped)\b|^not ok |^\s+not ok |failureType:|error:|^\s+[✘×].*',l)]
+ pattern = re.compile(r'^# (tests|pass|fail|cancelled|skipped|duration_ms) |\b\d+ (passed|failed|skipped)\b|^not ok |^\s+not ok |failureType:|error:|^\s+[✘' + '\u00d7' + r'].*')
+ results=[line for line in lines if pattern.search(line)]
  rows.append(dict(name=name,artifact=str(p),status='pass' if meta.get('EXIT')=='0' else 'failed' if 'EXIT'in meta else 'incomplete',meta=meta,rawResultLines=results))
 report=dict(allPassed=all(r['status']=='pass' for r in rows),unchangedSHA=len({r['meta'].get('SHA')for r in rows if 'meta'in r})==1,commands=rows)
 (root/'results.json').write_text(json.dumps(report,indent=2)+'\n')

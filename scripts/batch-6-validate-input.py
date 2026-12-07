@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Validate native replay fixture pixels independently with an installed decoder."""
-import json,struct,sys,hashlib
+import json
+import struct
+import sys
+import hashlib
 from pathlib import Path
-import cv2,numpy as np
+import cv2
+import numpy as np
 root=Path(sys.argv[1]);out=Path(sys.argv[2]);out.mkdir(parents=True,exist_ok=True);inputs={};report=[]
 def read(path):
  data=path.read_bytes();offset=0;frames=[]

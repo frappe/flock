@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Public load-observation regression: runaway native RSS must not be accepted."""
-import json,sys
+import json
+import sys
 from pathlib import Path
 values=[]
 for line in Path(sys.argv[1]).read_text().splitlines():

@@ -392,14 +392,14 @@ def main():
     if args.with_controls and (args.paired_control or args.mode != "fair" or "fallback" in cases):
         parser.error("--with-controls requires scheduled or reduction cases in fair mode")
     if args.paired_control and (args.mode != "fair" or revisions[0] != revisions[1] or
-                                args.case and any(case not in ("scheduled", "reduction") for case in args.case)):
+                                (args.case and any(case not in ("scheduled", "reduction") for case in args.case))):
         parser.error("--paired-control requires one revision in fair mode and scheduled or reduction cases")
     if args.spec_gateway and (not args.revision_tests or args.mode != "fair" or args.split_cpus or
-                              "fallback" in cases and not args.paired_control):
+                              ("fallback" in cases and not args.paired_control)):
         parser.error("--spec-gateway requires fair revision tests with the continuity spec")
     if args.split_cpus and not args.paired_control:
         parser.error("--split-cpus requires --paired-control")
-    if args.stall_trace and not (args.paired_control or args.with_controls and args.spec_gateway):
+    if args.stall_trace and not (args.paired_control or (args.with_controls and args.spec_gateway)):
         parser.error("--stall-trace requires paired controls and a trace-capable gateway")
     cpus = sorted(os.sched_getaffinity(0)) if args.split_cpus else []
     if args.split_cpus and len(cpus) < 2:
@@ -444,7 +444,7 @@ def main():
                 raise RuntimeError("Firefox audio sink did not start")
 
         trees = {}
-        native_for = dict(zip(revisions, workers))
+        native_for = dict(zip(revisions, workers, strict=True))
         for sha in dict.fromkeys(revisions if args.mode == "fair" else revisions[1:]):
             scratch = Path(tempfile.mkdtemp(prefix="renewal-ab-", dir=ROOT / ".dev"))
             stack.callback(remove_scratch_dir, scratch)
@@ -484,7 +484,7 @@ def main():
         else:
             for case in cases:
                 for i in range(1, args.runs + 1):
-                    for side, sha in zip("AB", revisions):
+                    for side, sha in zip("AB", revisions, strict=True):
                         label = f"{i:02d}-{case}-{side}"
                         test_root = trees[sha] if args.revision_tests else ROOT
                         duration = None

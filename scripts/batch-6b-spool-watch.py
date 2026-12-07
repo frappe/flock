@@ -14,10 +14,11 @@ while time.monotonic() < deadline:
     head = connection.execute('select body from records where ack=0 order by id limit 1').fetchone()
     rows = [json.loads(row[0]) for row in connection.execute('select body from active')]
     connection.execute('COMMIT')
-    floor = datetime.datetime.fromtimestamp(time.time()-15, datetime.timezone.utc).replace(tzinfo=None)
+    floor = datetime.datetime.fromtimestamp(time.time()-15, datetime.UTC).replace(tzinfo=None)
     rows = [row for row in rows if row.get('leg_type') == 'direct' or datetime.datetime.fromisoformat(row['window_end']) >= floor]
     fields = ('connection', 'source_id', 'leg_type', 'sequence', 'window_end')
-    brief = lambda row: {key: row.get(key) for key in fields}
+    def brief(row, fields=fields):
+        return {key: row.get(key) for key in fields}
     print('SPOOL_DELIVERY_OBSERVATION', json.dumps(dict(at=int(time.time()*1000),pending=pending,active=active,
           head=brief(json.loads(head[0])) if head else None,sources=[brief(row) for row in rows])), flush=True)
     time.sleep(.5)

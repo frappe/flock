@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read only the isolated probe's historic spool; never remove pending usage."""
-import sqlite3,json
+import sqlite3
+import json
 from pathlib import Path
 p=Path('.dev/data/metering-7899.sqlite').resolve()
 c=sqlite3.connect(f'file:{p}?mode=ro',uri=True)

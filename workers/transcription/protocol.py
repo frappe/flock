@@ -6,13 +6,19 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 try:
-    from speech_context import CURRENT_VERSION, hint_phrases, make_hints, validate_hints, vocabulary
+    from speech_context import (
+        CURRENT_VERSION,
+        hint_phrases as hint_phrases,
+        make_hints as make_hints,
+        validate_hints as validate_hints,
+        vocabulary,
+    )
 except ModuleNotFoundError:
     from suite.meet.speech_context import (
         CURRENT_VERSION,
-        hint_phrases,
-        make_hints,
-        validate_hints,
+        hint_phrases as hint_phrases,
+        make_hints as make_hints,
+        validate_hints as validate_hints,
         vocabulary,
     )
 

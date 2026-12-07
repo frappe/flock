@@ -32,7 +32,7 @@ def main():
     names = subprocess.check_output(['git','-C',str(source),'ls-files','-c','-o','--exclude-standard','-z']).decode().split('\0')
     for name in set(names):
         parts = pathlib.Path(name).parts
-        if not parts or parts[0] not in ('suite','frontend','realtime') and name not in ('package.json','yarn.lock','pyproject.toml','README.md','license.txt'): continue
+        if not parts or (parts[0] not in ('suite','frontend','realtime') and name not in ('package.json','yarn.lock','pyproject.toml','README.md','license.txt')): continue
         if any(p in parts for p in ('node_modules','.git','.dev','secrets','private','dist','__pycache__')): continue
         if pathlib.Path(name).name.startswith('.env') or pathlib.Path(name).name in ('credentials.json','site_config.json'): continue
         file = source / name

@@ -137,7 +137,7 @@ def read_renewal(traces):
         last = top[0]
         plateau = []
 
-        def classify(end, resumed):
+        def classify(end, resumed, last, plateau, lower=lower, layers=layers, demand=demand, parameters=parameters, peer=peer, stops=stops):
             if not last.get("frames") or end["at"] - last["at"] < 500:
                 return
             lower_progress = any(len({row.get("frames") for row in layer
@@ -178,11 +178,11 @@ def read_renewal(traces):
                 plateau.append(row)
                 continue
             if plateau:
-                classify(plateau[-1], True)
+                classify(plateau[-1], True, last, plateau)
             last = row
             plateau = []
         if plateau:
-            classify(plateau[-1], False)
+            classify(plateau[-1], False, last, plateau)
     return dict(coverage=coverage, publishers=publishers, stops=stops)
 
 
@@ -230,8 +230,8 @@ def native_renewal(path, stops):
 
 
 def sign(a, b):
-    faster = sum(x < y for x, y in zip(a, b))
-    slower = sum(x > y for x, y in zip(a, b))
+    faster = sum(x < y for x, y in zip(a, b, strict=True))
+    slower = sum(x > y for x, y in zip(a, b, strict=True))
     n = faster + slower
     p = min(1, 2 * sum(comb(n, k) for k in range(min(faster, slower) + 1)) / 2**n)
     return {"less": faster, "greater": slower, "ties": len(a) - n, "p": p}
@@ -250,7 +250,7 @@ def main():
             browser, case, fps, repeat, arm = parts
             lines = path.read_text().splitlines()
 
-            def raw(field):
+            def raw(field, lines=lines):
                 return next((row.removeprefix(field) for row in lines if row.startswith(field)), None)
 
             launch = next((i for i, row in enumerate(lines) if row.startswith("HOST_LOAD browser-launch")), len(lines))
@@ -292,7 +292,7 @@ def main():
                         pairs.append((a, b))
                 if not pairs:
                     continue
-                a, b = zip(*pairs)
+                a, b = zip(*pairs, strict=True)
                 print(json.dumps({
                     "type": "paired_sign", "browser": browser, "case": case, "fps": fps,
                     "arms": first + second, "metric": metric,

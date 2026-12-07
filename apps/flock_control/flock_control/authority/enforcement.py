@@ -3,9 +3,9 @@ Local native deadlines permit takeover after lease expiry plus skew margin.
 """
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import frappe
-from frappe.utils import get_datetime, now_datetime
+from frappe.utils import get_datetime
 from .delivery import ENFORCEMENT_TOPICS
 from .operations import ControlError, default_session_id, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
@@ -43,7 +43,7 @@ def moderate(project, b):
             if selected and selected['status'] == 'active': frappe.db.set_value('Session',session,'status','ending')
         if kind == 'ban_subject':
             bans = json.loads(frappe.db.get_value('Room',rid,'banned_subjects') or '[]')
-            frappe.db.set_value('Room',rid,'banned_subjects',json.dumps(sorted(set(bans+[subject]))))
+            frappe.db.set_value('Room',rid,'banned_subjects',json.dumps(sorted({*bans, subject})))
         if kind in ('close_endpoint','remove_participant'):
             if not selected or selected['status'] != 'active': raise ControlError('session_ended')
             targets = [endpoint] if endpoint else frappe.get_all('Grant', filters=dict(project=project, session=session, subject=subject), pluck='endpoint', limit_page_length=0)
@@ -100,11 +100,11 @@ def lease(b):
     assignments = [a for a in assignments if a.status != 'retired']
     if protocol==2:
         foreign=[a for a in assignments if (a.cohort_id or '') != cohort]
-        if any(get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+skew_seconds > now for a in foreign): raise ControlError('replacement_unavailable')
+        if any(get_datetime(a.lease_expires_at).replace(tzinfo=UTC).timestamp()+skew_seconds > now for a in foreign): raise ControlError('replacement_unavailable')
         for a in foreign: frappe.db.set_value('Execution Assignment',a.name,'status','retired')
         assignments=[a for a in assignments if (a.cohort_id or '')==cohort and (a.shard_id or '')==shard]
     if any(a.name != identity for a in assignments):
-        if any(a.name == identity or get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+skew_seconds > now for a in assignments):
+        if any(a.name == identity or get_datetime(a.lease_expires_at).replace(tzinfo=UTC).timestamp()+skew_seconds > now for a in assignments):
             raise ControlError('replacement_unavailable')
         for a in assignments:
             frappe.db.set_value('Execution Assignment',a.name,'status','retired')
@@ -112,10 +112,10 @@ def lease(b):
     if assignments:
         old=assignments[0]
         if old.node_id != b['node_id'] or old.worker_id != b['worker_id']: raise ControlError('scope_mismatch')
-        if get_datetime(old.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('lease_expired')
-        frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+lease_seconds, timezone.utc).replace(tzinfo=None))
+        if get_datetime(old.lease_expires_at) <= datetime.now(UTC).replace(tzinfo=None): raise ControlError('lease_expired')
+        frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+lease_seconds, UTC).replace(tzinfo=None))
     else:
-        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol,status='active',lease_expires_at=datetime.fromtimestamp(now+lease_seconds, timezone.utc).replace(tzinfo=None))
+        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol,status='active',lease_expires_at=datetime.fromtimestamp(now+lease_seconds, UTC).replace(tzinfo=None))
     return dict(expires_at=now+lease_seconds,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
 
 def activate(b):
@@ -127,7 +127,7 @@ def activate(b):
     sessions.require_active(b['project'], room_id, identity.session)
     row=frappe.get_doc('Connection Intent',b['connection'],for_update=True)
     assignment=frappe.db.get_value('Execution Assignment',digest([b['project'],row.session,b['generation']]),['lease_expires_at','status'],as_dict=True)
-    if row.project!=b['project'] or row.status!='intended' or get_datetime(row.expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None) or not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('authority_expired')
+    if row.project!=b['project'] or row.status!='intended' or get_datetime(row.expires_at)<=datetime.now(UTC).replace(tzinfo=None) or not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at)<=datetime.now(UTC).replace(tzinfo=None): raise ControlError('authority_expired')
     grant=json.loads(frappe.db.get_value('Grant',row.grant,'claims'))
     endpoints.require_open(row.project, row.session, row.subject, row.endpoint)
     allowed(row.project,grant['room'],row.subject)
@@ -187,7 +187,7 @@ def receipt(b):
     if not row.delivered_at:
         values=dict(assignment_receipts=json.dumps(receipts))
         if delivered:
-            values.update(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),enforcement_receipt=json.dumps(result))
+            values.update(delivered_at=datetime.now(UTC).replace(tzinfo=None),enforcement_receipt=json.dumps(result))
         frappe.db.set_value('Outbox',row.name,values)
     return dict(delivered=bool(row.delivered_at) or delivered,assignments=sorted(receipts),enforcement_receipt=json.loads(row.enforcement_receipt) if row.enforcement_receipt else (result if delivered else None))
 
@@ -210,7 +210,7 @@ def _scoped_reconcile_sql(now, unique_scopes, limit):
 
 
 def reconcile(b):
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(UTC).replace(tzinfo=None)
     selected = b.get('sessions')
     if selected is not None and (not isinstance(selected,list) or len(selected)>1024): raise ControlError('invalid_request')
     scopes=[dict(project=name(r.get('project')),session=name(r.get('session'))) for r in selected] if selected is not None else [{}]
@@ -279,5 +279,5 @@ def observe_closure(project, operation_id):
         status = frappe.db.get_value('Execution Assignment', digest([project, payload['session'], generation]), 'status')
         if status == 'retired': receipts.setdefault(generation, dict(proof='retired_assignment'))
     if all(g in receipts for g in payload['assignments']):
-        frappe.db.set_value('Outbox', key, dict(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        frappe.db.set_value('Outbox', key, dict(delivered_at=datetime.now(UTC).replace(tzinfo=None),
             assignment_receipts=json.dumps(receipts), enforcement_receipt=json.dumps(dict(reason=payload['reason'], assignments=receipts))))
