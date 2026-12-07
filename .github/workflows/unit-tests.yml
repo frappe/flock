@@ -112,29 +112,55 @@ jobs:
         with:
           enable-cache: false
       - run: corepack enable
+      - name: Setup control service
+        background: true
+        env:
+          CI_CONTROL_STOP_AFTER_INIT: ${{ matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
+          CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: bash scripts/ci-control-setup.sh
+      - name: Build native TURN
+        if: matrix.suite != 'Python' && steps.turn-cache.outputs.cache-hit != 'true'
+        background: true
+        env:
+          TURN_USE_SYSTEM_OPENSSL: "1"
+          TURN_BUILD_PARENT: ${{ runner.temp }}
+        run: ./scripts/build-coturn.sh
+      - name: Install caption decoder
+        if: matrix.suite != 'Python'
+        background: true
+        run: python3 scripts/install-caption-decoder.py
       # The Python ledger suite starts a TypeScript spool fixture through Node.
-      - parallel:
-          - name: Install workspace dependencies
-            if: matrix.suite == 'Python'
-            env:
-              MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
-              ONNXRUNTIME_NODE_INSTALL: skip
-            run: yarn install --frozen-lockfile --non-interactive
-          - name: Setup control service
-            if: matrix.suite == 'Python'
-            env:
-              CI_CONTROL_STOP_AFTER_INIT: ${{ steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
-              CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-            run: bash scripts/ci-control-setup.sh
-      - name: Install media stack, TURN and control service in parallel
+      - name: Install workspace dependencies
+        if: matrix.suite == 'Python'
+        env:
+          MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: yarn install --frozen-lockfile --non-interactive
+      - name: Install media dependencies
         if: matrix.suite != 'Python'
         env:
-          CI_SETUP_PLAYWRIGHT: ${{ matrix.suite == 'Browser' && '1' || '0' }}
-          CI_PLAYWRIGHT_CACHED: ${{ steps.playwright-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-          CI_NODE_DEPS_CACHED: ${{ steps.node-deps-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-          CI_MATRIX_SHARD: ${{ matrix.shard }}
-          CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-        run: bash scripts/ci-setup-media.sh
+          MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          if [[ "${{ steps.node-deps-cache.outputs.cache-hit }}" != "true" || ! -x "$MEDIASOUP_WORKER_BIN" || ! -d node_modules/.bin ]]; then
+            yarn install --frozen-lockfile --non-interactive --check-files
+            ./scripts/fetch-mediasoup.sh
+          fi
+      - name: Build workspace and framework examples
+        if: matrix.suite != 'Python'
+        background: true
+        run: |
+          yarn build
+          node scripts/framework-examples.mjs
+      - name: Install Playwright Chromium
+        if: matrix.suite == 'Browser'
+        background: true
+        run: |
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]] || ! compgen -G "${HOME}/.cache/ms-playwright/chromium-*" >/dev/null; then
+            yarn playwright install chromium
+          fi
+      - name: Wait for setup steps
+        wait-all: true
       - name: Save native TURN installation
         if: matrix.suite == 'Node integration' && steps.turn-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
