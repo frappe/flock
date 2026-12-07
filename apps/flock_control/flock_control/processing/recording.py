@@ -1,8 +1,10 @@
 """Recording admission, attempt fencing, and durable application handoff."""
 
+import errno
 import hmac
 import json
 import os
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,9 +12,11 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import frappe
+from frappe.query_builder import Case
+from frappe.query_builder.functions import Coalesce, Count, Sum
 
 from flock_control.authority import webhooks
-from flock_control.authority.operations import ControlError, digest
+from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
 from flock_control.processing import runs, transcription as capture
 
 POOL = 'recording'
@@ -199,24 +203,109 @@ def _worker(action, body, now):
     return dict(state=state)
 
 
+_ATTEMPT_MEDIA_RE = re.compile(r'^[0-9a-f]{32}\.mp4(\.tmp)?$')
+MAX_GC_FAILURES = 5
+
+
+def _record_gc_failure(run, failures, exc, now, phase):
+    failures += 1
+    print(f'Recording {phase} error for run {run} (failures={failures}/{MAX_GC_FAILURES}): {type(exc).__name__}',
+          flush=True)
+    Record = frappe.qb.Table('jb_recording')
+    frappe.qb.update(Record).set(Record.gc_failures, failures).set(
+        Record.gc_next_at, now + min(3_600_000, 30_000 * (2 ** (failures - 1)))
+    ).where(Record.run == run).run()
+
+
 def _maintain(now):
-    frappe.db.sql('delete from jb_recording_worker where seen<=%s and realm=%s', (now - WORKER_TTL, _realm()))
-    for output in frappe.db.sql("""select o.* from jb_recording o join jb_processing_run r on r.id=o.run
-        where o.realm=%s and ((o.cleaned=0 and (o.acknowledged is not null or (o.outcome='failed' and r.retry_at<=%s)))
-           or (o.deleted=1 and o.retained>0)) for update""", (_realm(), now - capture.KEEP_MS), as_dict=True):
-        directory = _root() / output.capture
-        keep = json.loads(output.artifact)['attempt'] + '.mp4' if output.artifact and not output.deleted else None
-        if directory.is_dir():
-            for path in directory.iterdir():
-                if path.name != keep and path.is_file():
-                    path.unlink(missing_ok=True)
-            if not keep:
-                directory.rmdir()
-        frappe.db.sql('update jb_recording set cleaned=1,source_bytes=0,retained=if(deleted=1,0,retained) where run=%s', output.run)
-    active, partial, failed = frappe.db.sql("""select coalesce(sum(outcome is null),0),
-        coalesce(sum(outcome='partial'),0),coalesce(sum(outcome='failed'),0) from jb_recording where realm=%s""", _realm())[0]
-    workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]
-    return dict(active=int(active), partial=int(partial), failed=int(failed), healthy_workers=workers)
+    Record = frappe.qb.Table('jb_recording')
+    Run = frappe.qb.Table('jb_processing_run')
+    Worker = frappe.qb.Table('jb_recording_worker')
+    frappe.qb.from_(Worker).delete().where((Worker.seen <= now - WORKER_TTL) & (Worker.realm == _realm())).run()
+    for output in (
+        frappe.qb.from_(Record)
+        .select(Record.star)
+        .where((Record.realm == _realm()) & (Record.cleaned == 0) & (Record.attempt_gc == 0)
+               & (Record.outcome.isin(['complete', 'partial'])) & (Record.artifact.isnotnull())
+               & (Record.gc_failures < MAX_GC_FAILURES) & (Record.gc_next_at <= now))
+        .orderby(Record.gc_failures, Record.run)
+        .limit(50)
+        .for_update()
+        .run(as_dict=True)
+    ):
+        try:
+            directory = _root() / output.capture
+            keep = json.loads(output.artifact)['attempt'] + '.mp4'
+            source_bytes = output.source_bytes or 0
+            if directory.is_dir():
+                for path in directory.iterdir():
+                    if path.is_file() and path.name != keep and _ATTEMPT_MEDIA_RE.match(path.name):
+                        path.unlink(missing_ok=True)
+                total_bytes = sum(path.stat().st_size for path in directory.iterdir() if path.is_file())
+                source_bytes = max(0, total_bytes - (output.retained or 0))
+            frappe.qb.update(Record).set(Record.attempt_gc, 1).set(Record.gc_failures, 0).set(Record.gc_next_at, 0).set(Record.source_bytes, source_bytes).where(Record.run == output.run).run()
+        except Exception as exc:
+            if is_retryable_db_error(exc):
+                raise
+            _record_gc_failure(output.run, int(output.get('gc_failures') or 0), exc, now, 'attempt GC')
+    for output in (
+        frappe.qb.from_(Record)
+        .join(Run)
+        .on(Run.id == Record.run)
+        .select(Record.star)
+        .where((Record.realm == _realm()) & (Record.gc_next_at <= now)
+               & ((((Record.cleaned == 0) & (Record.acknowledged.isnotnull() | ((Record.outcome == 'failed') & (Run.retry_at <= now - capture.KEEP_MS))))
+                   & (Record.gc_failures < MAX_GC_FAILURES))
+                  | ((Record.deleted == 1) & (Record.retained > 0))))
+        .orderby(Record.gc_failures, Record.run)
+        .limit(50)
+        .for_update()
+        .run(as_dict=True)
+    ):
+        try:
+            directory = _root() / output.capture
+            keep = json.loads(output.artifact)['attempt'] + '.mp4' if output.artifact and not output.deleted else None
+            if directory.is_dir():
+                for path in directory.iterdir():
+                    if path.name != keep and path.is_file():
+                        path.unlink(missing_ok=True)
+                if not keep:
+                    try:
+                        directory.rmdir()
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                            raise
+                        try:
+                            shutil.rmtree(directory)
+                        except FileNotFoundError:
+                            pass
+            frappe.qb.update(Record).set(Record.cleaned, 1).set(Record.gc_failures, 0).set(Record.gc_next_at, 0).set(Record.source_bytes, 0).set(Record.retained, Case().when(Record.deleted == 1, 0).else_(Record.retained)).where(Record.run == output.run).run()
+        except Exception as exc:
+            if is_retryable_db_error(exc):
+                raise
+            _record_gc_failure(output.run, int(output.get('gc_failures') or 0), exc, now, 'cleanup')
+    metrics = (
+        frappe.qb.from_(Record)
+        .select(
+            Coalesce(Sum(Case().when(Record.outcome.isnull(), 1).else_(0)), 0).as_('active'),
+            Coalesce(Sum(Case().when(Record.outcome == 'partial', 1).else_(0)), 0).as_('partial'),
+            Coalesce(Sum(Case().when(Record.outcome == 'failed', 1).else_(0)), 0).as_('failed'),
+            Coalesce(Sum(Case().when((Record.deleted == 0) & (Record.gc_failures >= MAX_GC_FAILURES), 1).else_(0)), 0).as_('quarantined'),
+            Coalesce(Sum(Case().when(Record.gc_failures > 0, 1).else_(0)), 0).as_('gc_error_rows'),
+        )
+        .where(Record.realm == _realm())
+        .run(as_dict=True)[0]
+    )
+    workers = (
+        frappe.qb.from_(Worker)
+        .select(Count(Worker.id))
+        .where((Worker.seen > now - WORKER_TTL) & (Worker.realm == _realm()))
+        .run()[0][0]
+    )
+    return dict(active=int(metrics.active), partial=int(metrics.partial), failed=int(metrics.failed),
+                quarantined=int(metrics.quarantined), gc_error_rows=int(metrics.gc_error_rows), healthy_workers=workers)
 
 
 def dispatch(action, body):

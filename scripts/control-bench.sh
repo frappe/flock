@@ -82,7 +82,7 @@ if [[ "${1:-status}" == start && "${FLOCK_CONTROL_SERVICE:-0}" != 1 ]]; then
     env FLOCK_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" stop
   fi
   control_env=(FLOCK_CONTROL_SERVICE=1)
-  for name in PATH LD_LIBRARY_PATH FLOCK_DATA_DIR CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS CONTROL_DB_BUFFER_POOL_SIZE CONTROL_DB_BUFFER_POOL_MAX; do
+  for name in PATH LD_LIBRARY_PATH FLOCK_DATA_DIR CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS CONTROL_DB_BUFFER_POOL_SIZE CONTROL_DB_BUFFER_POOL_MAX CONTROL_WORKERS CONTROL_GUNICORN_TIMEOUT; do
     [[ ! -v "$name" ]] || control_env+=("$name=${!name}")
   done
   exec systemd-run --user --quiet --collect --unit="$control_unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=15s env "${control_env[@]}" "$ROOT/scripts/control-bench.sh" start
@@ -184,7 +184,7 @@ start)
   was_alive=0
   if alive control; then was_alive=1; fi
   if (( was_alive == 0 )); then
-    (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers 2 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
+    (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers "${CONTROL_WORKERS:-6}" --timeout "${CONTROL_GUNICORN_TIMEOUT:-30}" --graceful-timeout 15 --keep-alive 5 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
   fi
   for i in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }

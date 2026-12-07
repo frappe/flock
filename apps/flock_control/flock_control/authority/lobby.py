@@ -9,6 +9,7 @@ from . import sessions, endpoints
 from .operations import ControlError, digest, execute_fast
 
 ROLES = ('host', 'cohost', 'member', 'guest')
+WAITING_EXPIRY_GRACE_SECONDS = 3600
 
 def load(project, room):
     sessions.room_lock(project, room)
@@ -22,7 +23,36 @@ def load(project, room):
     state.setdefault('denied', [])
     return state
 
+def _prune_entries(project, room, state):
+    entries = state.get('entries')
+    if not entries:
+        return
+    rid = digest([project, room])
+    Session = frappe.qb.DocType('Session')
+    rows = (
+        frappe.qb.from_(Session)
+        .select(Session.name, Session.status)
+        .where((Session.project == project) & (Session.room == rid))
+        .orderby(Session.incarnation, order=frappe.qb.desc)
+        .limit(1)
+        .run(as_dict=True)
+    )
+    active_session = rows[0].name if rows and rows[0].status == 'active' else None
+    now = time.time()
+    for key, entry in list(entries.items()):
+        entry_session = entry['session']
+        status_val = entry['status']
+        expires = entry['expires']
+        if active_session and entry_session != active_session:
+            del entries[key]
+        elif status_val == 'left' and expires <= now:
+            del entries[key]
+        elif status_val == 'waiting' and expires + WAITING_EXPIRY_GRACE_SECONDS < now:
+            del entries[key]
+
+
 def save(project, room, state):
+    _prune_entries(project, room, state)
     frappe.db.set_value('Room', digest([project, room]), 'admission', json.dumps(state))
 
 def bind(project, room, subject, b):

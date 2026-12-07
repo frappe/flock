@@ -19,6 +19,15 @@ def canonical(value):
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
+def default_session_id(project, room):
+    return digest([project, room, 1])
+
+def is_retryable_db_error(error):
+    if isinstance(error, (frappe.QueryDeadlockError, frappe.QueryTimeoutError)):
+        return True
+    args = getattr(error, 'args', ())
+    return bool(args and args[0] in (1020, 1205, 1213))
+
 def insert(kind, name, **fields):
     return frappe.get_doc(dict(doctype=kind, name=name, **fields)).insert(ignore_permissions=True)
 
@@ -100,8 +109,11 @@ def execute_fast(project, operation_id, request, apply, fence=None):
 
 def _record_delivery(project, identity, topic, result):
     if requires_delivery(topic):
+        session_id = result.get('session') or (default_session_id(project, result['room']) if result.get('room') else None)
+        if not session_id:
+            raise ValueError('enforcement outbox requires session_id')
         insert('Outbox', identity, project=project, operation=identity,
-               topic=topic, payload=canonical(result))
+               topic=topic, session_id=session_id, payload=canonical(result))
 
 
 def execute(project, operation_id, request, expected_resource_version, apply):

@@ -234,19 +234,46 @@ def revision(b, seal=False):
             appended=[r for r in quarantines if r['receipt'] not in captured]
             if appended: result['quarantine_appendix']=dict(sealed_revision=result['revision'],receipts=appended,quantity='0')
             return result
-        rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition','unit'])
-        quantity=sum(int(r.quantity) for r in rows if r.unit in OCTET_UNITS)
-        milliseconds=sum(int(r.quantity) for r in rows if r.unit=='connected_milliseconds')
-        result=dict(project=project,period=period,quantity=str(quantity),waived_records=sum(r.disposition=='waived' for r in rows),sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=sorted(r.name for r in rows))
+        totals = frappe.db.sql(
+            """SELECT unit,
+                CAST(COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0) AS CHAR) AS total_qty,
+                SUM(CASE WHEN disposition='waived' THEN 1 ELSE 0 END) AS waived_count,
+                SUM(CASE WHEN quantity IS NULL OR quantity = ''
+                    OR BINARY quantity != CAST(CAST(quantity AS DECIMAL(65, 0)) AS CHAR)
+                    THEN 1 ELSE 0 END) AS bad_count
+            FROM `tabUsage Ledger Entry`
+            WHERE project=%s AND period=%s
+            GROUP BY unit""",
+            (project, period),
+            as_dict=True,
+        )
+        if any(int(r.bad_count or 0) > 0 for r in totals):
+            raise ControlError('ledger_corrupt')
+        by_unit = {r.unit: int(r.total_qty or 0) for r in totals}
+        waived_records = sum(int(r.waived_count or 0) for r in totals)
+        quantity = sum(v for u, v in by_unit.items() if u in OCTET_UNITS)
+        milliseconds = by_unit.get('connected_milliseconds', 0)
+        Entry = frappe.qb.DocType('Usage Ledger Entry')
+        entry_names = [
+            r.name
+            for r in (
+                frappe.qb.from_(Entry)
+                .select(Entry.name)
+                .where((Entry.project == project) & (Entry.period == period))
+                .orderby(Entry.name)
+                .run(as_dict=True)
+            )
+        ]
+        result=dict(project=project,period=period,quantity=str(quantity),waived_records=waived_records,sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=entry_names)
         if quarantines: result['quarantine_receipts']=quarantines
         result['connected_milliseconds']=str(milliseconds)
-        caption_samples=sum(int(r.quantity) for r in rows if r.unit=='caption_audio_samples')
+        caption_samples=by_unit.get('caption_audio_samples', 0)
         result['caption_audio_samples']=str(caption_samples)
-        transcription_samples=sum(int(r.quantity) for r in rows if r.unit=='transcription_audio_samples')
+        transcription_samples=by_unit.get('transcription_audio_samples', 0)
         if transcription_samples:
             result['transcription_audio_samples']=str(transcription_samples)
         result['commercial_units']=dict(caption_audio_seconds=format(Decimal(caption_samples)/Decimal(24000),'f'),outbound_gb=format(Decimal(quantity)/Decimal(10**9),'f'),connection_minutes=format(Decimal(milliseconds)/Decimal(60000),'f'))
-        recording_ms=sum(int(r.quantity) for r in rows if r.unit=='recording_milliseconds')
+        recording_ms=by_unit.get('recording_milliseconds', 0)
         if recording_ms:
             result['recording_milliseconds']=str(recording_ms)
             result['commercial_units']['recording_seconds']=format(Decimal(recording_ms)/Decimal(1000),'f')
@@ -319,24 +346,60 @@ def accept_batch(b):
     return finish()
 
 
+def accumulate(totals, latest, row):
+    leg_type = row['leg_type']
+    totals[leg_type] = totals.get(leg_type, 0) + int(row['quantity'])
+    previous = latest.get(row['usage_generation'])
+    if previous is None or int(row['sequence']) > int(previous['sequence']):
+        latest[row['usage_generation']] = dict(
+            leg_type=leg_type,
+            sequence=row['sequence'],
+            cumulative=row['cumulative'],
+            window_end=row['window_end'],
+        )
+    return int(row['disposition'] == 'waived')
+
+
 def evidence(b):
     """Private fleet diagnostic export; no backend or participant exposure."""
     if frappe.db.get_value('Session',b['session'],'project')!=b['project']: raise ControlError('scope_mismatch')
-    # MariaDB's creation filesort fetches these wide ledger rows a second time
-    # by row ID. Preserve the export order in memory after one scoped read.
-    rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),
-                        fields=['leg_type','quantity','disposition','usage_generation','sequence','cumulative','window_end','creation'],
-                        order_by=None)
-    rows.sort(key=lambda row: row.creation, reverse=True)
+    leg_totals = {}
+    latest = {}
+    waived = 0
+    last_name = ''
+    page_size = 2000
+    Entry = frappe.qb.DocType('Usage Ledger Entry')
+    while True:
+        chunk = (
+            frappe.qb.from_(Entry)
+            .select(Entry.name, Entry.leg_type, Entry.quantity, Entry.disposition, Entry.usage_generation, Entry.sequence, Entry.cumulative, Entry.window_end)
+            .where((Entry.project == b['project']) & (Entry.session == b['session']) & (Entry.name > last_name))
+            .orderby(Entry.name)
+            .limit(page_size)
+            .run(as_dict=True)
+        )
+        if not chunk:
+            break
+        for row in chunk:
+            waived += accumulate(leg_totals, latest, row)
+        last_name = chunk[-1]['name']
+        if len(chunk) < page_size:
+            break
     archived = frappe.get_all('Usage Evidence Archive', filters=dict(project=b['project'], session=b['session']), pluck='payload')
-    rows.extend(frappe._dict(json.loads(payload)) for payload in archived)
-    latest={}
-    for row in rows:
-        key=row.usage_generation
-        if key not in latest or int(row.sequence)>int(latest[key].sequence): latest[key]=row
-    watermarks=[dict(generation=k,leg_type=r.leg_type,sequence=r.sequence,cumulative=r.cumulative,window_end=str(r.window_end)) for k,r in latest.items()]
+    for payload in archived:
+        waived += accumulate(leg_totals, latest, json.loads(payload))
+    watermarks=[dict(generation=k,leg_type=r['leg_type'],sequence=r['sequence'],cumulative=r['cumulative'],window_end=str(r['window_end'])) for k,r in latest.items()]
     from flock_control.metering.quarantine import visible
-    return dict(caption_audio_samples=str(sum(int(r.quantity) for r in rows if r.leg_type=='caption')),quarantine_receipts=visible(b["project"],session=b["session"]),watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),sfu_egress=str(sum(int(r.quantity) for r in rows if r.leg_type=='sfu_egress')),waived=sum(r.disposition=='waived' for r in rows))
+    return dict(
+        caption_audio_samples=str(leg_totals.get('caption', 0)),
+        quarantine_receipts=visible(b["project"],session=b["session"]),
+        watermarks=watermarks,
+        connected_milliseconds=str(leg_totals.get('duration', 0)),
+        direct=str(leg_totals.get('direct', 0)),
+        turn=str(leg_totals.get('turn', 0)),
+        sfu_egress=str(leg_totals.get('sfu_egress', 0)),
+        waived=waived,
+    )
 
 
 def retirement(b):
@@ -349,6 +412,7 @@ def retirement(b):
     if not isinstance(sources,list) or not 1<=len(sources)<=128:
         raise ControlError('invalid_request')
     retired=[]
+    quarantines_by_project={}
     for row in sources:
         try:
             identity=json.loads(row['identity'])
@@ -360,7 +424,13 @@ def retirement(b):
         latest=frappe.db.sql("SELECT sequence,disposition,reason FROM `tabUsage Ledger Entry` WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1",(gid,),as_dict=True)
         if not latest or latest[0].sequence!=row['sequence'] or latest[0].disposition!='waived' or latest[0].reason not in ('gateway_restart','unprovable_close_tail'): continue
         # Query immutable receipts by project, then compare the full identity.
-        quarantines=frappe.get_all('Usage Quarantine Receipt',filters=dict(project=identity[0]),fields=['payload'])
-        if any([q.get(k) for k in ('project','source_id','boot_id','execution_generation','leg_type')]==identity for q in (json.loads(r.payload) for r in quarantines)): continue
+        project=identity[0]
+        if project not in quarantines_by_project:
+            rows=frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project),fields=['payload'])
+            quarantines_by_project[project]={
+                tuple(q.get(k) for k in ('project','source_id','boot_id','execution_generation','leg_type'))
+                for q in (json.loads(r.payload) for r in rows)
+            }
+        if tuple(identity) in quarantines_by_project[project]: continue
         retired.append(row)
     return dict(retired=retired)
