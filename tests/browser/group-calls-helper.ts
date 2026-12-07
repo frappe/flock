@@ -20,13 +20,14 @@ export function groupCallBody(count:number){
  test.setTimeout(240000);
  const isolated:Browser[]=[];
  const launch=test.info().project.use.launchOptions??{};
- // Playwright's browser inherits the three anti-throttling flags from
- // playwright.config.ts; no extra Chromium process is needed here.
- const capture=browser;
+ // Launch a fresh browser for 10-peer rooms and cap popups at 5 per browser
+ // process so 90 VP8 decoders never contend inside one shared renderer.
+ const capture=count>=10&&browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,...launch}):browser;
+ if(capture!==browser)isolated.push(capture);
  const context=await capture.newContext();await observeReceiveEpochs(context);await observeGroupTiming(context);const pages=[];const joins:number[]=[];
- // Related Firefox popups share serialized JSEP work. Keep the same ten-client
- // media workload while bounding synthetic clients per browser process.
- const families=[context],batch=Number(process.env.GROUP_BROWSER_BATCH??(browser.browserType().name()==='firefox'?5:0));
+ // Related popups share one renderer process. Keep the same ten-client media
+ // workload while bounding synthetic clients per browser process.
+ const families=[context],batch=Number(process.env.GROUP_BROWSER_BATCH??(count>=10||browser.browserType().name()==='firefox'?5:0));
  console.log('GROUP_FIXTURE_LAYOUT',JSON.stringify({browser:browser.browserType().name(),count,maxParticipantsPerBrowser:batch||count,browsers:batch>0?Math.ceil(count/batch):1}));
  const room='group-'+randomUUID();let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
  const serverPid=readFileSync('.dev/server.pid','utf8').trim();

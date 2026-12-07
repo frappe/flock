@@ -1,5 +1,5 @@
 import {nodeControl} from './fixtures/node-control.js';
-const fixture=await nodeControl(import.meta.url,{workers:4});
+const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -47,28 +47,26 @@ test('a full room spans Workers and rejects the next participant',async()=>{
  const app=await start({port:7868,rtcPort:18230,workerCount:6,roomWorkerParticipantLimit:40,testParticipantLimit:limit,testAdmissionConcurrency:8});const sockets:WebSocket[]=[];
  const secret=fixture.alpha.secret;
  const room='storm-'+randomUUID();
- const mint=(subject:string,target=room)=>fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room:target,subject,ttl:300})}).then(r=>r.json());
+ const mint=async(subject:string,target=room)=>{
+  const r=await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room:target,subject,ttl:300})});
+  const body=await r.json();
+  assert.ok(r.ok,`mint ${subject}: HTTP ${r.status} ${JSON.stringify(body)}`);
+  return body;
+ };
  const join=async(g:any)=>{
   const ws=new WebSocket('ws://127.0.0.1:7868/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
   return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
  };
  try {
-  // Mint and admit in one pipelined pool sized to the configured admission
-  // lane: each worker mints its next grant while earlier joins are admitted.
-  // Mint and join share the control room/session lock, so idle barriers would
-  // only add latency; the pool keeps the bounded lane full.
-  const subjects=Array.from({length:limit},(_,i)=>String(i));
-  const results:any[]=[];let next=0;
-  const worker=async()=>{
-   while(next<subjects.length){
-    const subject=subjects[next++];
-    const grant=await mint(subject);
-    results.push(await join(grant));
+  const results:any[]=[];
+  const batchSize=8;
+  for(let offset=0;offset<limit;offset+=batchSize){
+   const batch=await Promise.all(Array.from({length:Math.min(batchSize,limit-offset)},async(_,i)=>join(await mint(String(offset+i)))));
+   for(const [i,joined] of batch.entries()){
+    assert.ok(joined.result,`participant ${offset+i+1}: ${joined.error?.code}`);
+    results.push(joined);
    }
-  };
-  await Promise.all(Array.from({length:8},worker));
-  for(const [index,joined] of results.entries())
-   assert.ok(joined.result,`participant ${index+1}: ${joined.error?.code}`);
+  }
   assert.equal(results.filter(r=>r.result).length,limit);
   const placements=results.map(r=>r.result.execution.shard);
   const participants=['0','1','2','3','4','5'].map(shard=>placements.filter(value=>value===shard).length);
