@@ -8,12 +8,8 @@ trap 'rm -rf -- "$BUILD"' EXIT
 export TURN_BUILD_DIR="$BUILD"
 mkdir -p .dev/sources "$PREFIX" "$PREFIX/bin"
 export PATH="$HOME/.local/bin:$HOME/.local/opt/system/bin:$PATH"
-# Ubuntu 24.04 CI already ships a patched libssl-dev. Building the bundled
-# OpenSSL is only needed for hosts without a usable system toolchain.
 use_system_openssl="${TURN_USE_SYSTEM_OPENSSL:-0}"
 [[ "$use_system_openssl" == 1 ]] || use_system_openssl=0
-# Never download sources that will not be compiled, but keep verifying every
-# archive that is still built.
 export TURN_SKIP_SOURCES=""
 [[ "$use_system_openssl" == 0 ]] || export TURN_SKIP_SOURCES=openssl
 node --input-type=module <<'JS'
@@ -42,7 +38,6 @@ fi
 (cd "$BUILD"/libevent-2.1.13-stable; ./configure --prefix="$PREFIX" --disable-samples --disable-libevent-regress; make -j"$JOBS"; make install)
 (cd "$BUILD"/coturn-4.19.2; export TURN_NO_MYSQL=1 TURN_NO_PQ=1 TURN_NO_SQLITE=1 TURN_NO_MONGO=1 TURN_NO_HIREDIS=1 TURN_NO_PROMETHEUS=1; ./configure --prefix="$PREFIX"; make -j"$JOBS"; make install)
 if [[ "$use_system_openssl" == 1 ]]; then
-  # Callers (configure-turn.mjs, operators) expect a PREFIX-local OpenSSL.
   ln -sfn "$(command -v openssl)" "$PREFIX/bin/openssl"
 fi
 "$PREFIX/bin/turnserver" --version

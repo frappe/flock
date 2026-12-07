@@ -41,8 +41,6 @@ const expiryCases:[string,string,number?,('heartbeat'|'deadline')?][]=[
  ['stream-1','authority',0,'heartbeat'],
  ['stream-1','authority',0,'deadline'],
 ];
-// Three files at a time keeps the 4-vCPU CI runner out of the all-files burst
-// that starved the sibling-stream observation window in run 47712187251.
 describe('pipe authority expiry',{concurrency:3},()=>{
 for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${pause?'SIGSTOP '+pause:'responsive'}: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
  const {fork}=await import('node:child_process');
@@ -74,7 +72,6 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   const positiveStarted=bootMs();
   while(packets<=5&&bootMs()-positiveStarted<3000)await wait(10);
   assert.ok(packets>5,'positive cross-Worker RTP control before short deadline');
-  // Leave headroom above the 500ms expiry close margin while adding any receiver delay.
   const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:700+receiverDelay});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
   while(afterArm<=5&&bootMs()<armed.deadline-100)await wait(10);
   console.log('PIPE_POSITIVE_WINDOW',JSON.stringify({target,bound,armStarted,armReceived,positiveStarted,observed:bootMs(),deadline:armed.deadline,packets,afterArm,arrivedPackets,unaffected,lastPacket,lastOrigin,receiverDelay}));
@@ -86,8 +83,6 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   // measure forwarding against the deadline or the last heartbeat window.
   const cutoff=pause==='heartbeat'?pauseAt+1000:armed.deadline;
   await wait(Math.max(0,cutoff+50+receiverDelay-bootMs()));
-  // 150ms tolerates a loaded event loop: the live sibling stream sends every
-  // 10ms, so a slow callback batch still clears the six-packet floor.
   const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(150);
   if(pause){
    assert.ok(unaffectedAtDeadline>5,'live neighbour had RTP before the gateway pause');

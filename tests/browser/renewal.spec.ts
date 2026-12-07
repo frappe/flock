@@ -27,12 +27,6 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  let phase='setup';const traces:any[][]=[[],[]];const methods=[new Map<number,string>(),new Map<number,string>()];
  const record=(i:number,value:any)=>{traces[i].push(value);if(traces[i].length>160)traces[i].shift();};
  const allocations=[new Set<number>(),new Set<number>()];
- // Relay ports are not allocation identities: coturn can hand a freed port to
- // the next allocation, and one transport may pick up the other's previous
- // port. Track every selected port per direction, including the established
- // pre-renewal pair, so a pool that returns the same port on the next renewal
- // still shows movement from the initial allocation, matching the SDK's own
- // nomination freshness check.
  const directionPorts=[new Map<string,Set<number>>(),new Map<string,Set<number>>()];
  const observePorts=(i:number,pairs:any[])=>{for(const pair of pairs){if(relay&&pair.local.candidateType!=='relay')continue;allocations[i].add(pair.local.port);let ports=directionPorts[i].get(pair.direction);if(!ports)directionPorts[i].set(pair.direction,ports=new Set());ports.add(pair.local.port);}};
  const connections=[new Set<string>(),new Set<string>()];
@@ -109,18 +103,6 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
    expect(pairs).toHaveLength(2);for(const pair of pairs){if(relay)expect(pair.local.candidateType).toBe('relay');else expect(pair.local.candidateType).not.toBe('relay');allocations[i].add(pair.local.port);}observePorts(i,pairs);
   }
  }
- // Every renewal must refresh BOTH transports: across the initial pair and the
- // selected pairs from every cycle, each direction must show at least `cycles`
- // distinct ports and the relay pool must hand out at least three distinct
- // ports. A port used earlier is fine (the TURN server owns the pool and may
- // hand a freed port straight back), so this catches a direction that never
- // moved without flaking on reuse. With the default unsettled startup p1's
- // initial video produce is held until cycle 1, so `before-renewal` can show
- // only `send`; if coturn immediately returns `recv`'s freed cycle-1 port on
- // cycle 2, `recv` sees 1 port across cycles 1 and 2 while `send` sees 3 and
- // the combined allocation sees 4. The credential assertion below
- // independently proves each renewal rotated its TURN username, so reuse
- // cannot mask a skipped renewal.
  for(let i=0;i<2;i++){
   expect(connections[i].size).toBe(1);
   expect([...directionPorts[i].keys()].sort()).toEqual(['recv','send']);

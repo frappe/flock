@@ -1,10 +1,6 @@
 import {createServer} from 'node:net';
 import {createSocket} from 'node:dgram';
 
-// Each Playwright worker owns a disjoint range so concurrent files (or
-// intra-file parallel tests) never share a port. Ranges stay below 20000 because
-// the execution pool rejects worker bases in 20000-32000 and 50090-50478, and
-// FIRST starts above the 6000-6063 X11 range Chromium can refuse to connect to.
 const BLOCK = 1200;
 const BLOCKS = 11;
 const FIRST = 6100;
@@ -31,12 +27,9 @@ async function udpFree(port: number) {
   } catch { return false; } finally { socket.close(); }
 }
 
-// WHATWG fetch refuses these "bad ports"; FIRST sits above 6000-6063, so only the
-// higher entries can ever appear in our blocks.
 const badFetchPorts = new Set([6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
 
 async function available(port: number) {
-  // Never hand a fixture a shared dev-stack listener or a pool-reserved range.
   if (port >= 20000 && port <= 32000) return false;
   if (port >= 50090 && port <= 50478) return false;
   if (badFetchPorts.has(port)) return false;
@@ -44,8 +37,6 @@ async function available(port: number) {
   return (await tcpFree(port)) && (await udpFree(port));
 }
 
-// Allocation is serialized per worker process, which also makes Promise.all
-// setup safe.
 let chain: Promise<unknown> = Promise.resolve();
 function serialize<T>(work: () => Promise<T>): Promise<T> {
   const next = chain.then(work, work);
@@ -65,10 +56,8 @@ async function take(count: number) {
   }
 }
 
-/** One TCP port that is also free for UDP, for isolated gateway listeners. */
 export const freePort = () => serialize(() => take(1));
 
-/** A contiguous base for mediasoup fixture Workers (one UDP port per Worker). */
 export const freeRtcBase = (count = 1) => {
   if (!Number.isSafeInteger(count) || count < 1 || count > 32)
     throw new Error('RTC port count must be an integer from 1 to 32');

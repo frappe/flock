@@ -1,6 +1,4 @@
 import {nodeControl} from './fixtures/node-control.js';
-// This isolated control fixture uses a short execution lease so takeover is
-// measured in seconds instead of a minute; production defaults stay 60 s/5 s.
 const LEASE_SECONDS=2,SKEW_SECONDS=1;
 const fixture=await nodeControl(import.meta.url,{env:{FLOCK_EXECUTION_LEASE_SECONDS:String(LEASE_SECONDS),FLOCK_EXECUTION_LEASE_SKEW_SECONDS:String(SKEW_SECONDS)}});
 import {test} from 'node:test';
@@ -79,13 +77,11 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
   const closed=new Promise<string>(r=>refused.c.ws.once('close',(_,reason)=>r(reason.toString())));
   void refused.c.request('join',refused.grant).catch(()=>{});
   assert.equal(await closed,'replacement_unavailable');
-  // Still inside the execution lease, so a fresh owner cannot take over yet.
   await new Promise(r=>setTimeout(r,Math.max(0,leasedAt+(LEASE_SECONDS*1000)-Date.now())));
   const inside=await join();
   const insideClosed=new Promise<string>(r=>inside.c.ws.once('close',(_,reason)=>r(reason.toString())));
   void inside.c.request('join',inside.grant).catch(()=>{});
   assert.equal(await insideClosed,'replacement_unavailable');
-  // After lease plus skew the same replacement is accepted.
   await new Promise(r=>setTimeout(r,Math.max(0,leasedAt+(LEASE_SECONDS+SKEW_SECONDS+0.5)*1000-Date.now())));
   console.log('restart recovery after',Date.now()-started);
   const recovered=await join();assert.ok((await recovered.c.request('join',recovered.grant)).result);

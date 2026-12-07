@@ -11,9 +11,6 @@ export LD_LIBRARY_PATH="${CONTROL_REDIS_LIBS:-$HOME/.local/opt/system/usr/lib/x8
 [[ ! -f "$BENCH/root-password" ]] || export MYSQL_PWD="$(cat "$BENCH/root-password")"
 export FRAPPE_SITE=control.localhost
 cli() { (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m frappe.utils.bench_helper frappe "$@"); }
-# The venv lives in the cached CI snapshot. A restored environment is only
-# reusable while it still imports the app; otherwise init-style repair rebuilds
-# it before anything starts serving from it.
 env_python() { "$BENCH/env/bin/python" -c 'import frappe, flock_control.api' >/dev/null 2>&1; }
 ensure_env() {
   [[ -x "$BENCH/env/bin/python" ]] || { rm -rf -- "$BENCH/env"; uv venv --python 3.14 "$BENCH/env"; }
@@ -43,8 +40,6 @@ control_worker_count() {
 control_accepting() {
   (exec 3<>"/dev/tcp/127.0.0.1/$CONTROL_PORT") 2>/dev/null
 }
-# Fresh gunicorn: the master binds before workers finish importing the app, so
-# wait for a listening socket and both serving workers instead of a fixed sleep.
 wait_control_accepting() {
   local tries="$1" try
   for ((try = 0; try < tries; try++)); do
@@ -53,9 +48,6 @@ wait_control_accepting() {
   done
   return 1
 }
-# Graceful reload: HUP keeps old workers until replacements are forked. Track
-# the pre-HUP worker PIDs and wait for their exit plus two new workers instead
-# of blindly sleeping.
 wait_control_reloaded() {
   local old="$1" tries="$2" try child remaining children
   for ((try = 0; try < tries; try++)); do
@@ -174,8 +166,6 @@ start)
     "$0" init
     ran_init=1
   fi
-  # A cached bench restores under the same absolute $ROOT, but re-point the app
-  # symlink and restore secret modes in case the archive changed them.
   if [[ -L "$BENCH/apps/flock_control" || ! -e "$BENCH/apps/flock_control" ]]; then
     ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
   fi
@@ -184,15 +174,10 @@ start)
     [[ ! -f "$secret" ]] || chmod 600 "$secret"
   done
   services
-  # The restored venv must still import the app before migrate or gunicorn run;
-  # rebuild it in place otherwise.
   if (( ran_init == 0 )) && ! env_python; then
     echo 'Control environment is stale; rebuilding it' >&2
     ensure_env
   fi
-  # init's new-site --install-app and bootstrap.run already applied the schema,
-  # so the immediately following migrate would be redundant work. CI restores
-  # an already-migrated snapshot, whose key busts on any source or dep change.
   if (( ran_init == 0 )) && [[ "${CONTROL_SKIP_MIGRATE:-0}" != 1 ]]; then
     cli --site control.localhost migrate
   fi

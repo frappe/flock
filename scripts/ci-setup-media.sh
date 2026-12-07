@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Cold/warm CI media setup: independent jobs run concurrently so the native TURN
-# build overlaps the control bench and Node stack. GITHUB_ENV/GITHUB_PATH from
-# ci-control-setup.sh only apply to later steps, so the caller starts the stack.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -9,7 +6,7 @@ work="${RUNNER_TEMP:-/tmp}/ci-media-setup"
 rm -rf -- "$work"
 mkdir -p "$work"
 
-run_job() { # name command...
+run_job() {
   local name="$1" status started
   shift
   started=$SECONDS
@@ -24,8 +21,6 @@ run_job() { # name command...
 }
 
 media_setup() {
-  # Mirrors scripts/install.sh through the verified mediasoup worker; a warm
-  # dependency cache already has the installed tree and built worker.
   export MEDIASOUP_WORKER_BIN="$PWD/node_modules/mediasoup/worker/out/Release/mediasoup-worker"
   if [[ "${CI_NODE_DEPS_CACHED:-0}" == 1 && -x "$MEDIASOUP_WORKER_BIN" && -d node_modules/.bin ]]; then
     printf 'node deps: cached\n'
@@ -46,7 +41,6 @@ media_setup() {
   run_job captions python3 scripts/install-caption-decoder.py &
   pids+=("$!")
   names+=(captions)
-  # A restored cache normally has Chromium; an unexpectedly empty one installs.
   if [[ "${CI_SETUP_PLAYWRIGHT:-0}" == 1 ]]; then
     if [[ "${CI_PLAYWRIGHT_CACHED:-0}" == 1 ]] && compgen -G "${HOME}/.cache/ms-playwright/chromium-*" >/dev/null; then
       printf 'playwright setup: cached\n'
@@ -71,7 +65,6 @@ pids+=("$!")
 names+=(control)
 
 if [[ -x .dev/turn/bin/turnserver ]]; then
-  # Warm TURN cache restored by the workflow.
   printf 'turn setup: cached\n'
 else
   (

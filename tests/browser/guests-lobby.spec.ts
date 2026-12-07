@@ -1,8 +1,6 @@
 import {gatewayOrigin,signalUrl} from './stack-urls';
 import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
-// This file's six-person timing test is already CPU-heavy; keep its three
-// cases in one worker so they do not starve each other on a shared runner.
 test('host, three members and two guests: fenced lobby, admission, denial and live cohost',async({browser})=>{
  test.setTimeout(120000);
  const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
@@ -17,8 +15,6 @@ test('host, three members and two guests: fenced lobby, admission, denial and li
  }
  try{
   const host=await join('host','host');await expect.poll(async()=>(await snap(host)).state,{intervals:[20]}).toBe('joined');
-  // The five lobby applicants are independent; joining them concurrently
-  // removes a serial page-load/admission round-trip per participant.
   const waiters=await Promise.all([['member1','member'],['member2','member'],['member3','member'],['visitor1','guest'],['visitor2','guest']].map(([subject,role])=>join(subject,role)));
   const entries=await host.evaluate(()=>(window as any).finch.lobbySnapshot());expect(entries.waiting).toHaveLength(5);
   const denied=entries.waiting.find((e:any)=>e.subject==='visitor2');
@@ -93,12 +89,7 @@ test('ten six-person admissions deliver decoded video and rotating-speaker audio
   const members=await Promise.all([0,1,2,3].map(async i=>{const member=await prepare('member'+i,'member');await member.enter();await expect.poll(async()=>(await snap(member.p)).admission?.status,{intervals:[20]}).toBe('waiting');return member.p}));
   stable.push(...members);
   await host.p.evaluate(()=>(window as any).finch.admitAll());
-  // All pages already exist; waiting for each admission and publishing its
-  // sources concurrently removes a serial round-trip per participant.
   await Promise.all(stable.map(async p=>{await expect.poll(async()=>(await snap(p)).state,{intervals:[20]}).toBe('joined');await p.evaluate(async()=>{await (window as any).finch.setSource('camera',true);await (window as any).finch.setSource('mic',true)})}));
-  // Each guest page load is independent of the current admission. Kick off the
-  // next applicant while the current one is being admitted and observed so the
-  // measured p95 still covers admission-to-media, not a serial page load.
   const guests=new Map<number,ReturnType<typeof prepare>>();
   const guest=(sample:number)=>{let prepared=guests.get(sample);if(!prepared){prepared=prepare('guest'+sample,'guest');prepared.catch(()=>{});guests.set(sample,prepared)}return prepared};
   for(let sample=0;sample<10;sample++){
@@ -108,9 +99,6 @@ test('ten six-person admissions deliver decoded video and rotating-speaker audio
    await expect.poll(async()=>(await snap(host.p)).lobbyRevision??0,{intervals:[10],timeout:1000}).toBeGreaterThan(previous);
    const freshness=Date.now()-arrived;
    await expect.poll(async()=>(await snap(waiter.p)).admission?.status,{intervals:[10],timeout:2000}).toBe('waiting');
-   // Prefetch the next applicant only after both freshness gates: a concurrent
-   // page load plus its grant would starve this host page inside the 1000ms
-   // lobby-revision window measured above.
    if(sample<9)void guest(sample+1);
    const entry=await host.p.evaluate(async()=>((await (window as any).finch.lobbySnapshot()).waiting)[0]);
    await host.p.evaluate(entry=>{const w=window as any,button=document.createElement('button');button.id='admit-timing';button.textContent='Admit';button.onclick=()=>{w.admitClicked=Date.now();w.finch.decideLobby('admit',[entry])};document.body.append(button)},entry);

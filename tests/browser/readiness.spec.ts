@@ -75,9 +75,6 @@ test('permanent readiness failure reports exhaustion and leaves zero server Cons
 });
 
 for(const method of ['consume','resume']) test(`lost ${method} reply is cleaned up before retry and real media flows`,async({browser})=>{
- // A 10s unanswered-request wait is the production default; this test only
- // needs to observe the timeout rollback, so 2.5s keeps the same retry path
- // without blocking the suite for the full default window.
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();let dropped=false;
  await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();const resumes=new Set<number>();socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method===method)resumes.add(m.id);server.send(raw);});server.onMessage(raw=>{const m=JSON.parse(String(raw));if(resumes.has(m.id)&&!dropped){dropped=true;return;}socket.send(raw);});});
  try{

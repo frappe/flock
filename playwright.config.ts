@@ -2,9 +2,6 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
-  // Shards run several files concurrently. Keep two slots on local machines and
-  // on four-vCPU CI runners: a third worker oversubscribes the CPU and makes the
-  // strict media-budget specs flake. PLAYWRIGHT_WORKERS still overrides both.
   workers: Number(process.env.PLAYWRIGHT_WORKERS || 2),
   reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
@@ -36,8 +33,6 @@ export default defineConfig({
         "--use-fake-ui-for-media-stream",
         "--autoplay-policy=no-user-gesture-required",
         "--auto-select-desktop-capture-source=Entire screen",
-        // Keep background call participants at full cadence in the one
-        // Playwright-managed browser instead of launching an extra Chromium.
         "--disable-background-timer-throttling",
         "--disable-renderer-backgrounding",
         "--disable-backgrounding-occluded-windows",

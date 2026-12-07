@@ -53,9 +53,6 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
   const {stdout}=await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-m','flock_control.node_fixture_cleanup','--directory',directory],{cwd:resolve('.dev/control-bench/sites')});
   console.log('NODE_CONTROL_CLEANUP',stdout.trim());
  }
- // AF_UNIX paths are capped at 104 bytes on macOS and 108 on Linux. The custody
- // directory stays inside the checkout, but a nested worktree can push its path
- // over the limit, so bind a short private socket directory instead.
  const socketDir=mkdtempSync(join(process.env.FLOCK_NODE_CONTROL_SOCKET_DIR??tmpdir(),'flock-nc-'));
  const socket=join(socketDir,'c.sock');
  if(Buffer.byteLength(socket)>=104){
@@ -68,10 +65,6 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
  child.stdout.pipe(output,{end:false});child.stderr.pipe(output,{end:false});
  const exited=once(child,'close');
  const proxy=createServer(async(incoming,response)=>{
-  // The gateway calls this proxy through global fetch, which pools keep-alive
-  // sockets. Node closes idle server sockets after 5s, so a later POST can
-  // reuse a socket that is already gone and surface a transient `write EPIPE`.
-  // Closing every proxied response keeps each request on a fresh connection.
   response.shouldKeepAlive=false;
   let body:Buffer;
   try{
@@ -82,9 +75,6 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
    response.writeHead(502);response.end(JSON.stringify({code:'fixture_control_unavailable',message:(error as Error).message}));
    return;
   }
-  // Re-send the body as a fresh, self-delimited request: piping the client's
-  // keep-alive/transfer-encoding headers into gunicorn's unix socket makes a
-  // reset mid-body surface as `write EPIPE` on a half-open upstream.
   const headers:{[name:string]:string|string[]|undefined}={...incoming.headers};
   for(const name of ['connection','keep-alive','transfer-encoding','expect'])delete headers[name];
   headers.connection='close';
@@ -95,8 +85,6 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
     response.writeHead(upstream.statusCode??502,forwardedHeaders);upstream.pipe(response);
    });
    forwarded.on('error',(error:NodeJS.ErrnoException)=>{
-    // A pooled or just-accepted unix socket can reset before gunicorn reads the
-    // request; retrying with the buffered body is safe while nothing was sent.
     if(attempt<2&&!response.headersSent&&['EPIPE','ECONNRESET','ECONNREFUSED'].includes(error.code??'')){
      setTimeout(()=>send(attempt+1),50);
      return;

@@ -80,8 +80,6 @@ class Allocation:
 
 
 def wire():
-    # The stock-service probes and all three relay protocols are independent;
-    # run them together so the expiry window is observed once, not three times.
     expiry = int(time.time()) + 2
 
     def protocol_run(protocol):

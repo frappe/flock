@@ -5,8 +5,6 @@ ROOT="$PWD"
 # setsid/nohup do not escape an agent's systemd cgroup. Keep the local stack
 # in its own user service so ending the invoking agent cannot kill every daemon.
 unit="flock-dev-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
-# ci-control-setup.sh has just installed and readied the control service; only
-# reconcile it when the readiness stamp does not match the current sources.
 control_ready() {
   [[ "${FLOCK_CONTROL_SERVICE:-0}" == 1 ]] && ./scripts/control-bench.sh check >/dev/null 2>&1
 }

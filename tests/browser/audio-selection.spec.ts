@@ -13,9 +13,6 @@ test('louder fourth microphone replaces a selected speaker within one second wit
  const fullHealth=process.env.SPEAKER_FULL_HEALTH==='1',diagnosticDelayMs=Number(process.env.SPEAKER_DIAGNOSTIC_DELAY_MS??0),evidenceMs:number[]=[],signal:any[]=[];let loudAt=0,closing=false;
  try{
   const room='selection-'+Date.now();
-  // Page load and route setup are the slow part; overlap them for all five
-  // pages. Publications still start in level order (quiet fourth last) so the
-  // initial selection proof is unchanged.
   const setUp=async(i:number)=>{
    const p=await context.newPage();
    await p.routeWebSocket('**/signal',socket=>{
@@ -54,8 +51,6 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   await expect.poll(async()=>(await sample()).filter((s:any)=>s.bytesReceived>0).length,{intervals:[50]}).toBe(3);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3])).toBe(false);
   console.log('SPEAKER_IDS',ids);
-  // A short quiet window (two 250ms speaker-selection frames) is enough to prove
-  // the quiet fourth microphone was never requested before the loud switch.
   await receiver.waitForTimeout(600);
   expect(consumeAttempts.includes(ids[3])).toBe(false);
   const began=loudAt=Date.now();await pages[3].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
@@ -68,9 +63,6 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   console.log('SPEAKER_TIMING_PROOF',JSON.stringify({fullHealth,diagnosticDelayMs,began,switchMs,quietSwitchMs,evidenceMs,signal}));
   // Focused distribution runs keep the same setup, switches and latency budget.
   if(process.env.SPEAKER_TIMING_ONLY==='1')return;
-  // The warm pool is already present; wait for its third Consumer instead of a
-  // fixed 5s settle, then keep a short quiet window for a delayed deselect
-  // repair to surface before asserting that none occurred.
   await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length,{timeout:3000,intervals:[50]}).toBe(3);
   await receiver.waitForTimeout(1500);
   const report=JSON.parse(await receiver.evaluate(async()=>(window as any).finch.exportDiagnostics()));

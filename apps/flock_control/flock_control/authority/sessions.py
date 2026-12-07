@@ -16,12 +16,6 @@ MAX_INCARNATION = 2147483647  # existing MariaDB Int, exactly representable in J
 
 
 def lease_settings():
-    """Execution lease duration and takeover skew margin, in seconds.
-
-    Production defaults are 60 s and 5 s. Isolated test deployments may
-    shorten both through the environment; refusing replacement before the
-    window and permitting it after stays the same rule.
-    """
     def read(name, default):
         raw = os.environ.get(name)
         if raw is None or not raw.strip():

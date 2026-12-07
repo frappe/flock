@@ -31,10 +31,6 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
    };
   },{mode,firefox:browser.browserType().name()==='firefox'});
   if(mode==='expiry'){
-    // The grant must stay valid through the baseline, three unaffected windows
-    // and the held repair (measured up to ~9s on a loaded shard), then expire
-    // while that repair is still held. ttl 14 keeps both sides of that window
-    // and the matching 16s status wait bounds the wait for the expiry.
     const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;let issued=false;
     await a.route('**/join-token',async route=>{
       if(issued){await route.fulfill({status:503,json:{message:'Fixture authority unavailable'}});return;}issued=true;
@@ -61,8 +57,6 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
       for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expect(v).toBeTruthy();expectMediaProgress(r,v);}
     }
   };
-  // Three unaffected windows still prove sustained progression while the
-  // detector is satisfied, and keep the pre-expiry phase well inside ttl 14.
   if(mode!=="never")for(let i=0;i<3;i++)await unaffected();
   if(mode!=="never")expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   await a.evaluate(async()=>{(window as any).holdRepair=true;(window as any).staticVideo=false;});
@@ -98,8 +92,6 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   }
   console.log('renewal during held source repair, restored ms',Date.now()-start);
  }catch(error){console.log('FAULT ERROR',String(error));
-  // Diagnostics must never mask the failure that got us here: once the expiry
-  // grant elapses both SDKs reject further inventory calls with "Connect first".
   await b.evaluate(async()=>(window as any).finch.mediaInventory()).then(inventory=>console.log('RECEIVER_INVENTORY_ON_FAILURE',JSON.stringify(inventory)),failure=>console.log('RECEIVER_INVENTORY_UNAVAILABLE',String(failure)));
   await a.evaluate(async()=> (window as any).finch.exportDiagnostics()).then(report=>console.log(report),failure=>console.log('SENDER_DIAGNOSTICS_UNAVAILABLE',String(failure)));
   throw error;}finally{await context.close();}

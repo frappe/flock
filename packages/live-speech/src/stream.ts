@@ -7,9 +7,6 @@ import {SileroSpeechDetector} from './speech-detector.js';
 
 type Send=(event:WorkerEvent)=>boolean;
 
-// STT reconnect backoff. Production keeps the stock 3s base with up to 1.8s of
-// jitter; tests lower the base through the worker env so caption capacity and
-// disconnect recovery coverage does not sit out the full production wait.
 const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>=0?value:3000;})();
 
 /** The stream keeps a single usage counter through upstream reconnects.

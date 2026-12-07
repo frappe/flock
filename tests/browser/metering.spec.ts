@@ -103,8 +103,6 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     return {view,native};
    };
    const {view:first,native:start}=await boundary();
-   // 3s of encode/decode traffic stays well above the 1s ledger cadence and
-   // the 50KB measured-byte threshold, and removes a redundant second of encode.
    await sending(true);await new Promise(resolve=>setTimeout(resolve,3000));
    const {view:last,native:end}=await boundary();
    console.log('METER_WINDOWS',JSON.stringify({path,first:first.watermarks,last:last.watermarks}));

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Build each TypeScript project once dist/ declarations satisfy its imports.
-// Tier 1 has no internal deps; tier 2 needs processing-protocol/core; tier 3
-// needs live-speech/react/vue. Projects in a tier build concurrently.
 import {spawn} from 'node:child_process';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';

@@ -12,8 +12,6 @@ chmodSync(secret, 0o600);
 // A TURN host with a DNS name passes its CA-issued certificate; otherwise self-signed.
 const cert = process.env.TURN_CERT_FILE ?? resolve(data,'turn-cert.pem'), key = process.env.TURN_KEY_FILE ?? resolve(data,'turn-key.pem');
 if (!process.env.TURN_CERT_FILE && (!existsSync(cert) || !existsSync(key))) {
-  // TURN_USE_SYSTEM_OPENSSL builds symlink the system binary into the prefix;
-  // fall back to PATH for prefixes installed before that symlink existed.
   const prefixed = resolve(process.env.TURN_INSTALL_PREFIX ?? '.dev/turn','bin/openssl');
   execFileSync(existsSync(prefixed) ? prefixed : 'openssl', ['req','-config','/dev/null','-x509','-newkey','rsa:2048','-nodes','-days','30','-subj',`/CN=${process.env.PUBLIC_IP ?? '103.48.90.246'}`,'-keyout',key,'-out',cert], {stdio:'ignore'});
 }

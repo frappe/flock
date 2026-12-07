@@ -1,6 +1,4 @@
 import {start} from '../../packages/server/dist/index.js';
-// Worker-failure fixture with caller-supplied ports. The Playwright worker owns
-// a disjoint range, so the two scenarios may run in different workers.
 const app=await start({
   port:Number(process.env.SERVER_PORT),
   rtcPort:Number(process.env.RTC_PORT),

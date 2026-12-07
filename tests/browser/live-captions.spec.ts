@@ -34,8 +34,6 @@ async function fixture(browser:Browser){
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
     FFMPEG_PATH:existsSync(decoder)?decoder:process.env.FFMPEG_PATH,
     FLOCK_PROCESSING_KEY_FILE:workerKey,
-    // Capacity/disconnect tests only need the reconnect path, not the 3–4.8s
-    // production backoff between attempts.
     FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],
   });
@@ -143,10 +141,6 @@ async function publish(page:Page){
   const context=new AudioContext();
   await context.resume();
   const decoded=await context.decodeAudioData(Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0)).buffer);
-  // The fixture recording carries ~3s of trailing silence after its last
-  // phrase, and the worker only commits a final after 1.2s of VAD inactivity.
-  // Keep the real speech (assertions still run against detected speech and
-  // the stand-in transcript) but drop the tail so finals arrive promptly.
   const clip=context.createBuffer(decoded.numberOfChannels,Math.min(decoded.length,Math.round(context.sampleRate*3.5)),context.sampleRate);
   for(let channel=0;channel<decoded.numberOfChannels;channel++)clip.copyToChannel(decoded.getChannelData(channel).subarray(0,clip.length),channel);
   const output=context.createMediaStreamDestination();

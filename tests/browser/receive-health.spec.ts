@@ -26,8 +26,6 @@ test('one paused SFU audio Consumer is recreated while video and reverse media k
    await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
    const rows=await sample(b),audio=rows.find((s:any)=>s.kind==='audio'),video=rows.find((s:any)=>s.kind==='video');
    pause(audio.consumerId);const start=Date.now();
-   // Negative control: a paused Consumer stays flat across two full detector
-   // sampling windows before repair is allowed to run.
    await delay(1000);const frozen=(await sample(b)).find((s:any)=>s.producerId===audio.producerId);await delay(1000);expect((await sample(b)).find((s:any)=>s.producerId===audio.producerId).bytesReceived).toBe(frozen.bytesReceived);
    await expect.poll(async()=> (await sample(b)).some((s:any)=>s.producerId===audio.producerId&&s.consumerId!==audio.consumerId&&s.bytesReceived>0),{timeout:15000}).toBe(true);
    const repairMs=Date.now()-start;const report=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));const attempt=report.recovery.find((e:any)=>e.id===audio.consumerId&&e.action==='recreate_consumer');expect(attempt).toBeTruthy();console.log('receive detection/repair ms',attempt.at-start,repairMs);

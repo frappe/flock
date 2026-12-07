@@ -9,8 +9,6 @@ async function toggleMicrophone(page:Page){
  await button.press('Enter');
 }
 
-/** Separate title and body let each spec file register the cases itself, so
- * Playwright attributes the tests to the spec rather than this module. */
 export function groupCallTitle(count:number){
  return `ordinary group ${count} has per-receiver moving video and decoded audio`;
 }
@@ -20,13 +18,9 @@ export function groupCallBody(count:number){
  test.setTimeout(240000);
  const isolated:Browser[]=[];
  const launch=test.info().project.use.launchOptions??{};
- // Launch a fresh browser for 10-peer rooms and cap popups at 5 per browser
- // process so 90 VP8 decoders never contend inside one shared renderer.
  const capture=count>=10&&browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,...launch}):browser;
  if(capture!==browser)isolated.push(capture);
  const context=await capture.newContext();await observeReceiveEpochs(context);await observeGroupTiming(context);const pages=[];const joins:number[]=[];
- // Related popups share one renderer process. Keep the same ten-client media
- // workload while bounding synthetic clients per browser process.
  const families=[context],batch=Number(process.env.GROUP_BROWSER_BATCH??(count>=10||browser.browserType().name()==='firefox'?5:0));
  console.log('GROUP_FIXTURE_LAYOUT',JSON.stringify({browser:browser.browserType().name(),count,maxParticipantsPerBrowser:batch||count,browsers:batch>0?Math.ceil(count/batch):1}));
  const room='group-'+randomUUID();let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
@@ -83,8 +77,6 @@ export function groupCallBody(count:number){
    return {subject,producerId:s.publications.find((p:any)=>p.connection===connection&&p.source==='camera')?.id,visibility:document.visibilityState,
     clock:w.groupCamera?.clock??'timer',draws:w.groupCamera?.draws,ownAudioContext:w.groupToneMaster?.context.state};
   })))));
-  // Observe receivers in bounded batches (serial for 10-peer rooms so stats
-  // polling never contends with 10 simultaneous VP8 decoders on a 4-vCPU runner).
   const rows=[];
   const batchSize=count>=10?1:3;
   for(let batchStart=0;batchStart<pages.length;batchStart+=batchSize){
@@ -96,21 +88,10 @@ export function groupCallBody(count:number){
     // the existing setup/stability deadlines; never retry a stable flat window.
     const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
     let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
-    // The last cameras can take longer to produce a decodable frame while the
-    // shard's other worker is still busy. Passing media still returns at once;
-    // this only bounds the wait. The settle budget inside `sampleInbound` is
-    // page-side (1500ms), so a starved renderer reports "unknown" instead of
-    // progress; the larger group gets a longer bound so a transiently starved
-    // decoder can still finish once its CPU neighbour is done.
     const decodeTimeout=count>=10?90000:60000;
     await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:decodeTimeout}).toBe(videoCount);
     let before=initial!,after=before,hasBefore=true;
     const deadline=Date.now()+10000;
-    // Keep the fast 250ms cadence, but accept a window only once every expected
-    // track has genuinely advanced in it. A just-attached video can send its
-    // first frame and then pause before the next slice; requiring progress in
-    // exactly one 250ms window was a race, and the caller's progression
-    // assertions still run once on the accepted window.
     const progressed=(from:any[],to:any[],kind:'video'|'audio')=>to.filter((r:any)=>r.kind===kind&&from.some((b:any)=>b.producerId===r.producerId&&b.consumerId===r.consumerId&&b.receiveEpoch===r.receiveEpoch&&(kind==='video'?r.framesDecoded>b.framesDecoded:r.totalAudioEnergy>b.totalAudioEnergy))).length;
     for(;;){
      await p.waitForTimeout(250);const candidate=await observed();
@@ -211,7 +192,6 @@ export function groupCallBody(count:number){
  return groupCase;
 }
 
-/** Optional GROUP_SIZES override; each spec file registers only its own sizes. */
 export function groupCallSizes(){
  return (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number);
 }

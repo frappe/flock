@@ -168,7 +168,6 @@ export class Call {
     deviceStorage?: DeviceStorage;
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
-    /** Unanswered signaling request timeout in milliseconds. Defaults to 10000. */
     requestTimeoutMs?: number;
     recovery?: {
       /** Fresh-grant rebuild deadline in milliseconds. Defaults to 60 seconds.

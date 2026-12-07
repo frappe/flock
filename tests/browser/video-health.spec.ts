@@ -90,10 +90,6 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
       producerId:healthyAudio.producerId,consumerId:healthyAudio.consumerId,
     });
     const bOld=y.filter((s:any)=>s.kind!=='video');
-    // Transport replacement needs its own observation window: the receive
-    // Consumer legitimately changes identity while the old transport closes.
-    // Poll for that settlement instead of sleeping a fixed second, so a path
-    // that is already flowing (or already replaced) costs only one sample.
     if(mode==='transport'||mode==='permanent'){
       await pollAdvanced(
         async()=>{
@@ -121,9 +117,6 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     }
   };
   if(mode!=="never"){
-    // Exercise the unaffected paths for the whole detector threshold instead of
-    // a fixed sample count plus an idle tail. Every iteration still asserts real
-    // progression, and the window spans the full 3s detector (>=4s here).
     while(Date.now()-faultAt<4000){
       const sampledAt=Date.now();
       await unaffected();
@@ -138,8 +131,6 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   await a.evaluate(async()=>{(window as any).staticVideo=false;});
   if(mode==='missing'){
     const missingAt=Date.now();
-    // Negative control: no repair may fire inside the 3s detector threshold;
-    // keep sampling healthy progression for >=4s rather than idling.
     while(Date.now()-missingAt<4000){
       const sampledAt=Date.now();
       await unaffected();
@@ -163,8 +154,6 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     await progressUntil(5000,unaffected,async()=>(await sample(b)).some((s:any)=>s.producerId===affected.producerId&&s.consumerId===affected.consumerId&&s.framesDecoded>paused.framesDecoded));
     return;
   }
-  // The flat window stays inside the detector's six-observation confidence
-  // gate (3s), so it still proves a genuine stall before the repair is allowed.
   if(mode!=="never")await unaffected();const stopped=(await sample(b)).find((s:any)=>s.producerId===affected.producerId);if(mode!=="never"){await delay(1000);await unaffected();}if(mode!=="never")expect((await sample(b)).find((s:any)=>s.producerId===affected.producerId).bytesReceived).toBe(stopped.bytesReceived);
   if(mode==='permanent'){
     await progressUntil(45000,unaffected,async()=> (await a.locator('#status').textContent())?.includes('media_recovery_exhausted')??false);
@@ -181,13 +170,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   // Full transport recovery requires a new native send transport as well as decode.
   await progressUntil(35000,unaffected,async()=>{const rows=await sample(b);const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());const expected=current.producers.find((p:any)=>p.kind==='video')?.id;if(mode==='transport'&&current.transports.some((t:any)=>t.id===originalSend))return false;return rows.some((s:any)=>s.producerId===expected&&(mode!=='transport'||s.producerId!==affected.producerId)&&s.framesDecoded>(mode==='transport'||mode==='never'?0:stopped.framesDecoded)&&s.bytesReceived>(mode==='transport'||mode==='never'?0:stopped.bytesReceived)&&(typeof stopped?.totalAudioEnergy!=='number'||s.totalAudioEnergy>stopped.totalAudioEnergy));});
   const repairMs=Date.now()-start;const report=JSON.parse(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));if(mode==='transport')console.log('SENDER_PHASE_PROOF',JSON.stringify({mode,start,repairMs,recovery:report.recovery,phases:report.recoveryPhases,layers}));if(mode==='transport')expect(repairMs).toBeLessThan(9000);const attempt=report.recovery.find((e:any)=>e.id===affected.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();if(mode==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_send_transport')).toBe(true);console.log('sender',mode,'detection/repair ms',attempt.at-start,repairMs);
-  // Two rounds prove sustained post-repair progression on both audio and the
-  // rebuilt video without re-observing the same window a third time.
   for(let i=0;i<2;i++){const x=await sample(b);await unaffected();
-   // After repair audio and the rebuilt video are both live again. Wait for
-   // that progress instead of sampling once: `unaffected()` only waits on the
-   // audio path while a fault is still active, so an immediate second sample
-   // can still show the freshly rebuilt video at its first frame.
    const transportInventory=mode==='transport'?await a.evaluate(async()=> (window as any).finch.mediaInventory()):null;
    const y=mode==='transport'
      ?await advancedFrom(x,()=>sample(b),(before:any[],after:any[])=>transportInventory.producers.every((p:any)=>{const old=before.find((r:any)=>r.producerId===p.id);const next=after.find((r:any)=>r.producerId===p.id);return Boolean(old&&next&&next.bytesReceived>old.bytesReceived&&(p.kind!=='video'||next.framesDecoded>old.framesDecoded));}),{label:'recovered transport receiver progress',timeoutMs:3000})
