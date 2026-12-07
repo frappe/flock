@@ -4,6 +4,7 @@ import {resolve} from 'node:path';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
+import {freePort,freeRtcBase} from './free-ports';
 
 // Real gateways and WSGI transactions behind one bounded-latency control lane.
 // This fixture owns both gateways and restores the runner environment on exit.
@@ -49,17 +50,18 @@ export async function cleanupControl(){
   process.env.CONTROL_URL=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;process.env.FLOCK_DATA_DIR=directory;
   process.env.TURN_SECRET_FILE=resolve('.dev/data/turn-secret');process.env.TURN_URLS='turn:127.0.0.1:3478?transport=udp';
   const {start}=await import('../../packages/server/dist/index.js');
-  source=await start({port:7826,rtcPort:18241,testParticipantLimit:64});
-  target=await start({port:7827,rtcPort:18242});
+  const sourcePort=await freePort(),targetPort=await freePort();
+  source=await start({port:sourcePort,rtcPort:await freeRtcBase(1),testParticipantLimit:64});
+  target=await start({port:targetPort,rtcPort:await freeRtcBase(1)});
   const room='cleanup-source-'+randomUUID();
   for(let i=0;i<48;i++){
-   const token=JSON.parse((await grant(7826,{room,subject:'peer-'+i})).body);
-   const socket=new WebSocket('ws://127.0.0.1:7826/signal');sockets.push(socket);await once(socket,'open');
+   const token=JSON.parse((await grant(sourcePort,{room,subject:'peer-'+i})).body);
+   const socket=new WebSocket(`ws://127.0.0.1:${sourcePort}/signal`);sockets.push(socket);await once(socket,'open');
    const joined=new Promise<any>(ready=>socket.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)ready(m);}));
    socket.send(JSON.stringify({id:1,method:'join',data:token}));
    if(!(await joined).result)throw Error('Cleanup source admission failed');
   }
-  return {signaling:'ws://127.0.0.1:7827/signal',grant:(body:any)=>grant(7827,body),
+  return {signaling:`ws://127.0.0.1:${targetPort}/signal`,grant:(body:any)=>grant(targetPort,body),
    begin:()=>{closing??=source.close();return closing;},close,
    state:()=>({submitted,completed,releaseDelayMs:75})};
  }catch(error){await close();throw error;}

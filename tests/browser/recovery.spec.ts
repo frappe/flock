@@ -1,6 +1,7 @@
 import {test,expect,type Page} from '@playwright/test';
 import {observeJoins,joinObservations,joinNetworkObservations} from './join-observations';
 import {cleanupControl} from './cleanup-control';
+test.describe.configure({mode:'parallel'});
 const variants=process.env.RECOVERY_CONTROL_BURST===undefined?[false,true]:[process.env.RECOVERY_CONTROL_BURST==='1'];
 for(let iteration=0;iteration<Number(process.env.RECOVERY_LOOP??1);iteration++)for(const cleanupBurst of variants)test((process.env.RECOVERY_LOOP?'recovery iteration '+iteration+': ':'')+'fresh-grant recovery restores both audio directions without a mic toggle'+(cleanupBurst?' during bulk gateway cleanup':''),async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
@@ -29,7 +30,7 @@ for(let iteration=0;iteration<Number(process.env.RECOVERY_LOOP??1);iteration++)f
   socket.onMessage(raw=>{if(closingContext)return;const m=JSON.parse(String(raw));if(m.method==='consume')consumes.add(m.id);server.send(raw);});
   server.onMessage(raw=>{if(closingContext)return;const m=JSON.parse(String(raw));if(consumes.has(m.id)&&!held){held=true;release=()=>socket.send(raw);}else socket.send(raw);});
  });
-  const room='recovery-'+Date.now();
+  const room='recovery-'+crypto.randomUUID();
   for(const [i,p] of pages.entries()){
    await p.goto('http://127.0.0.1:7881?recovery=1');await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
@@ -96,7 +97,7 @@ test('muting while a fresh grant is delayed prevents microphone recapture', asyn
   });
   try {
     await page.goto('http://127.0.0.1:7881?recovery=1');
-    await page.locator('#room').fill('mute-recovery-' + Date.now());
+    await page.locator('#room').fill('mute-recovery-' + crypto.randomUUID());
     await page.locator('#subject').fill('publisher');
     await page.evaluate(() => {
       const w = window as any;

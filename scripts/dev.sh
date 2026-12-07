@@ -5,11 +5,14 @@ ROOT="$PWD"
 # setsid/nohup do not escape an agent's systemd cgroup. Keep the local stack
 # in its own user service so ending the invoking agent cannot kill every daemon.
 unit="flock-dev-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
+control_ready() {
+  [[ "${FLOCK_CONTROL_SERVICE:-0}" == 1 ]] && ./scripts/control-bench.sh check >/dev/null 2>&1
+}
 if [[ "${1:-status}" == start && "${FLOCK_SERVICE:-0}" != 1 ]]; then
   # Shared control services must live outside this media-only transient unit.
-  ./scripts/control-bench.sh start
+  control_ready || ./scripts/control-bench.sh start
   launch_env=(FLOCK_SERVICE=1)
-  for name in FLOCK_METERING_MAX_CURSORS FLOCK_PROCESSING_POOL FLOCK_PROCESSING_PORT FLOCK_PROCESSING_URL PATH LD_LIBRARY_PATH FLOCK_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT FLOCK_WORKERS FLOCK_ROOM_PARTICIPANT_LIMIT FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT FLOCK_WORKER_BUSY_CPU_PERCENT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE RTC_UDP_BUFFER_POLICY FLOCK_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS FLOCK_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_CLI_PORT TURN_MIN_PORT TURN_MAX_PORT TURN_LISTEN_IP TURN_INSTALL_PREFIX TURN_URLS TURN_HEALTH_URL TURN_SECRET_FILE PUBLIC_ORIGIN CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
+  for name in FLOCK_CONTROL_SERVICE FLOCK_METERING_MAX_CURSORS FLOCK_PROCESSING_POOL FLOCK_PROCESSING_PORT FLOCK_PROCESSING_URL PATH LD_LIBRARY_PATH FLOCK_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT FLOCK_WORKERS FLOCK_ROOM_PARTICIPANT_LIMIT FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT FLOCK_WORKER_BUSY_CPU_PERCENT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE RTC_UDP_BUFFER_POLICY FLOCK_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS FLOCK_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_CLI_PORT TURN_MIN_PORT TURN_MAX_PORT TURN_LISTEN_IP TURN_INSTALL_PREFIX TURN_URLS TURN_HEALTH_URL TURN_SECRET_FILE PUBLIC_ORIGIN CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
     [[ ! -v "$name" ]] || launch_env+=("$name=${!name}")
   done
   systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=10s \
@@ -73,7 +76,7 @@ case "${1:-status}" in
     export CHECK_TURN=0
     [[ -n "${TURN_HEALTH_URL:-}" || ! -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]] || export CHECK_TURN=1
     node scripts/check-ports.mjs
-    ./scripts/control-bench.sh start
+    control_ready || ./scripts/control-bench.sh start
     for i in {1..100}; do [[ -f "$FLOCK_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
     trap 'stop' ERR
     if [[ -n "${TURN_HEALTH_URL:-}" ]]; then

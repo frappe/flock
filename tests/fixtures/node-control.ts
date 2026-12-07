@@ -5,9 +5,10 @@ import {createServer,request,type Server} from 'node:http';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {once} from 'node:events';
-import {mkdirSync,realpathSync,readFileSync,writeFileSync,symlinkSync,createWriteStream} from 'node:fs';
+import {mkdirSync,realpathSync,readFileSync,writeFileSync,symlinkSync,createWriteStream,mkdtempSync,rmSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
-import {basename,resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {basename,join,resolve} from 'node:path';
 
 export function closeHttp(server:Server){
  return new Promise<void>((ready,reject)=>{
@@ -17,10 +18,13 @@ export function closeHttp(server:Server){
  });
 }
 type Credential={id:string;secret:string};
-export async function nodeControl(file:string){
+export async function nodeControl(file:string,options:{workers?:number;env?:Record<string,string>}={}){
  const label=basename(new URL(file).pathname).replace(/[^a-zA-Z0-9_-]/g,'-');
  const mode=process.env.NODE_CONTROL_FIXTURE??'owned';
  if(!['owned','project','shared'].includes(mode))throw Error('Unknown Node control fixture mode');
+ const workers=options.workers??1;
+ if(!Number.isSafeInteger(workers)||workers<1||workers>8)throw Error('Node control fixture workers must be an integer from 1 to 8');
+ const fixtureEnv={...process.env,...options.env};
  const originalUrl=process.env.CONTROL_URL??'http://127.0.0.1:8020';
  if(mode==='shared'){
   const directory=resolve('.dev/data');
@@ -37,7 +41,7 @@ export async function nodeControl(file:string){
  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
  await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-c',
   "import frappe;from flock_control.bootstrap import run;frappe.init(site='control.localhost',sites_path='.');frappe.connect();run();frappe.destroy()"],
-  {cwd:resolve('.dev/control-bench/sites'),env:{...process.env,FLOCK_DATA_DIR:directory}});
+  {cwd:resolve('.dev/control-bench/sites'),env:{...fixtureEnv,FLOCK_DATA_DIR:directory}});
  process.env.FLOCK_DATA_DIR=directory;
  if(mode==='project'){
   process.env.CONTROL_URL=originalUrl;
@@ -49,19 +53,48 @@ export async function nodeControl(file:string){
   const {stdout}=await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-m','flock_control.node_fixture_cleanup','--directory',directory],{cwd:resolve('.dev/control-bench/sites')});
   console.log('NODE_CONTROL_CLEANUP',stdout.trim());
  }
- const socket=resolve(directory,'control.sock');
- if(Buffer.byteLength(socket)>=104)throw Error('Owned control socket path too long');
+ const socketDir=mkdtempSync(join(process.env.FLOCK_NODE_CONTROL_SOCKET_DIR??tmpdir(),'flock-nc-'));
+ const socket=join(socketDir,'c.sock');
+ if(Buffer.byteLength(socket)>=104){
+  rmSync(socketDir,{recursive:true,force:true});
+  throw Error(`Owned control socket path too long: ${socket}`);
+ }
  const output=createWriteStream(resolve(directory,'control.log'));
- const child=spawn(resolve('.dev/control-bench/env/bin/gunicorn'),['--workers','1','--graceful-timeout','5','--bind',`unix:${socket}`,'flock_control.api:application'],
-  {cwd:resolve('.dev/control-bench/sites'),env:{...process.env,FLOCK_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
+ const child=spawn(resolve('.dev/control-bench/env/bin/gunicorn'),['--workers',String(workers),'--graceful-timeout','5','--bind',`unix:${socket}`,'flock_control.api:application'],
+  {cwd:resolve('.dev/control-bench/sites'),env:{...fixtureEnv,FLOCK_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
  child.stdout.pipe(output,{end:false});child.stderr.pipe(output,{end:false});
  const exited=once(child,'close');
- const proxy=createServer((incoming,response)=>{
-  const forwarded=request({agent:false,socketPath:socket,path:incoming.url,method:incoming.method,headers:incoming.headers},upstream=>{
-   response.writeHead(upstream.statusCode??502,upstream.headers);upstream.pipe(response);
-  });
-  forwarded.on('error',error=>{response.writeHead(502);response.end(JSON.stringify({code:'fixture_control_unavailable',message:error.message}));});
-  incoming.pipe(forwarded);
+ const proxy=createServer(async(incoming,response)=>{
+  response.shouldKeepAlive=false;
+  let body:Buffer;
+  try{
+   const chunks:Buffer[]=[];
+   for await (const chunk of incoming)chunks.push(typeof chunk==='string'?Buffer.from(chunk):chunk);
+   body=Buffer.concat(chunks);
+  }catch(error){
+   response.writeHead(502);response.end(JSON.stringify({code:'fixture_control_unavailable',message:(error as Error).message}));
+   return;
+  }
+  const headers:{[name:string]:string|string[]|undefined}={...incoming.headers};
+  for(const name of ['connection','keep-alive','transfer-encoding','expect'])delete headers[name];
+  headers.connection='close';
+  headers['content-length']=String(body.length);
+  const send=(attempt:number)=>{
+   const forwarded=request({agent:false,socketPath:socket,path:incoming.url,method:incoming.method,headers},upstream=>{
+    const forwardedHeaders={...upstream.headers};delete forwardedHeaders.connection;
+    response.writeHead(upstream.statusCode??502,forwardedHeaders);upstream.pipe(response);
+   });
+   forwarded.on('error',(error:NodeJS.ErrnoException)=>{
+    if(attempt<2&&!response.headersSent&&['EPIPE','ECONNRESET','ECONNREFUSED'].includes(error.code??'')){
+     setTimeout(()=>send(attempt+1),50);
+     return;
+    }
+    if(!response.headersSent)response.writeHead(502);
+    response.end(JSON.stringify({code:'fixture_control_unavailable',message:error.message}));
+   });
+   forwarded.end(body);
+  };
+  send(0);
  });
  let closing:Promise<void>|undefined;
  const close=()=>closing??=(async()=>{
@@ -73,7 +106,7 @@ export async function nodeControl(file:string){
     try{await exited;}finally{clearTimeout(escalation);}
    }
    await new Promise<void>(ready=>output.end(ready));
-   await cleanup();
+   try{await cleanup();}finally{rmSync(socketDir,{recursive:true,force:true});}
   }
  })();
  after(close);
@@ -87,7 +120,7 @@ export async function nodeControl(file:string){
   await new Promise<void>((ready,reject)=>{proxy.once('error',reject);proxy.listen(0,'127.0.0.1',()=>ready());});
   const url=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;
   const fleet=readFileSync(resolve(directory,'fleet-secret'),'utf8').trim();
-  const healthy=await fetch(url+'/internal/v1/health',{method:'POST',headers:{authorization:'Bearer '+fleet,'x-flock-protocol':'1'},signal:AbortSignal.timeout(5000)});
+  const healthy=await fetch(url+'/internal/v1/health',{method:'POST',headers:{authorization:'Bearer '+fleet,'x-flock-protocol':'1'},signal:AbortSignal.timeout(workers>1?15000:5000)});
   if(!healthy.ok||(await healthy.json()).status!=='ok')throw Error('Owned control fixture unhealthy');
   process.env.CONTROL_URL=url;
   console.log('NODE_CONTROL_FIXTURE',JSON.stringify({label,mode,projects:projects.map(p=>p.id),url,pid:child.pid,directory}));

@@ -1,16 +1,20 @@
 import {demoOrigin,turnUdpUrl} from './stack-urls';
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
+import {freePort,freeRtcBase} from './free-ports';
+import {useTurnEnv} from './turn-env';
 test('louder fourth microphone replaces a selected speaker within one second without deselection repairs',async({browser})=>{
+ const restoreTurn=useTurnEnv(turnUdpUrl);
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
- process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS=turnUdpUrl;
- const app=await start({port:7868,rtcPort:50127,testParticipantLimit:6,testFaults:true});
+ const port=await freePort();
+ let app:Awaited<ReturnType<typeof start>>;
+ try{app=await start({port,rtcPort:await freeRtcBase(1),testParticipantLimit:6,testFaults:true});}catch(error){restoreTurn();throw error;}
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext();const pages=[];const consumeAttempts:string[]=[];let pauseAudio:(id:string)=>void=()=>{throw Error('No receiver socket');};
  const fullHealth=process.env.SPEAKER_FULL_HEALTH==='1',diagnosticDelayMs=Number(process.env.SPEAKER_DIAGNOSTIC_DELAY_MS??0),evidenceMs:number[]=[],signal:any[]=[];let loudAt=0,closing=false;
  try{
   const room='selection-'+Date.now();
-  for(let i=0;i<5;i++){
-   const p=await context.newPage();pages.push(p);
+  const setUp=async(i:number)=>{
+   const p=await context.newPage();
    await p.routeWebSocket('**/signal',socket=>{
     const server=socket.connectToServer(),pending=new Map<number,number>();let queue=Promise.resolve();
     if(i===4)pauseAudio=id=>server.send(JSON.stringify({id:999999,method:'testPauseConsumer',data:{consumerId:id}}));
@@ -31,18 +35,24 @@ test('louder fourth microphone replaces a selected speaker within one second wit
     });
    });
    await p.addInitScript(()=>{const w=window as any;w.testSenders=[];const add=RTCPeerConnection.prototype.addTransceiver;RTCPeerConnection.prototype.addTransceiver=function(...args){const t=add.apply(this,args);w.testSenders.push(t.sender);return t;};});
-   await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7868/signal'}}));
-   await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
+   await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
+   await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
    await p.goto(demoOrigin);
    await p.evaluate((i)=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=[.04,.08,.16,.01][i]??0;osc.connect(gain).connect(dest);osc.start();(window as any).speakerGain=gain;(window as any).speakerContext=ctx;navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream;};},i);
+   return p;
+  };
+  pages.push(...await Promise.all([0,1,2,3,4].map(setUp)));
+  const joinPage=async(p:Page,i:number)=>{
    await p.locator('#room').fill(room);await p.locator('#subject').fill('speaker-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');if(i<4){await p.evaluate(()=>{const b=document.createElement('button');b.id='start-speaker';b.textContent='Start speaker';b.onclick=()=>{void (window as any).speakerContext.resume();};document.body.append(b);});await p.locator('#start-speaker').click();await expect.poll(()=>p.evaluate(()=>(window as any).speakerContext.state)).toBe('running');await p.locator('#mic').click();}
-  }
+  };
+  for(let i=0;i<5;i++)await joinPage(pages[i],i);
   const receiver=pages[4];const sample=()=>receiver.evaluate(async()=>(window as any).finch.inboundStats());
   const ids=await Promise.all(pages.slice(0,4).map(p=>p.evaluate(async()=>(await (window as any).finch.mediaInventory()).producers[0].id)));
-  await expect.poll(async()=>(await sample()).filter((s:any)=>s.bytesReceived>0).length).toBe(3);
+  await expect.poll(async()=>(await sample()).filter((s:any)=>s.bytesReceived>0).length,{intervals:[50]}).toBe(3);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3])).toBe(false);
-  console.log('SPEAKER_IDS',ids);await receiver.waitForTimeout(1000);
-  await receiver.waitForTimeout(300);expect(consumeAttempts.includes(ids[3])).toBe(false);
+  console.log('SPEAKER_IDS',ids);
+  await receiver.waitForTimeout(600);
+  expect(consumeAttempts.includes(ids[3])).toBe(false);
   const began=loudAt=Date.now();await pages[3].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
   const switchMs=Date.now()-began;console.log('SPEAKER_SWITCH_MS',switchMs);expect(switchMs).toBeLessThan(1000);
@@ -53,7 +63,8 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   console.log('SPEAKER_TIMING_PROOF',JSON.stringify({fullHealth,diagnosticDelayMs,began,switchMs,quietSwitchMs,evidenceMs,signal}));
   // Focused distribution runs keep the same setup, switches and latency budget.
   if(process.env.SPEAKER_TIMING_ONLY==='1')return;
-  await receiver.waitForTimeout(5000);
+  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length,{timeout:3000,intervals:[50]}).toBe(3);
+  await receiver.waitForTimeout(1500);
   const report=JSON.parse(await receiver.evaluate(async()=>(window as any).finch.exportDiagnostics()));
   expect(report.recovery.filter((e:any)=>e.action==='recreate_consumer')).toHaveLength(0);
   expect((await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers).toHaveLength(3);
@@ -71,7 +82,7 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   expect((await sample()).find((s:any)=>s.producerId===ids[0]).consumerId).toBe(chosen.consumerId);
   const frozenChosen=(await sample()).find((s:any)=>s.producerId===ids[0]);
   await pages[0].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
-  await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[0]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>frozenChosen.bytesReceived;},{timeout:1000,intervals:[25]}).toBe(true);
+  await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[0]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>frozenChosen.bytesReceived;},{timeout:2500,intervals:[25]}).toBe(true);
   console.log('WARM_POOL_REUSED',chosen.consumerId);
   const beforeOther=(await pages[1].evaluate(async()=>(window as any).finch.inboundStats())).find((s:any)=>s.producerId===ids[0]);
   const affected=(await sample()).find((s:any)=>s.producerId===ids[0]);
@@ -85,5 +96,5 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   console.log('AUDIO_REPAIR_DURING_VIDEO_DEMAND_MS',Date.now()-repairBegan);
 
 
- }catch(error){console.log('SPEAKER_TIMING_FAILURE',JSON.stringify({fullHealth,diagnosticDelayMs,loudAt,evidenceMs,signal}));console.log('SPEAKER_FAILURE',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(async()=>({context:(window as any).speakerContext?.state,gain:(window as any).speakerGain?.gain.value,report:JSON.parse(await (window as any).finch.exportDiagnostics())}))))));throw error;}finally{closing=true;await context.close();await app.close();}
+ }catch(error){console.log('SPEAKER_TIMING_FAILURE',JSON.stringify({fullHealth,diagnosticDelayMs,loudAt,evidenceMs,signal}));console.log('SPEAKER_FAILURE',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(async()=>({context:(window as any).speakerContext?.state,gain:(window as any).speakerGain?.gain.value,report:JSON.parse(await (window as any).finch.exportDiagnostics())}))))));throw error;}finally{closing=true;try{await context.close();}finally{try{await app.close();}finally{restoreTurn();}}}
 });

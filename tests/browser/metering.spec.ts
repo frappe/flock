@@ -3,6 +3,8 @@ import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import {waitForUsageEvidence} from '../../scripts/pilot-usage-readback.js';
 
+test.describe.configure({mode:'parallel'});
+
 const controlUrl=process.env.CONTROL_URL??'http://127.0.0.1:8020';
 
 for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-person ${path} traffic`,async({browser})=>{
@@ -101,7 +103,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     return {view,native};
    };
    const {view:first,native:start}=await boundary();
-   await sending(true);await new Promise(resolve=>setTimeout(resolve,8000));
+   await sending(true);await new Promise(resolve=>setTimeout(resolve,3000));
    const {view:last,native:end}=await boundary();
    console.log('METER_WINDOWS',JSON.stringify({path,first:first.watermarks,last:last.watermarks}));
    expect(start.identities.map(ids=>ids.length)).toEqual([2,2]);

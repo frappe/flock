@@ -2,10 +2,11 @@ import {gatewayOrigin} from './stack-urls';
 import {observeMediaTiming,mediaTiming} from './media-timing';
 import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
+test.describe.configure({mode:'parallel'});
 const snapshot=(p:Page)=>p.evaluate(()=>(window as any).finch.getSnapshot());
 for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands, reactions and input continuity`,async({browser})=>{
  test.setTimeout(180000);
- const context=await browser.newContext(),pages:Page[]=[],room='daily-browser-'+Date.now();
+ const context=await browser.newContext(),pages:Page[]=[],room='daily-browser-'+crypto.randomUUID();
  await observeMediaTiming(context);
  async function join(index:number){
   const p=await context.newPage();pages.push(p);

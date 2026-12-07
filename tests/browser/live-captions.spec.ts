@@ -10,6 +10,9 @@ import {start} from '../../packages/server/src/index.js';
 import {openStore} from '../../packages/server/src/store.js';
 import {captionStandIn} from '../fixtures/caption-server.js';
 import type {CaptionEvent,CaptionsState} from '../../packages/core/src/index.js';
+import {freePort,freeRtcBase} from './free-ports';
+
+test.describe.configure({mode:'parallel'});
 
 const wav=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const tick=()=>new Promise(r=>setTimeout(r,100));
@@ -25,16 +28,13 @@ async function fixture(browser:Browser){
  mkdirSync(workerKeys,{recursive:true,mode:0o700});
  writeFileSync(workerKey,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'});
  const decoder=resolve('.dev/captions/bin/ffmpeg');
- process.env.FLOCK_PROCESSING_POOL=pool;
- process.env.FLOCK_DATA_DIR=directory;
- writeFileSync(key,'local-caption-fixture',{mode:0o600});
- symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
  let worker:ChildProcess|undefined;
  async function startWorker(){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
     FFMPEG_PATH:existsSync(decoder)?decoder:process.env.FFMPEG_PATH,
-    FLOCK_PROCESSING_KEY_FILE:workerKey},
+    FLOCK_PROCESSING_KEY_FILE:workerKey,
+    FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],
   });
   const stdout=child.stdout!;
@@ -84,6 +84,10 @@ async function fixture(browser:Browser){
   }
  };
  try{
+  process.env.FLOCK_PROCESSING_POOL=pool;
+  process.env.FLOCK_DATA_DIR=directory;
+  writeFileSync(key,'local-caption-fixture',{mode:0o600});
+  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
   // The standalone fixture can run without TURN. Firefox cannot pair its
   // host candidates with the loopback-only gateway in that profile.
   if(browser.browserType().name()==='firefox'&&!env.TURN_SECRET_FILE&&!env.RTC_LISTEN_IP&&!env.RTC_ANNOUNCED_IP){
@@ -93,9 +97,10 @@ async function fixture(browser:Browser){
     process.env.RTC_ANNOUNCED_IP=address;
    }
   }
-  app=await start({port:0,rtcPort:50888});
+  const port=await freePort();
+  app=await start({port,rtcPort:await freeRtcBase(1)});
   await startWorker();
-  const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
+  const base='http://127.0.0.1:'+port;
   const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
   const project=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).id;
   const room='caption-'+randomUUID();
@@ -135,7 +140,9 @@ async function publish(page:Page){
  await page.evaluate(async encoded=>{
   const context=new AudioContext();
   await context.resume();
-  const clip=await context.decodeAudioData(Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0)).buffer);
+  const decoded=await context.decodeAudioData(Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0)).buffer);
+  const clip=context.createBuffer(decoded.numberOfChannels,Math.min(decoded.length,Math.round(context.sampleRate*3.5)),context.sampleRate);
+  for(let channel=0;channel<decoded.numberOfChannels;channel++)clip.copyToChannel(decoded.getChannelData(channel).subarray(0,clip.length),channel);
   const output=context.createMediaStreamDestination();
   const w=window as any;
   let source:AudioBufferSourceNode|undefined;
@@ -153,7 +160,7 @@ test('caption subscribers receive attributed partials and finals and one process
   const a=await f.join('Ada','host'),b=await f.join('Bilal','member'),c=await f.join('Casey','member');
   await publish(a);await publish(b);
   await toggle(a,true);await toggle(b,true);
-  await expect.poll(async()=>Object.values((await state(a)).sources)).toEqual(['ready','ready']);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready','ready']);
   expect(f.standIn.active()).toBe(2);
   expect(f.standIn.hints).toEqual(expect.arrayContaining([
    expect.objectContaining({title:'Caption workshop',names:['Ada Example','Bilal Example','Casey Example'],vocabulary_version:'frappe-v1'}),
@@ -164,7 +171,7 @@ test('caption subscribers receive attributed partials and finals and one process
   await Promise.all([play(a),play(b)]);
   await expect.poll(()=>packets(c)).toBeGreaterThan(before);
   for(const page of [a,b]){
-   await expect.poll(async()=>[...new Set((await state(page)).items.filter(e=>e.final).map(e=>e.subject))].sort(),{timeout:20000}).toEqual(['Ada','Bilal']);
+   await expect.poll(async()=>[...new Set((await state(page)).items.filter(e=>e.final).map(e=>e.subject))].sort(),{timeout:20000,intervals:[50]}).toEqual(['Ada','Bilal']);
    for(const subject of ['Ada','Bilal']){
     const texts=(await events(page)).flatMap(e=>e.type==='text'&&e.caption.subject===subject?[e.caption]:[]);
     const partial=texts.find(row=>!row.final)!;
@@ -175,8 +182,8 @@ test('caption subscribers receive attributed partials and finals and one process
   }
   expect(await events(c)).toEqual([]);
   await toggle(a,false);expect(f.standIn.active()).toBe(2);await toggle(b,false);
-  await expect.poll(()=>f.standIn.active()).toBe(0);
-  await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000}).toBe(f.standIn.audio.samples);
+  await expect.poll(()=>f.standIn.active(),{intervals:[50]}).toBe(0);
+  await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000,intervals:[50]}).toBe(f.standIn.audio.samples);
   expect(f.standIn.audio.samples).toBeGreaterThan(0);
   expect((await f.usage()).watermarks.filter(r=>r.leg_type==='caption')).toHaveLength(2);
  }finally{await f.close();}
@@ -188,15 +195,15 @@ test('capacity and disconnect report status without interrupting media, then pro
   const a=await f.join('Ada','host'),b=await f.join('Bilal','member'),c=await f.join('Casey','member');
   f.standIn.mode('capacity');
   await publish(a);await publish(b);await toggle(a,true);await toggle(b,true);
-  await expect.poll(async()=>Object.values((await state(a)).sources)).toEqual(['capacity','capacity']);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['capacity','capacity']);
   await Promise.all([play(a),play(b)]);
   await expect.poll(()=>packets(c)).toBeGreaterThan(0);
   f.standIn.mode('ready');
-  await expect.poll(()=>f.standIn.active(),{timeout:10000}).toBe(2);
+  await expect.poll(()=>f.standIn.active(),{timeout:10000,intervals:[50]}).toBe(2);
   f.standIn.mode('disconnect');
-  await expect.poll(async()=>Object.values((await state(b)).sources)).toEqual(['unavailable','unavailable']);
+  await expect.poll(async()=>Object.values((await state(b)).sources),{intervals:[50]}).toEqual(['unavailable','unavailable']);
   f.standIn.mode('ready');
-  await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000}).toEqual(['ready','ready']);
+  await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000,intervals:[50]}).toEqual(['ready','ready']);
   // Kill the separate process after an upstream partial and before the
   // utterance is committed. Playback continues to the non-subscriber.
   await Promise.all([play(a),play(b)]);
@@ -205,22 +212,22 @@ test('capacity and disconnect report status without interrupting media, then pro
   const beforeKill=await packets(c);
   const killed=performance.now();
   await f.stopWorker('SIGKILL');
-  await expect.poll(async()=>Object.values((await state(b)).sources)).toEqual(['unavailable','unavailable']);
+  await expect.poll(async()=>Object.values((await state(b)).sources),{intervals:[50]}).toEqual(['unavailable','unavailable']);
   const statusMs=Math.round(performance.now()-killed);
   await expect.poll(()=>packets(c)).toBeGreaterThan(beforeKill);
   await Promise.all([a,b].map(page=>page.evaluate(()=>(window as any).stopSpeech())));
-  await expect.poll(()=>f.standIn.active()).toBe(0);
+  await expect.poll(()=>f.standIn.active(),{intervals:[50]}).toBe(0);
   const samplesBeforeRestart=f.standIn.audio.samples;
   await f.startWorker();
-  await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000}).toEqual(['ready','ready']);
+  await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000,intervals:[50]}).toEqual(['ready','ready']);
   const readyMs=Math.round(performance.now()-killed);
   expect(f.standIn.audio.samples).toBe(samplesBeforeRestart);
   await play(a);
-  await expect.poll(async()=>(await state(b)).items.some(item=>item.final&&!oldIds.has(item.id)),{timeout:20000}).toBe(true);
+  await expect.poll(async()=>(await state(b)).items.some(item=>item.final&&!oldIds.has(item.id)),{timeout:20000,intervals:[50]}).toBe(true);
   console.log(JSON.stringify({workerKill:{statusMs,readyMs,finalMs:Math.round(performance.now()-killed)}}));
   expect(await events(c)).toEqual([]);
   await a.evaluate(()=>(window as any).finch.unpublish('mic'));
-  await expect.poll(()=>f.standIn.active()).toBe(1);
+  await expect.poll(()=>f.standIn.active(),{intervals:[50]}).toBe(1);
  }finally{await f.close();}
 });
 
@@ -234,7 +241,7 @@ test('caption access is explicit, demotion clears a subscription and encrypted p
   })).toEqual('action_denied');
   await a.evaluate(()=>(window as any).finch.setRole('Bilal','member'));
   await expect.poll(async()=>(await state(b)).enabled).toBe(false);
-  await expect.poll(()=>f.standIn.active()).toBe(0);
+  await expect.poll(()=>f.standIn.active(),{intervals:[50]}).toBe(0);
   await toggle(a,true);await toggle(b,true);
   expect((await state(b)).enabled).toBe(true);
   await a.evaluate(()=>(window as any).finch.moderateParticipant('Bilal','remove_participant'));

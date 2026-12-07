@@ -4,6 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {startRenewalObserver} from './renewal-observer';
+import {freePort,freeRtcBase} from './free-ports';
 import {inRenewal, observeRenewalIce, observeScreenIce, observeSenderEncodings, observeTrack, readStallTrace,
   type EncodingSample, type IceRestart, type LayerChange, type ScreenPath} from './renewal-continuity';
 
@@ -108,11 +109,13 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       process.env.TURN_SECRET_FILE ??= resolve('.dev/data/turn-secret');
       process.env.TURN_URLS ??= `turn:127.0.0.1:${turnPort}?transport=udp,turn:127.0.0.1:${turnPort}?transport=tcp,turns:127.0.0.1:${turnTlsPort}?transport=tcp`;
       const {start} = await import('../../packages/server/dist/index.js');
-      app = await start({port: 0, rtcPort: Number(process.env.SEAMLESS_TEST_RTC_PORT ?? 50971),
+      const port = await freePort();
+      const rtcPort = process.env.SEAMLESS_TEST_RTC_PORT
+        ? Number(process.env.SEAMLESS_TEST_RTC_PORT)
+        : await freeRtcBase(Number(process.env.FLOCK_WORKERS ?? 7));
+      app = await start({port, rtcPort,
         workerCount: Number(process.env.FLOCK_WORKERS ?? 7), testFaults: Boolean(fault)});
-      const address = app.server.address();
-      if (!address || typeof address === 'string') throw new Error('Renewal gateway did not listen on TCP');
-      gateway = 'http://127.0.0.1:' + address.port;
+      gateway = 'http://127.0.0.1:' + port;
     }
     if (fault && !app) throw new Error('Stall injection requires the isolated renewal gateway');
     for(let i=0;i<3;i++) {
@@ -154,7 +157,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
           // trigger a downswitch. Renewal otherwise reapplies sender demand.
           await new Promise(resolve => setTimeout(resolve, 2000));
         }
-        const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:control?300:24,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
+        const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:control?300:9,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
         const body=await response.text();
         phase(i,'grant:response');
         await route.fulfill({status:response.status,contentType:'application/json',body});

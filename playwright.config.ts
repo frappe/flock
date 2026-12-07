@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
-  workers: 1,
+  workers: Number(process.env.PLAYWRIGHT_WORKERS || 2),
   reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
     {
@@ -33,6 +33,9 @@ export default defineConfig({
         "--use-fake-ui-for-media-stream",
         "--autoplay-policy=no-user-gesture-required",
         "--auto-select-desktop-capture-source=Entire screen",
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
       ],
     },
   },

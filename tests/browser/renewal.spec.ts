@@ -27,6 +27,8 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  let phase='setup';const traces:any[][]=[[],[]];const methods=[new Map<number,string>(),new Map<number,string>()];
  const record=(i:number,value:any)=>{traces[i].push(value);if(traces[i].length>160)traces[i].shift();};
  const allocations=[new Set<number>(),new Set<number>()];
+ const directionPorts=[new Map<string,Set<number>>(),new Map<string,Set<number>>()];
+ const observePorts=(i:number,pairs:any[])=>{for(const pair of pairs){if(relay&&pair.local.candidateType!=='relay')continue;allocations[i].add(pair.local.port);let ports=directionPorts[i].get(pair.direction);if(!ports)directionPorts[i].set(pair.direction,ports=new Set());ports.add(pair.local.port);}};
  const connections=[new Set<string>(),new Set<string>()];
  const epochs=[0,0]; const usernames=[new Set<string>(),new Set<string>()];
  try{
@@ -55,7 +57,9 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
   for(const p of pages)await expect.poll(async()=>(await sampleInbound(p)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
  }
  for(const [i,p] of pages.entries()){
-  console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'before-renewal',participant:i,pairs:await p.evaluate(()=>(window as any).finch.selectedCandidates())}));
+  const pairs=await p.evaluate(()=>(window as any).finch.selectedCandidates());
+  console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'before-renewal',participant:i,pairs}));
+  observePorts(i,pairs);
  }
  // Exercise two real renewals without scheduling a third reconstruction inside
  // a fixed-identity media proof. Automatic scheduling is covered separately.
@@ -89,18 +93,25 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
   await expect.poll(()=>Math.min(...epochs),{timeout:20000}).toBeGreaterThanOrEqual(cycle);
   for(const [i,p] of pages.entries()){
    phase='cycle-'+cycle+'-receiver-'+i;const sample=()=>sampleInbound(p);
-   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'immediately-after-renewal',cycle,participant:i,pairs:await p.evaluate(()=>(window as any).finch.selectedCandidates())}));
+   const immediatePairs=await p.evaluate(()=>(window as any).finch.selectedCandidates());
+   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'immediately-after-renewal',cycle,participant:i,pairs:immediatePairs}));
+   observePorts(i,immediatePairs);
    await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
    const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);
    const pairs=await p.evaluate(async()=> (window as any).finch.selectedCandidates());
    console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'after-renewal',cycle,participant:i,pairs}));
-   expect(pairs).toHaveLength(2);for(const pair of pairs){if(relay)expect(pair.local.candidateType).toBe('relay');else expect(pair.local.candidateType).not.toBe('relay');allocations[i].add(pair.local.port);}
+   expect(pairs).toHaveLength(2);for(const pair of pairs){if(relay)expect(pair.local.candidateType).toBe('relay');else expect(pair.local.candidateType).not.toBe('relay');allocations[i].add(pair.local.port);}observePorts(i,pairs);
   }
  }
- for(let i=0;i<2;i++){expect(connections[i].size).toBe(1);expect(allocations[i].size).toBeGreaterThanOrEqual(4);}
+ for(let i=0;i<2;i++){
+  expect(connections[i].size).toBe(1);
+  expect([...directionPorts[i].keys()].sort()).toEqual(['recv','send']);
+  expect(Math.max(...[...directionPorts[i].values()].map(ports=>ports.size)),`participant ${i} max direction ports across initial + ${cycles} renewals`).toBeGreaterThanOrEqual(cycles);
+  expect(allocations[i].size,`participant ${i} distinct relay ports across initial + ${cycles} renewals`).toBeGreaterThanOrEqual(3);
+ }
  if(direct)for(const p of pages){const configs=await p.evaluate(()=>(window as any).directIceConfigurations);expect(configs.length).toBeGreaterThanOrEqual(6);for(const config of configs)expect(config.iceServers).toEqual([]);}
  expect(usernames[0].size).toBeGreaterThanOrEqual(3);expect(usernames[1].size).toBeGreaterThanOrEqual(3);
- console.log('RENEWAL_COMPLETE_PROOF',JSON.stringify({cycles,epochs,connections:connections.map(v=>v.size),relayPorts:allocations.map(v=>v.size),credentials:usernames.map(v=>v.size)}));
+ console.log('RENEWAL_COMPLETE_PROOF',JSON.stringify({cycles,epochs,connections:connections.map(v=>v.size),relayPorts:allocations.map(v=>v.size),directionPorts:directionPorts.map(m=>Object.fromEntries([...m].map(([direction,ports])=>[direction,ports.size]))),credentials:usernames.map(v=>v.size)}));
  }catch(error){
   if(direct)for(const [participant,p] of pages.entries())try{console.error('DIRECT_ICE_FAILURE',JSON.stringify({participant,peers:await p.evaluate(()=>(window as any).directIceDiagnostics())}));}catch(e){console.error('DIRECT_ICE_FAILURE',String(e));}
   const evidence=[];

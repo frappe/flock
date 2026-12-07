@@ -61,8 +61,7 @@ def run():
         if not proc.name.isdigit() or int(proc.name) in (os.getpid(),os.getppid()):continue
         try:
             data=(proc/'cmdline').read_bytes()+(proc/'environ').read_bytes()
-        except FileNotFoundError:continue
-        except PermissionError:continue  # other users cannot own these 0700 fixtures
+        except (FileNotFoundError,PermissionError,ProcessLookupError):continue  # other users cannot own these 0700 fixtures
         for match in re.finditer(re.escape(str(root).encode())+rb'/[0-9a-f]{12}',data):live_paths.add(match.group().decode())
     os.chdir(repo/'.dev/control-bench/sites');frappe.init(site='control.localhost');frappe.connect()
     frappe.db.sql('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');frappe.db.rollback()

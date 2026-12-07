@@ -7,6 +7,8 @@ import {SileroSpeechDetector} from './speech-detector.js';
 
 type Send=(event:WorkerEvent)=>boolean;
 
+const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>=0?value:3000;})();
+
 /** The stream keeps a single usage counter through upstream reconnects.
  * Each decoder replacement starts with fresh RTP and empty VAD buffers. */
 export class LiveSpeechStream {
@@ -60,7 +62,7 @@ export class LiveSpeechStream {
    if(!active||this.lifetime.signal.aborted)return;
    this.send({type:'status',stream:this.stream,status});
    stop();
-   this.retry=setTimeout(()=>this.connect(),status==='expired'?0:3000+Math.random()*1800).unref();
+   this.retry=setTimeout(()=>this.connect(),status==='expired'?0:retryBase+Math.random()*retryBase*0.6).unref();
   };
   const processor=new CaptionProcessor({
    ...this.server,hints:()=>this.hints,

@@ -17,6 +17,9 @@ export async function captionStandIn(){
   if(mode==='capacity'){
    socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');return;
   }
+  if(mode==='disconnect'){
+   socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');return;
+  }
   sockets.handleUpgrade(request,socket,head,ws=>sockets.emit('connection',ws));
  });
  sockets.on('connection',socket=>{

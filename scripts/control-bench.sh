@@ -11,6 +11,12 @@ export LD_LIBRARY_PATH="${CONTROL_REDIS_LIBS:-$HOME/.local/opt/system/usr/lib/x8
 [[ ! -f "$BENCH/root-password" ]] || export MYSQL_PWD="$(cat "$BENCH/root-password")"
 export FRAPPE_SITE=control.localhost
 cli() { (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m frappe.utils.bench_helper frappe "$@"); }
+env_python() { "$BENCH/env/bin/python" -c 'import frappe, flock_control.api' >/dev/null 2>&1; }
+ensure_env() {
+  [[ -x "$BENCH/env/bin/python" ]] || { rm -rf -- "$BENCH/env"; uv venv --python 3.14 "$BENCH/env"; }
+  uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/flock_control" -r "$ROOT/scripts/control-requirements.lock"
+  ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
+}
 alive() {
   local pid cwd
   [[ -f "$BENCH/$1.pid" ]] || return 1
@@ -18,6 +24,47 @@ alive() {
   [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
   cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || return 1
   [[ "$cwd" == "$BENCH" || "$cwd" == "$BENCH/"* ]]
+}
+control_children() {
+  local pid
+  pid=$(cat "$BENCH/control.pid" 2>/dev/null) || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  cat "/proc/$pid/task/$pid/children" 2>/dev/null
+}
+control_worker_count() {
+  local pids
+  pids=$(control_children 2>/dev/null) || { echo 0; return 0; }
+  set -- $pids
+  echo "$#"
+}
+control_accepting() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$CONTROL_PORT") 2>/dev/null
+}
+wait_control_accepting() {
+  local tries="$1" try
+  for ((try = 0; try < tries; try++)); do
+    if control_accepting && (( $(control_worker_count) >= 2 )); then return 0; fi
+    sleep .1
+  done
+  return 1
+}
+wait_control_reloaded() {
+  local old="$1" tries="$2" try child remaining children
+  for ((try = 0; try < tries; try++)); do
+    if alive control; then
+      remaining=0
+      for child in $old; do
+        kill -0 "$child" 2>/dev/null && remaining=1
+      done
+      if (( remaining == 0 )) && control_accepting; then
+        children=$(control_children 2>/dev/null) || children=""
+        set -- $children
+        (( $# >= 2 )) && return 0
+      fi
+    fi
+    sleep .1
+  done
+  return 1
 }
 # Central shares this DB/Redis. Keep control outside the media stack's cgroup.
 control_unit="flock-control-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
@@ -69,9 +116,10 @@ refresh() {
   # Migrate before reloading: old workers keep serving until the schema is ready.
   cli --site control.localhost migrate
   if alive control; then
-    kill -HUP "$(cat "$BENCH/control.pid")"
-    # HUP replaces workers asynchronously; do not announce readiness early.
-    sleep 2
+    pid=$(cat "$BENCH/control.pid")
+    old_workers=$(control_children || true)
+    kill -HUP "$pid"
+    wait_control_reloaded "$old_workers" 50 || echo 'Control reload still settling; continuing' >&2
   fi
   python3 "$ROOT/scripts/control-readiness.py" record
 }
@@ -92,9 +140,7 @@ init)
     )
   fi
   [[ "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" == "$frappe_revision" ]]
-  [[ -x "$BENCH/env/bin/python" ]] || uv venv --python 3.14 "$BENCH/env"
-  uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/flock_control" -r "$ROOT/scripts/control-requirements.lock"
-  ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
+  ensure_env
   printf 'frappe\nflock_control\n' > "$BENCH/sites/apps.txt"
   "$BENCH/env/bin/python" - <<'PY'
 import json, os
@@ -115,16 +161,41 @@ PY
   cli --site control.localhost execute flock_control.bootstrap.run
   ;;
 start)
-  [[ -f "$BENCH/sites/control.localhost/.installed" ]] || "$0" init
+  ran_init=0
+  if [[ ! -f "$BENCH/sites/control.localhost/.installed" ]]; then
+    "$0" init
+    ran_init=1
+  fi
+  if [[ -L "$BENCH/apps/flock_control" || ! -e "$BENCH/apps/flock_control" ]]; then
+    ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
+  fi
+  for secret in "$BENCH/root-password" "$BENCH/config/mariadb-memory.cnf" \
+    "$BENCH/sites/common_site_config.json" "$BENCH/sites/control.localhost/site_config.json"; do
+    [[ ! -f "$secret" ]] || chmod 600 "$secret"
+  done
   services
-  cli --site control.localhost migrate
-  if ! alive control; then
+  if (( ran_init == 0 )) && ! env_python; then
+    echo 'Control environment is stale; rebuilding it' >&2
+    ensure_env
+  fi
+  if (( ran_init == 0 )) && [[ "${CONTROL_SKIP_MIGRATE:-0}" != 1 ]]; then
+    cli --site control.localhost migrate
+  fi
+  was_alive=0
+  if alive control; then was_alive=1; fi
+  if (( was_alive == 0 )); then
     (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers 2 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
   fi
   for i in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
-  kill -HUP "$(cat "$BENCH/control.pid")"
-  sleep 2
+  if (( was_alive == 1 )); then
+    pid=$(cat "$BENCH/control.pid")
+    old_workers=$(control_children || true)
+    kill -HUP "$pid"
+    wait_control_reloaded "$old_workers" 50 || echo 'Control reload still settling; continuing' >&2
+  else
+    wait_control_accepting 100 || { echo 'Control did not accept connections; see control-bench/logs/control.log'; exit 1; }
+  fi
   python3 "$ROOT/scripts/control-readiness.py" record
   ;;
 stop)

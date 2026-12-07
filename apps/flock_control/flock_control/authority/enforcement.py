@@ -100,17 +100,18 @@ def lease(b):
     assignments = frappe.get_all('Execution Assignment',filters=dict(project=project,session=session),fields=['*'])
     identity=digest([project,session,generation])
     now=time.time()
+    lease_seconds, skew_seconds = sessions.lease_settings()
     if any(a.generation == generation and a.status == 'retired' for a in assignments): raise ControlError('generation_retired')
     if any(a.generation == generation and ((a.shard_id or '') != shard or (a.cohort_id or '') != cohort) for a in assignments): raise ControlError('scope_mismatch')
     assignments = [a for a in assignments if a.status != 'retired']
     if protocol==2:
         foreign=[a for a in assignments if (a.cohort_id or '') != cohort]
-        if any(get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+5 > now for a in foreign): raise ControlError('replacement_unavailable')
+        if any(get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+skew_seconds > now for a in foreign): raise ControlError('replacement_unavailable')
         for a in foreign: frappe.db.set_value('Execution Assignment',a.name,'status','retired')
         assignments=[a for a in assignments if (a.cohort_id or '')==cohort and (a.shard_id or '')==shard]
     if any(a.name != identity for a in assignments):
         # The project lock serializes retirement and replacement in this transaction.
-        if any(a.name == identity or get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+5 > now for a in assignments):
+        if any(a.name == identity or get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+skew_seconds > now for a in assignments):
             raise ControlError('replacement_unavailable')
         for a in assignments:
             frappe.db.set_value('Execution Assignment',a.name,'status','retired')
@@ -119,10 +120,10 @@ def lease(b):
         old=assignments[0]
         if old.node_id != b['node_id'] or old.worker_id != b['worker_id']: raise ControlError('scope_mismatch')
         if get_datetime(old.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('lease_expired')
-        frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+60, timezone.utc).replace(tzinfo=None))
+        frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+lease_seconds, timezone.utc).replace(tzinfo=None))
     else:
-        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol,status='active',lease_expires_at=datetime.fromtimestamp(now+60, timezone.utc).replace(tzinfo=None))
-    return dict(expires_at=now+60,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
+        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol,status='active',lease_expires_at=datetime.fromtimestamp(now+lease_seconds, timezone.utc).replace(tzinfo=None))
+    return dict(expires_at=now+lease_seconds,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
 
 def activate(b):
     # Room/Session first, then Intent, matching lifecycle and moderation.

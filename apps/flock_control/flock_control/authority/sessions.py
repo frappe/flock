@@ -3,6 +3,8 @@
 Operation receipts are historical outcomes. Only get() observes current stop proof.
 No roster, request timeout or moderation acceptance is evidence of native stop.
 """
+import math
+import os
 import time
 import unicodedata
 from datetime import timezone
@@ -11,6 +13,21 @@ from frappe.utils import get_datetime
 from .operations import ControlError, digest, insert, execute_fast, lock_room, lock_session
 
 MAX_INCARNATION = 2147483647  # existing MariaDB Int, exactly representable in JS
+
+
+def lease_settings():
+    def read(name, default):
+        raw = os.environ.get(name)
+        if raw is None or not raw.strip():
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f'{name} must be a positive number') from None
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f'{name} must be a positive number')
+        return value
+    return read('FLOCK_EXECUTION_LEASE_SECONDS', 60.0), read('FLOCK_EXECUTION_LEASE_SKEW_SECONDS', 5.0)
 
 
 def room_lock(project, room, create=False):
@@ -53,10 +70,11 @@ def _current(project, room):
 
 
 def execution_stopped(project, session):
+    _, skew = lease_settings()
     assignments = frappe.get_all('Execution Assignment', filters=dict(project=project, session=session),
                                  fields=['status', 'lease_expires_at'])
     return all(a.status == 'retired' or (a.lease_expires_at and
-               get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp() + 5 <= time.time()) for a in assignments)
+               get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp() + skew <= time.time()) for a in assignments)
 
 
 def mark_ended(project, room, row):

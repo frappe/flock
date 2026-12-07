@@ -8,6 +8,9 @@ import {networkInterfaces} from 'node:os';
 const bridgeIp=Object.values(networkInterfaces()).flat().find(row=>row?.family==='IPv4'&&!row.internal)?.address??'127.0.0.1';
 import {bootMs} from '../../packages/server/src/authority/native.js';
 const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+let wireBundle:Promise<string>|undefined;
+const browserBundle=()=>wireBundle??=build({entryPoints:['tests/fixtures/authority-wire-browser.ts'],bundle:true,write:false,format:'esm'}).then(result=>result.outputFiles[0].text);
+test.describe.configure({mode:'parallel'});
 const rtcp=(b:Buffer)=>b.length>=8&&b[1]>=192&&b[1]<=223;
 // Plain pipe compound RTCP is independently attributable on the UDP seam.
 function reportSources(packet:Buffer){
@@ -65,8 +68,8 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   const sourceBridges=[];for(const source of ready.sources){const bridge=await proxy(source.iceCandidates[0].port);sourceBridges.push(bridge);bridges.push(bridge);}
   const endpointBridge=await proxy(ready.endpoint.iceCandidates[0].port);bridges.push(endpointBridge);
   const config=(value:any,port:number)=>({...value,iceCandidates:value.iceCandidates.map((candidate:any)=>({...candidate,address:bridgeIp,ip:bridgeIp,port}))});
-  const bundle=await build({entryPoints:['tests/fixtures/authority-wire-browser.ts'],bundle:true,write:false,format:'esm'});
-  await context.route('**/native-wire',r=>r.fulfill({contentType:'text/html',body:'<html><body><script type="module">'+bundle.outputFiles[0].text+'</script></body></html>'}));
+  const bundle=await browserBundle();
+  await context.route('**/native-wire',r=>r.fulfill({contentType:'text/html',body:'<html><body><script type="module">'+bundle+'</script></body></html>'}));
   const source=await context.newPage(),receiver=await context.newPage();
   for(const page of [source,receiver]){await page.exposeFunction('native',native);await page.goto('http://127.0.0.1:7881/native-wire');await page.waitForFunction(()=>!!(window as any).startSources);}
   await source.evaluate(({configs,capabilities})=>(window as any).startSources(configs,capabilities),{configs:ready.sources.map((s:any,i:number)=>config(s,sourceBridges[i].port)),capabilities:ready.capabilities});
@@ -95,7 +98,7 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   const before={target:count(ssrcs[0].primary)+count(ssrcs[0].rtx),targetPli:sourceBridges[0].state.pli,other:count(ssrcs[1].primary),otherRtx:count(ssrcs[1].rtx),otherPli:sourceBridges[1].state.pli,targetPipeRtcp:pipeRtcp.get(ssrcs[0].pipe)??0,otherPipeRtcp:pipeRtcp.get(ssrcs[1].pipe)??0};
   while(bootMs()<deadline+75)await wait(10);
   const held=endpointBridge.state.held.length;expect(held).toBeGreaterThan(0);endpointBridge.release();
-  while(bootMs()<deadline+6000){for(const s of ssrcs)pli(s.pipe);await wait(100);}
+  while(bootMs()<deadline+2100){for(const s of ssrcs)pli(s.pipe);await wait(100);}
   const after={target:count(ssrcs[0].primary)+count(ssrcs[0].rtx),targetPli:sourceBridges[0].state.pli,other:count(ssrcs[1].primary),otherRtx:count(ssrcs[1].rtx),otherPli:sourceBridges[1].state.pli,targetPipeRtcp:pipeRtcp.get(ssrcs[0].pipe)??0,otherPipeRtcp:pipeRtcp.get(ssrcs[1].pipe)??0};
   const closedAt=await native({op:'targetPipeClosedAt'});
   expect(closedAt).toBeLessThanOrEqual(deadline);

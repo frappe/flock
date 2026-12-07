@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {advancedFrom,delay} from './progress-wait';
 
 test('lost inventory events reconcile exact publications; reset/missing stats and playback rejection stay distinct from media loss',async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
@@ -20,7 +21,7 @@ test('lost inventory events reconcile exact publications; reset/missing stats an
   const sample=(p:typeof a)=>p.evaluate(async()=>{const w=window as any;w.nativeReads=2;return w.finch.inboundStats();});
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length,{timeout:12000}).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
-  const windowProgress=async()=>{const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(2);for(const r of old){const s=next.find((s:any)=>s.producerId===r.producerId);expect(s.consumerId).toBe(r.consumerId);expect(s.bytesReceived).toBeGreaterThan(r.bytesReceived);if(r.kind==='video')expect(s.framesDecoded).toBeGreaterThan(r.framesDecoded);}}};
+  const windowProgress=async()=>{const [x,y]=await Promise.all([sample(a),sample(b)]);const advances=(old:any[],next:any[])=>old.every((r:any)=>{const s=next.find((s:any)=>s.producerId===r.producerId);return !!s&&s.consumerId===r.consumerId&&s.bytesReceived>r.bytesReceived&&(r.kind!=='video'||s.framesDecoded>r.framesDecoded);});const [nextA,nextB]=await Promise.all([advancedFrom(x,()=>sample(a),advances,{label:'sender progress'}),advancedFrom(y,()=>sample(b),advances,{label:'receiver progress'})]);for(const [old,next] of [[x,nextA],[y,nextB]] as const){expect(old).toHaveLength(2);for(const r of old){const s=next.find((s:any)=>s.producerId===r.producerId);expect(s.consumerId).toBe(r.consumerId);expect(s.bytesReceived).toBeGreaterThan(r.bytesReceived);if(r.kind==='video')expect(s.framesDecoded).toBeGreaterThan(r.framesDecoded);}}};
   for(let i=0;i<3;i++)await windowProgress();
   // Actual playback failure, while exact-path RTP and decode continue.
   const videoId=(await sample(b)).find((s:any)=>s.kind==='video').producerId;
@@ -32,7 +33,9 @@ test('lost inventory events reconcile exact publications; reset/missing stats an
   // Reset and unavailable stats are unknown, never eligibility for repair.
   for(const mode of ['reset','missing']){
    await b.evaluate(mode=>{(window as any).statsMode=mode;},mode);
+   const unknownAt=Date.now();
    for(let i=0;i<5;i++)await windowProgress();
+   if(Date.now()-unknownAt<4000)await delay(4000-(Date.now()-unknownAt));
    const evidence=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));
    expect(evidence.media.filter((s:any)=>s.direction==='recv').every((s:any)=>s.counters.bytesReceived===(mode==='reset'?0:null))).toBe(true);
    expect(await b.evaluate(()=>(window as any).finch.mediaHealth().every((s:any)=>s.attempts===0))).toBe(true);
