@@ -1,0 +1,38 @@
+# Gateway Health & Metrics Runbook
+
+This runbook maps gateway `/health` states and Prometheus `/metrics` gauges to operator checks and remediation steps.
+
+## Endpoints
+
+- `GET /health` — JSON health snapshot. Returns HTTP `200` for `ok` and `degraded`, HTTP `503` for `authority_unavailable`. On worker observation timeout, `workers` is `null` (distinct from an empty array). `eventLoopLagMs.{p50,p99,max}` reflects a rolling 10 s window (`loopDelay.reset()`), while `eventLoopLagMs.lifetimeMax` records the process lifetime high-water mark.
+- `GET /health/ready` — Readiness probe for load balancers. Returns HTTP `200` when `authorityAvailable == true` and `liveWorkers > 0`; returns HTTP `503` when the authority supervisor is unavailable or every execution worker slot is dead.
+- `GET /metrics` — Prometheus text exposition (`text/plain; version=0.0.4`). Restricted to loopback callers unless `FLOCK_METRICS_ALLOW_REMOTE=1`.
+
+## `/health` Status Matrix
+
+| `status` | HTTP (`/health` / `/health/ready`) | Meaning | Operator Action |
+|---|---|---|---|
+| `ok` | 200 / 200 | Authority supervisor live and at least one mediasoup worker slot `available`. | Monitor windowed `eventLoopLagMs.p99`, `turnAvailable`, `stuckNativeClosures`, and `metering.rejected`. |
+| `degraded` | 200 / 503 | Authority supervisor live, but zero mediasoup worker slots are live (all dead or respawning). | Inspect `workers[]`; check host ulimits, UDP ports (`ss -uan`), and Control reachability. Drain traffic if no slot becomes live within 30 s. |
+| `authority_unavailable` | 503 / 503 | Independent deadline watchdog / heartbeat thread exited or failed. Gateway has failed closed (`replacement_unavailable`). | Verify `status` returns to `ok` within ~5 s. If it stays `503`, check gateway stderr for `Media authority supervisor` errors and Control `/internal/v1/health`. Drain traffic from this node until `status == "ok"`. |
+
+## Key Alarms & Thresholds
+
+- **`flock_event_loop_lag_alarm == 1` (`eventLoopLagMs.p99 > 100 ms`)**:
+  - Gateway emits a rate-limited `event_loop_lag_alarm` log entry.
+  - Check `flock_process_resident_memory_bytes`, active room/peer counts (`flock_rooms_active`, `flock_peers_active`), and disk I/O latency.
+  - Prolonged lag > 400 ms approaches the 500 ms `FLOCK_RESOURCE_CLOSE_MARGIN_MS` watchdog margin; shed new room placement or scale horizontally before deadline enforcement triggers worker SIGKILL.
+- **`flock_stuck_native_closures > 0`**:
+  - A peer closure has been pending drain or the native barrier for more than 10 s. Gateway emits a rate-limited `stuck_native_closure_alarm` log entry.
+  - Check gateway stderr for wedged RPCs, the offending connection id, and mediasoup worker health; restart the affected worker slot if its channel no longer answers.
+- **`turnAvailable == false` (`turn.status == "unavailable"`)**:
+  - Relay-only participants cannot connect. Check coturn (`./scripts/dev.sh status` or Tern health endpoint) and TURN credential/listener configuration.
+- **`metering.rejected != null`**:
+  - Head-of-line metering checkpoint was rejected by Control. Do not delete the SQLite spool. Follow the exact `quarantineCommand` emitted in `/health` (`scripts/quarantine-checkpoint.py`) after inspecting the rejected checkpoint.
+- **`flock_metering_pending` rising steadily**:
+  - Control `/internal/v1/usage-checkpoints` is slow or unreachable. Check Control gunicorn worker pool (`CONTROL_WORKERS`, default 6), MariaDB slow query log, and network connectivity between gateway and Control.
+- **`flock_transcription_healthy_workers == 0` / `flock_recording_healthy_workers == 0` while jobs queued**:
+  - Processing worker pool is down or partitioned. Inspect worker process logs and `FLOCK_TRANSCRIPTION_HEALTH_FILE` (if configured).
+- **`flock_recording_gc_quarantined > 0` (`flock_recording_gc_error_rows > 0`)**:
+  - A recording row failed attempt/artifact cleanup 5 consecutive ticks (`MAX_GC_FAILURES`) due to a non-contention error (corrupt JSON metadata, filesystem permission error, or unremovable artifact directory) and was moved to `attempt_gc = 2` or `cleaned = 2` so it cannot starve other recordings.
+  - Inspect quarantined rows (`SELECT capture, run, outcome, cleaned, attempt_gc, gc_failures, retained, source_bytes FROM jb_recording WHERE attempt_gc = 2 OR cleaned = 2`), check the corresponding directory under `$FLOCK_DATA_DIR/recordings/<capture>` and Control stderr logs (`Recording attempt GC error` / `Recording cleanup error`), fix or remove the bad files/metadata, then release quarantine (`UPDATE jb_recording SET attempt_gc = IF(attempt_gc = 2, 0, attempt_gc), cleaned = IF(cleaned = 2, 0, cleaned), gc_failures = 0 WHERE run = '<run>'`) so the next `recording-maintain` tick completes cleanup and reclaims quota.
