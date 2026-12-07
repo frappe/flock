@@ -95,7 +95,8 @@ def test_rotate_compares_the_current_credential_and_revokes_it(api):
 
 def test_contended_site_answers_busy_before_the_gateway_times_out(api):
     call, site = api
-    import threading, time
+    import threading
+    import time
     from flock_control import provisioning as p
     held, release = threading.Event(), threading.Event()
     def hold():
