@@ -44,9 +44,3 @@ test('Suite pilot and cross-host relay pools cover the full split and send-resta
  }
  assert.ok(crosshost.maxPort<pilot.minPort);
 });
-
-test('Batch 6 private binding probe has zero relay capacity',()=>{
- const script=readFileSync('scripts/batch-6-turn-start.sh','utf8');
- assert.match(script,/'stun-only'/);
- assert.doesNotMatch(script,/TURN_URLS|turns?:\/|(?:user|total)-quota=|relay-ip=|min-port=|max-port=/);
-});

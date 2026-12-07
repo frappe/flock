@@ -1,8 +1,0 @@
-import {spawn} from 'node:child_process';import {mkdirSync} from 'node:fs';import {chromium} from 'playwright';
-const host=spawn('node',['--import','tsx','tests/load/batch-6-local-capture-host.ts'],{stdio:'inherit'});let browser;const children=[];
-try{
- const base='http://127.0.0.1:7898';let room;for(let i=0;i<100;i++){try{room=await(await fetch(base+'/room')).text();break}catch{await new Promise(r=>setTimeout(r,100))}}if(!room)throw Error('No local capture host');
- browser=await chromium.launch({headless:true,args:['--no-sandbox','--use-fake-device-for-media-stream=fps=30','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});const p=await browser.newPage();await p.goto(base);await p.waitForFunction(()=>typeof window.startProbe==='function');await p.evaluate(room=>window.startProbe({room,publisher:true,publisherSubject:'loopback-source',microphone:true,camera:true,screen:true,microphoneGain:.2}),room);
- for(let layer=0;layer<3;layer++){const dir=`.dev/scale-batch-6/capture-local/layer${layer}`;mkdirSync(dir,{recursive:true});const c=spawn('.dev/scale-batch-2/receivers',['-url',base,'-room',room,'-n','1','-subject-prefix','capture-layer'+layer,'-camera-layer',String(layer),'-warmup','20s','-hold','20s','-capture-dir',dir],{stdio:'inherit'});children.push(c);}
- const codes=await Promise.all(children.map(c=>new Promise(r=>c.once('exit',r))));console.log('LOCAL_CAPTURE_RESULTS',JSON.stringify({codes,source:await p.evaluate(()=>window.controller.senderStats())}));if(codes.some(c=>c!==0))process.exitCode=2;
-}finally{for(const c of children)c.kill('SIGTERM');await browser?.close();host.kill('SIGTERM');await new Promise(r=>host.once('exit',r));}
