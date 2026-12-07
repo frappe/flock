@@ -13,7 +13,7 @@ export function startProxy(room:string,port=18085,upstreamPorts={suite:18082,cal
   return method==='POST'&&!!match&&methods.has(match[1]);
  };
  const headers=(req:http.IncomingMessage)=>{
-  const h={...req.headers,host:site,'x-frappe-site-name':site,'x-pilot-origin':origin,'x-forwarded-proto':origin.startsWith('https:')?'https':'http','x-forwarded-host':new URL(origin).host};
+  const h:http.IncomingHttpHeaders={...req.headers,host:site,'x-frappe-site-name':site,'x-pilot-origin':origin,'x-forwarded-proto':origin.startsWith('https:')?'https':'http','x-forwarded-host':new URL(origin).host};
   delete h['forwarded'];delete h['x-forwarded-for'];return h;
  };
  const server=http.createServer(async(req,res)=>{

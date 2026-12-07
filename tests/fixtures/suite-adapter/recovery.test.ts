@@ -2,7 +2,7 @@ import {relayPortRange} from '../../../scripts/turn-config.mjs'
 import {groupNetwork} from '../../browser/group-network.js'
 import {nodeControl} from '../node-control.js'
 import {start} from '../../../packages/server/src/index.js'
-import {chromium, expect, type Page} from '@playwright/test'
+import {chromium, expect, type Browser, type Page} from '@playwright/test'
 import {writeFileSync,readFileSync,mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
@@ -31,14 +31,14 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
  const state=JSON.parse(readFileSync(base+'/browser-private/output.json','utf8'));
  writeFileSync(bench+'/review_wsgi.py',`import frappe.app\nfrappe.app._sites_path=${JSON.stringify(bench+'/sites')}\napplication=frappe.app.application_with_statics()\n`);
  const server=spawn(root+'/.dev/control-bench/env/bin/gunicorn',['--bind','127.0.0.1:18079','--chdir',bench+'/sites','review_wsgi:application'],{cwd:bench,env,stdio:'ignore'});
- let browser:any;
+ let browser:Browser|undefined;
  let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
  try{
   const url='http://127.0.0.1:18079';
   for(let i=0;i<50;i++){try{await fetch(url+'/api/method/ping',{headers:{'X-Frappe-Site-Name':'suite-adapter-review.localhost'}});break}catch{await new Promise(r=>setTimeout(r,100))}}
   const tone=resolve(base,'browser-private/tone.wav');writeTone(tone);
   browser=await chromium.launch({headless:true,args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]});
-  const pages=[];
+  const pages:Page[]=[];
   const admissionRequests:any[]=[];
   const sockets:Array<{disconnect:(rebuild?:boolean)=>void;connections:number;refuse:number}>=[];
   let failedFresh=0;

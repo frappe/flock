@@ -1,4 +1,4 @@
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {observeReceiveEpochs,sampleInbound,expectMediaProgress} from './progress';
@@ -20,7 +20,7 @@ test('bounded lease renewal preserves exact media past its native horizon under 
  const grant=async(subject:string,actions:string[])=>await(await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject,actions})})).json();
  const signal=(kind:NodeJS.Signals)=>{if(pid&&readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19]===startTime)process.kill(pid,kind);};
  try{
-  const pages=[];
+  const pages:Page[]=[];
   for(let i=0;i<2;i++){
    const p=await context.newPage();pages.push(p);
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));

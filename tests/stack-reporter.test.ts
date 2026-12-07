@@ -15,6 +15,6 @@ test('gate fails loudly when a stack process dies after startup',async()=>{
   for(const name of ['server','demo','turn','control-bench/control','control-bench/mariadb','control-bench/redis'])writeFileSync(join(dir,`.dev/${name}.pid`),String(child.pid));
   process.chdir(dir);reporter.onBegin();
   const done=once(child,'exit');child.kill('SIGTERM');await done;
-  assert.deepEqual(reporter.onEnd({} as any),{status:'failed'});
- }finally{reporter.onEnd({} as any);process.chdir(cwd);if(child.exitCode===null&&child.signalCode===null)child.kill();rmSync(dir,{recursive:true,force:true});}
+  assert.deepEqual(await reporter.onEnd({} as any),{status:'failed'});
+ }finally{await reporter.onEnd({} as any);process.chdir(cwd);if(child.exitCode===null&&child.signalCode===null)child.kill();rmSync(dir,{recursive:true,force:true});}
 });

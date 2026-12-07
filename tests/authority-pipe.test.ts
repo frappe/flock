@@ -1,3 +1,4 @@
+import {once} from 'node:events';
 import {describe,test} from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
@@ -42,7 +43,6 @@ const expiryCases:[string,string,number?,('heartbeat'|'deadline')?][]=[
 describe('pipe authority expiry',{concurrency:3},()=>{
 for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${pause?'SIGSTOP '+pause:'responsive'}: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
  const {fork}=await import('node:child_process');
- const {once}=await import('node:events');
  const {readFileSync}=await import('node:fs');
  const child=fork(new URL('./fixtures/pipe-authority-host.ts',import.meta.url),[],{execArgv:['--import','tsx'],stdio:['ignore','pipe','pipe','ipc']});
  const sender=dgram.createSocket('udp4'),sink=dgram.createSocket('udp4');

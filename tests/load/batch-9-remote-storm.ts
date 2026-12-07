@@ -1,4 +1,4 @@
-import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
+import {Call} from '@finch/core';
 const base=process.env.REMOTE_URL??'http://103.48.90.155:7898';
 const n=Number(process.env.N??40);
 if(!Number.isSafeInteger(n)||n<1||n>1000)throw Error('N must be from 1 to 1000');

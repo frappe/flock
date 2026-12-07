@@ -10,7 +10,7 @@ test('roster pagination reconciles a known cursor gap before returning members',
  let members=[{connection:'self',subject:'a'},{connection:'old',subject:'b'}];
  server.on('connection',ws=>{socket=ws;ws.on('message',raw=>{
   const message=JSON.parse(String(raw));let result:any={};
-  if(message.method==='join')result={connection:'self',participants:members,memberCount:2,rosterProtocol:1,actions:[],producers:[],protocol:1};
+  if(message.method==='join')result={connection:'self',session:'s',incarnation:1,participants:members,memberCount:2,rosterProtocol:1,actions:[],producers:[],protocol:1};
   if(message.method==='rosterSnapshot')result={items:members,cursor,next:null};
   if(message.method==='rosterDeltas')result={items:[],cursor,more:false};
   ws.send(JSON.stringify({id:message.id,result}));
@@ -18,7 +18,7 @@ test('roster pagination reconciles a known cursor gap before returning members',
  const call=new Call();
  try{
   await call.connect(`ws://127.0.0.1:${(server.address() as any).port}/signal`);
-  await call.join({token:'fixture',project:'p',room:'r'});
+  await call.join({token:'fixture',project:'p',room:'r',session:'s',incarnation:1});
   let removed!:()=>void;const removal=new Promise<void>(resolve=>removed=resolve);
   call.onParticipantDelta=change=>{if(change.removed==='old')removed();};
   members=[{connection:'self',subject:'a'},{connection:'new',subject:'b'}];cursor=4;

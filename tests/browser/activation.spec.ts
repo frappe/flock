@@ -4,8 +4,8 @@ test('late native receiver setup cannot mutate a later activation',async({browse
  try{
   const room='activation-'+Date.now();for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
   await b.evaluate(()=>{
-   const w=window as any;const original=RTCPeerConnection.prototype.setRemoteDescription;let once=true;w.held=false;const barrier=new Promise<void>(r=>w.release=r);
-   RTCPeerConnection.prototype.setRemoteDescription=async function(description){await original.call(this,description);if(once){once=false;w.held=true;await barrier;}};
+   const w=window as any;const original:(description:RTCSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setRemoteDescription;let once=true;w.held=false;const barrier=new Promise<void>(r=>w.release=r);
+   RTCPeerConnection.prototype.setRemoteDescription=async function(this:RTCPeerConnection,description:RTCSessionDescriptionInit){await original.call(this,description);if(once){once=false;w.held=true;await barrier;}} as typeof RTCPeerConnection.prototype.setRemoteDescription;
   });
   await a.locator('#mic').click();await expect.poll(()=>b.evaluate(()=>(window as any).held)).toBe(true);
   await b.locator('#leave').click();await b.locator('#join').click();await expect(b.locator('#status')).toHaveText('joined');

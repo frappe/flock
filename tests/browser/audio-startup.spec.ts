@@ -1,4 +1,4 @@
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {start} from '../../packages/server/dist/index.js';
 import {freePort,freeRtcBase} from './free-ports';
@@ -51,7 +51,7 @@ test('three other open microphones fit when the receiver also publishes its own 
    return p;
   }
   const receiver=await join('receiver',.1);await receiver.locator('#mic').click();
-  const others=[];
+  const others:Page[]=[];
   for(let i=0;i<3;i++){const page=await join('quiet-'+i,.00001);await page.locator('#mic').click();others.push(page);}
   await expect.poll(()=>others[2].evaluate(async()=>(await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
   const id=await others[2].evaluate(async()=>(await (window as any).finch.mediaInventory()).producers[0].id);

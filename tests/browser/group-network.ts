@@ -62,7 +62,7 @@ export async function cameraPixels(page:Page,expected:number){
  for(;;){
   const rows=await page.evaluate(async()=>{
    const sdk=(window as any).finch;
-   const remote=sdk.getSnapshot?sdk.getSnapshot().remoteTracks.filter((t:any)=>t.track.kind==='video'):[...document.querySelectorAll('#remote video')].filter(v=>v.id&&(v.srcObject as MediaStream|null)?.getVideoTracks().length).map(v=>({id:v.id,track:(v.srcObject as MediaStream).getVideoTracks()[0]}));
+   const remote=sdk.getSnapshot?sdk.getSnapshot().remoteTracks.filter((t:any)=>t.track.kind==='video'):[...document.querySelectorAll<HTMLVideoElement>('#remote video')].filter(v=>v.id&&(v.srcObject as MediaStream|null)?.getVideoTracks().length).map(v=>({id:v.id,track:(v.srcObject as MediaStream).getVideoTracks()[0]}));
    return Promise.all(remote.map(async(t:any)=>{
     const element=[...document.querySelectorAll('video')].find(v=>(v.srcObject as MediaStream|null)?.getVideoTracks()[0]===t.track);
     if(!element)return {producerId:t.id,stable:false};

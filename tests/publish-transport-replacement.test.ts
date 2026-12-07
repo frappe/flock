@@ -11,7 +11,7 @@ test('a publication in flight when the send transport is replaced continues on t
   Reflect.set(call, 'state', 'joined');
   Reflect.set(call, 'emitLocalTracks', () => {});
   Reflect.set(call, 'applySenderDemand', () => {});
-  t.mock.method(call, 'request', async () => ({}));
+  t.mock.method(call as never, 'request' as never, (async () => ({})) as never);
   t.mock.method(call, 'processInput' as never, (async (_source: string, raw: unknown) => raw) as never);
   let stopped = 0;
   const track = {kind: 'audio', readyState: 'live', enabled: true, stop() { stopped++; }, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }};
@@ -45,7 +45,7 @@ test('a publication waits out a send transport replacement that has detached the
   Reflect.set(call, 'state', 'joined');
   Reflect.set(call, 'emitLocalTracks', () => {});
   Reflect.set(call, 'applySenderDemand', () => {});
-  t.mock.method(call, 'request', async () => ({}));
+  t.mock.method(call as never, 'request' as never, (async () => ({})) as never);
   t.mock.method(call, 'processInput' as never, (async (_source: string, raw: unknown) => raw) as never);
   const track = {kind: 'video', readyState: 'live', enabled: true, stop() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }};
   (Reflect.get(call, 'retained') as Map<string, unknown>).set('camera', track);
@@ -81,7 +81,7 @@ function replacing(t: import('node:test').TestContext) {
   Reflect.set(call, 'state', 'joined');
   Reflect.set(call, 'emitLocalTracks', () => {});
   Reflect.set(call, 'applySenderDemand', () => {});
-  t.mock.method(call, 'request', async () => ({}));
+  t.mock.method(call as never, 'request' as never, (async () => ({})) as never);
   let stopped = 0;
   const track = {kind: 'video', readyState: 'live', enabled: true, stop() { stopped++; this.readyState = 'ended'; }, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }};
   const retained = Reflect.get(call, 'retained') as Map<string, unknown>;

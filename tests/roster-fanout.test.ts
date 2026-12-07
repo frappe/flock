@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
-import {Call} from '../examples/two-person/node_modules/@finch/core/dist/index.js';
+import {Call} from '@finch/core';
 
 type Rec={event:string;bytes:number;data:any};
 async function joinRaw(port:number,secret:string,room:string,subject:string,box:Rec[]){

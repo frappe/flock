@@ -28,15 +28,15 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
    RTCRtpSender.prototype.getStats=async function(){if(w.hideSourceStats&&this.track?.kind==='video')return new Map() as any;const report=await stats.call(this);return w.counterOffset&&this.track?.kind==='video'?new Map([...report].map(([id,r]:[string,any])=>[id,r.type==='outbound-rtp'?{...r,packetsSent:r.packetsSent+1000000}:r])):report;};
    const replace=RTCRtpSender.prototype.replaceTrack;
    RTCRtpSender.prototype.replaceTrack=function(track){if(mode==='never'&&track)w.blockVideo=false;return replace.call(this,w.blockVideo&&track?.kind==='video'&&(mode==='permanent'||owners.get(this)===first)?null:track);};
-   const local=RTCPeerConnection.prototype.setLocalDescription;
-   RTCPeerConnection.prototype.setLocalDescription=async function(...args){
-    await local.apply(this,args);
+   const local:(description?:RTCLocalSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setLocalDescription;
+   RTCPeerConnection.prototype.setLocalDescription=async function(this:RTCPeerConnection,description?:RTCLocalSessionDescriptionInit){
+    await local.call(this,description);
     if(this.getSenders().some(s=>s.track?.kind==='video')&&!w.hasFault&&(!first||first.connectionState==='closed'))first=this;
     if(w.blockVideo&&(mode==='permanent'||this===first))for(const sender of this.getSenders())if(sender.track?.kind==='video'){
       w.hasFault=true;
       if(firefox){const params=sender.getParameters();params.encodings.forEach(e=>e.active=false);await sender.setParameters(params);}else await replace.call(sender,null);if(!w.impairedAt)w.impairedAt=Date.now();
     }
-   };
+   } as typeof RTCPeerConnection.prototype.setLocalDescription;
    const add=RTCPeerConnection.prototype.addTransceiver;
    RTCPeerConnection.prototype.addTransceiver=function(...args){const result=add.apply(this,args);w.senders.push(result.sender);owners.set(result.sender,this);return result;};
    const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -78,7 +78,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     console.log('ORIGINAL_SEND_RELAY',originalRelay);
   }
   if(mode!=="never")await a.evaluate(async()=>{(window as any).staticVideo=true;});
-  await a.evaluate(async({mode,firefox})=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='video'&&w.senderOwners.get(s)?.connectionState!=='closed');if(!sender){if(mode==='never')return;throw Error('No native video sender');}w.hasFault=true;w.pauseSender=sender;w.pauseTrack=sender.track;w.counterOffset=mode==='encoder';if(firefox||mode==='encoder'||mode==='missing'){const params=sender.getParameters();params.encodings.forEach(e=>e.active=false);await sender.setParameters(params);}else await sender.replaceTrack(null);if(mode==='transport'||mode==='permanent')w.blockVideo=true;},{mode,firefox:browser.browserType().name()==='firefox'});
+  await a.evaluate(async({mode,firefox})=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='video'&&w.senderOwners.get(s)?.connectionState!=='closed');if(!sender){if(mode==='never')return;throw Error('No native video sender');}w.hasFault=true;w.pauseSender=sender;w.pauseTrack=sender.track;w.counterOffset=mode==='encoder';if(firefox||mode==='encoder'||mode==='missing'){const params=sender.getParameters();params.encodings.forEach((e:RTCRtpEncodingParameters)=>e.active=false);await sender.setParameters(params);}else await sender.replaceTrack(null);if(mode==='transport'||mode==='permanent')w.blockVideo=true;},{mode,firefox:browser.browserType().name()==='firefox'});
   const faultAt=Date.now();
   hideIngress=mode==='encoder';
   const advances=(old:any[],next:any[])=>old.every((r:any)=>{const v=next.find((v:any)=>v.producerId===r.producerId);return !!v&&v.bytesReceived>r.bytesReceived&&(r.kind!=='video'||v.framesDecoded>r.framesDecoded);});

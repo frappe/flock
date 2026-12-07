@@ -1,5 +1,6 @@
 import {nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
+import {once} from 'node:events';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -29,7 +30,6 @@ test('native bind rejection releases earlier Workers and the meter', {timeout:15
 test('failed gateway startup cannot leave the admission fixture proxy alive',async()=>{
  const {createSocket}=await import('node:dgram');
  const {spawn}=await import('node:child_process');
- const {once}=await import('node:events');
  const {mkdtempSync,symlinkSync}=await import('node:fs');
  const {resolve}=await import('node:path');
  const directory=mkdtempSync(resolve('.dev/fixture-failed-start-'));
@@ -42,7 +42,7 @@ test('failed gateway startup cannot leave the admission fixture proxy alive',asy
  const done=once(child,'exit');let timer:NodeJS.Timeout|undefined;
  const began=performance.now();
  try{
-  const result=await Promise.race([done.then(([code,signal])=>({code,signal,exited:true})),new Promise<{code:null;signal:null;exited:false}>(r=>{timer=setTimeout(()=>r({code:null,signal:null,exited:false}),5000);})]);
+  const result=await Promise.race([done.then((args:unknown[])=>({code:args[0],signal:args[1],exited:true})),new Promise<{code:null;signal:null;exited:false}>(r=>{timer=setTimeout(()=>r({code:null,signal:null,exited:false}),5000);})]);
   console.log('FIXTURE_FAILED_START_CLEANUP',JSON.stringify({...result,elapsedMs:performance.now()-began}));
   assert.equal(result.exited,true,'Failed fixture must exit after reporting its startup failure');
   assert.match(output,/bind|EADDRINUSE|address already in use/i);

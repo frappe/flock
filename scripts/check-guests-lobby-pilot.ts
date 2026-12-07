@@ -1,10 +1,10 @@
 import {readFileSync} from 'node:fs';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect,type Page} from '@playwright/test';
 import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
 const base='.dev/suite-pilot',accounts=JSON.parse(readFileSync(base+'/private/accounts.json','utf8'));
 const tone=base+'/private/lobby-tone.wav';writeTone(tone);
 const browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+process.cwd()+'/'+tone]});
-const pages=[];
+const pages:Page[]=[];
 try{
  for(const [user,password] of Object.entries(accounts.accounts).slice(0,2)){
   const context=await browser.newContext({permissions:['microphone','camera']});

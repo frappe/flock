@@ -1,6 +1,6 @@
 import {nodeControl} from '../node-control.js'
 import {start} from '../../../packages/server/src/index.js'
-import {chromium, expect} from '@playwright/test'
+import {chromium, expect, type Browser, type Page} from '@playwright/test'
 import {writeFileSync,readFileSync,mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
@@ -20,13 +20,13 @@ test('two isolated normal users join internal page and decode bidirectional medi
  const state=JSON.parse(readFileSync(base+'/browser-private/output.json','utf8'));
  writeFileSync(bench+'/review_wsgi.py',`import frappe.app\nfrappe.app._sites_path=${JSON.stringify(bench+'/sites')}\napplication=frappe.app.application_with_statics()\n`);
  const server=spawn(root+'/.dev/control-bench/env/bin/gunicorn',['--bind','127.0.0.1:18079','--chdir',bench+'/sites','review_wsgi:application'],{cwd:bench,env,stdio:'ignore'});
- let browser:any;
+ let browser:Browser|undefined;
  try{
   const url='http://127.0.0.1:18079';
   for(let i=0;i<50;i++){try{await fetch(url+'/api/method/ping',{headers:{'X-Frappe-Site-Name':'suite-adapter-review.localhost'}});break}catch{await new Promise(r=>setTimeout(r,100))}}
   const tone=resolve(base,'browser-private/tone.wav');writeTone(tone);
   browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]});
-  const pages=[];
+  const pages:Page[]=[];
   const admissionRequests:any[]=[];
   for(const user of state.users){
    const ctx=await browser.newContext({extraHTTPHeaders:{'X-Frappe-Site-Name':'suite-adapter-review.localhost'},permissions:['microphone','camera']});

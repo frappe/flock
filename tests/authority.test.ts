@@ -1,6 +1,7 @@
 import {nodeControl} from './fixtures/node-control.js';
 const LEASE_SECONDS=2,SKEW_SECONDS=1;
 const fixture=await nodeControl(import.meta.url,{env:{FLOCK_EXECUTION_LEASE_SECONDS:String(LEASE_SECONDS),FLOCK_EXECUTION_LEASE_SKEW_SECONDS:String(SKEW_SECONDS)}});
+import {once} from 'node:events';
 import {test} from 'node:test';
 import {supervisorPids} from './fixtures/supervisor-process.js';
 import assert from 'node:assert/strict';
@@ -49,7 +50,6 @@ test('action grants, fresh reconnect, live renewal and typed moderation receipts
 
 test('gateway restart mid-call refuses replacement before margin and rejoins after it', {timeout:30000}, async()=>{
  const {spawn}=await import('node:child_process');
- const {once}=await import('node:events');
  const secret=fixture.alpha.secret;
  let port=0,base='';
  let child:any;
@@ -91,7 +91,6 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
 });
 
 test('supervisor exit closes active authority and refuses admission and renewal', {timeout:15000}, async()=>{
- const {once}=await import('node:events');
  const existing=new Set(supervisorPids());
  const app=await start({port:0,rtcPort:50098});
  const sockets:WebSocket[]=[];

@@ -23,7 +23,7 @@ try{
    w.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);w.renewalPeers.push(this);}};
    const capture=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
    navigator.mediaDevices.getUserMedia=async options=>{
-    if(options.video)return capture({video:{width:640,height:360,frameRate:20}});
+    if(options?.video)return capture({video:{width:640,height:360,frameRate:20}});
     const context=new AudioContext(),tone=context.createOscillator(),destination=context.createMediaStreamDestination();tone.frequency.value=300+index*30;tone.connect(destination);tone.start();await context.resume();return destination.stream;
    };
    navigator.mediaDevices.getDisplayMedia=async()=>{

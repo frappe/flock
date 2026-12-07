@@ -28,7 +28,7 @@ test("session exposes immutable connection and typed closure state from one core
   const before = session.getSnapshot();
   let changes = 0;
   const stop = session.subscribe(() => changes++);
-  await session.join("ws://fake", { token: "grant", project: "p", room: "r" });
+  await session.join("ws://fake", { token: "grant", project: "p", room: "r", session: "s", incarnation: 1 });
   assert.equal(session.getSnapshot().state, "joined");
   assert.equal(before.state, "idle");
   call.onError(new AuthorizationError("removed", "Removed"));
@@ -80,9 +80,11 @@ test("a pending join rejects another activation and an operation failure stays v
     token: "t",
     project: "p",
     room: "r",
+    session: "s",
+    incarnation: 1,
   });
   await assert.rejects(
-    session.join("ws://fake", { token: "t", project: "p", room: "r" }),
+    session.join("ws://fake", { token: "t", project: "p", room: "r", session: "s", incarnation: 1 }),
     { code: "invalid_state" },
   );
   connected();
@@ -110,6 +112,8 @@ test("leaving during pending activation cannot join afterward", async () => {
     token: "t",
     project: "p",
     room: "r",
+    session: "s",
+    incarnation: 1,
   });
   await session.leave();
   connected();

@@ -1,4 +1,4 @@
-import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
+import {Call} from '@finch/core';
 import {start} from '../../packages/server/src/index.js';
 import {readFileSync} from 'node:fs';
 const n=Number(process.env.N??40);

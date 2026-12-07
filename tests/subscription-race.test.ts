@@ -16,12 +16,12 @@ function joinedCall(t: import('node:test').TestContext, resume: (attempt: number
   const lifecycle = Reflect.get(call, 'transports');
   t.mock.method(lifecycle, 'receive', () => recv);
   t.mock.getter(lifecycle, 'rtpCapabilities', () => ({}));
-  t.mock.method(call, 'request', async (method: string) => {
+  t.mock.method(call as never, 'request' as never, (async (method: string) => {
     requests.push(method);
     if (method === 'consume') return {id: `consumer-${++consumes}`, producerId: 'speaker', kind: 'audio', rtpParameters: {}};
     if (method === 'resume') return resume(++resumes);
     return {};
-  });
+  }) as never);
   const subscribe = (id: string) => (Reflect.get(call, 'subscribe') as (id: string, connection: string, kind: string) => void).call(call, id, 'remote', 'audio');
   return {call, requests, errors, subscribe, consumers: () => Reflect.get(call, 'consumers') as Map<string, {id: string}>,
     exhausted: () => Reflect.get(call, 'exhaustedSubscriptions') as Set<string>};
@@ -102,8 +102,8 @@ test('a rejected receive offer is classified in the problem report without ident
   t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
   t.mock.method(lifecycle, 'canReplace', () => true);
   t.mock.method(f.call, 'replaceMediaTransport' as never, (async () => {}) as never);
-  t.mock.method(f.call, 'request', async (method: string) => method === 'consume'
-    ? {id: 'consumer-new', producerId: 'speaker', kind: 'audio', rtpParameters: {mid: '7', encodings: [{ssrc: 1111}]}} : {});
+  t.mock.method(f.call as never, 'request' as never, (async (method: string) => method === 'consume'
+    ? {id: 'consumer-new', producerId: 'speaker', kind: 'audio', rtpParameters: {mid: '7', encodings: [{ssrc: 1111}]}} : {}) as never);
   f.consumers().set('earlier', {id: 'consumer-old', kind: 'audio', closed: false, rtpParameters: {mid: '7', encodings: [{ssrc: 2222}]}} as never);
   f.subscribe('speaker');
   await Reflect.get(f.call, 'subscriptions');
@@ -129,11 +129,11 @@ test('a slow consume reply holds the receive batch until every concurrent reply 
   const lifecycle = Reflect.get(call, 'transports');
   t.mock.method(lifecycle, 'receive', () => recv);
   t.mock.getter(lifecycle, 'rtpCapabilities', () => ({}));
-  t.mock.method(call, 'request', (method: string, data: {producerId: string}) => {
+  t.mock.method(call as never, 'request' as never, ((method: string, data: {producerId: string}) => {
     if (method === 'consume') return new Promise(resolve => replies.set(data.producerId, id =>
       resolve({id, producerId: data.producerId, kind: 'audio', rtpParameters: {}})));
     return Promise.resolve({});
-  });
+  }) as never);
   const subscribe = (id: string) => (Reflect.get(call, 'subscribe') as (id: string, connection: string, kind: string) => void).call(call, id, 'remote', 'audio');
   subscribe('first');
   subscribe('second');
@@ -160,8 +160,8 @@ test('rejected offers coalesced into one receive batch are classified against ea
   t.mock.method(lifecycle, 'canReplace', () => true);
   t.mock.method(f.call, 'replaceMediaTransport' as never, (async () => {}) as never);
   let n = 0;
-  t.mock.method(f.call, 'request', async (method: string) => method === 'consume'
-    ? {id: `consumer-${++n}`, kind: 'video', rtpParameters: {mid: '9', encodings: [{ssrc: 100 + n}]}} : {});
+  t.mock.method(f.call as never, 'request' as never, (async (method: string) => method === 'consume'
+    ? {id: `consumer-${++n}`, kind: 'video', rtpParameters: {mid: '9', encodings: [{ssrc: 100 + n}]}} : {}) as never);
   f.subscribe('first');
   f.subscribe('second');
   await Reflect.get(f.call, 'subscriptions');
@@ -176,17 +176,18 @@ test('a rejected offer is classified against a consumer still waiting for resume
   let calls = 0;
   t.mock.method(lifecycle.receive('audio'), 'consume', async (options: {id: string; rtpParameters: unknown}) => {
     if (++calls === 2) throw Object.assign(new Error('demux'), {name: 'OperationError'});
-    return {id: options.id, kind: 'audio', closed: false, rtpParameters: options.rtpParameters, track: {}, observer: {on() {}}, close() { this.closed = true; }};
+    const consumer = {id: options.id, kind: 'audio', closed: false, rtpParameters: options.rtpParameters, track: {}, observer: {on() {}}, close() { consumer.closed = true; }};
+    return consumer;
   });
   t.mock.method(lifecycle, 'receiveSlot', () => 'recv');
   t.mock.method(lifecycle, 'canReplace', () => true);
   t.mock.method(f.call, 'replaceMediaTransport' as never, (async () => {}) as never);
   let n = 0;
-  t.mock.method(f.call, 'request', async (method: string) => {
+  t.mock.method(f.call as never, 'request' as never, (async (method: string) => {
     if (method === 'consume') return {id: `consumer-${++n}`, kind: 'audio', rtpParameters: {mid: '4', encodings: [{ssrc: 200 + n}]}};
     if (method === 'resume') return new Promise<void>(resolve => { release = resolve; });
     return {};
-  });
+  }) as never);
   f.subscribe('first');
   await new Promise(resolve => setTimeout(resolve, 5));
   f.subscribe('second');

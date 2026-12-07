@@ -18,7 +18,7 @@ async function client(room:string,subject:string,actions?:string[]){
   let sequence=0;
   const request=(method:string,data:unknown={})=>new Promise<any>((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{ws.off('message',receive);reject(new Error(method+' timed out'));},8000);function receive(raw:Buffer){const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(timer);ws.off('message',receive);resolve(m);}}ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
   const joined=await (async()=>{const deadline=Date.now()+10000;for(;;){const m=await request('join',{...grant,protocol:1});if(m.result)return m;if(m.error?.code!=='room_busy'||Date.now()>deadline)throw new Error('join failed: '+JSON.stringify(m.error));await new Promise(r=>setTimeout(r,50+Math.random()*100));}})();
-  assert.ok(joined.result,'join ok: '+JSON.stringify(joined.error));return {request,joined:joined.result,events,ws};
+  assert.ok(joined.result,'join ok: '+JSON.stringify(joined.error));return {request,joined:joined.result,events,ws,send:undefined as {id:string}|undefined};
 }
 async function publishCamera(c:{request:any;send?:any},ssrc:number,source='camera'){
   c.send??=(await c.request('createTransport',{direction:'send'})).result;assert.ok(c.send?.id);
@@ -56,8 +56,8 @@ test('stage holds 16 cameras, excludes screens, and audio stays at 3',async()=>{
   const screenId=await publishCamera(pubs[0],799999,'screen');
   const audios:string[]=[];
   for(let i=0;i<5;i++){
-    pubs[i].send??=(await pubs[i].request('createTransport',{direction:'send'})).result;
-    audios.push((await pubs[i].request('produce',{transportId:pubs[i].send.id,kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],encodings:[{ssrc:710000+i}],rtcp:{cname:'stage-a'}}})).result.id);
+    const send=pubs[i].send??=(await pubs[i].request('createTransport',{direction:'send'})).result;
+    audios.push((await pubs[i].request('produce',{transportId:send!.id,kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],encodings:[{ssrc:710000+i}],rtcp:{cname:'stage-a'}}})).result.id);
   }
   const viewer=await client(room,'viewer');
   const stage=viewer.joined.sharedStage;

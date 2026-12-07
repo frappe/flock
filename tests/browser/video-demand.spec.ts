@@ -40,7 +40,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const decoded=(page=b)=>page.evaluate(async()=>{const stats=await (window as any).finch.inboundStats();return [...document.querySelectorAll('video')].filter(v=>!v.muted).map(v=>({id:v.id,width:v.videoWidth,height:v.videoHeight,frames:stats.find((s:any)=>s.producerId===v.id)?.framesDecoded,at:performance.now()}));});
   await expect.poll(async()=>(await decoded()).some((s:any)=>s.height===180)).toBe(true);
   console.log('THUMBNAIL_DECODE',JSON.stringify(await decoded()));
-  const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters)=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid,maxBitrate:e.maxBitrate,maxFramerate:e.maxFramerate,scalabilityMode:e.scalabilityMode})));
+  const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters&{scalabilityMode?:string})=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid,maxBitrate:e.maxBitrate,maxFramerate:e.maxFramerate,scalabilityMode:e.scalabilityMode})));
   expect(await encodings()).toHaveLength(3);
   const began=Date.now();await b.evaluate(async()=>(window as any).finch.setReceiverDemand(3,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length).toBe(0);

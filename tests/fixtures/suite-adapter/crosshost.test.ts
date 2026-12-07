@@ -1,10 +1,10 @@
 import {suiteCrosshostTurn} from '../../../scripts/turn-config.mjs'
 import {nodeControl} from '../node-control.js'
 import {start} from '../../../packages/server/src/index.js'
-import {chromium, expect} from '@playwright/test'
+import {chromium, expect, type Browser, type Page} from '@playwright/test'
 import {writeFileSync,readFileSync,mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
-import {spawn,execFileSync} from 'node:child_process'
+import {spawn,execFileSync,type ChildProcessWithoutNullStreams} from 'node:child_process'
 import {test} from 'node:test'
 import {randomBytes} from 'node:crypto'
 import {once} from 'node:events'
@@ -41,7 +41,7 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
  const state=JSON.parse(readFileSync(base+'/browser-private/output.json','utf8'));
  writeFileSync(bench+'/review_wsgi.py',`import frappe.app\nfrappe.app._sites_path=${JSON.stringify(bench+'/sites')}\napplication=frappe.app.application_with_statics()\n`);
  const server=spawn(root+'/.dev/control-bench/env/bin/gunicorn',['--bind','127.0.0.1:18079','--chdir',bench+'/sites','review_wsgi:application'],{cwd:bench,env,stdio:'ignore'});
- let browser:any,remoteBrowser:any,remoteProcess:any;
+ let browser:Browser|undefined,remoteBrowser:Browser|undefined,remoteProcess:ChildProcessWithoutNullStreams|undefined;
  try{
   const url='http://127.0.0.1:18079';
   for(let i=0;i<50;i++){try{await fetch(url+'/api/method/ping',{headers:{'X-Frappe-Site-Name':'suite-adapter-review.localhost'}});break}catch{await new Promise(r=>setTimeout(r,100))}}
@@ -49,16 +49,17 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
   browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]});
   execFileSync('ssh',[...ssh,'root@103.48.90.155','cat > '+remote+'/tone.wav'],{input:readFileSync(tone)});
   execFileSync('ssh',[...ssh,'root@103.48.90.155','cat > '+remote+'/browser-server.mjs'],{input:readFileSync('tests/fixtures/suite-adapter/crosshost-browser.mjs')});
-  remoteProcess=spawn('ssh',[...ssh,'-o','ExitOnForwardFailure=yes','-L','127.0.0.1:18081:127.0.0.1:18081','-R','127.0.0.1:18079:127.0.0.1:18079','-R','127.0.0.1:18080:127.0.0.1:18080','root@103.48.90.155','cd '+remote+' && exec env LD_LIBRARY_PATH='+remote+'/libs ./node browser-server.mjs'],{stdio:['pipe','pipe','pipe']});
+  const sshProcess=spawn('ssh',[...ssh,'-o','ExitOnForwardFailure=yes','-L','127.0.0.1:18081:127.0.0.1:18081','-R','127.0.0.1:18079:127.0.0.1:18079','-R','127.0.0.1:18080:127.0.0.1:18080','root@103.48.90.155','cd '+remote+' && exec env LD_LIBRARY_PATH='+remote+'/libs ./node browser-server.mjs'],{stdio:['pipe','pipe','pipe']});
+  remoteProcess=sshProcess;
   const endpoint=await new Promise<string>((ready,reject)=>{
    let output='';const timer=setTimeout(()=>reject(Error('Remote native browser did not start')),20000);
-   remoteProcess.stdout.on('data',chunk=>{output+=chunk;const line=output.split('\n').find(line=>line.startsWith('ws://'));if(line){clearTimeout(timer);ready(line.trim());}});
-   remoteProcess.once('exit',()=>{clearTimeout(timer);reject(Error('Remote browser/SSH fixture exited'));});
+   sshProcess.stdout.on('data',(chunk:Buffer)=>{output+=chunk;const line=output.split('\n').find(line=>line.startsWith('ws://'));if(line){clearTimeout(timer);ready(line.trim());}});
+   sshProcess.once('exit',()=>{clearTimeout(timer);reject(Error('Remote browser/SSH fixture exited'));});
   });
   remoteBrowser=await chromium.connect(endpoint);
   const browsers=[browser,remoteBrowser];
   console.log('CROSSHOST_BROWSERS_READY','devbox + experiment VM');
-  const pages=[];
+  const pages:Page[]=[];
   const admissionRequests:any[]=[];
   const sockets:Array<{disconnect:()=>void;connections:number}>=[];
   let failedFresh=0;

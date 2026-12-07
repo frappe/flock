@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
-import {Call} from '../examples/two-person/node_modules/@finch/core/dist/index.js';
+import {Call} from '@finch/core';
 import {start} from '../packages/server/src/index.js';
 const fixture=await nodeControl(import.meta.url);
 test('room chat is stamped, ordered, bounded and delivered across Workers',async()=>{

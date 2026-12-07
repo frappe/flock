@@ -214,14 +214,14 @@ test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const reply = {actions: [], connection: 'peer', expires_at: 0};
+  const reply = {actions: [], connection: 'peer', session: 's', incarnation: 1, expires_at: 0};
   server.on('connection', socket => socket.on('message', raw => {
     const {id, method} = JSON.parse(String(raw));
     const result = method === 'renew' ? {...reply, iceServers: [{urls: 'turn:next'}]} : reply;
     socket.send(JSON.stringify({id, result}));
   }));
 
-  const grant = {token: 'fixture', project: 'project', room: 'room'};
+  const grant = {token: 'fixture', project: 'project', room: 'room', session: 's', incarnation: 1};
   const grantRequests: string[] = [];
   const call = new Call({recovery: {freshGrant: async reason => {
     grantRequests.push(reason);
@@ -255,7 +255,7 @@ test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
   const lifecycle = Reflect.get(call, 'transports');
   t.mock.method(lifecycle, 'all', () => [undefined, transport, undefined]);
 
-  const states: string[] = [];
+  const states: Array<string | undefined> = [];
   const recovered = gate<void>();
   call.onRecoveryChange = state => {
     states.push(state);

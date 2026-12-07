@@ -78,7 +78,7 @@ test('ten six-person admissions deliver decoded video and rotating-speaker audio
   const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(()=>{
    const w=window as any,native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices),ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=0;osc.connect(gain).connect(dest);osc.start();w.lobbyTone={ctx,gain};
-   navigator.mediaDevices.getUserMedia=async constraints=>{if(constraints.audio){await ctx.resume();return dest.stream.clone()}return native(constraints)};
+   navigator.mediaDevices.getUserMedia=async constraints=>{if(constraints?.audio){await ctx.resume();return dest.stream.clone()}return native(constraints)};
   });
   return {p,enter:()=>p.evaluate(([g,signal])=>{const w=window as any;w.joining=w.finch.join(signal,g).catch((e:any)=>w.joinError=e.code)},[grant,signalUrl] as const)};
  }

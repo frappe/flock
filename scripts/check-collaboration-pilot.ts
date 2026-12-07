@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect,type Page} from '@playwright/test';
 import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
 execFileSync('python3',['scripts/check-suite-pilot-assets.py'],{stdio:'inherit'});
 const root=resolve('.dev/suite-pilot');
@@ -9,7 +9,7 @@ const extra=JSON.parse(readFileSync(root+'/private/group-accounts.json','utf8'))
 const state=JSON.parse(readFileSync(root+'/private/accounts.json','utf8'));
 const tone=root+'/private/check-tone.wav';writeTone(tone);
 const browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]});
-const pages=[];const accounts=Object.entries({...state.accounts,...extra}).slice(0,3);
+const pages:Page[]=[];const accounts=Object.entries({...state.accounts,...extra}).slice(0,3);
 try{
  async function join(user:string,password:unknown){
   const context=await browser.newContext({permissions:['microphone','camera']});

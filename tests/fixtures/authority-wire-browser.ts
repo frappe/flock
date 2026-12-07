@@ -13,7 +13,8 @@ w.startSources=async(configs:any[],capabilities:any)=>{
 };
 w.receiverCapabilities=async(capabilities:any)=>{w.device=new Device();await w.device.load({routerRtpCapabilities:capabilities});return w.device.rtpCapabilities;};
 w.startReceiver=async(config:any,consumers:any[])=>{
- const transport=w.device.createRecvTransport(config);w.transports=[transport];w.consumers=[];
+ const device:Device=w.device;
+ const transport=device.createRecvTransport(config);w.transports=[transport];w.consumers=[];
  transport.on('connect',({dtlsParameters},ok,fail)=>{w.native({op:'connect',role:'endpoint',dtlsParameters}).then(ok,fail);});
  for(const data of consumers){
   const consumer=await transport.consume(data);w.consumers.push(consumer);

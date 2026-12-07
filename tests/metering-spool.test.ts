@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,7 +62,6 @@ test('restart records an explicit zero-charge unprovable tail',async(t)=>{
 });
 test('SIGKILL after checkpoint commit preserves exact pending custody and restart tail',async(t)=>{
  const {spawn}=await import('node:child_process');
- const {once}=await import('node:events');
  const {rmSync}=await import('node:fs');
  const directory=mkdtempSync(join(process.cwd(),'.dev','spool-crash-'));
  const path=join(directory,'spool.sqlite');

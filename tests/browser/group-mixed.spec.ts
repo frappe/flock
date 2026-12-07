@@ -1,5 +1,5 @@
 import {demoOrigin,turnUdpUrl} from './stack-urls';
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import {spawn,execFileSync,type ChildProcess} from 'node:child_process';
 import {readFileSync,mkdtempSync,mkdirSync,symlinkSync,existsSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -25,7 +25,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
   exits.set(c,once(c,'close'));return c;
  }
  const host=child('node_modules/.bin/tsx',['tests/load/group-host.ts'],{...process.env,FLOCK_DATA_DIR:data,TURN_SECRET_FILE:resolve('.dev/data/turn-secret'),TURN_URLS:turnUdpUrl});
- const contexts=[];const pages=[];const room='ordinary-'+randomUUID();const joins:number[]=[];
+ const contexts=[];const pages:Page[]=[];const room='ordinary-'+randomUUID();const joins:number[]=[];
  try{
   await expect.poll(()=>outputs.get(host),{timeout:15000}).toContain('GROUP_HOST_READY');
   const hostPid=JSON.parse(outputs.get(host)!.split('GROUP_HOST_READY ')[1].split('\n')[0]).pid;
@@ -41,7 +41,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
     await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7898/grant',{method:'POST',body:r.request().postData()});const grant=await response.json();await r.fulfill({status:response.status,json:{...grant,initialReceiverDemand:{revision:1,visible:[],pins:[]}}});});
     await p.addInitScript(()=>{
      const native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-     navigator.mediaDevices.getUserMedia=c=>native(c.video?{video:{width:640,height:360,frameRate:15}}:c);
+     navigator.mediaDevices.getUserMedia=c=>native(c?.video?{video:{width:640,height:360,frameRate:15}}:c);
      navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d')!;let frame=0;const timer=setInterval(()=>{x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,640,360);x.fillStyle='#fff';x.fillRect(frame%500,100,100,100);},100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
     });
     await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill('browser-'+i);

@@ -1,5 +1,6 @@
 import {nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
+import {once} from 'node:events';
 import {test} from 'node:test';
 import {supervisorPids} from './fixtures/supervisor-process.js';
 import assert from 'node:assert/strict';
@@ -38,7 +39,6 @@ test('endpoint Consumer origin bounds are terminal independently of its live rec
  }finally{worker.close();}
 });
 test('loss of the supervisor closes its Worker and prevents further registration',async()=>{
- const {once}=await import('node:events');
  const existing=new Set(supervisorPids());
  const worker=await createAuthorityWorker();
  try{
@@ -85,7 +85,6 @@ test('Worker recovery retries a transient Control retirement timeout', {timeout:
  try{
   const {shard,release}=await pool.reserve('test','recovery');
   const original=shard.worker.pid;
-  const {once}=await import('node:events');
   const exited=once(shard.worker,'subprocessclose');
   process.kill(original,'SIGKILL');
   await exited;
@@ -116,7 +115,6 @@ test('a short gateway scheduling stall preserves live resources before their dea
 
 test('a blocked gateway event loop loses only the Worker with an unconfirmed resource close', {timeout:10000}, async()=>{
  const {AuthoritySupervisor}=await import('../packages/server/src/authority/supervisor.js');
- const {once}=await import('node:events');
  const supervisor=await AuthoritySupervisor.start();
  const workers=await Promise.all([createAuthorityWorker({},supervisor),createAuthorityWorker({},supervisor)]);
  try{

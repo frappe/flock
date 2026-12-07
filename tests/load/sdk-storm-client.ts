@@ -1,4 +1,4 @@
-import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
+import {Call} from '@finch/core';
 import {WebSocket as NodeSocket} from 'ws';
 const joinSends:number[]=[];
 globalThis.WebSocket=class extends NodeSocket{

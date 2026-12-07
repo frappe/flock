@@ -30,7 +30,7 @@ export async function cleanupControl(){
    const failed=outcomes.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
   finally{
-   try{await new Promise<void>((ready,reject)=>{proxy.close(error=>error&&error.code!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready());proxy.closeIdleConnections();});}
+   try{await new Promise<void>((ready,reject)=>{proxy.close(error=>error&&('code' in error?error.code:undefined)!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready());proxy.closeIdleConnections();});}
    finally{
    if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;
    if(originalData===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=originalData;

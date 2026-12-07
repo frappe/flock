@@ -11,7 +11,7 @@ import {basename,join,resolve} from 'node:path';
 export function closeHttp(server:Server){
  return new Promise<void>((ready,reject)=>{
   const timer=setTimeout(()=>{server.closeAllConnections();reject(Error('Owned HTTP fixture did not drain'));},7000);
-  server.close(error=>{clearTimeout(timer);error&&error.code!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready();});
+  server.close(error=>{clearTimeout(timer);error&&('code' in error?error.code:undefined)!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready();});
   server.closeIdleConnections();
  });
 }

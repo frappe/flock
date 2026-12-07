@@ -24,9 +24,9 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
     const token=++sequence,timer=setTimeout(()=>{pending.delete(token);reject(Error('Encoded-frame fault control did not acknowledge'));},1000);
     pending.set(token,{resolve,timer});worker.postMessage({drop,token});
    })));};
-   const attached=new WeakSet<RTCRtpReceiver>(),remote=RTCPeerConnection.prototype.setRemoteDescription;
-   RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
-    await remote.apply(this,args);
+   const attached=new WeakSet<RTCRtpReceiver>(),remote:(description:RTCSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setRemoteDescription;
+   RTCPeerConnection.prototype.setRemoteDescription=async function(this:RTCPeerConnection,description:RTCSessionDescriptionInit){
+    await remote.call(this,description);
     for(const receiver of this.getReceivers())if(receiver.track.kind==='video'&&!attached.has(receiver)){
      const worker=new Worker(url);
      worker.onmessage=e=>{
@@ -35,7 +35,7 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
      };
      receiver.transform=new w.RTCRtpScriptTransform(worker);w.layerDecoders.push({worker,trackId:receiver.track.id});attached.add(receiver);
     }
-   };
+   } as typeof RTCPeerConnection.prototype.setRemoteDescription;
   });
   await b.routeWebSocket('**/signal',socket=>{
    const server=socket.connectToServer();

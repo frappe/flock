@@ -68,5 +68,5 @@ export default class StackReporter implements Reporter {
   }
   catch(error){this.failure=`DEV STACK DISAPPEARED MID-GATE: ${String(error)}`;console.error(this.failure);}
  }
- onEnd(_result:FullResult){clearInterval(this.timer);this.check();if(this.failure)return {status:'failed' as const};}
+ async onEnd(_result:FullResult){clearInterval(this.timer);this.check();if(this.failure)return {status:'failed' as const};}
 }

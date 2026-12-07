@@ -44,21 +44,21 @@ export async function observeReceiveEpochs(context:BrowserContext) {
     RTCPeerConnection.prototype.getStats=async function(...args){return remember(await stats.apply(this,args),this);};
     const receiverStats=RTCRtpReceiver.prototype.getStats;
     RTCRtpReceiver.prototype.getStats=async function(){return remember(await receiverStats.call(this),w.nativeReceiverPeers.get(this),this);};
-    const remote=RTCPeerConnection.prototype.setRemoteDescription;
-    RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
-      if(args[0]?.type==='offer')w.receiveNegotiations.add(this);
-      await remote.apply(this,args);
+    const remote:(description:RTCSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setRemoteDescription;
+    RTCPeerConnection.prototype.setRemoteDescription=async function(this:RTCPeerConnection,description:RTCSessionDescriptionInit){
+      if(description?.type==='offer')w.receiveNegotiations.add(this);
+      await remote.call(this,description);
       for(const receiver of this.getReceivers())w.nativeReceiverPeers.set(receiver,this);
-    };
-    const local=RTCPeerConnection.prototype.setLocalDescription;
-    RTCPeerConnection.prototype.setLocalDescription=async function(...args){
-      await local.apply(this,args);
+    } as typeof RTCPeerConnection.prototype.setRemoteDescription;
+    const local:(description?:RTCLocalSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setLocalDescription;
+    RTCPeerConnection.prototype.setLocalDescription=async function(this:RTCPeerConnection,description?:RTCLocalSessionDescriptionInit){
+      await local.call(this,description);
       if(this.localDescription?.type==='answer'){
         w.receiveEpoch=(w.receiveEpoch??0)+1;
         w.receiveAnsweredAt=Date.now();
         w.receiveNegotiations.delete(this);
       }
-    };
+    } as typeof RTCPeerConnection.prototype.setLocalDescription;
   });
 }
 
