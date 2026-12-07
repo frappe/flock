@@ -3,13 +3,27 @@ default_stages: [pre-commit]
 fail_fast: false
 
 repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        exclude: '^packages/live-speech/assets/silero-vad/silero_vad\.onnx$'
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-symlinks
+      - id: destroyed-symlinks
+      - id: detect-private-key
+
   - repo: local
     hooks:
       - id: oxlint
         name: Oxlint
-        entry: node_modules/.bin/oxlint --deny-warnings
+        entry: node_modules/.bin/oxlint --type-aware --deny-warnings
         language: system
-        files: \.(ts|tsx|js|jsx|mjs|cjs)$
+        files: \.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$
+        exclude: ^tools/oxlint/anti-slop/
 
       - id: ruff
         name: Ruff
@@ -23,9 +37,37 @@ repos:
         language: system
         files: \.(js|jsx|mjs|cjs|ts|tsx|mts|cts|py|vue|html|css)$
 
+      - id: type-policy
+        name: Type policy
+        entry: node .github/scripts/type-policy.mjs
+        language: system
+        pass_filenames: false
+        files: \.(ts|tsx|mts|cts)$
+        exclude: ^(tests/|tools/oxlint/anti-slop/)
+
+      - id: adr-0003-boundaries
+        name: ADR 0003 boundaries
+        entry: node .github/scripts/check-boundaries.mjs
+        language: system
+        pass_filenames: false
+        files: \.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py)$
+
+      - id: shellcheck
+        name: ShellCheck
+        entry: bash -c 'if command -v shellcheck >/dev/null 2>&1; then exec shellcheck --severity=warning "$@"; elif command -v uv >/dev/null 2>&1; then exec uv run --quiet --with shellcheck-py shellcheck --severity=warning "$@"; else echo "shellcheck not installed (install shellcheck or uv)" >&2; exit 0; fi' --
+        language: system
+        files: \.sh$
+
       - id: knip
         name: Knip
         entry: node_modules/.bin/knip --no-progress
         language: system
         pass_filenames: false
-        files: (\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$|(^|/)(package\.json|tsconfig\.json|knip\.json|yarn\.lock)$)
+        files: (\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$|(^|/)(package\.json|tsconfig(\.[^/]+)?\.json|knip\.json|yarn\.lock)$)
+
+      - id: typecheck
+        name: Typecheck
+        entry: node_modules/.bin/tsc -p tsconfig.typecheck.json
+        language: system
+        pass_filenames: false
+        files: (\.(ts|tsx|mts|cts)$|(^|/)(package\.json|tsconfig(\.[^/]+)?\.json)$)

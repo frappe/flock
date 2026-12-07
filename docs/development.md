@@ -30,13 +30,13 @@ Pull requests run five check types on Ubuntu 24.04:
 
 | Job | Coverage |
 | --- | --- |
-| Lint, build and unit tests | `yarn lint` (Oxlint, Ruff 0.14.10, and comment policy), `yarn knip`, `yarn build`, and `yarn test:unit` |
+| Lint, build and unit tests | `yarn lint` (type-aware Oxlint + anti-slop rules, Ruff 0.14.10, comment policy, type policy, ADR 0003 boundaries, and ShellCheck), `yarn build`, `yarn typecheck`, `yarn knip`, and `yarn test:unit` |
 | Node integration | All top-level Node tests via `yarn test`, the control readiness test, and TURN wire tests |
 | Python | Control app pytest suite, transcription worker, TURN supervisor and capture decoder tests |
 | Browser | Default `yarn test:browser` Playwright suite split across three isolated Chromium runners, each with its own loopback media stack and packed SDK examples |
-| Go | `go test ./...` in each module under `tools/` |
+| Go | `gofmt -l` plus `go vet` and `go test ./...` in each module under `tools/` |
 
-The service jobs provision a disposable native control bench per runner. External Suite/Central pilots, FC v2 deployment checks and opt-in load profiles require their own environments. Add new stack-independent Node files to `scripts/test-unit.sh` for fast feedback; the full Node job discovers all `tests/*.test.ts` files.
+The service jobs provision a disposable native control bench per runner. External Suite/Central pilots, FC v2 deployment checks and opt-in load profiles require their own environments. Add new stack-independent Node files to `scripts/test-unit.sh` for fast feedback; the full Node job discovers all `tests/*.test.ts` files. Weekly and manual security scans in `.github/workflows/security.yml` run `semgrep`, `yarn audit`, and `pip-audit`, and local git hooks in `.pre-commit-config.yaml` run the lint, policy, `shellcheck`, `knip`, `typecheck`, and `pre-commit-hooks` checks before commit.
 
 Logs and PIDs are `.dev/{server,demo}.{log,pid}`. Durable state lives in the standalone Frappe/MariaDB control bench under `.dev/control-bench/`; generated local credentials are in `.dev/data/`. Preserve both across restarts. Do not commit or serve credentials. The local demo admission policy grants alpha membership to any local visitor: replace this with application user authentication before using real users.
 
