@@ -95,6 +95,7 @@ def application(environ, start_response):
         processing_action = path.removeprefix('/internal/v1/processing-') if path.startswith('/internal/v1/processing-') else None
         capture_action = path.removeprefix('/internal/v1/transcription-') if path.startswith('/internal/v1/transcription-') else None
         recording_action = path.removeprefix('/internal/v1/recording-') if path.startswith('/internal/v1/recording-') else None
+        provisioning_action = path.removeprefix('/internal/v1/provisioning-') if path.startswith('/internal/v1/provisioning-') else None
         source_id = None
         if capture_action and capture_action.startswith('source/'):
             capture_action, source_id = capture_action.split('/', 1)
@@ -149,6 +150,9 @@ def application(environ, start_response):
             call = lambda: transcription.dispatch(capture_action, source)
         elif processing_action is not None:
             call = lambda: runs.dispatch(processing_action, b)
+        elif provisioning_action is not None:
+            from flock_control import provisioning
+            call = lambda: provisioning.dispatch(provisioning_action, b)
         else:
             prefix = '/internal/v1/'
             handler = _INTERNAL_ROUTES.get(path.removeprefix(prefix)) if path.startswith(prefix) else None
@@ -178,9 +182,10 @@ def application(environ, start_response):
         if getattr(frappe.local, 'db', None):
             frappe.db.rollback()
         import traceback
-        if capture_action is None and recording_action is None and processing_action is None:
+        if capture_action is None and recording_action is None and processing_action is None and provisioning_action is None:
             traceback.print_exc()
-        elif recording_action is not None or processing_action is not None or capture_action in ('start', 'touch', 'stop'):
+        elif (recording_action is not None or processing_action is not None or provisioning_action is not None
+              or capture_action in ('start', 'touch', 'stop')):
             frame = traceback.extract_tb(error.__traceback__)[-1]
             print(f'Processing error {type(error).__name__} in {Path(frame.filename).name}:{frame.lineno}', flush=True)
         status, result = '500 Internal Server Error', dict(code='control_unavailable')

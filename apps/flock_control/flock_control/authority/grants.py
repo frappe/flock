@@ -21,7 +21,10 @@ def backend(header):
     row = frappe.db.get_value('Backend Credential', hashlib.sha256(secret.encode()).hexdigest(), ['project','status'], as_dict=True)
     if not row or row.status not in ('active', 'rotating'):
         raise ControlError('invalid_credentials')
-    if frappe.db.get_value('Project', row.project, 'status') != 'active':
+    status = frappe.db.get_value('Project', row.project, 'status')
+    if status == 'suspended':
+        raise ControlError('project_suspended')
+    if status != 'active':
         raise ControlError('invalid_credentials')
     return row.project
 
