@@ -16,6 +16,7 @@ exec tsx --test --test-reporter=tap \
   tests/framework-ssr.test.ts \
   tests/framework.test.ts \
   tests/initial-sdk-demand.test.ts \
+  tests/join-budget-joined.test.ts \
   tests/known-intermittent.test.ts \
   tests/input-ownership.test.ts \
   tests/media-health.test.ts \
@@ -40,6 +41,8 @@ exec tsx --test --test-reporter=tap \
   tests/selection-levels.test.ts \
   tests/session.test.ts \
   tests/shared-stage-sdk.test.ts \
+  tests/publish-transport-replacement.test.ts \
+  tests/subscription-race.test.ts \
   tests/stack-health.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \

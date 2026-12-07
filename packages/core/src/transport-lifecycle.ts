@@ -77,6 +77,9 @@ export class TransportLifecycle {
     if (this.adapters.isCurrent(generation)) await receiveAdded();
   }
 
+  /** Whether replace() would replace this slot now (once per slot per generation). */
+  canReplace(slot: TransportSlot) { return !this.repaired.has(slot) && !!this.transports[slot] && !!this.device; }
+
   async replace(slot: TransportSlot, generation: number, releaseMedia: () => void) {
     if (!this.adapters.isCurrent(generation) || this.repaired.has(slot)) return;
     this.repaired.add(slot);

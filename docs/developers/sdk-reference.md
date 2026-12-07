@@ -128,7 +128,7 @@ Channel `mode` is `"append"` (log) or `"state"` (one entry per `key`) and cannot
 | `selectedCandidates()` | The selected ICE candidate pairs (direct or relayed) |
 | `mediaInventory()` | This connection's server-side Producers and Consumers |
 | `restartIce()` | Restarts ICE on the current transports |
-| `exportDiagnostics()`, `createProblemReport()` | Redacted JSON for a user-initiated problem report. `createProblemReport()` output is capped at 32 KiB |
+| `exportDiagnostics()`, `createProblemReport()` | Redacted JSON for a user-initiated problem report. `createProblemReport()` output is capped at 32 KiB. Its `receiveOfferRejections` lists recent receive offers the browser rejected, classified by whether the new consumer's mid or SSRC matched a live one |
 
 ## `MeetingSession`
 

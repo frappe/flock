@@ -4,6 +4,10 @@ import fs, { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { setTimeout } from 'node:timers/promises';
 import { turnAuthority } from '../packages/server/src/turn.js';
 import { bootMs } from '../packages/server/src/authority/supervisor.js';
 import { type Grant } from '../packages/server/src/auth.js';
@@ -65,6 +69,62 @@ test('TURN REST credentials bind verified grant expiry and identity', ({mock}) =
     for(const [key,value] of [['TURN_SECRET_FILE',previous.secret],['TURN_URLS',previous.urls],['TURN_HEALTH_FILE',previous.health]]) {
       if(value===undefined) delete process.env[key!]; else process.env[key!]=value;
     }
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('a gateway trusts a separate TURN host only within its signed, nonce-bound health window', async () => {
+  const dir=mkdtempSync(`${tmpdir()}/flock-turn-remote-`);
+  const keys=['TURN_SECRET_FILE','TURN_URLS','TURN_HEALTH_URL','TURN_HEALTH_FILE'] as const;
+  const previous=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+  const freePort=()=>new Promise<number>(done=>{const s=createNetServer().listen(0,'127.0.0.1',()=>{const {port}=s.address() as AddressInfo;s.close(()=>done(port));});});
+  const until=async(check:()=>boolean,ms=3000)=>{const end=Date.now()+ms;while(!check()&&Date.now()<end)await setTimeout(25);return check();};
+  const servers:{close():void}[]=[];
+  try {
+    writeFileSync(`${dir}/secret`,'remote-secret',{mode:0o600});
+    const fields=readFileSync('/proc/self/stat','ascii').split(') ').at(-1)!.split(' ');
+    const me={pid:process.pid,started:fields[19]};
+    const heartbeat=(generation:string,validMs=1000)=>{const boot=bootMs();writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot,deadline:boot+validMs,processes:[me,me,me]}));};
+    const port=await freePort();
+    const relay=spawn('python3',['scripts/turn-health-server.py','127.0.0.1',String(port),`${dir}/secret`,`${dir}/health`],{stdio:'ignore'});
+    servers.push({close:()=>relay.kill()});
+    process.env.TURN_SECRET_FILE=`${dir}/secret`;
+    process.env.TURN_URLS='turns:turn.example.com:443?transport=tcp';
+    process.env.TURN_HEALTH_FILE=`${dir}/unused`;
+    process.env.TURN_HEALTH_URL=`http://127.0.0.1:${port}/turn-health`;
+    const turn=turnAuthority();
+    assert.equal(turn.available(),false,'no signed reply yet');
+    const beat=setInterval(()=>heartbeat('remote-one'),200);
+    try {
+      assert.ok(await until(()=>turn.available()),'the TURN host reports its supervised relay');
+      assert.deepEqual(turn.health(),{status:'ready',generation:'remote-one'});
+      assert.equal(turn.credentials({v:1,iss:'flock-local',aud:'flock-participant',project:'alpha',room:'room',subject:'alice',jti:'remote',connection:'c',session:'s',endpoint:'alice',actions:['join'],incarnation:1,exp:Math.floor(Date.now()/1000)+60}).iceServers.length,1);
+    } finally { clearInterval(beat); }
+    assert.ok(await until(()=>!turn.available(),2500),'a stalled scanner lapses within the remote heartbeat window');
+    heartbeat('remote-two');
+    assert.ok(await until(()=>turn.available()));
+    rmSync(`${dir}/health`);
+    assert.ok(await until(()=>!turn.available(),1500),'a TURN host without supervision withdraws readiness');
+    relay.kill();
+    // Forged and replayed replies never grant readiness.
+    for(const forge of ['signature','nonce'] as const) {
+      const fakePort=await freePort();
+      const fake=createHttpServer((req,res)=>{
+        const nonce=forge==='nonce'?'0'.repeat(32):new URL(req.url!,'http://x').searchParams.get('nonce');
+        const body=JSON.stringify({status:'ready',generation:'forged',remainingMs:1000,nonce});
+        const key=forge==='signature'?'wrong-secret':'remote-secret';
+        res.setHeader('X-Flock-Signature',createHmac('sha256',key).update(body).digest('hex'));
+        res.end(body);
+      }).listen(fakePort,'127.0.0.1');
+      servers.push(fake);
+      process.env.TURN_HEALTH_URL=`http://127.0.0.1:${fakePort}/turn-health`;
+      const forged=turnAuthority();
+      await setTimeout(600);
+      assert.equal(forged.available(),false,`a reply with a bad ${forge} is ignored`);
+    }
+  } finally {
+    for(const s of servers)s.close();
+    for(const k of keys){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
     rmSync(dir,{recursive:true,force:true});
   }
 });

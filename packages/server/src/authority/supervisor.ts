@@ -9,7 +9,9 @@ import {repoRoot} from '../paths.js';
 export const bootMs = () => Math.round(Number(readFileSync('/proc/uptime','utf8').split(' ')[0])*1000);
 const heartbeatMs = 100;
 const heartbeatTimeoutMs = 1000;
-const closeMarginMs = 75;
+// Dispatch closes early enough that a loaded gateway's event-loop stalls do not
+// reach the supervisor's stop margin and take the whole Worker (ADR 0036).
+const closeMarginMs = 500;
 const stopMarginMs = 20;
 const expired = () => new Error('flock_deadline_expired');
 

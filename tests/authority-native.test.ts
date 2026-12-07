@@ -29,8 +29,8 @@ test('endpoint Consumer origin bounds are terminal independently of its live rec
   const other=await source.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],encodings:[{ssrc:23456}]}});
   const neighbour=await endpoint.consume({producerId:other.id,rtpCapabilities:router.rtpCapabilities,paused:true});
   await pipeStreamDeadlines(endpoint,neighbour.id,bootMs()+5000,bootMs()+5000,bootMs()+5000);
-  await pipeStreamDeadlines(endpoint,consumer.id,bootMs()+200,bootMs()+5000,bootMs()+5000);
-  await new Promise(r=>setTimeout(r,300));
+  await pipeStreamDeadlines(endpoint,consumer.id,bootMs()+700,bootMs()+5000,bootMs()+5000);
+  await new Promise(r=>setTimeout(r,400));
   await assert.rejects(pipeStreamDeadlines(endpoint,consumer.id,bootMs()+5000,bootMs()+5000,bootMs()+5000),/flock_deadline_expired/);
   assert.equal(consumer.closed,true,"The gateway closes the individual expired Consumer");
   assert.equal(neighbour.closed,false,"The live Consumer on the same transport remains available");
@@ -124,7 +124,7 @@ test('a blocked gateway event loop loses only the Worker with an unconfirmed res
  try{
   const transports=await Promise.all(workers.map(async worker=>(await worker.createRouter()).createDirectTransport()));
   const now=bootMs();
-  await deadlines(transports[0],now+500,now+500);
+  await deadlines(transports[0],now+1000,now+1000);
   await deadlines(transports[1],now+5000,now+5000);
   const expired=once(workers[0],'subprocessclose');
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1250);

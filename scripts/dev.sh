@@ -14,7 +14,7 @@ if [[ "${1:-status}" == start && "${FLOCK_SERVICE:-0}" != 1 ]]; then
   # Shared control services must live outside this media-only transient unit.
   control_ready || ./scripts/control-bench.sh start
   launch_env=(FLOCK_SERVICE=1)
-  for name in FLOCK_CONTROL_SERVICE FLOCK_METERING_MAX_CURSORS FLOCK_PROCESSING_POOL FLOCK_PROCESSING_PORT FLOCK_PROCESSING_URL PATH LD_LIBRARY_PATH FLOCK_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT FLOCK_WORKERS FLOCK_ROOM_PARTICIPANT_LIMIT FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT FLOCK_WORKER_BUSY_CPU_PERCENT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE RTC_UDP_BUFFER_POLICY FLOCK_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS FLOCK_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_CLI_PORT TURN_MIN_PORT TURN_MAX_PORT TURN_LISTEN_IP TURN_INSTALL_PREFIX TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
+  for name in FLOCK_CONTROL_SERVICE FLOCK_METERING_MAX_CURSORS FLOCK_PROCESSING_POOL FLOCK_PROCESSING_PORT FLOCK_PROCESSING_URL PATH LD_LIBRARY_PATH FLOCK_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT FLOCK_WORKERS FLOCK_ROOM_PARTICIPANT_LIMIT FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT FLOCK_WORKER_BUSY_CPU_PERCENT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE RTC_UDP_BUFFER_POLICY FLOCK_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS FLOCK_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_CLI_PORT TURN_MIN_PORT TURN_MAX_PORT TURN_LISTEN_IP TURN_INSTALL_PREFIX TURN_URLS TURN_HEALTH_URL TURN_SECRET_FILE PUBLIC_ORIGIN CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
     [[ ! -v "$name" ]] || launch_env+=("$name=${!name}")
   done
   systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=10s \
@@ -76,12 +76,16 @@ case "${1:-status}" in
     [[ -f examples/two-person/dist/index.html ]] || { echo 'Run yarn install && yarn setup first'; exit 1; }
     # Verify ports before starting anything; never attach to someone else’s listener.
     export CHECK_TURN=0
-    [[ ! -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]] || export CHECK_TURN=1
+    [[ -n "${TURN_HEALTH_URL:-}" || ! -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]] || export CHECK_TURN=1
     node scripts/check-ports.mjs
     control_ready || ./scripts/control-bench.sh start
     for i in {1..100}; do [[ -f "$FLOCK_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
     trap 'stop' ERR
-    if [[ -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]]; then
+    if [[ -n "${TURN_HEALTH_URL:-}" ]]; then
+      # A separate TURN host (scripts/turn-host.sh) shares this secret and publishes its health.
+      export TURN_SECRET_FILE="${TURN_SECRET_FILE:-$FLOCK_DATA_DIR/turn-secret}"
+      [[ -s "$TURN_SECRET_FILE" && -n "${TURN_URLS:-}" ]] || { echo 'Remote TURN needs TURN_URLS and the TURN host secret in TURN_SECRET_FILE'; exit 1; }
+    elif [[ -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]]; then
       export TURN_SECRET_FILE="$FLOCK_DATA_DIR/turn-secret"
       export TURN_URLS="${TURN_URLS:-turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=udp,turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=tcp,turns:${PUBLIC_IP:-127.0.0.1}:$TURN_TLS_PORT?transport=tcp}"
       node scripts/configure-turn.mjs
@@ -90,7 +94,11 @@ case "${1:-status}" in
     elif [[ "$FLOCK_PROFILE" == public ]]; then
       echo 'Run scripts/build-coturn.sh first'; exit 1
     fi
-    if [[ "$FLOCK_PROFILE" == public ]]; then
+    if [[ "$FLOCK_PROFILE" == public && -n "${PUBLIC_ORIGIN:-}" ]]; then
+      # A host with its own HTTPS front end (DNS name and certificate) needs no tunnel.
+      [[ "$PUBLIC_ORIGIN" =~ ^https://[a-z0-9.-]+(:[0-9]+)?$ ]] || { echo 'PUBLIC_ORIGIN must be https://host[:port]'; stop; exit 1; }
+      echo "$PUBLIC_ORIGIN" >.dev/public-url
+    elif [[ "$FLOCK_PROFILE" == public ]]; then
       CLOUD="${CLOUDFLARED_BIN:-$(command -v cloudflared || true)}"
       if [[ -z "$CLOUD" ]]; then
         for candidate in "$HOME"/.t3/tools/cloudflared/*/linux-x64/cloudflared; do
