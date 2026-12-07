@@ -1372,6 +1372,40 @@ export class Call {
     if(pending.length)void Promise.allSettled(pending).then(()=>{if(entry.waitFor===undefined)finish();});
   }
   private pendingSubscriptions=new Map<string,Promise<void>>();
+  private consumeRequestsInFlight=new Map<types.Transport,number>();
+  private consumeBatch=new Map<types.Transport,Array<{options:any;resolve:(consumer:types.Consumer)=>void;reject:(error:Error)=>void}>>();
+  private consumeBatchTimers=new Map<types.Transport,ReturnType<typeof setTimeout>>();
+  private beginConsumeRequest(recv:types.Transport){this.consumeRequestsInFlight.set(recv,(this.consumeRequestsInFlight.get(recv)??0)+1);}
+  private endConsumeRequest(recv:types.Transport){
+    const remaining=(this.consumeRequestsInFlight.get(recv)??1)-1;
+    if(remaining>0){this.consumeRequestsInFlight.set(recv,remaining);return;}
+    this.consumeRequestsInFlight.delete(recv);
+    this.flushConsumeBatch(recv);
+  }
+  private queueConsumer(recv:types.Transport,options:any):Promise<types.Consumer>{
+    return new Promise((resolve,reject)=>{
+      const batch=this.consumeBatch.get(recv);
+      if(batch)batch.push({options,resolve,reject});else this.consumeBatch.set(recv,[{options,resolve,reject}]);
+      if(!this.consumeBatchTimers.has(recv)){
+        const timer=setTimeout(()=>{this.consumeBatchTimers.delete(recv);this.flushConsumeBatch(recv);},300);
+        timer.unref?.();
+        this.consumeBatchTimers.set(recv,timer);
+      }
+      if((this.consumeRequestsInFlight.get(recv)??0)===0)this.flushConsumeBatch(recv);
+    });
+  }
+  private flushConsumeBatch(recv:types.Transport){
+    const timer=this.consumeBatchTimers.get(recv);
+    if(timer){clearTimeout(timer);this.consumeBatchTimers.delete(recv);}
+    const batch=this.consumeBatch.get(recv);
+    if(!batch?.length)return;
+    this.consumeBatch.delete(recv);
+    for(const {options,resolve,reject} of batch){
+      let consumer:Promise<types.Consumer>;
+      try{consumer=recv.consume(options);}catch(error){reject(error as Error);continue;}
+      consumer.then(resolve,reject);
+    }
+  }
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
     if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
     this.health.noteSubscription(id);
@@ -1385,14 +1419,23 @@ export class Call {
         let serverId: string | undefined;
         let offered: RejectedOffer | undefined;
         try {
-          const options = await this.request("consume", {
-            transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
-          });
+          let options: any;
+          this.beginConsumeRequest(recv);
+          try {
+            options = await this.request("consume", {
+              transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
+            });
+          } catch (error) {
+            this.endConsumeRequest(recv);
+            throw error;
+          }
           serverId = options.id;
           offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap((e: {ssrc?: number; rtx?: {ssrc?: number}}) => [e.ssrc, e.rtx?.ssrc]).filter((x: unknown): x is number => typeof x === 'number')};
-          if (!current()) return;
+          if (!current()) { this.endConsumeRequest(recv); return; }
           this.offersInFlight.add(offered);
-          consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
+          const batched = this.queueConsumer(recv, options);
+          this.endConsumeRequest(recv);
+          consumer = await this.measureHealthPhase(options.id,'consume',()=>batched);
           this.receivingConsumers.add(consumer);
           if (!current()) return;
           await this.request("resume", {consumerId: consumer.id});
@@ -1880,6 +1923,12 @@ export class Call {
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
     this.pendingSubscriptions.clear();
+    for(const timer of this.consumeBatchTimers.values())clearTimeout(timer);
+    this.consumeBatchTimers.clear();
+    const supersededConsumers=[...this.consumeBatch.values()].flat();
+    this.consumeBatch.clear();this.consumeRequestsInFlight.clear();
+    const supersededError=new FinchError("obsolete_activation", "Media setup superseded");
+    for(const queued of supersededConsumers)queued.reject(supersededError);
     this.socket = undefined;
     this.resumeKey = undefined;
     if (!this.recovering) ++this.recoveryEpoch;

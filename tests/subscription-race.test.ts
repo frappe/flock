@@ -115,6 +115,39 @@ test('a rejected receive offer is classified in the problem report without ident
   assert.equal(report.includes('2222'), false);
 });
 
+test('a slow consume reply holds the receive batch until every concurrent reply arrives', async t => {
+  const call = new Call();
+  Reflect.set(call, 'state', 'joined');
+  Reflect.set(call, 'actions', new Set(['subscribe']));
+  const consume: string[] = [];
+  const replies = new Map<string, (id: string) => void>();
+  const recv = {id: 'recv', closed: false, consume(options: {id: string}) {
+    consume.push(options.id);
+    return Promise.resolve({id: options.id, kind: 'audio', closed: false, track: {},
+      observer: {on() {}}, close() {}});
+  }};
+  const lifecycle = Reflect.get(call, 'transports');
+  t.mock.method(lifecycle, 'receive', () => recv);
+  t.mock.getter(lifecycle, 'rtpCapabilities', () => ({}));
+  t.mock.method(call, 'request', (method: string, data: {producerId: string}) => {
+    if (method === 'consume') return new Promise(resolve => replies.set(data.producerId, id =>
+      resolve({id, producerId: data.producerId, kind: 'audio', rtpParameters: {}})));
+    return Promise.resolve({});
+  });
+  const subscribe = (id: string) => (Reflect.get(call, 'subscribe') as (id: string, connection: string, kind: string) => void).call(call, id, 'remote', 'audio');
+  subscribe('first');
+  subscribe('second');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(consume, [], 'no receive negotiation before the first reply settles');
+  replies.get('first')!('consumer-1');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(consume, [], 'a settled reply waits for the other in-flight consume');
+  replies.get('second')!('consumer-2');
+  await Reflect.get(call, 'subscriptions');
+  assert.deepEqual(consume, ['consumer-1', 'consumer-2'], 'both Consumers enter one mediasoup-client batch');
+  assert.equal((Reflect.get(call, 'consumers') as Map<string, unknown>).size, 2);
+});
+
 test('rejected offers coalesced into one receive batch are classified against each other', async t => {
   const f = joinedCall(t, () => ({}));
   const lifecycle = Reflect.get(f.call, 'transports');
