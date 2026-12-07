@@ -4,6 +4,7 @@ transaction; never expose through Frappe whitelist.
 Commit hash/receipt before publishing config. Lost/ambiguous output requires an
 explicit compare-and-rotate operation, never automatic secret regeneration.
 """
+import fcntl
 import hashlib
 import hmac
 import json
@@ -34,10 +35,10 @@ def _identity(site_uuid, environment):
 
 
 @contextmanager
-def _serialized(identity):
+def _serialized(identity, timeout=10):
     # Connection-scoped: remains held through DB commit and file publication.
     key = 'jb-site:' + identity[:56]
-    if frappe.db.sql('select get_lock(%s, 10)', key)[0][0] != 1:
+    if frappe.db.sql('select get_lock(%s, %s)', (key, timeout))[0][0] != 1:
         raise ControlError('provisioning_busy')
     try:
         frappe.db.rollback()  # discard any snapshot preceding the named lock
@@ -144,11 +145,11 @@ def issue(site_uuid, environment, operation_id, hostname='', label='', identity_
           rotate=False, expected_credential=None):
     """Bootstrap or rotation for the provisioning API. Returns a new secret once. Owns commit."""
     return _provision(site_uuid, environment, operation_id, hostname, label, identity_confirmed, rotate,
-                      expected_credential, _response_output)
+                      expected_credential, _response_output, lock_timeout=API_LOCK_TIMEOUT)
 
 
 def _provision(site_uuid, environment, operation_id, hostname, label, identity_confirmed, rotate,
-               expected_credential, output):
+               expected_credential, output, lock_timeout=10):
     identity = _identity(site_uuid, environment)
     if not isinstance(operation_id, str) or not re.fullmatch(r'[a-z0-9_-]{1,80}', operation_id):
         raise ControlError('invalid_operation')
@@ -162,7 +163,7 @@ def _provision(site_uuid, environment, operation_id, hostname, label, identity_c
         raise ControlError('expected_credential_required')
     request_digest = digest([identity, rotate, expected_credential])
     receipt = digest([identity, operation_id])
-    with _serialized(identity):
+    with _serialized(identity, lock_timeout):
         row = frappe.db.get_value('Site Project', identity, ['project', 'credential_hash'], as_dict=True)
         if row:
             lock(row.project)
@@ -204,10 +205,10 @@ def _provision(site_uuid, environment, operation_id, hostname, label, identity_c
             return dict(project=project, credential_hash=hashed, output_state='created', **publish())
 
 
-def revoke(site_uuid, environment):
+def revoke(site_uuid, environment, lock_timeout=10):
     """Terminal credential revocation. Mapping/project retained; rotate explicitly to recover."""
     identity = _identity(site_uuid, environment)
-    with _serialized(identity):
+    with _serialized(identity, lock_timeout):
         row = describe(site_uuid, environment)
         lock(row['project'])
         frappe.db.sql("update `tabBackend Credential` set status='revoked', revoked_at=%s where project=%s and status in ('active','rotating')", (now_datetime(), row['project']))
@@ -216,8 +217,13 @@ def revoke(site_uuid, environment):
 
 
 PROVISIONER_PREFIX = 'flpv_'
-API_ACTIONS = ('bootstrap', 'rotate', 'describe', 'revoke')
-_API_FIELDS = {'site_uuid', 'environment', 'operation_id', 'hostname', 'label', 'identity_confirmed', 'expected_credential'}
+# Below the gateway's default 5 s control timeout, so contention answers provisioning_busy.
+API_LOCK_TIMEOUT = 3
+_SITE_FIELDS = {'site_uuid', 'environment'}
+_ISSUE_FIELDS = _SITE_FIELDS | {'operation_id', 'hostname', 'label', 'identity_confirmed'}
+_API_FIELDS = dict(bootstrap=_ISSUE_FIELDS, rotate=_ISSUE_FIELDS | {'expected_credential'},
+                   describe=_SITE_FIELDS, revoke=_SITE_FIELDS)
+_PROVISIONER = r'[a-z][a-z0-9-]{0,47}'
 
 
 def authenticate(authorization):
@@ -226,15 +232,15 @@ def authenticate(authorization):
         saved = json.loads(Path(os.environ['FLOCK_DATA_DIR'], 'provisioners.json').read_text())
     except FileNotFoundError:
         raise ControlError('invalid_provisioner_credentials') from None
-    scheme, _, token = (authorization or '').partition(' ')
+    scheme, _, token = (authorization if isinstance(authorization, str) else '').partition(' ')
     if scheme != 'Bearer' or not token.startswith(PROVISIONER_PREFIX):
         raise ControlError('invalid_provisioner_credentials')
     fleet = Path(os.environ['FLOCK_DATA_DIR'], 'fleet-secret').read_text().strip()
-    if hmac.compare_digest(token, fleet):
+    if hmac.compare_digest(token.encode(), fleet.encode()):
         raise ControlError('invalid_provisioner_credentials')
-    hashed = hashlib.sha256(token.encode()).hexdigest()
+    hashed = hashlib.sha256(token.encode()).hexdigest().encode()
     for identity, value in saved.items():
-        if identity and isinstance(value, str) and hmac.compare_digest(hashed, value):
+        if identity and isinstance(value, str) and hmac.compare_digest(hashed, value.encode()):
             return identity
     raise ControlError('invalid_provisioner_credentials')
 
@@ -242,13 +248,13 @@ def authenticate(authorization):
 def dispatch(action, b):
     authenticate(b.get('provisioner_authorization'))
     request = b.get('request')
-    if action not in API_ACTIONS or not isinstance(request, dict) or set(request) - _API_FIELDS:
+    if action not in _API_FIELDS or not isinstance(request, dict) or set(request) - _API_FIELDS[action]:
         raise ControlError('invalid_request')
     identity = dict(site_uuid=request.get('site_uuid'), environment=request.get('environment'))
     if action == 'describe':
         return describe(**identity)
     if action == 'revoke':
-        return revoke(**identity)
+        return revoke(**identity, lock_timeout=API_LOCK_TIMEOUT)
     return issue(**identity, operation_id=request.get('operation_id'), hostname=request.get('hostname', ''),
                  label=request.get('label', ''), identity_confirmed=request.get('identity_confirmed', False),
                  rotate=action == 'rotate', expected_credential=request.get('expected_credential'))
@@ -257,28 +263,38 @@ def dispatch(action, b):
 def _store_provisioners(change):
     directory = Path(os.environ['FLOCK_DATA_DIR'])
     path = directory / 'provisioners.json'
+    guard = os.open(directory / '.provisioners.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        saved = json.loads(path.read_text())
-    except FileNotFoundError:
-        saved = {}
-    change(saved)
-    temporary = directory / ('.provisioners-' + secrets.token_hex(8))
-    out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        with os.fdopen(out, 'w') as stream:
-            json.dump(saved, stream)
-            stream.flush(); os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
+        fcntl.flock(guard, fcntl.LOCK_EX)
         try:
-            os.unlink(temporary)
+            saved = json.loads(path.read_text())
         except FileNotFoundError:
-            pass
+            saved = {}
+        change(saved)
+        temporary = directory / ('.provisioners-' + secrets.token_hex(8))
+        out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(out, 'w') as stream:
+                json.dump(saved, stream)
+                stream.flush(); os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(guard)
 
 
 def issue_provisioner(identity, output_dir, output_name):
     """Create or replace a provisioner token. Only its hash is kept; the token goes to a private file."""
-    if not isinstance(identity, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,47}', identity):
+    if not isinstance(identity, str) or not re.fullmatch(_PROVISIONER, identity):
         raise ControlError('invalid_provisioner')
     if not isinstance(output_name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}', output_name):
         raise ControlError('unsafe_output_name')
@@ -290,6 +306,8 @@ def issue_provisioner(identity, output_dir, output_name):
 
 
 def revoke_provisioner(identity):
+    if not isinstance(identity, str) or not re.fullmatch(_PROVISIONER, identity):
+        raise ControlError('invalid_provisioner')
     _store_provisioners(lambda saved: saved.pop(identity, None))
     return dict(provisioner=identity, status='revoked')
 

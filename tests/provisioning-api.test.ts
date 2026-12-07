@@ -16,7 +16,7 @@ test('Suite Cloud provisions a site project over the gateway and the site uses i
  const sites=[randomUUID(),randomUUID()];
  let app:Awaited<ReturnType<typeof start>>|undefined;
  try{
-  app=await start({port:0,rtcPort:50143,workerCount:1});
+  app=await start({port:0,rtcPort:50144,workerCount:1});
   const base=`http://127.0.0.1:${(app.server.address() as any).port}`;
   const post=async(path:string,token:string,body:any)=>{
    const r=await fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body)});

@@ -125,7 +125,10 @@ curl -X POST https://flock.example/v1/provisioning/bootstrap \
 The secret appears in exactly one response, the one that created it. Repeat and
 recovery follow the CLI rules above: a retried `operation_id` answers
 `not_replayed` without a secret, so a lost response is recovered with `describe`
-and an explicit `rotate`. Unknown body fields are refused. Control logs only the
+and an explicit `rotate`. Fields outside each route's body column are refused.
+The API waits at most 3 s for a site's lock, below the gateway's default 5 s
+control timeout, so a contended site answers `provisioning_busy` instead of
+committing after the caller gave up. Control logs only the
 exception location for provisioning failures, never the request or exception text.
 
 Provisioner tokens start with `flpv_`. Control keeps only their SHA-256 in

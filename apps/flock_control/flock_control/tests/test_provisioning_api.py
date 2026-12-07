@@ -81,10 +81,53 @@ def test_rotate_compares_the_current_credential_and_revokes_it(api):
     from flock_control.authority.operations import ControlError
     with pytest.raises(ControlError, match='invalid_credentials'):
         backend_project(first['credential']['secret'])
+    status, replay = call('rotate', dict(site, operation_id='rotate-2', identity_confirmed=True,
+                                         expected_credential=first['credential_hash']))
+    assert status == 200 and replay['output_state'] == 'not_replayed' and 'credential' not in replay
     status, revoked = call('revoke', site)
     assert status == 200 and revoked['status'] == 'credentials_revoked'
     with pytest.raises(ControlError, match='invalid_credentials'):
         backend_project(rotated['credential']['secret'])
+    status, recovered = call('rotate', dict(site, operation_id='recover-1', identity_confirmed=True,
+                                            expected_credential=rotated['credential_hash']))
+    assert status == 200 and backend_project(recovered['credential']['secret']) == first['project']
+
+
+def test_contended_site_answers_busy_before_the_gateway_times_out(api):
+    call, site = api
+    import threading, time
+    from flock_control import provisioning as p
+    held, release = threading.Event(), threading.Event()
+    def hold():
+        connect()
+        key = 'jb-site:' + p._identity(**site)[:56]
+        frappe.db.sql('select get_lock(%s, 1)', key)
+        held.set(); release.wait(10)
+        frappe.db.sql('select release_lock(%s)', key)
+        frappe.destroy()
+    holder = threading.Thread(target=hold); holder.start()
+    try:
+        held.wait(10)
+        started = time.monotonic()
+        status, result = call('bootstrap', dict(site, operation_id='initial', identity_confirmed=True))
+        assert (status, result['code']) == (403, 'provisioning_busy')
+        assert time.monotonic() - started < 4.5
+    finally:
+        release.set(); holder.join()
+
+
+def test_unexpected_failure_logs_neither_token_nor_request(api, monkeypatch, capsys):
+    call, site = api
+    from flock_control import provisioning as p
+    def fail(**kw):
+        raise RuntimeError(PROVISIONER + json.dumps(kw))
+    monkeypatch.setattr(p, 'issue', fail)
+    status, result = call('bootstrap', dict(site, operation_id='initial', identity_confirmed=True, label='secret-label'))
+    assert (status, result) == (500, dict(code='control_unavailable'))
+    output = capsys.readouterr()
+    assert 'Processing error RuntimeError' in output.out
+    for text in (PROVISIONER, 'secret-label', site['site_uuid']):
+        assert text not in output.out + output.err
 
 
 def test_only_a_provisioner_credential_reaches_provisioning(api):
@@ -98,6 +141,15 @@ def test_only_a_provisioner_credential_reaches_provisioning(api):
     assert (status, result['code']) == (403, 'invalid_fleet_credentials')
     status, result = call('describe', dict(site, project=first['project']))
     assert (status, result['code']) == (403, 'invalid_request')
+    for action, extra in [('describe', dict(operation_id='x')), ('revoke', dict(label='x')),
+                          ('bootstrap', dict(operation_id='initial', identity_confirmed=True, expected_credential=''))]:
+        status, result = call(action, dict(site, **extra))
+        assert (status, result['code']) == (403, 'invalid_request')
+    status, result = call('describe', site, token='flpv_\u00e9')
+    assert (status, result['code']) == (403, 'invalid_provisioner_credentials')
+    from flock_control.authority.operations import ControlError
+    with pytest.raises(ControlError, match='invalid_credentials'):
+        backend_project(PROVISIONER)
     status, result = call('delete', site)
     assert (status, result['code']) == (403, 'invalid_request')
 
@@ -118,6 +170,11 @@ def test_issued_provisioner_token_is_kept_only_as_a_hash(tmp_path, monkeypatch):
     assert token not in stored and token not in json.dumps(receipt)
     assert oct(os.stat(tmp_path / 'provisioners.json').st_mode & 0o777) == '0o600'
     (tmp_path / 'fleet-secret').write_text(FLEET)
+    from flock_control.authority.operations import ControlError
+    assert p.authenticate('Bearer ' + token) == 'suite-cloud'
+    for identity in (None, '', 'Suite-Cloud'):
+        with pytest.raises(ControlError, match='invalid_provisioner'):
+            p.revoke_provisioner(identity)
     assert p.authenticate('Bearer ' + token) == 'suite-cloud'
     p.revoke_provisioner('suite-cloud')
     from flock_control.authority.operations import ControlError
