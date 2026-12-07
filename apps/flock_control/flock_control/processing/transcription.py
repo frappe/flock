@@ -438,8 +438,21 @@ def _worker(action, body, now):
         runs._end_attempt(run, 'failed' if discard else 'complete', now)
         return _publish(run, row, now)
     source = _key(body, 'source')
-    entry = _row('select pcm,codec,size,digest,opus_digest,transcript from jb_capture_source where capture=%s and id=%s',
-                 (row.id, source))
+    CaptureSource = frappe.qb.Table('jb_capture_source')
+    rows = (
+        frappe.qb.from_(CaptureSource)
+        .select(
+            CaptureSource.pcm,
+            CaptureSource.codec,
+            CaptureSource.size,
+            CaptureSource.digest,
+            CaptureSource.opus_digest,
+            CaptureSource.transcript,
+        )
+        .where((CaptureSource.capture == row.id) & (CaptureSource.id == source))
+        .run(as_dict=True)
+    )
+    entry = rows[0] if rows else None
     if not entry:
         raise ControlError('not_found')
     if action == 'source':
@@ -450,7 +463,12 @@ def _worker(action, body, now):
         pcm = _decode(entry.pcm, entry.size // 2)
         sha = hashlib.sha256(pcm).hexdigest()
         if sha != entry.digest:
-            frappe.db.sql('update jb_capture_source set digest=%s where capture=%s and id=%s', (sha, row.id, source))
+            (
+                frappe.qb.update(CaptureSource)
+                .set(CaptureSource.digest, sha)
+                .where((CaptureSource.capture == row.id) & (CaptureSource.id == source))
+                .run()
+            )
         return dict(pcm=pcm.hex())
     text = _text(body.get('text'), 8000)
     if entry.transcript is not None and entry.transcript != text:

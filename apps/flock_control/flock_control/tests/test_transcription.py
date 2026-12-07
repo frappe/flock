@@ -79,15 +79,29 @@ def test_opus_segments_are_stored_compressed_and_served_as_the_pcm_the_worker_ve
     pcm = bytes.fromhex(tx.dispatch('source', {**claim, 'source': segment['source']})['pcm'])
     assert len(pcm) == source['size'] and hashlib.sha256(pcm).hexdigest() == source['sha256']
 
-    frappe.db.sql('update jb_capture_source set digest=%s where capture=%s and id=%s',
-                  ('0' * 64, capture['run'], segment['source']))
+    CaptureSource = frappe.qb.Table('jb_capture_source')
+    (
+        frappe.qb.update(CaptureSource)
+        .set(CaptureSource.digest, '0' * 64)
+        .where((CaptureSource.capture == capture['run']) & (CaptureSource.id == segment['source']))
+        .run()
+    )
     refreshed = bytes.fromhex(tx.dispatch('source', {**claim, 'source': segment['source']})['pcm'])
     assert refreshed == pcm
-    assert frappe.db.sql('select digest from jb_capture_source where capture=%s and id=%s',
-                         (capture['run'], segment['source']))[0][0] == source['sha256']
+    assert (
+        frappe.qb.from_(CaptureSource)
+        .select(CaptureSource.digest)
+        .where((CaptureSource.capture == capture['run']) & (CaptureSource.id == segment['source']))
+        .run()[0][0]
+        == source['sha256']
+    )
 
-    frappe.db.sql('update jb_capture_source set opus_digest=%s where capture=%s and id=%s',
-                  ('f' * 64, capture['run'], segment['source']))
+    (
+        frappe.qb.update(CaptureSource)
+        .set(CaptureSource.opus_digest, 'f' * 64)
+        .where((CaptureSource.capture == capture['run']) & (CaptureSource.id == segment['source']))
+        .run()
+    )
     with pytest.raises(ControlError, match='capture_corrupted'):
         tx.dispatch('source', {**claim, 'source': segment['source']})
 
