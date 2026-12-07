@@ -151,6 +151,8 @@ export class TranscriptionCapture {
   return run.closing;
  }
 
+ get pendingFlushes(){return this.active?.flushes.size??0;}
+
  reconcile(){
   const run=this.active;
   if(!run?.state||run.closing||run.outputs?.transcription===false||run.state.transcription_interrupted)return;
@@ -159,7 +161,14 @@ export class TranscriptionCapture {
    const speaker=source.speaker();
    if(!speaker)continue;
    ready.add(source.id);
-   if(run.tracks.has(source.id))continue;
+   const existing=run.tracks.get(source.id);
+   if(existing){
+    if(existing.failed&&existing.pending===0&&!existing.abort.signal.aborted){
+     existing.failed=false;
+     existing.next=this.offset(run);
+    }
+    continue;
+   }
    const track:OpenTrack={abort:new AbortController(),speaker,chunks:[],bytes:0,next:this.offset(run),
     tail:Promise.resolve(),pending:0,failed:false};
    run.tracks.set(source.id,track);

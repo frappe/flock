@@ -43,6 +43,7 @@ exec tsx --test --test-reporter=tap \
   tests/shared-stage-sdk.test.ts \
   tests/publish-transport-replacement.test.ts \
   tests/subscription-race.test.ts \
+  tests/signaling-continuity.test.ts \
   tests/stack-health.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \

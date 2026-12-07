@@ -1,13 +1,52 @@
-import {randomBytes} from 'node:crypto';
+import {createHash, randomBytes} from 'node:crypto';
 
 export const signalingGraceMs = 75_000;
-const replayBudget = 192 * 1024;
+const replayBudget = 512 * 1024;
+const maxCachedReplies = 512;
+const maxReplyBytes = 512 * 1024;
+const replyTtlMs = 120_000;
+
+export const IDEMPOTENT_METHODS = new Set([
+  'createTransport',
+  'produce',
+  'consume',
+  'closeTransport',
+  'closeProducer',
+  'closeConsumer',
+]);
+
+export type ReplyLookup =
+  | {hit: true; result: unknown}
+  | {conflict: true}
+  | undefined;
+
+export type InflightLookup =
+  | {hit: true; promise: Promise<unknown>}
+  | {conflict: true}
+  | undefined;
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(item => canonicalJson(item)).join(',') + ']';
+  const keys = Object.keys(value as Record<string, unknown>).sort();
+  return '{' + keys
+    .filter(key => (value as Record<string, unknown>)[key] !== undefined)
+    .map(key => JSON.stringify(key) + ':' + canonicalJson((value as Record<string, unknown>)[key]))
+    .join(',') + '}';
+}
+
+export function opFingerprint(method: string, data: unknown): string {
+  return method + ':' + createHash('sha256').update(canonicalJson(data ?? {})).digest('hex');
+}
 
 export class SignalingContinuity {
   readonly key = randomBytes(32).toString('base64url');
   private cursor = 0;
   private bytes = 0;
   private frames: {seq: number; frame: string; bytes: number}[] = [];
+  private replies = new Map<string, {at: number; fingerprint: string; result: unknown; bytes: number}>();
+  private replyBytes = 0;
+  private inflight = new Map<string, {fingerprint: string; promise: Promise<unknown>}>();
   timer?: ReturnType<typeof setTimeout>;
   rebinding = false;
 
@@ -28,5 +67,69 @@ export class SignalingContinuity {
     if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) ||
         cursor < oldest - 1 || cursor > this.cursor) return undefined;
     return this.frames.filter(frame => frame.seq > cursor).map(frame => frame.frame);
+  }
+
+  getReply(opId: string, fingerprint: string): ReplyLookup {
+    const entry = this.replies.get(opId);
+    if (!entry) return undefined;
+    if (Date.now() - entry.at > replyTtlMs) {
+      this.replies.delete(opId);
+      this.replyBytes -= entry.bytes;
+      return undefined;
+    }
+    if (entry.fingerprint !== fingerprint) return {conflict: true};
+    this.replies.delete(opId);
+    this.replies.set(opId, entry);
+    return {hit: true, result: entry.result};
+  }
+
+  getInflight(opId: string, fingerprint: string): InflightLookup {
+    const entry = this.inflight.get(opId);
+    if (!entry) return undefined;
+    if (entry.fingerprint !== fingerprint) return {conflict: true};
+    return {hit: true, promise: entry.promise};
+  }
+
+  setInflight(opId: string, fingerprint: string, promise: Promise<unknown>): void {
+    this.inflight.set(opId, {fingerprint, promise});
+  }
+
+  clearInflight(opId: string, promise: Promise<unknown>): void {
+    if (this.inflight.get(opId)?.promise === promise) this.inflight.delete(opId);
+  }
+
+  setReply(opId: string, fingerprint: string, result: unknown): void {
+    const now = Date.now();
+    const existing = this.replies.get(opId);
+    if (existing) {
+      this.replies.delete(opId);
+      this.replyBytes -= existing.bytes;
+    }
+    const serialized = JSON.stringify(result ?? null);
+    const bytes = serialized ? Buffer.byteLength(serialized) : 4;
+    if (bytes > maxReplyBytes) return;
+    this.replies.set(opId, {at: now, fingerprint, result, bytes});
+    this.replyBytes += bytes;
+    while (this.replies.size > maxCachedReplies || this.replyBytes > maxReplyBytes) {
+      const oldestKey = this.replies.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.replies.get(oldestKey)!;
+      this.replies.delete(oldestKey);
+      this.replyBytes -= oldest.bytes;
+    }
+  }
+
+  invalidateResultId(method: string, id: string): void {
+    const prefix = method + ':';
+    for (const [opId, entry] of this.replies) {
+      if (entry.fingerprint.startsWith(prefix) && (entry.result as {id?: unknown} | null)?.id === id) {
+        this.replies.delete(opId);
+        this.replyBytes -= entry.bytes;
+      }
+    }
+  }
+
+  get cachedReplyBytes(): number {
+    return this.replyBytes;
   }
 }

@@ -17,9 +17,10 @@ import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer} from "./udp.js";
 import { createReadStream, existsSync } from "node:fs";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
-import {SignalingContinuity, signalingGraceMs} from "./signaling-continuity.js";
+import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, signalingGraceMs} from "./signaling-continuity.js";
 import { pipeline } from "node:stream/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -62,7 +63,7 @@ type Peer = {
   captionOutputOverloaded?:boolean;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:any[])=>void>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
@@ -112,10 +113,40 @@ export async function start(
   const captureDecoder=process.env.FFMPEG_PATH??(existsSync(localDecoder)?localDecoder:'ffmpeg');
   const captureEncoder=opusEncoder(captureDecoder);
   const captureGateway=generation.replaceAll('-','');
+  const loopDelay = monitorEventLoopDelay({ resolution: 10 });
+  loopDelay.enable();
+  let lagWindow = { p50: 0, p99: 0, max: 0, lifetimeMax: 0 };
+  const sampleLagWindow = () => {
+    if (loopDelay.count > 0) {
+      const p50 = Math.round(loopDelay.percentile(50) / 1e6 * 100) / 100;
+      const p99 = Math.round(loopDelay.percentile(99) / 1e6 * 100) / 100;
+      const max = Math.round(loopDelay.max / 1e6 * 100) / 100;
+      lagWindow = { p50, p99, max, lifetimeMax: Math.max(lagWindow.lifetimeMax, max) };
+      loopDelay.reset();
+    }
+  };
+  const lagWindowTimer = setInterval(sampleLagWindow, 10_000);
+  lagWindowTimer.unref();
+  const withTimeout = <T>(work: Promise<T>, ms: number, label: string): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms).unref();
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  const detachVolumeHandler = (room: Room, shard: ExecutionShard) => {
+    const handler = room.volumeHandlers.get(shard);
+    if (handler) {
+      shard.observer.off('volumes', handler);
+      room.volumeHandlers.delete(shard);
+    }
+  };
   const rooms = new Map<string, Room>();
   const cameraIngress = new WeakMap<mediasoup.types.Producer, NonNullable<ReturnType<typeof VideoAllocation.watchFirefoxCamera>>>();
   const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData}>();
-  const nativeClosures = new Map<string,Promise<void>>();
+  const nativeClosures = new Map<string,{createdAt:number;finalize:()=>Promise<void>}>();
   const attachments = new Set<{connection:string;project:string;room:string;session:string;shard:ExecutionShard;revoked:boolean}>();
   const cleanupTasks = new Set<Promise<unknown>>();
   const ownCleanup = (task:Promise<unknown>) => {
@@ -137,16 +168,35 @@ export async function start(
     for(const room of [...rooms.values()])for(const peer of [...room.peers])expire(peer,room,'replacement_unavailable');
   },onFailure:async shards=>{
     for(const room of [...rooms.values()])for(const shard of shards)if(room.shards.has(shard)){
+      detachVolumeHandler(room,shard);
       room.shards.delete(shard);
       for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room,false,false,"worker_replaced");peer.ws.close(1012,'worker_replaced');}
     }
   }});
-  }catch(error){await processing?.close();await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  }catch(error){loopDelay.disable();await processing?.close();await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const stallTrace = openStallTrace();
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
+  const lobbyWaiters = new Map<string, Set<WebSocket>>();
+  const addLobbyWaiter = (project: unknown, id: unknown, ws: WebSocket) => {
+    const key = roomKey(String(project), String(id));
+    let set = lobbyWaiters.get(key);
+    if (!set) { set = new Set(); lobbyWaiters.set(key, set); }
+    set.add(ws);
+  };
+  const removeLobbyWaiter = (project: unknown, id: unknown, ws: WebSocket) => {
+    const key = roomKey(String(project), String(id));
+    const set = lobbyWaiters.get(key);
+    if (!set) return;
+    set.delete(ws);
+    if (!set.size) lobbyWaiters.delete(key);
+  };
   const notifyLobby=(project:unknown,id:unknown)=>{
     const current=rooms.get(roomKey(String(project),String(id)));
     if(current)for(const target of current.peers)if(['host','cohost'].includes(target.grant.role??''))send(target.ws,{event:'lobbyChanged',data:{}});
+  };
+  const wakeLobbyWaiters=(project:unknown,id:unknown)=>{
+    const waiters = lobbyWaiters.get(roomKey(String(project),String(id)));
+    if (waiters) for (const target of waiters) send(target, {event: 'lobbyWake', data: {}});
   };
   let closing: Promise<void> | undefined;
   const resumable = new Map<string, {peer: Peer; room: Room}>();
@@ -316,19 +366,27 @@ export async function start(
     // Expiration may interrupt an awaited native creation before its result is
     // installed in peer.transports. Drain that socket's accepted requests, then
     // close late results and obtain the native barrier before acknowledging.
-    const closure=(async()=>{
-      await peer.drained();
-      for(const {transport} of peer.transports.values())transport.close();
-      if(peer.shard.worker.closed)throw Error('Native stop proof pending');
-      await peer.shard.worker.dump();
-    })();
-    nativeClosures.set(peer.grant.connection,closure);
-    void closure.then(()=>{if(nativeClosures.get(peer.grant.connection)===closure)nativeClosures.delete(peer.grant.connection);},()=>{});
-    ownCleanup(closure.catch(()=>{}));
+    const drained = peer.drained().catch(() => {});
+    const closureState = {
+      createdAt: Date.now(),
+      finalize: async () => {
+        await drained;
+        for (const { transport } of peer.transports.values()) transport.close();
+        if (peer.shard.worker.closed) {
+          if (nativeClosures.get(peer.grant.connection) === closureState) nativeClosures.delete(peer.grant.connection);
+          throw Error('Native stop proof pending');
+        }
+        await withTimeout(peer.shard.worker.dump(), 2000, 'worker.dump');
+        if (nativeClosures.get(peer.grant.connection) === closureState) nativeClosures.delete(peer.grant.connection);
+      },
+    };
+    nativeClosures.set(peer.grant.connection, closureState);
+    ownCleanup(withTimeout(closureState.finalize(), 5000, 'cleanup.closure').catch(() => {}));
     reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
     if (!room.peers.size && !preserve && room.inflight===0) {
       clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();room.captions.close();
-      for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
+      for(const shard of room.shards){detachVolumeHandler(room,shard);ownCleanup(pool.retire(shard).catch(()=>{}));}
+      room.shards.clear();
       rooms.delete(roomKey(peer.grant.project, peer.grant.room));
     }
   }
@@ -437,7 +495,11 @@ export async function start(
             for(const pending of attachments)if(pending.shard===shard&&assigned.includes(pending.connection))pending.revoked=true;
             const targets=room?[...room.peers].filter(p=>p.shard===shard&&assigned.includes(p.grant.connection)):[];
             for(const p of targets)expire(p,room!,row.payload.reason);
-            await Promise.all(assigned.map((connection:string)=>nativeClosures.get(connection)));
+            const closureResults=await Promise.allSettled(assigned.map((connection:string)=>{
+              const pending=nativeClosures.get(connection);
+              return pending?withTimeout(pending.finalize(),2000,'nativeClosure'):Promise.resolve();
+            }));
+            if(closureResults.some(r=>r.status==='rejected')||shard.worker.closed)continue;
             await shard.worker.dump();enforced.set(key,shard.generation);
           }
           await store.call('receipt',{id:row.id,project:row.payload.project,generation:shard.generation});enforced.delete(key);
@@ -465,14 +527,149 @@ export async function start(
     })().catch(()=>{}).finally(()=>{transcriptionMaintenance=undefined;});
   },5000).unref();
   const delivery=setInterval(()=>{if(!polling)deliveryFlight=pollAuthority();},1000);
+  let lastLagAlarmAt = 0;
+  let lastStuckClosureAlarmAt = 0;
+  const countStuckClosures = () => {
+    const now = Date.now();
+    let count = 0;
+    for (const entry of nativeClosures.values()) {
+      if (now - entry.createdAt > 10_000) count++;
+    }
+    if (count > 0 && now - lastStuckClosureAlarmAt >= 10_000) {
+      lastStuckClosureAlarmAt = now;
+      console.error(JSON.stringify({event: 'stuck_native_closure_alarm', count}));
+    }
+    return count;
+  };
+  const readEventLoopLag = () => {
+    const hasCurrent = loopDelay.count > 0;
+    const p50 = hasCurrent ? Math.round(loopDelay.percentile(50) / 1e6 * 100) / 100 : lagWindow.p50;
+    const p99 = hasCurrent ? Math.round(loopDelay.percentile(99) / 1e6 * 100) / 100 : lagWindow.p99;
+    const max = hasCurrent ? Math.round(loopDelay.max / 1e6 * 100) / 100 : lagWindow.max;
+    const lifetimeMax = Math.max(lagWindow.lifetimeMax, max);
+    const alarm = p99 > 100;
+    if (alarm && Date.now() - lastLagAlarmAt >= 10_000) {
+      lastLagAlarmAt = Date.now();
+      console.error(JSON.stringify({event: 'event_loop_lag_alarm', p50, p99, max, lifetimeMax}));
+    }
+    return {p50, p99, max, lifetimeMax, alarm};
+  };
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
-      if (req.url === "/health") {
+      if (req.url === "/health" || req.url === "/health/ready") {
         const turnHealth=turn.health();
         const turnAvailable=turnHealth.status!=="unavailable";
+        const stuckNativeClosures=countStuckClosures();
+        const [udp,workers]=await Promise.all([
+          withTimeout(pool.udp(),1500,'health.udp').catch(()=>null),
+          withTimeout(workerObservations(),1500,'health.workers').catch(()=>null),
+        ]);
+        const liveWorkers=workers?.filter((worker:any)=>worker.available).length??0;
+        const status=!pool.authorityAvailable?"authority_unavailable":(liveWorkers===0?"degraded":"ok");
+        const ready=pool.authorityAvailable&&liveWorkers>0;
+        if (req.url === "/health/ready") {
+          if (!ready) res.statusCode = 503;
+          res.end(JSON.stringify({ status, ready, liveWorkers, stuckNativeClosures }));
+          return;
+        }
         if(!pool.authorityAvailable)res.statusCode=503;
-        res.end(JSON.stringify({ status: pool.authorityAvailable?"ok":"authority_unavailable", turnAvailable, turn:turnHealth, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await pool.udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        const {p50, p99, max, lifetimeMax, alarm} = readEventLoopLag();
+        const eventLoopLagMs={p50, p99, max, lifetimeMax};
+        res.end(JSON.stringify({ status, ready, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/metrics") {
+        const remote = req.socket.remoteAddress ?? '';
+        const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+        if (!isLoopback && process.env.FLOCK_METRICS_ALLOW_REMOTE !== '1') {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ code: 'forbidden' }));
+          return;
+        }
+        const {p50, p99, max, lifetimeMax, alarm} = readEventLoopLag();
+        const stuckClosures = countStuckClosures();
+        const workers = await withTimeout(workerObservations(), 1500, 'metrics.workers').catch(() => []);
+        const liveWorkers = workers.filter((worker:any) => worker.available).length;
+        const peersCount = [...rooms.values()].reduce((n, r) => n + r.peers.size, 0);
+        const rss = process.memoryUsage().rss;
+        const mh = meter.health();
+        const lines = [
+          '# HELP flock_authority_available 1 when the independent media authority supervisor is live',
+          '# TYPE flock_authority_available gauge',
+          `flock_authority_available ${pool.authorityAvailable ? 1 : 0}`,
+          '# HELP flock_degraded 1 when the media authority or every worker slot is unavailable',
+          '# TYPE flock_degraded gauge',
+          `flock_degraded ${!pool.authorityAvailable || liveWorkers === 0 ? 1 : 0}`,
+          '# HELP flock_event_loop_lag_ms Windowed (10s) Gateway Node event-loop delay quantiles in milliseconds',
+          '# TYPE flock_event_loop_lag_ms gauge',
+          `flock_event_loop_lag_ms{quantile="0.5"} ${p50}`,
+          `flock_event_loop_lag_ms{quantile="0.99"} ${p99}`,
+          '# HELP flock_event_loop_lag_max_ms Windowed (10s) maximum observed Node event-loop delay in milliseconds',
+          '# TYPE flock_event_loop_lag_max_ms gauge',
+          `flock_event_loop_lag_max_ms ${max}`,
+          '# HELP flock_event_loop_lag_lifetime_max_ms Lifetime high-water Node event-loop delay in milliseconds',
+          '# TYPE flock_event_loop_lag_lifetime_max_ms gauge',
+          `flock_event_loop_lag_lifetime_max_ms ${lifetimeMax}`,
+          '# HELP flock_event_loop_lag_alarm 1 when event-loop p99 lag exceeds 100ms',
+          '# TYPE flock_event_loop_lag_alarm gauge',
+          `flock_event_loop_lag_alarm ${alarm ? 1 : 0}`,
+          '# HELP flock_stuck_native_closures Native peer closures pending drain longer than 10 seconds',
+          '# TYPE flock_stuck_native_closures gauge',
+          `flock_stuck_native_closures ${stuckClosures}`,
+          '# HELP flock_rooms_active Active rooms hosted on this gateway',
+          '# TYPE flock_rooms_active gauge',
+          `flock_rooms_active ${rooms.size}`,
+          '# HELP flock_peers_active Active participant connections hosted on this gateway',
+          '# TYPE flock_peers_active gauge',
+          `flock_peers_active ${peersCount}`,
+          '# HELP flock_workers_total Configured mediasoup execution worker slots',
+          '# TYPE flock_workers_total gauge',
+          `flock_workers_total ${workers.length}`,
+          '# HELP flock_workers_available Healthy mediasoup execution worker slots',
+          '# TYPE flock_workers_available gauge',
+          `flock_workers_available ${liveWorkers}`,
+          '# HELP flock_metering_pending Unacknowledged metering checkpoints in local spool',
+          '# TYPE flock_metering_pending gauge',
+          `flock_metering_pending ${mh.pending}`,
+          '# HELP flock_metering_deferred Deferred metering observations awaiting commit',
+          '# TYPE flock_metering_deferred gauge',
+          `flock_metering_deferred ${mh.deferred}`,
+          '# HELP flock_metering_cursors_used Active metering cursor count',
+          '# TYPE flock_metering_cursors_used gauge',
+          `flock_metering_cursors_used ${mh.cursors.used}`,
+          '# HELP flock_process_resident_memory_bytes Gateway Node process RSS in bytes',
+          '# TYPE flock_process_resident_memory_bytes gauge',
+          `flock_process_resident_memory_bytes ${rss}`,
+        ];
+        if (transcriptionMetrics) {
+          lines.push(
+            '# TYPE flock_transcription_queued_jobs gauge',
+            `flock_transcription_queued_jobs ${Number(transcriptionMetrics.queued_jobs ?? 0)}`,
+            '# TYPE flock_transcription_healthy_workers gauge',
+            `flock_transcription_healthy_workers ${Number(transcriptionMetrics.healthy_workers ?? 0)}`,
+            '# TYPE flock_transcription_active_jobs gauge',
+            `flock_transcription_active_jobs ${Number(transcriptionMetrics.active_jobs ?? 0)}`,
+            '# TYPE flock_transcription_failures_total counter',
+            `flock_transcription_failures_total ${Number(transcriptionMetrics.failures ?? 0)}`,
+          );
+        }
+        if (recordingMetrics) {
+          lines.push(
+            '# TYPE flock_recording_active gauge',
+            `flock_recording_active ${Number(recordingMetrics.active ?? 0)}`,
+            '# TYPE flock_recording_healthy_workers gauge',
+            `flock_recording_healthy_workers ${Number(recordingMetrics.healthy_workers ?? 0)}`,
+            '# TYPE flock_recording_failed_total counter',
+            `flock_recording_failed_total ${Number(recordingMetrics.failed ?? 0)}`,
+            '# TYPE flock_recording_gc_quarantined gauge',
+            `flock_recording_gc_quarantined ${Number(recordingMetrics.quarantined ?? 0)}`,
+            '# TYPE flock_recording_gc_error_rows gauge',
+            `flock_recording_gc_error_rows ${Number(recordingMetrics.gc_error_rows ?? 0)}`,
+          );
+        }
+        res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+        res.end(lines.join('\n') + '\n');
         return;
       }
 
@@ -536,6 +733,7 @@ export async function start(
           const current=rooms.get(roomKey(result.project,b.room));
           if(current && b.action==='role')for(const target of current.peers)if(target.grant.subject===result.subject){target.grant.role=result.role;send(target.ws,{event:'roleChanged',data:{role:result.role}});notifyParticipants(current,target);}
           notifyLobby(result.project,b.room);
+          if(b.action==='decide' || b.action==='approve')wakeLobbyWaiters(result.project,b.room);
         }
         res.end(JSON.stringify(result));
         return;
@@ -569,7 +767,9 @@ export async function start(
       res.statusCode = 404;
       res.end(JSON.stringify({ code: "not_found" }));
     } catch (e) {
+      if (res.headersSent) { res.destroy(); return; }
       if (e instanceof AuthError && e.code === "e2ee_unsupported") res.statusCode = 422;
+      else if (e instanceof AuthError && e.code === "control_unavailable") res.statusCode = 503;
       else res.statusCode = e instanceof AuthError ? (e.code === "not_found" ? 404 : 403) : 400;
       res.end(
         JSON.stringify({
@@ -712,7 +912,7 @@ export async function start(
     });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -723,7 +923,7 @@ export async function start(
   const teardownEmptyRoom=(laneKey:string,room:Room)=>{
     if(room.peers.size===0&&room.inflight===0&&rooms.get(laneKey)===room){
       clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();room.captions.close();
-      for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
+      for(const shard of room.shards){detachVolumeHandler(room,shard);ownCleanup(pool.retire(shard).catch(()=>{}));}
       room.shards.clear();rooms.delete(laneKey);
     }
   };
@@ -769,11 +969,41 @@ export async function start(
         .then(async () => {
           let id: unknown;
           let method: unknown;
+          let opId: string | undefined;
+          let opKey: string | undefined;
+          let opSignaling: SignalingContinuity | undefined;
+          let opResolve: ((value: unknown) => void) | undefined;
+          let opReject: ((error: unknown) => void) | undefined;
+          let opPromise: Promise<unknown> | undefined;
           try {
             const m = JSON.parse(raw.toString());
             id = m.id;
             method = m.method;
+            opId = typeof m.opId === 'string' && m.opId.length > 0 && m.opId.length <= 128 ? m.opId : undefined;
             const b = m.data ?? {};
+            if (opId && peer?.signaling && IDEMPOTENT_METHODS.has(String(m.method))) {
+              opSignaling = peer.signaling;
+              opKey = opFingerprint(String(m.method), b);
+              const cached = opSignaling.getReply(opId, opKey);
+              if (cached) {
+                if ('conflict' in cached) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
+                send(ws, { id, result: cached.result });
+                return;
+              }
+              const active = opSignaling.getInflight(opId, opKey);
+              if (active) {
+                if ('conflict' in active) throw new AuthError('opid_conflict', 'Operation ID already in flight with different parameters');
+                const result = await active.promise;
+                send(ws, { id, result });
+                return;
+              }
+              opPromise = new Promise<unknown>((resolve, reject) => {
+                opResolve = resolve;
+                opReject = reject;
+              });
+              void opPromise.catch(() => {});
+              opSignaling.setInflight(opId, opKey, opPromise);
+            }
             let result: unknown = {};
             if (m.method === "resumeSignal") {
               pool.assertAuthority();
@@ -823,6 +1053,8 @@ export async function start(
               const firstEntry=!lobbyGrant;
               result=await store.call('lobby-enter',b);
               if(firstEntry && (result as any).status==='waiting')notifyLobby(b.project,b.room);
+              if((result as any).status==='waiting')addLobbyWaiter(b.project,b.room,ws);
+              else removeLobbyWaiter(b.project,b.room,ws);
               lobbyGrant={token:b.token,project:b.project,room:b.room,session:b.session,incarnation:b.incarnation};
               clearTimeout(authDeadline);clearTimeout(lobbyTimer);
               lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number((result as any).expires_at)*1000)-Date.now()));
@@ -884,6 +1116,7 @@ export async function start(
                 // intent (single use, ban fencing, idempotency, outbox atomicity).
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
+                if (lobbyGrant) removeLobbyWaiter(lobbyGrant.project, lobbyGrant.room, ws);
                 clearTimeout(lobbyTimer);lobbyGrant=undefined;
                 pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
@@ -905,7 +1138,7 @@ export async function start(
                   // A change in the room's leading microphones reconciles at once,
                   // and again after the large-room challenger hold. Ordinary rooms
                   // already use a 100 ms averaged level window without an extra hold.
-                  home.shard.observer.on('volumes',rows=>{
+                  const onVolumes=(rows:any[])=>{
                     const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
                     const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();
                     // A receiver excludes itself: its weakest slot can cross the configured
@@ -918,7 +1151,9 @@ export async function start(
                     }
                     currentRoom.audioLead=lead;reconcileAudio(currentRoom);
                     setTimeout(()=>{if(currentRoom.peers.size)reconcileAudio(currentRoom);},210).unref();
-                  });
+                  };
+                  room.volumeHandlers.set(home.shard,onVolumes);
+                  home.shard.observer.on('volumes',onVolumes);
                 }
                 // Fresh admitted proof excludes the previous attachment.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
@@ -1067,7 +1302,7 @@ export async function start(
                   break;
                 }
                 case 'lobbySnapshot': result=await store.call('lobby-snapshot',{connection:peer.grant.connection});break;
-                case 'decideLobby': result=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});notifyLobby(peer.grant.project,peer.grant.room);break;
+                case 'decideLobby': result=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});notifyLobby(peer.grant.project,peer.grant.room);wakeLobbyWaiters(peer.grant.project,peer.grant.room);break;
                 case 'setRole': {
                   result=await store.call('lobby-role',{connection:peer.grant.connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
                   for(const target of room.peers)if(target.grant.subject===b.subject){
@@ -1177,6 +1412,7 @@ export async function start(
                   await pool.barrier();
                   peer.transports.delete(b.transportId);
                   for (const [id,p] of peer.producers) if(p.closed) {
+                    peer.signaling?.invalidateResultId("produce", id);
                     peer.producers.delete(id);
                     for(const other of room.peers) if(other!==peer) send(other.ws,{event:"producerClosed",data:{id}});
                   }
@@ -1331,6 +1567,13 @@ export async function start(
                   break;
                 }
                 // Only an explicitly constructed, isolated test instance exposes this fixture.
+                case "testHangRequest": {
+                  if(!options.testFaults || options.port===undefined)throw new Error("Unknown method");
+                  const ms=Math.max(50,Math.min(10000,Number(b.durationMs??2500)||2500));
+                  await new Promise(resolve=>setTimeout(resolve,ms));
+                  result={waitedMs:ms};
+                  break;
+                }
                 case "testPauseConsumer": {
                   if(!options.testFaults || options.port===undefined)throw new Error("Unknown method");
                   const c=peer.consumers.get(b.consumerId);
@@ -1405,6 +1648,7 @@ export async function start(
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
                   p.close();
+                  peer.signaling?.invalidateResultId("produce", p.id);
                   peer.producers.delete(p.id);room.audio.remove(p.id);room.publisherDemand.remove(p.id);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                   for (const other of room.peers)
                     if (other !== peer)
@@ -1421,15 +1665,25 @@ export async function start(
                   throw new Error("Unknown method");
               }
             }
+            if (opId && opKey && opSignaling && opPromise) {
+              opSignaling.setReply(opId, opKey, result);
+              opSignaling.clearInflight(opId, opPromise);
+              opResolve?.(result);
+            }
             send(ws, { id, result });
           } catch (e) {
+            if (opId && opSignaling && opPromise) {
+              opSignaling.clearInflight(opId, opPromise);
+              opReject?.(e);
+            }
             if (method === "renew" && peer) connectionLog("authority_renewal_failed", peer, e instanceof AuthError ? e.code : "internal_error");
+            const errorPayload = {
+              code: e instanceof AuthError ? e.code : "invalid_request",
+              message: (e as Error).message,
+            };
             send(ws, {
               id,
-              error: {
-                code: e instanceof AuthError ? e.code : "invalid_request",
-                message: (e as Error).message,
-              },
+              error: errorPayload,
             });
           }
         })
@@ -1440,6 +1694,7 @@ export async function start(
       ownCleanup(queue.finally(() => {
         if (lobbyGrant) {
           const grant = lobbyGrant;
+          removeLobbyWaiter(grant.project, grant.room, ws);
           ownCleanup(store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{}));
         }
         const current = peer, currentRoom = room;
@@ -1461,7 +1716,7 @@ export async function start(
       resolve,
     );
   });
-  }catch(error){await processing?.close();await stopWebhooks();clearInterval(delivery);clearInterval(transcriptionTimer);await transcriptionMaintenance;wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
+  }catch(error){clearInterval(lagWindowTimer);loopDelay.disable();await processing?.close();await stopWebhooks();clearInterval(delivery);clearInterval(transcriptionTimer);await transcriptionMaintenance;wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
     if (stallTrace) await stallTrace.close().catch(() => console.error("Stall trace write failed"));
     throw error;
   }
@@ -1472,6 +1727,8 @@ export async function start(
     server,
     store,
     close() {return closing??=(async()=>{
+      clearInterval(lagWindowTimer);
+      loopDelay.disable();
       await stopWebhooks();
       clearInterval(delivery);clearInterval(transcriptionTimer);
       await transcriptionMaintenance;
@@ -1481,10 +1738,17 @@ export async function start(
       await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
       await Promise.all([...wss.clients].map(ws=>new Promise<void>(done=>{
         if(ws.readyState===WebSocket.CLOSED){done();return;}
-        ws.once('close',()=>done());ws.terminate();
+        const fallback=setTimeout(()=>{try{ws.terminate();}catch{}done();},500);
+        fallback.unref?.();
+        ws.once('close',()=>{clearTimeout(fallback);done();});
+        try{
+          if(ws.readyState===WebSocket.OPEN)ws.close(1001,'gateway_shutdown');
+          else ws.terminate();
+        }catch{ws.terminate();}
       })));
       wss.close();
       for (const room of rooms.values()){clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.publisherDemand.close();room.pipes.close();room.captions.close();
+        for (const shard of room.shards) detachVolumeHandler(room,shard);
         for (const p of [...room.peers]) cleanup(p, room, false, false, "gateway_shutdown");}
       while(cleanupTasks.size)await Promise.all([...cleanupTasks]);
       await pool.close();
