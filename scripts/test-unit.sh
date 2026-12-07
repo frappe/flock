@@ -13,6 +13,7 @@ exec tsx --test --test-reporter=tap \
   tests/caption-processor.test.ts \
   tests/caption-room.test.ts \
   tests/caption-vad.test.ts \
+  tests/execution-pool-sim.test.ts \
   tests/framework-ssr.test.ts \
   tests/framework.test.ts \
   tests/initial-sdk-demand.test.ts \

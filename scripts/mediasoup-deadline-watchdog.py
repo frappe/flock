@@ -12,16 +12,48 @@ heartbeat_ms = int(sys.argv[2])
 timer = os.timerfd_create(time.CLOCK_BOOTTIME)
 workers = {}  # PID -> (pidfd, earliest pending deadline in boottime ms)
 buffer = b''
+outbox = bytearray()
+stdout_fd = sys.stdout.fileno()
+stdout_registered = False
+MAX_OUTBOX_BYTES = 4 * 1024 * 1024
 heartbeat = None
+
+
+class OutboxOverflowError(Exception):
+    pass
 
 
 def now_ms():
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
 
 
+def flush_outbox():
+    global stdout_registered
+    while outbox:
+        try:
+            n = os.write(stdout_fd, outbox)
+            if n <= 0:
+                break
+            del outbox[:n]
+        except BlockingIOError:
+            break
+        except BrokenPipeError:
+            raise EOFError from None
+    if outbox and not stdout_registered:
+        selector.register(stdout_fd, selectors.EVENT_WRITE, 'stdout')
+        stdout_registered = True
+    elif not outbox and stdout_registered:
+        selector.unregister(stdout_fd)
+        stdout_registered = False
+
+
 def reply(message):
     # A stopped or dead gateway must not block supervision.
-    os.write(sys.stdout.fileno(), (json.dumps(message) + '\n').encode())
+    payload = (json.dumps(message) + '\n').encode()
+    if len(outbox) + len(payload) > MAX_OUTBOX_BYTES:
+        raise OutboxOverflowError('Watchdog stdout outbox overflow')
+    outbox.extend(payload)
+    flush_outbox()
 
 
 def remove(pid, *, kill=False):
@@ -104,6 +136,8 @@ with selectors.DefaultSelector() as selector:
             for key, _ in selector.select():
                 if key.data == 'timer':
                     os.read(timer, 8)
+                elif key.data == 'stdout':
+                    flush_outbox()
                 elif key.data != 'gateway' and key.data in workers:
                     remove(key.data)
             # Drain queued heartbeats and close confirmations before checking
@@ -122,6 +156,12 @@ with selectors.DefaultSelector() as selector:
             expire(now_ms())
     except EOFError:
         pass
+    except OutboxOverflowError as exc:
+        try:
+            os.write(sys.stderr.fileno(), (f'Media authority watchdog error: {exc}; failing closed\n').encode())
+        except OSError:
+            pass
+        sys.exit(2)
     finally:
         for pid in list(workers):
             remove(pid, kill=True)

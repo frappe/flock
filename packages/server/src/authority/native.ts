@@ -1,5 +1,5 @@
 import { repoRoot } from '../paths.js';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -13,17 +13,48 @@ const library = dirname(require.resolve('mediasoup'));
 const { verifyMediasoupBindings }: { verifyMediasoupBindings(directory: string): void } =
   require(resolve(repoRoot, 'scripts/verify-mediasoup-bindings.cjs'));
 
+let verifiedCache: { path: string; fingerprint: string } | undefined;
+
+function statFingerprint(directory: string, workerPath: string): string {
+  const parts: string[] = [];
+  const push = (label: string, target: string) => {
+    const st = statSync(target);
+    parts.push(`${label}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`);
+  };
+  push('worker', workerPath);
+  push('pkg', resolve(directory, 'package.json'));
+  const libDir = resolve(directory, 'node/lib');
+  const walk = (dir: string, prefix: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = resolve(dir, entry.name);
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(full, rel);
+      else push(rel, full);
+    }
+  };
+  walk(libDir, '');
+  return createHash('sha256').update(parts.join('\n')).digest('hex');
+}
+
 export function verifyNative(): string {
+  const directory = resolve(library, '../..');
+  const path = resolve(directory, 'worker/out/Release/mediasoup-worker');
+  if (verifiedCache && verifiedCache.path === path) {
+    try {
+      if (statFingerprint(directory, path) === verifiedCache.fingerprint) {
+        return path;
+      }
+    } catch {}
+  }
   const pin = JSON.parse(readFileSync(resolve(repoRoot, 'scripts/mediasoup-release.json'), 'utf8'));
   if (mediasoup.version !== pin.version) {
     throw new Error('Install the pinned upstream mediasoup package with scripts/install.sh');
   }
-  const directory = resolve(library, '../..');
   verifyMediasoupBindings(directory);
-  const path = resolve(directory, 'worker/out/Release/mediasoup-worker');
   if (createHash('sha256').update(readFileSync(path)).digest('hex') !== pin.worker.sha256) {
     throw new Error('Install the verified mediasoup worker with scripts/install.sh');
   }
+  verifiedCache = { path, fingerprint: statFingerprint(directory, path) };
   return path;
 }
 

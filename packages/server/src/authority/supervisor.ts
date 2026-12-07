@@ -6,14 +6,48 @@ import type {types} from 'mediasoup';
 import {repoRoot} from '../paths.js';
 
 // /proc/uptime is CLOCK_BOOTTIME rounded down to a centisecond.
-export const bootMs = () => Math.round(Number(readFileSync('/proc/uptime','utf8').split(' ')[0])*1000);
+let bootAnchorUptime = -1;
+let bootAnchorPerf = 0;
+let lastBootMs = 0;
+export const bootMs = () => {
+  const perf = performance.now();
+  if (bootAnchorUptime < 0 || perf - bootAnchorPerf >= 100) {
+    const fresh = Math.floor(Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]) * 1000);
+    bootAnchorUptime = Math.max(lastBootMs, fresh);
+    bootAnchorPerf = perf;
+  }
+  const value = bootAnchorUptime + Math.floor(perf - bootAnchorPerf);
+  if (value > lastBootMs) lastBootMs = value;
+  return lastBootMs;
+};
 const heartbeatMs = 100;
-const heartbeatTimeoutMs = 1000;
+const defaultHeartbeatTimeoutMs = 1000;
 // Dispatch closes early enough that a loaded gateway's event-loop stalls do not
 // reach the supervisor's stop margin and take the whole Worker (ADR 0036).
-const closeMarginMs = 500;
+const defaultCloseMarginMs = 500;
 const stopMarginMs = 20;
+const confirmDumpTimeoutMs = 2500;
 const expired = () => new Error('flock_deadline_expired');
+
+function configuredMs(name: string, fallback: number, min: number, max: number) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer from ${min} to ${max}`);
+  }
+  return value;
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms).unref();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 type Resource = types.Transport | types.Producer | types.Consumer;
 type Reply = {resolve: () => void; reject: (error: Error) => void};
@@ -33,6 +67,7 @@ export class AuthoritySupervisor {
   private exited: Promise<unknown>;
 
   private constructor(private onFailure?: () => void) {
+    const heartbeatTimeoutMs = configuredMs('FLOCK_WATCHDOG_HEARTBEAT_TIMEOUT_MS', defaultHeartbeatTimeoutMs, 1000, 30000);
     this.heartbeatThread = new Worker(resolve(repoRoot, 'scripts/mediasoup-gateway-heartbeat.cjs'), {
       workerData: {
         python: process.env.FLOCK_WATCHDOG_PYTHON ?? 'python3',
@@ -117,6 +152,9 @@ export class AuthoritySupervisor {
       }
       return acknowledged;
     };
+    const configuredCloseMargin = configuredMs('FLOCK_RESOURCE_CLOSE_MARGIN_MS', defaultCloseMarginMs, 75, 5000);
+    const adaptiveCloseMargin = (remaining: number) =>
+      remaining > 150 ? Math.min(configuredCloseMargin, Math.max(75, Math.floor(remaining * 0.5))) : 75;
     function confirmClose(key: object) {
       if (!deadlines.has(key) || worker.closed) return;
       closed.add(key);
@@ -128,7 +166,7 @@ export class AuthoritySupervisor {
         closed.clear();
         // A JS close only queues a native request. A subsequent dump on the
         // same ordered channel confirms the Worker processed those closes.
-        void worker.dump().then(() => {
+        void withTimeout(worker.dump(), confirmDumpTimeoutMs, 'worker.dump').then(() => {
           for (const key of closing) deadlines.delete(key);
           return publish();
         }).catch(() => {});
@@ -140,11 +178,14 @@ export class AuthoritySupervisor {
       let cutoff = Infinity;
       resources.set(resource.id, {async arm(deadline) {
         const now = bootMs();
-        if (resource.closed || worker.closed || now >= cutoff || deadline - closeMarginMs <= now) throw expired();
-        cutoff = deadline - closeMarginMs;
+        const closeMargin = adaptiveCloseMargin(deadline - now);
+        if (resource.closed || worker.closed || now >= cutoff || deadline - closeMargin <= now) throw expired();
+        cutoff = deadline - closeMargin;
         deadlines.set(resource, deadline - stopMarginMs);
         clearTimeout(timer);
-        timer = setTimeout(() => resource.close(), cutoff - now).unref();
+        timer = setTimeout(() => {
+          try { resource.close(); } catch {}
+        }, Math.max(1, cutoff - now)).unref();
         await publish();
         if (resource.closed || worker.closed || bootMs() >= cutoff) throw expired();
       }});
@@ -163,8 +204,10 @@ export class AuthoritySupervisor {
           // A Pipe Consumer can forward inside the Worker before create()
           // returns. Cover the in-flight allocation with its own deadline.
           const pending = {};
-          const cutoff = deadline - closeMarginMs;
-          if (transport.closed || cutoff <= bootMs()) throw expired();
+          const now = bootMs();
+          const closeMargin = adaptiveCloseMargin(deadline - now);
+          const cutoff = deadline - closeMargin;
+          if (transport.closed || cutoff <= now) throw expired();
           deadlines.set(pending, deadline - stopMarginMs);
           let resource: Resource | undefined;
           try {

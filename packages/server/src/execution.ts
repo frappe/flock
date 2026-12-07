@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {once} from 'node:events';
 import {AuthError} from './auth.js';
-import {availableParallelism} from 'node:os';
+import {availableParallelism,hostname} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import * as mediasoup from 'mediasoup';
 import {bootMs,createAuthorityWorker} from './authority/native.js';
@@ -9,6 +9,50 @@ import {AuthoritySupervisor} from './authority/supervisor.js';
 import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
 type Store={call<T=any>(method:string,body:unknown):Promise<T>};
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:mediasoup.types.AudioLevelObserver;lease:number;index:number;participants:number};
+export type SlotState='spawning'|'live'|'evicting'|'dead';
+export class ChannelTimeoutError extends Error{}
+const nodeIdentity=process.env.FLOCK_NODE_ID||(hostname()||'local').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,64)||'local';
+
+export function configuredMs(name:string,fallback:number,min:number,max:number){
+ const raw=process.env[name];
+ if(raw===undefined||raw==='')return fallback;
+ const value=Number(raw);
+ if(!Number.isSafeInteger(value)||value<min||value>max){
+  throw new Error(`${name} must be an integer from ${min} to ${max}`);
+ }
+ return value;
+}
+
+export function withChannelTimeout<T>(work:Promise<T>,ms:number,label:string,pauseGraceMs=25):Promise<T>{
+ let settled=false;
+ let timer:NodeJS.Timeout|undefined;
+ let grace:NodeJS.Timeout|undefined;
+ return new Promise<T>((resolve,reject)=>{
+  work.then(
+   value=>{if(!settled){settled=true;clearTimeout(timer);clearTimeout(grace);resolve(value);}},
+   error=>{if(!settled){settled=true;clearTimeout(timer);clearTimeout(grace);reject(error);}},
+  );
+  timer=setTimeout(()=>{
+   if(settled)return;
+   setImmediate(()=>{
+    if(settled)return;
+    if(pauseGraceMs<=0){
+     settled=true;
+     reject(new ChannelTimeoutError(`${label} timed out after ${ms}ms`));
+     return;
+    }
+    grace=setTimeout(()=>{
+     if(settled)return;
+     settled=true;
+     reject(new ChannelTimeoutError(`${label} timed out after ${ms}ms`));
+    },pauseGraceMs);
+    grace.unref();
+   });
+  },ms);
+  timer.unref();
+ });
+}
+
 export function workerPortPlan(base:number,count:number,production=true){
  if(!Number.isSafeInteger(count)||count<1||count>32)throw Error('Worker count must be an integer from 1 to 32');
  const ports=Array.from({length:count},(_,i)=>base+i);
@@ -17,28 +61,92 @@ export function workerPortPlan(base:number,count:number,production=true){
   throw Error('Worker port plan overlaps a reserved range or is invalid');
  return ports;
 }
+
 const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2},{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':1000}}];
 const placementSampleMs=250;
 type PlacementCpu={previous?:{at:number;total:number};smoothed?:number;reading?:boolean;busy:boolean};
 type PlacementMetrics={videoConsumers?:(index:number)=>number;cpuPercent?:(index:number)=>number};
-type PoolOptions={base:number;count?:number;roomWorkerParticipantLimit?:number;placementMetrics?:PlacementMetrics;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void};
+export type SupervisorLike={available:boolean;close():Promise<void>};
+export type PoolDeps={
+ startSupervisor:(onFailure:()=>void)=>Promise<SupervisorLike>;
+ createWorker:(settings:mediasoup.types.WorkerSettings,supervisor?:SupervisorLike)=>Promise<mediasoup.types.Worker>;
+ readProcessStart:(pid:number)=>string;
+ isProcessAlive:(pid:number,started:string)=>boolean;
+ killProcess:(pid:number,signal:NodeJS.Signals)=>void;
+ verifyUdp:(port:number,pid:number,receive:number,send:number,policy:ReturnType<typeof udpGrantPolicy>)=>Promise<Awaited<ReturnType<typeof verifyUdpGrant>>>;
+ delay:(ms:number)=>Promise<void>;
+};
+type PoolOptions={
+ base:number;count?:number;roomWorkerParticipantLimit?:number;placementMetrics?:PlacementMetrics;
+ fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;
+ channelTimeoutMs?:number;supervisorRestartMs?:number;pauseGraceMs?:number;retryBaseMs?:number;
+ onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void;
+ deps?:Partial<PoolDeps>;
+};
+type Slot={
+ epoch:number;state:SlotState;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;
+ load:number;videoConsumers:number;placementCpu:PlacementCpu;port:number;started:string;
+ udpStartup:Awaited<ReturnType<typeof verifyUdpGrant>>;consecutiveChannelTimeouts:number;
+ probeFlight?:Promise<void>;
+};
+type UnretiredEntry={shard:ExecutionShard;pid:number;started:string};
+
+const defaultDeps:PoolDeps={
+ startSupervisor:onFailure=>AuthoritySupervisor.start(onFailure),
+ createWorker:(settings,supervisor)=>createAuthorityWorker(settings,supervisor as AuthoritySupervisor|undefined),
+ readProcessStart:pid=>readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19],
+ isProcessAlive:(pid,started)=>{
+  let stat:string|undefined;
+  try{stat=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1];}catch(error:any){if(error.code==='ENOENT')return false;throw error;}
+  return !!stat&&stat.split(' ')[19]===started&&!stat.startsWith('Z');
+ },
+ killProcess:(pid,signal)=>{process.kill(pid,signal);},
+ verifyUdp:(port,pid,receive,send,policy)=>verifyUdpGrant(port,pid,receive,send,policy),
+ delay:ms=>new Promise(resolve=>{const t=setTimeout(resolve,ms);t.unref();}),
+};
+
+function isTransientRetireError(error:unknown){
+ return error instanceof TypeError
+  ||(error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name))
+  ||(error instanceof AuthError&&error.code==='control_unavailable');
+}
 
 /** Owns reservation load, native allocations and durable execution generations.
  * A reservation is released once on failure or participant departure. Router and
  * lease details stay at this internal gateway seam, never in client requests. */
 export class ExecutionPool{
- private slots:{worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;load:number;videoConsumers:number;placementCpu:PlacementCpu;port:number;dead:boolean;started:string;udpStartup:Awaited<ReturnType<typeof verifyUdpGrant>>}[]=[];
+ private slots:Slot[]=[];
+ private slotEpochs:number[]=[];
+ private nextEpoch=0;
+ private supervisorEpoch=0;
  private cohort=randomUUID();
  private roomLoads=new Map<string,Map<number,number>>();
  private inventory=new Set<ExecutionShard>();
+ private unretired=new Map<string,UnretiredEntry>();
  private cpu=new Map<number,{at:number;total:number}>();
  private placementTimer?:NodeJS.Timeout;
+ private unretiredTimer?:NodeJS.Timeout;
+ private sweepingUnretired=false;
  private closing=false;
- private supervisor?:AuthoritySupervisor;
+ private supervisor?:SupervisorLike;
+ private supervisorRecovery?:Promise<void>;
+ private supervisorRestartTimer?:NodeJS.Timeout;
  private failures=new Set<Promise<void>>();
  private stopped=new Set<string>();
  private shards=new Map<string,Promise<ExecutionShard>>();
- private constructor(private store:Store,private options:PoolOptions & {busyCpuPercent:number;udpPolicy:ReturnType<typeof udpGrantPolicy>}){}
+ private wakeWaiters=new Set<()=>void>();
+ private deps:PoolDeps;
+ private channelTimeoutMs:number;
+ private supervisorRestartMs:number;
+ private pauseGraceMs:number;
+ private retryBaseMs:number;
+ private constructor(private store:Store,private options:PoolOptions & {busyCpuPercent:number;udpPolicy:ReturnType<typeof udpGrantPolicy>}){
+  this.deps={...defaultDeps,...options.deps};
+  this.channelTimeoutMs=options.channelTimeoutMs??configuredMs('FLOCK_WORKER_CHANNEL_TIMEOUT_MS',2500,500,15000);
+  this.supervisorRestartMs=options.supervisorRestartMs??configuredMs('FLOCK_SUPERVISOR_RESTART_MS',2000,0,60000);
+  this.pauseGraceMs=options.pauseGraceMs??25;
+  this.retryBaseMs=options.retryBaseMs??250;
+ }
  static async create(store:Store,options:PoolOptions){
   const limit=options.roomWorkerParticipantLimit??200;
   if(!Number.isSafeInteger(limit)||limit<1)throw Error('Room Worker participant limit must be a positive safe integer');
@@ -52,24 +160,197 @@ export class ExecutionPool{
   const health=await store.call<any>('health',{});
   if(!health.execution_protocols?.includes(2)||!health.execution_cohorts)throw Error('Control must support execution protocol 2 before Worker placement');
   try{
-   pool.supervisor=await AuthoritySupervisor.start(options.onAuthorityFailure);
-   for(const port of ports)pool.slots.push(await pool.spawn(port,pool.slots.length));
+   pool.supervisor=await pool.deps.startSupervisor(()=>pool.handleSupervisorFailure());
+   for(const port of ports){
+    const index=pool.slots.length;
+    const epoch=++pool.nextEpoch;
+    pool.slotEpochs[index]=epoch;
+    pool.slots.push(await pool.spawn(port,index,epoch));
+   }
    if(!options.placementMetrics?.cpuPercent){
-    const sample=()=>{for(const slot of pool.slots)void pool.samplePlacementCpu(slot);};
+    const sample=()=>{for(let i=0;i<pool.slots.length;i++)void pool.samplePlacementCpu(i,pool.slots[i]);};
     sample();
     pool.placementTimer=setInterval(sample,placementSampleMs).unref();
    }
+   pool.unretiredTimer=setInterval(()=>{void pool.sweepUnretired();},15_000).unref();
    return pool;
   }catch(error){await pool.close();throw error;}
  }
- private async spawn(port:number,index:number){
-  const worker=await createAuthorityWorker({rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'},this.supervisor);
+ private scheduleSupervisorRestart(){
+  if(this.closing||this.supervisorRestartMs===0||this.supervisorRecovery||this.supervisorRestartTimer)return;
+  this.supervisorRestartTimer=setTimeout(()=>{
+   this.supervisorRestartTimer=undefined;
+   if(this.closing||this.supervisorRecovery)return;
+   const recovery=this.restartSupervisor()
+    .catch(error=>console.error('Authority supervisor recovery failed',String(error)))
+    .finally(()=>{
+     if(this.supervisorRecovery===recovery)this.supervisorRecovery=undefined;
+     if(!this.closing&&!this.authorityAvailable&&this.supervisorRestartMs>0){
+      this.scheduleSupervisorRestart();
+     }
+    });
+   this.supervisorRecovery=recovery;
+  },this.supervisorRestartMs);
+  this.supervisorRestartTimer.unref();
+ }
+ private handleSupervisorFailure(){
+  this.supervisorEpoch++;
+  try{this.options.onAuthorityFailure?.();}catch(error){console.error('Authority failure callback error',String(error));}
+  this.scheduleSupervisorRestart();
+ }
+ private async closeWorker(worker:mediasoup.types.Worker){
+  if(worker.subprocessClosed)return;
+  const done=once(worker,'subprocessclose');
+  try{worker.close();}catch{}
+  await withChannelTimeout(done,2000,'worker.subprocessclose',0).catch(()=>{
+   try{this.deps.killProcess(worker.pid,'SIGKILL');}catch{}
+  });
+ }
+ private wait(ms:number){
+  if(this.closing)return Promise.resolve();
+  return new Promise<void>(resolve=>{
+   let done=false;
+   const finish=()=>{if(!done){done=true;this.wakeWaiters.delete(finish);resolve();}};
+   this.wakeWaiters.add(finish);
+   void this.deps.delay(ms).then(finish);
+  });
+ }
+ private async proveStopped(pid:number,started:string){
+  // The native exit is an independent stop proof. An error notification alone
+  // cannot authorize retirement: verify the owned PID/start-time is gone or a
+  // zombie first, killing only that exact child if it is unexpectedly still live.
+  for(let attempt=0;;attempt++){
+   if(!this.deps.isProcessAlive(pid,started))return;
+   if(attempt===0)try{this.deps.killProcess(pid,'SIGKILL');}catch{}
+   if(attempt>200)throw Error('Native Worker stop proof unavailable');
+   await this.deps.delay(10);
+  }
+ }
+ private async retireEntryBounded(entry:UnretiredEntry,maxAttempts=3){
+  let delay=this.retryBaseMs;
+  for(let attempt=0;attempt<maxAttempts&&!this.closing;attempt++){
+   try{
+    await this.store.call('retire',{project:entry.shard.project,session:entry.shard.session,generation:entry.shard.generation});
+    this.unretired.delete(entry.shard.generation);
+    return;
+   }catch(error){
+    // Retirement is idempotent after stop proof. A lost reply must not
+    // permanently disable the slot or let a new generation bypass fencing.
+    if(!isTransientRetireError(error)){
+     this.unretired.delete(entry.shard.generation);
+     console.error('Shard retirement non-transient error',entry.shard.generation,String(error));
+     return;
+    }
+    if(attempt+1<maxAttempts){
+     await this.wait(delay);
+     delay=Math.min(delay*2,2000);
+    }
+   }
+  }
+ }
+ private async retireEntriesBounded(entries:UnretiredEntry[],maxAttempts=3,concurrency=8){
+  for(let offset=0;offset<entries.length&&!this.closing;offset+=concurrency){
+   const batch=entries.slice(offset,offset+concurrency);
+   await Promise.allSettled(batch.map(entry=>this.retireEntryBounded(entry,maxAttempts)));
+  }
+ }
+ async sweepUnretired(){
+  if(this.closing||this.sweepingUnretired||!this.unretired.size)return;
+  this.sweepingUnretired=true;
   try{
-   const started=readFileSync(`/proc/${worker.pid}/stat`,'utf8').split(') ')[1].split(' ')[19];
+   const pending=[...this.unretired.values()].filter(e=>this.stopped.has(e.shard.generation));
+   if(pending.length)await this.retireEntriesBounded(pending,1,8);
+  }finally{this.sweepingUnretired=false;}
+ }
+ private async restartSupervisor(){
+  const runEpoch=++this.supervisorEpoch;
+  const oldSupervisor=this.supervisor;
+  this.supervisor=undefined;
+  await oldSupervisor?.close().catch(()=>{});
+  const oldSlots=[...this.slots];
+  const slotTargetEpochs=oldSlots.map((slot,i)=>{
+   slot.state='dead';
+   const next=++this.nextEpoch;
+   this.slotEpochs[i]=next;
+   return next;
+  });
+  await Promise.all(oldSlots.map(async s=>{
+   await this.closeWorker(s.worker);
+   await this.proveStopped(s.worker.pid,s.started);
+  }));
+  const stale=new Map<string,UnretiredEntry>(this.unretired);
+  const resolvedShards=await Promise.allSettled([...this.shards].map(async ([key,pending])=>({key,shard:await pending})));
+  for(const outcome of resolvedShards){
+   if(outcome.status!=='fulfilled'||!outcome.value.shard)continue;
+   const {key,shard}=outcome.value;
+   this.stopped.add(shard.generation);
+   this.inventory.delete(shard);
+   this.shards.delete(key);
+   if(!stale.has(shard.generation)){
+    const owner=oldSlots.find(s=>s.worker===shard.worker);
+    stale.set(shard.generation,{shard,pid:shard.worker.pid,started:owner?.started??''});
+   }
+  }
+  const staleList=[...stale.values()];
+  await Promise.all(staleList.map(async entry=>{
+   this.stopped.add(entry.shard.generation);
+   this.unretired.set(entry.shard.generation,entry);
+   if(entry.started)await this.proveStopped(entry.pid,entry.started);
+  }));
+  await this.retireEntriesBounded(staleList,3,8);
+  let backoff=this.retryBaseMs;
+  while(!this.closing&&this.supervisorEpoch===runEpoch){
+   let next:SupervisorLike|undefined;
+   try{
+    this.cohort=randomUUID();
+    next=await this.deps.startSupervisor(()=>this.handleSupervisorFailure());
+    if(this.closing||this.supervisorEpoch!==runEpoch){
+     await next.close().catch(()=>{});
+     return;
+    }
+    this.supervisor=next;
+    break;
+   }catch(error){
+    if(next)await next.close().catch(()=>{});
+    console.error('Authority supervisor restart retrying',String(error));
+    await this.wait(backoff);
+    backoff=Math.min(backoff*2,5000);
+   }
+  }
+  if(this.closing||this.supervisorEpoch!==runEpoch||!this.authorityAvailable)return;
+  await Promise.all(oldSlots.map((slot,i)=>{
+   if(this.slotEpochs[i]===slotTargetEpochs[i])slot.state='spawning';
+   return this.spawnSlotWithRetry(i,slot.port,slotTargetEpochs[i],runEpoch);
+  }));
+ }
+ private async spawnSlotWithRetry(index:number,port:number,expectedEpoch:number,expectedSupervisorEpoch:number){
+  let spawnDelay=this.retryBaseMs;
+  while(this.authorityAvailable&&!this.closing&&this.slotEpochs[index]===expectedEpoch&&this.supervisorEpoch===expectedSupervisorEpoch){
+   let replacement:Slot|undefined;
+   try{
+    replacement=await this.spawn(port,index,expectedEpoch);
+    if(!this.authorityAvailable||this.closing||this.slotEpochs[index]!==expectedEpoch||this.supervisorEpoch!==expectedSupervisorEpoch){
+     await this.closeWorker(replacement.worker);
+     return;
+    }
+    this.slots[index]=replacement;
+    return;
+   }catch(error){
+    if(replacement)await this.closeWorker(replacement.worker);
+    console.error('Worker replacement spawn retrying',index,String(error));
+    await this.wait(spawnDelay);
+    spawnDelay=Math.min(spawnDelay*2,5000);
+   }
+  }
+ }
+ private async spawn(port:number,index:number,epoch:number):Promise<Slot>{
+  const worker=await this.deps.createWorker({rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'},this.supervisor);
+  try{
+   const started=this.deps.readProcessStart(worker.pid);
    const rtc=await worker.createWebRtcServer({listenInfos:[...(this.options.tcp?[{protocol:'tcp' as const,ip:'127.0.0.1',port}]:[]),{protocol:'udp',ip:process.env.RTC_LISTEN_IP??'127.0.0.1',announcedAddress:process.env.RTC_ANNOUNCED_IP??'127.0.0.1',port,recvBufferSize:this.options.receive,sendBufferSize:this.options.send}]});
-   const udpStartup=await verifyUdpGrant(port,worker.pid,this.options.receive,this.options.send,this.options.udpPolicy);
+   const udpStartup=await this.deps.verifyUdp(port,worker.pid,this.options.receive,this.options.send,this.options.udpPolicy);
    if(worker.closed)throw Error('Worker closed before UDP listener qualification');
-   const slot={worker,rtc,port,load:0,videoConsumers:0,placementCpu:{busy:false},dead:false,started,udpStartup};
+   const slot:Slot={epoch,state:'live',worker,rtc,port,load:0,videoConsumers:0,placementCpu:{busy:false},started,udpStartup,consecutiveChannelTimeouts:0};
    worker.observer.on('newrouter',router=>{
     router.observer.on('newtransport',transport=>{
      transport.observer.on('newconsumer',consumer=>{
@@ -88,51 +369,71 @@ export class ExecutionPool{
     });
    });
    worker.on('died',()=>{
-    slot.dead=true;
-    const flight=this.recover(index,slot).catch(error=>console.error('Worker replacement unavailable',index,String(error)));
+    if(this.closing||slot.state!=='live'||this.slots[index]!==slot||this.slotEpochs[index]!==slot.epoch)return;
+    slot.state='dead';
+    const recoveryEpoch=++this.nextEpoch;
+    this.slotEpochs[index]=recoveryEpoch;
+    const expectedSupervisorEpoch=this.supervisorEpoch;
+    const flight=this.recover(index,slot,recoveryEpoch,expectedSupervisorEpoch)
+     .catch(error=>console.error('Worker replacement unavailable',index,String(error)));
     this.failures.add(flight);void flight.finally(()=>this.failures.delete(flight));
    });
    return slot;
-  }catch(error){if(!worker.subprocessClosed){const done=once(worker,'subprocessclose');worker.close();await done;}throw error;}
+  }catch(error){await this.closeWorker(worker);throw error;}
  }
- private async recover(index:number,slot:ExecutionPool['slots'][number]){
-  // The native exit is an independent stop proof. An error notification alone
-  // cannot authorize retirement: verify the owned PID/start-time is gone or a
-  // zombie first, killing only that exact child if it is unexpectedly still live.
-  for(let attempt=0;;attempt++){
-   let stat:string|undefined;
-   try{stat=readFileSync(`/proc/${slot.worker.pid}/stat`,'utf8').split(') ')[1];}catch(error:any){if(error.code!=='ENOENT')throw error;}
-   if(!stat||stat.split(' ')[19]!==slot.started||stat.startsWith('Z'))break;
-   if(attempt===0)process.kill(slot.worker.pid,'SIGKILL');
-   if(attempt>100)throw Error('Native Worker stop proof unavailable');
-   await new Promise(r=>setTimeout(r,10));
+ private async verifyChannelOrEvict(index:number,slot:Slot,error:unknown){
+  if(!(error instanceof ChannelTimeoutError)||this.closing||slot.state!=='live'||this.slots[index]!==slot)return;
+  if(slot.probeFlight){
+   await slot.probeFlight;
+   return;
   }
+  slot.consecutiveChannelTimeouts++;
+  let probe:Promise<void>|undefined;
+  probe=(async()=>{
+   try{
+    await withChannelTimeout(slot.worker.dump(),Math.min(this.channelTimeoutMs,1000),'worker.probe',this.pauseGraceMs);
+    slot.consecutiveChannelTimeouts=0;
+   }catch(probeError){
+    if(probeError instanceof ChannelTimeoutError&&slot.state==='live'&&this.slots[index]===slot){
+     this.evictUnresponsive(index,slot);
+    }
+   }finally{
+    if(slot.probeFlight===probe)slot.probeFlight=undefined;
+   }
+  })();
+  slot.probeFlight=probe;
+  await probe;
+ }
+ private evictUnresponsive(index:number,slot:Slot){
+  if(slot.state!=='live'||this.slots[index]!==slot||this.slotEpochs[index]!==slot.epoch||this.closing)return;
+  slot.state='evicting';
+  const recoveryEpoch=++this.nextEpoch;
+  this.slotEpochs[index]=recoveryEpoch;
+  const expectedSupervisorEpoch=this.supervisorEpoch;
+  console.error('Unresponsive mediasoup Worker channel, replacing slot',index,slot.worker.pid);
+  try{this.deps.killProcess(slot.worker.pid,'SIGKILL');}catch{}
+  try{slot.worker.close();}catch{}
+  const flight=this.recover(index,slot,recoveryEpoch,expectedSupervisorEpoch)
+   .catch(error=>console.error('Worker replacement unavailable',index,String(error)));
+  this.failures.add(flight);void flight.finally(()=>this.failures.delete(flight));
+ }
+ private async recover(index:number,slot:Slot,expectedEpoch:number,expectedSupervisorEpoch:number){
+  await this.proveStopped(slot.worker.pid,slot.started);
   const affected:ExecutionShard[]=[];
   for(const [key,pending]of [...this.shards]){
    const shard=await pending.catch(()=>undefined);
    if(shard?.worker===slot.worker){this.stopped.add(shard.generation);this.inventory.delete(shard);this.shards.delete(key);affected.push(shard);}
   }
-  for(const shard of affected){
-   let delay=250;
-   while(this.authorityAvailable){
-    try{
-     await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
-     break;
-    }catch(error){
-     // Retirement is idempotent after stop proof. A lost reply must not
-     // permanently disable the slot or let a new generation bypass fencing.
-     if(!(error instanceof TypeError)&&!(error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name))
-       &&!(error instanceof AuthError&&error.code==='control_unavailable'))throw error;
-     await new Promise(resolve=>setTimeout(resolve,delay));
-     delay=Math.min(delay*2,1000);
-    }
-   }
-  }
-  await this.options.onFailure?.(affected);
-  if(!this.authorityAvailable)return;
-  const replacement=await this.spawn(slot.port,index);
-  if(!this.authorityAvailable){replacement.worker.close();return;}
-  this.slots[index]=replacement;
+  const affectedEntries=affected.map(shard=>{
+   const entry={shard,pid:slot.worker.pid,started:slot.started};
+   this.unretired.set(shard.generation,entry);
+   return entry;
+  });
+  await this.retireEntriesBounded(affectedEntries,3,8);
+  try{await this.options.onFailure?.(affected);}catch(error){console.error('Worker failure notification error',String(error));}
+  if(!this.authorityAvailable||this.closing||this.slotEpochs[index]!==expectedEpoch||this.supervisorEpoch!==expectedSupervisorEpoch)return;
+  slot.state='spawning';
+  await this.spawnSlotWithRetry(index,slot.port,expectedEpoch,expectedSupervisorEpoch);
  }
  private updatePlacementCpu(cpu:PlacementCpu,percent:number){
   const threshold=this.options.busyCpuPercent;
@@ -140,24 +441,27 @@ export class ExecutionPool{
   // A busy Worker must recover below the lower threshold before taking joins again.
   cpu.busy=cpu.busy?cpu.smoothed>=threshold*0.9:cpu.smoothed>threshold;
  }
- private async samplePlacementCpu(slot:ExecutionPool['slots'][number]){
+ private async samplePlacementCpu(index:number,slot:Slot){
   const cpu=slot.placementCpu;
-  if(cpu.reading||slot.dead||slot.worker.closed)return;
+  if(cpu.reading||slot.state!=='live'||slot.worker.closed)return;
   cpu.reading=true;
   try{
-   const usage=await slot.worker.getResourceUsage();
+   const usage=await withChannelTimeout(slot.worker.getResourceUsage(),this.channelTimeoutMs,'worker.getResourceUsage',this.pauseGraceMs);
+   slot.consecutiveChannelTimeouts=0;
    const at=performance.now(),total=usage.ru_utime+usage.ru_stime,previous=cpu.previous;
    cpu.previous={at,total};
    if(previous&&at>previous.at)this.updatePlacementCpu(cpu,100*(total-previous.total)/(at-previous.at));
-  }catch{
+  }catch(error){
    // Keep the last completed sample if a Worker cannot answer this interval.
+   if(error instanceof ChannelTimeoutError)void this.verifyChannelOrEvict(index,slot,error);
   }finally{cpu.reading=false;}
  }
  get authorityAvailable(){return !this.closing&&this.supervisor?.available===true;}
+ get degraded(){return this.slots.some(s=>s.state!=='live'||s.worker.closed);}
  assertAuthority(){if(!this.authorityAvailable)throw new AuthError('replacement_unavailable','Media authority supervisor unavailable');}
  async reserve(project:string,session:string){
   this.assertAuthority();
-  const healthy=this.slots.map((s,index)=>({s,index})).filter(({s})=>!s.dead&&!s.worker.closed);
+  const healthy=this.slots.map((s,index)=>({s,index})).filter(({s})=>s.state==='live'&&!s.worker.closed);
   if(!healthy.length)throw new AuthError('replacement_unavailable','No healthy execution Worker');
   const candidates=healthy.filter(({s})=>s.load<this.options.roomWorkerParticipantLimit!);
   if(!candidates.length){
@@ -202,7 +506,7 @@ export class ExecutionPool{
     try{
      const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
      const shard:ExecutionShard={id:String(index),generation:randomUUID(),project,session,worker:slot.worker,rtc:slot.rtc,router,observer,lease:0,index,participants:0};
-     await this.renew(shard);this.inventory.add(shard);return shard;
+     await this.renew(shard);this.inventory.add(shard);this.unretired.set(shard.generation,{shard,pid:slot.worker.pid,started:slot.started});return shard;
     }catch(error){router.close();throw error;}
    })();this.shards.set(key,pending);
    void pending.catch(()=>{if(this.shards.get(key)===pending)this.shards.delete(key);});
@@ -213,7 +517,7 @@ export class ExecutionPool{
   this.assertAuthority();
   const before=bootMs();
   if(shard.lease&&before>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
-  await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:'local',worker_id:String(shard.worker.pid),shard_id:shard.id,cohort_id:this.cohort,execution_protocol:2});
+  await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:nodeIdentity,worker_id:String(shard.worker.pid),shard_id:shard.id,cohort_id:this.cohort,execution_protocol:2});
   this.assertAuthority();
   if(shard.lease&&bootMs()>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
   shard.lease=before+(this.options.nativeLeaseMs??60000)-100;
@@ -221,24 +525,71 @@ export class ExecutionPool{
  async retire(shard:ExecutionShard){
   const key=JSON.stringify([shard.project,shard.session,shard.index]);
   shard.router.close();this.inventory.delete(shard);this.shards.delete(key);
-  if(!shard.worker.closed)await shard.worker.dump();
+  if(!shard.worker.closed){
+   try{
+    await withChannelTimeout(shard.worker.dump(),this.channelTimeoutMs,'worker.dump',this.pauseGraceMs);
+    const slot=this.slots[shard.index];
+    if(slot&&slot.worker===shard.worker)slot.consecutiveChannelTimeouts=0;
+   }catch(error){
+    const slot=this.slots[shard.index];
+    if(slot&&slot.worker===shard.worker)await this.verifyChannelOrEvict(shard.index,slot,error);
+    throw error;
+   }
+  }
   else if(!this.stopped.has(shard.generation))throw Error('Native stop proof unavailable');
   await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
+  this.unretired.delete(shard.generation);
+ }
+ async dumpOrEvict(shard:ExecutionShard){
+  if(shard.worker.closed)throw Error('Native stop proof pending');
+  const slot=this.slots[shard.index];
+  try{
+   await withChannelTimeout(shard.worker.dump(),this.channelTimeoutMs,'worker.dump',this.pauseGraceMs);
+   if(slot&&slot.worker===shard.worker)slot.consecutiveChannelTimeouts=0;
+  }catch(error){
+   if(slot&&slot.worker===shard.worker)await this.verifyChannelOrEvict(shard.index,slot,error);
+   throw error;
+  }
  }
  activeShards(){return [...this.inventory];}
+ unretiredCount(){return this.unretired.size;}
+ slotStates(){return this.slots.map((s,index)=>({index,epoch:s.epoch,state:s.state,pid:s.worker.pid,available:s.state==='live'&&!s.worker.closed}));}
  async udp(index=0){
   const slot=this.slots[index];
   return {...await udpObservation(slot.port,this.options.receive,this.options.send),startup:slot.udpStartup};
  }
  async snapshot(){return Promise.all(this.slots.map(async(s,index)=>{
   const udp=await this.udp(index);
-  const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,available:!s.dead&&!s.worker.closed,udp};
+  const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,state:s.state,available:s.state==='live'&&!s.worker.closed,udp};
   try{
-   const [usage,dumps]=await Promise.all([s.worker.getResourceUsage(),Promise.all([...this.inventory].filter(shard=>shard.worker===s.worker&&!shard.router.closed).map(shard=>shard.router.dump()))]);
+   const [usage,dumps]=await withChannelTimeout(Promise.all([s.worker.getResourceUsage(),Promise.all([...this.inventory].filter(shard=>shard.worker===s.worker&&!shard.router.closed).map(shard=>shard.router.dump()))]),this.channelTimeoutMs,'worker.snapshot',this.pauseGraceMs);
+   s.consecutiveChannelTimeouts=0;
    const at=performance.now(),total=usage.ru_utime+usage.ru_stime,previous=this.cpu.get(s.worker.pid);this.cpu.set(s.worker.pid,{at,total});
    return {...base,cpu:{percent:previous&&at>previous.at?100*(total-previous.total)/(at-previous.at):null,userMs:usage.ru_utime,systemMs:usage.ru_stime},maxRssKiB:usage.ru_maxrss,transports:dumps.reduce((n,d)=>n+d.transportIds.length,0),consumers:dumps.reduce((n,d)=>n+d.mapConsumerIdProducerId.length,0),producers:dumps.reduce((n,d)=>n+d.mapProducerIdConsumerIds.length,0)};
   }catch{return {...base,cpu:{percent:null,userMs:null,systemMs:null},maxRssKiB:null,transports:null,consumers:null,producers:null};}
  }));}
- async barrier(){await Promise.all(this.slots.filter(s=>!s.dead&&!s.worker.closed).map(s=>s.worker.dump()));}
- async close(){this.closing=true;clearInterval(this.placementTimer);await Promise.all(this.failures);await Promise.all(this.slots.map(async s=>{if(s.worker.subprocessClosed)return;const done=once(s.worker,'subprocessclose');s.worker.close();await done;}));await this.supervisor?.close();}
+ async barrier(){
+  await Promise.all(this.slots.map(async(s,index)=>{
+   if(s.state!=='live'||s.worker.closed)return;
+   try{
+    await withChannelTimeout(s.worker.dump(),this.channelTimeoutMs,'worker.barrier',this.pauseGraceMs);
+    s.consecutiveChannelTimeouts=0;
+   }catch(error){
+    await this.verifyChannelOrEvict(index,s,error);
+    throw error;
+   }
+  }));
+ }
+ async close(){
+  this.closing=true;
+  this.supervisorEpoch++;
+  clearInterval(this.placementTimer);
+  clearInterval(this.unretiredTimer);
+  clearTimeout(this.supervisorRestartTimer);
+  for(const wake of [...this.wakeWaiters])wake();
+  await this.supervisorRecovery;
+  await Promise.all(this.failures);
+  await Promise.all(this.slots.map(s=>this.closeWorker(s.worker)));
+  await this.supervisor?.close();
+ }
 }
