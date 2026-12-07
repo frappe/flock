@@ -1,0 +1,127 @@
+name: Reliability Soak & Load
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: 'Soak duration in seconds'
+        required: false
+        default: '7200'
+      rooms:
+        description: 'Concurrent rooms'
+        required: false
+        default: '30'
+      peers_per_room:
+        description: 'Peers per room'
+        required: false
+        default: '6'
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Multi-room reliability soak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      FLOCK_SERVICE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
+        with:
+          enable-cache: false
+      - name: Install control bench, ffmpeg (libvpx/libopus), Pion tools, and start native stack
+        run: |
+          corepack enable
+          ./scripts/install.sh
+          npx playwright install --with-deps chromium
+          bash scripts/ci-control-setup.sh
+          python3 scripts/install-caption-decoder.py
+          .dev/captions/bin/ffmpeg -codecs | grep -q libvpx
+          .dev/captions/bin/ffmpeg -codecs | grep -q libopus
+          ./scripts/build-scale-receivers.sh
+          ./scripts/build-scale-publishers.sh
+          python3 scripts/build-scale-inputs.py
+          ./scripts/dev.sh start
+      - name: Run multi-room real-media soak and resource-leak gate
+        env:
+          SOAK_DURATION_S: ${{ inputs.duration_seconds || '7200' }}
+          SOAK_ROOMS: ${{ inputs.rooms || '30' }}
+          SOAK_PEERS_PER_ROOM: ${{ inputs.peers_per_room || '6' }}
+          SOAK_REQUIRE_MEDIA: '1'
+          SOAK_MEDIA_BROWSERS: '4'
+          SOAK_MAX_LAG_P99_MS: '50'
+          SOAK_MAX_LIFETIME_LAG_MS: '400'
+          SOAK_REPORT_PATH: '.dev/reliability-soak-report.json'
+        run: |
+          ./node_modules/.bin/tsx scripts/reliability-soak.ts
+      - name: Upload soak report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reliability-soak-report
+          path: .dev/reliability-soak-report.json
+          if-no-files-found: ignore
+      - name: Stop stack
+        if: always()
+        run: |
+          ./scripts/dev.sh stop || true
+          ./scripts/control-bench.sh stop || true
+
+  load-curve:
+    name: Gateway capacity load curve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FLOCK_SERVICE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
+        with:
+          enable-cache: false
+      - name: Install control bench, ffmpeg (libvpx/libopus), Pion tools, and start native stack
+        run: |
+          corepack enable
+          ./scripts/install.sh
+          npx playwright install --with-deps chromium
+          bash scripts/ci-control-setup.sh
+          python3 scripts/install-caption-decoder.py
+          .dev/captions/bin/ffmpeg -codecs | grep -q libvpx
+          .dev/captions/bin/ffmpeg -codecs | grep -q libopus
+          ./scripts/build-scale-receivers.sh
+          ./scripts/build-scale-publishers.sh
+          python3 scripts/build-scale-inputs.py
+          ./scripts/dev.sh start
+      - name: Run capacity load curve gate (real Chromium + Pion WebRTC media)
+        env:
+          LOAD_REQUIRE_MEDIA: '1'
+          LOAD_BROWSERS: '6'
+          LOAD_MAX_LIFETIME_LAG_MS: '400'
+          LOAD_REPORT_PATH: '.dev/reliability-load-report.json'
+        run: |
+          ./node_modules/.bin/tsx scripts/reliability-load.ts
+      - name: Upload load report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reliability-load-report
+          path: .dev/reliability-load-report.json
+          if-no-files-found: ignore
+      - name: Stop stack
+        if: always()
+        run: |
+          ./scripts/dev.sh stop || true
+          ./scripts/control-bench.sh stop || true
