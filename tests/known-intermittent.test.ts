@@ -23,7 +23,41 @@ test('every known-intermittent entry names an existing browser test',()=>{
  assert.deepEqual(missing,[]);
 });
 
-test('known-intermittent entries are complete and distinct',()=>{
+const MAX_KNOWN_INTERMITTENT_ENTRIES = 13;
+
+function baseBranchKnownIntermittentCount(): number | null {
+ for (const ref of ['origin/main', 'main']) {
+  try {
+   const raw = execFileSync('git', ['show', `${ref}:tests/known-intermittent.json`], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+   });
+   const parsed = JSON.parse(raw);
+   if (Array.isArray(parsed)) return parsed.length;
+  } catch {}
+ }
+ return null;
+}
+
+test('known-intermittent entries are complete, distinct and within the burn-down ratchet',()=>{
+ assert.ok(
+  entries.length <= MAX_KNOWN_INTERMITTENT_ENTRIES,
+  `known-intermittent.json has ${entries.length} entries, exceeding burn-down ratchet ${MAX_KNOWN_INTERMITTENT_ENTRIES}`,
+ );
+ const mainCount = baseBranchKnownIntermittentCount();
+ if (mainCount === null && process.env.CI) {
+  assert.fail('CI must fetch main/origin/main so the known-intermittent ratchet cannot be bypassed on a shallow clone');
+ }
+ if (mainCount !== null) {
+  assert.ok(
+   entries.length <= mainCount,
+   `known-intermittent.json grew from ${mainCount} on main to ${entries.length}`,
+  );
+  assert.ok(
+   MAX_KNOWN_INTERMITTENT_ENTRIES <= mainCount,
+   `MAX_KNOWN_INTERMITTENT_ENTRIES (${MAX_KNOWN_INTERMITTENT_ENTRIES}) exceeds main's count (${mainCount})`,
+  );
+ }
  const seen=new Set<string>();
  for(const entry of entries){
   assert.deepEqual(Object.keys(entry).sort(),['browser','case','file','observations','symptom']);
