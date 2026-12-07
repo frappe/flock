@@ -8,7 +8,7 @@ Project scopes every customer resource. Use service-generated opaque IDs; an opt
 
 Room stores persistent policy. MediaSession identifies an active incarnation with an immutable encryption mode and owner generation. Subject is app-asserted identity. DeviceEnrollment binds that subject to endpoint key possession. Connection is one authorized presence; transport replacement is a new generation of that connection, not automatically another billable participant.
 
-Publication identifies an authorized microphone, camera, screen or supported data source. Subscription identifies permission to receive a publication. Source declarations are not proof of media content; enforce track/count/bitrate permissions without claiming semantic content inspection.
+Publication identifies an authorized microphone, camera, screen or supported data source. Subscription identifies permission to receive a publication. Source declarations are not proof of media content; enforce track/count/bitrate permissions without claiming semantic content inspection (and require both `publish_video` and `publish_screen` whenever video lacks an explicit screen assertion, since a client cannot prove camera vs. screen over RTP alone).
 
 Operator-only fleet resources and billing producers are not available through project application credentials.
 

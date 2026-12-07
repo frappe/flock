@@ -39,6 +39,7 @@ Returned by `/v1/sessions/*`, `/v1/grants`, `/v1/moderation` and the read routes
 | `invalid_grant` | Authorization | Unknown or malformed grant token | Request a new grant. Pass the grant JSON unchanged |
 | `grant_expired` | Authorization | The grant's `ttl` passed before `join` | Request the grant just before joining |
 | `grant_replayed` | Authorization | The grant was already used | Request a new grant for every join and rejoin |
+| `retry_required` | Finch | The allocated shard router closed asynchronously before join committed | Retry with a fresh grant |
 | `scope_mismatch` | Authorization | The grant was issued for another room, project or session | Issue the grant for the room you join. For recovery, use the same session |
 | `session_ended`, `room_ended`, `subject_banned` | Authorization | As in the backend table | As in the backend table |
 | `lobby_denied` | Finch | A host denied the lobby request | Tell the user. Do not loop |
@@ -71,6 +72,8 @@ These arrive on `onError` (or reject the pending method). Closures are `Authoriz
 | `message_too_large`, `invalid_message`, `invalid_poll`, `invalid_option`, `poll_closed`, `poll_limit`, `invalid_reaction`, `invalid_hand` | Finch | Invalid chat, poll, reaction or hand input | Fix the input. See [Limits](#limits) |
 | `invalid_data`, `data_limit`, `data_conflict`, `capacity_exceeded` | Finch | Invalid room data write or policy, a room data size limit, or a duplicate write | Fix the input, or reduce the stored data |
 | `invalid_demand`, `policy_paused` | Finch | Invalid receiver demand, or the requested source is outside it | Keep `visible` within `visibleCameraLimit` |
+| `consumer_closed` | Finch | The server closed a newly created Consumer (such as warm-slot eviction) before `resume` completed | Handled automatically by SDK retry |
+| `slow_consumer` (`4008`) | Finch | Client WebSocket backpressure exceeded `256 KiB` buffered bytes or `65` queued messages | Reconnect with a fresh grant and new roster snapshot |
 | `obsolete_activation`, `obsolete_capture`, `activation_cancelled` | Finch | A newer `join`, capture or `leave` superseded this one | Usually ignore |
 | `unsupported_output` | Finch | `selectSpeaker` is not supported by this browser | Hide the speaker picker |
 
@@ -100,12 +103,12 @@ Defaults for the local stack. Operators can change the configurable ones.
 | Signaling connect timeout | 10 s | none |
 | Time from connect to `join` | 10 s, then the socket is closed | none |
 | SDK request timeout | 10 s | none |
-| Join admission budget | 3 s, retrying `room_busy` | none |
-| Signaling message size | 64 KiB | none |
+| Join admission budget | 3 s (after lobby admission), retrying `room_busy`; 750 ms per-room lane queue limit | none |
+| Signaling message size | 64 KiB; disconnect (`4008`) above 256 KiB buffered or 65 pending handlers | none |
 | Participants per Room | 1,000 | `FLOCK_ROOM_PARTICIPANT_LIMIT` (2–1,000) |
 | Participants per Worker | 200 | `FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT` |
 | Concurrent admissions per Room | 8 | `FLOCK_ADMISSION_CONCURRENCY` (1–32) |
-| Forwarded cameras per receiver | 16 visible, plus up to 49 pins | `FLOCK_MAX_VISIBLE_CAMERAS` |
+| Forwarded cameras per receiver | 16 visible (`visibleCameraLimit`), plus personal pins (up to 49) and scoped recorder demand | `FLOCK_MAX_VISIBLE_CAMERAS` |
 | Automatic renewal | 30 s before expiry (halfway for grants shorter than that) | grant `ttl` |
 | Recovery deadline | 60 s (70 s for gateway takeover) | `recovery.reconnectBudgetMs` |
 
@@ -136,10 +139,11 @@ A full 1,000-person room needs at least five Workers at the default per-Worker l
 | Item | Limit | Configurable with |
 | --- | --- | --- |
 | Capture length | 4 hours | none |
-| Recordings at once | 1 per worker realm | `FLOCK_RECORDING_CAPACITY` |
-| Recording size | about 1.3 GiB, a full Capture at the encoder's peak rate | `FLOCK_RECORDING_CAPTURE_BYTES` |
+| Recordings at once | 1 per worker realm (`FLOCK_RECORDING_REALM`) | `FLOCK_RECORDING_CAPACITY` |
+| Recording size | about 1.3 GiB, a full Capture at the encoder's peak rate (`650k` video + `64k` audio + 10%) | `FLOCK_RECORDING_CAPTURE_BYTES` |
 | Recording storage | 4 GiB; each active recording reserves twice its size | `FLOCK_RECORDING_STORAGE_BYTES` |
-| Recording video | 1280×720 at 30 fps, H.264 at 550 kbit/s plus 64 kbit/s AAC | none |
+| Capture free-space floor | 9 GiB minimum remaining filesystem space | `FLOCK_RECORDING_MIN_FREE_BYTES`, `FLOCK_TRANSCRIPTION_MIN_FREE_BYTES` |
+| Recording video | 1280×720 at 30 fps, H.264 at 550 kbit/s (`-maxrate 650k`) plus 64 kbit/s AAC | none |
 | Transcription audio per Capture | about 302 MiB: 4 hours with five unmuted participants | `FLOCK_TRANSCRIPTION_CAPTURE_BYTES` |
 | Transcription audio per project | twice the per-Capture limit | `FLOCK_TRANSCRIPTION_PROJECT_BYTES` |
 | Transcription audio stored | six times the per-Capture limit | `FLOCK_TRANSCRIPTION_STORAGE_BYTES` |
