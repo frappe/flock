@@ -1,7 +1,7 @@
 import {describe,test} from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
-import {bootMs,deadlines,pipeStreamDeadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
+import {bootMs,deadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
 const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 test('RoomPipes authorizes each publication before creating its pipe stream',async()=>{
  const {RoomPipes}=await import('../packages/server/src/pipes.js');
@@ -32,8 +32,6 @@ test('RoomPipes authorizes each publication before creating its pipe stream',asy
  }finally{pipes.close();workers.forEach(w=>w.close());}
 });
 
-// The independent packet sender stays live through both responsive expiry and
-// a process pause. The sink checks the origin timestamps over UDP.
 const expiryCases:[string,string,number?,('heartbeat'|'deadline')?][]=[
  ...[0,1,2,3].flatMap(i=>['authority','lease'].map((b):[string,string]=>[`transport-${i}`,b])),
  ...[0,1,2,3].flatMap(i=>['authority','sourceLease','destinationLease'].map((b):[string,string]=>[`stream-${i}`,b])),
@@ -62,8 +60,6 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   await new Promise<void>(r=>sender.bind(0,'127.0.0.1',r));
   await new Promise<void>(r=>sink.bind(0,'127.0.0.1',r));
   const connected=await request({op:'connect',sender:sender.address().port,sink:sink.address().port});assert.ok(connected.ok,connected.error);
-  // Establish forwarding before spending the short deadline. Packet setup and
-  // receiver callback scheduling are not native expiry measurements.
   const prepared=await request({op:'arm',target,bound,duration:20000});assert.ok(prepared.ok,prepared.error);
   let packets=0,lastPacket=0,lastOrigin=0,seq=0,unaffected=0,arrivedPackets=0,afterArm=0,armOrigin=Infinity;
   const receiverDelay=receiverDelayOverride??Number(process.env.PIPE_RECEIVER_SCHEDULING_DELAY_MS??(process.env.PIPE_RECEIVER_SCHEDULING_FAULT==='1'?100:0));
@@ -79,8 +75,6 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   assert.ok(bootMs()<armed.deadline,'Short deadline expired before SIGSTOP');
   const pauseAt=bootMs();
   if(pause){child.kill('SIGSTOP');stopped=true;}
-  // Drain the explicitly injected observation delay. Origin timestamps still
-  // measure forwarding against the deadline or the last heartbeat window.
   const cutoff=pause==='heartbeat'?pauseAt+1000:armed.deadline;
   await wait(Math.max(0,cutoff+50+receiverDelay-bootMs()));
   const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(150);

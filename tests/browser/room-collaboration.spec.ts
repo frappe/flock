@@ -56,7 +56,6 @@ for (const method of ['roomDataSnapshot', 'roomDataReplay']) {
       const code = await call.join(grant).then(() => 'joined', (error: {code: string}) => error.code);
       return {code, state: call.state};
     }, await response.json());
-    // Waiting for lobby admission precedes the media join budget.
     const elapsed = performance.now() - joinSent;
     expect(joinSent).toBeGreaterThan(0);
     expect(dropped).toBe(true);

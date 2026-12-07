@@ -1,6 +1,5 @@
 import type {BrowserContext,Page} from '@playwright/test';
 
-// Passive observations of public browser APIs; never delay a message or frame.
 export async function observeSignalingTiming(context:BrowserContext){
  await context.addInitScript(()=>{
   const w=window as any;w.signalingTiming=[];w.nativeFirstSeen=new Map();

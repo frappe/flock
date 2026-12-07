@@ -247,7 +247,6 @@ export function DailyPanel(){
   h('output',{'aria-label':'Reactions'},snapshot.daily.reactions.map(r=>`${r.subject} ${r.emoji}`).join(' ')));
 }
 
-/** App renders its own pre-join actions; this borrows the session's camera. */
 export function Preview() {
   const {snapshot}=useMeeting();
   return h(Track,{track:snapshot.localTracks.camera,local:true});

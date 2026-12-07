@@ -55,14 +55,10 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
       if (!isCurrent() || transport.closed) return;
       await transport.restartIce({iceParameters});
       if (previous?.relay) {
-        // SDP completion precedes nomination. Keep media on the old path until
-        // the new allocation is selected.
         const deadline = Date.now() + 5000;
         while (isCurrent() && !transport.closed) {
           const current = await relayState(transport);
           if (current?.relay) {
-            // A stats ID or ICE username can change without moving the TURN
-            // allocation. Compare the relay ports when the browser exposes both.
             const fresh = previous.port && current.port
               ? previous.port !== current.port
               : previous.ufrag && current.ufrag
@@ -76,8 +72,6 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
       }
     });
     if (blockedSender) {
-      // The ACK waits for receive nomination while the send refresh stays
-      // queued behind the track repair on the same transport.
       void refresh[0].catch(error => {
         if (isCurrent()) {
           adapters.close();

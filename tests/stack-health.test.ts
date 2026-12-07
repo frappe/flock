@@ -9,7 +9,6 @@ test('browser gate refuses HTTP-200 degraded Workers and missing demo signaling'
  const server=createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(req.url==='/health'?{status:'ok',protocol:1,workers:[{available:healthy}]}:configured?{signaling:'/signal'}:{}));});
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
  const port=String((server.address() as {port:number}).port);
- // The fake server exercises the HTTP checks without involving the serving Control bench.
  const run=async()=>{const child=spawn(process.execPath,['scripts/check-stack.mjs'],{env:{...process.env,SERVER_PORT:port,DEMO_PORT:port},stdio:['ignore','pipe','pipe']});let output='';child.stderr.on('data',s=>output+=s);const [code]=await once(child,'exit');return {code,output};};
  try{
   assert.equal((await run()).code,0);

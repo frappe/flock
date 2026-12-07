@@ -8,15 +8,12 @@ export default defineConfig({
     {
       command: "node backend.mjs",
       cwd: "examples/react-meeting",
-      // A DEMO_PORT override targets the two-person demo, not these examples.
-      env: { DEMO_PORT: "7892" },
       url: "http://127.0.0.1:7892/config",
       reuseExistingServer: false,
     },
     {
       command: "node backend.mjs",
       cwd: "examples/vue-meeting",
-      env: { DEMO_PORT: "7893" },
       url: "http://127.0.0.1:7893/config",
       reuseExistingServer: false,
     },

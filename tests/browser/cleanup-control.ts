@@ -6,8 +6,6 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {freePort,freeRtcBase} from './free-ports';
 
-// Real gateways and WSGI transactions behind one bounded-latency control lane.
-// This fixture owns both gateways and restores the runner environment on exit.
 export async function cleanupControl(){
  const original=process.env.CONTROL_URL,originalData=process.env.FLOCK_DATA_DIR,originalTurn=process.env.TURN_SECRET_FILE,originalUrls=process.env.TURN_URLS;
  const upstream=original??'http://127.0.0.1:8020';

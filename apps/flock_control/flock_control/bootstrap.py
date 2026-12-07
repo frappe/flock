@@ -12,8 +12,6 @@ def ensure_site_encryption_key():
     from frappe.utils.password import get_encryption_key
     from frappe.utils.synchronization import filelock
 
-    # Setup processes may already hold different snapshots of a fresh site.
-    # Read the effective config under the lock before Frappe can generate a key.
     with filelock("flock_site_encryption_key"):
         frappe.local.conf.update(get_site_config())
         get_encryption_key()

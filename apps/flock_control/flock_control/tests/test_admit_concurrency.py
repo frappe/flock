@@ -20,8 +20,6 @@ from flock_control.authority.enforcement import lease, moderate
 def connect():
     frappe.init(site='control.localhost', sites_path=os.getcwd())
     frappe.connect()
-    # Mirror the production WSGI boundary (api.py): join throughput depends on
-    # row locks without REPEATABLE READ gap locks.
     frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
 
 
@@ -95,23 +93,19 @@ def test_concurrent_admits_keep_single_use_and_idempotency(admit_room):
     connect()
     try:
         assert frappe.db.count('Connection Intent', {'project': project, 'status': 'active'}) == 8
-        # 8 issues + 8 admits, each exactly one Operation receipt.
         assert frappe.db.count('Operation', {'project': project}) == 16
         assert not frappe.db.count('Outbox', {'project': project})
         for op in op_ids:
             name = digest([project, op])
             assert frappe.db.exists('Operation', name)
-        # The join path writes no metering or quarantine records.
         assert frappe.db.count('Usage Ledger Entry', {'project': project}) == 0
         assert frappe.db.count('Usage Quarantine Receipt', {'project': project}) == 0
     finally:
         frappe.destroy()
     connect()
     try:
-        # Same token twice: grant single-use survives the merge.
         with pytest.raises(ControlError, match='grant_replayed'):
             admit_call(issued[0]['token'], project, room, 'owner')
-        # Same operation id replays the saved result without new rows.
         assert admit_call(issued[1]['token'], project, room, 'owner', op_ids[1])['connection'] == connections[1]
         assert frappe.db.count('Connection Intent', {'project': project}) == 8
         assert frappe.db.count('Operation', {'project': project}) == 16
@@ -157,7 +151,6 @@ def test_admit_then_ban_still_fences(admit_room):
         moderate(project, dict(kind='ban_subject', room=room, subject='a0',
                                operation_id='ban-' + uuid.uuid4().hex))
         assert frappe.db.get_value('Connection Intent', results[0][1]['connection'], 'status') == 'revoked'
-        # A banned subject cannot admit afterwards.
         with pytest.raises(ControlError, match='subject_banned'):
             admit_call(issue(project, {'room': room, 'subject': 'a0'})['token'],
                        project, room, 'owner')
@@ -183,8 +176,6 @@ def test_concurrent_admit_vs_ban_linearizes(admit_room):
         assert r[0] == 'ok' or (r[0] == 'error' and r[1].code == 'subject_banned'), r
     connect()
     try:
-        # Every admitted intent is revoked by the ban; late admits never land.
-        # An empty set is valid too: the ban may win the race outright.
         rows = frappe.db.get_all('Connection Intent',
                                  filters={'project': project, 'subject': 'racer'},
                                  fields=['name', 'status'])
@@ -199,8 +190,6 @@ def test_admit_requires_live_assignment(admit_room):
     token = issue(project, {'room': room, 'subject': 'nogeneration'})['token']
     frappe.db.commit()
     try:
-        # Placement reserves first: without an execution assignment the single
-        # transaction cannot activate.
         with pytest.raises(ControlError, match='authority_expired'):
             admit_call(token, project, room, 'missing')
         lease(dict(project=project, session=json_session(token),
@@ -208,7 +197,6 @@ def test_admit_requires_live_assignment(admit_room):
         frappe.db.commit()
     finally:
         frappe.destroy()
-    # An expired lease is as unusable as a missing one.
     connect()
     try:
         frappe.db.set_value('Execution Assignment', digest([project, json_session(token), 'stale']),

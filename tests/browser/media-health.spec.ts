@@ -25,7 +25,6 @@ test('live microphone with detached RTP sender is repaired without interrupting 
   const before=await sample(b),reverse=await sample(a);const audio=before.find((s:any)=>s.kind==='audio'),video=before.find((s:any)=>s.kind==='video');
   await a.evaluate(async()=>{await (window as any).oscillator.suspend();});
   await a.evaluate(async()=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='audio');if(!sender)throw Error('No native audio sender');await sender.replaceTrack(null);});
-  // Silence with flat RTP is intentionally ineligible (DTX-safe negative control).
   await b.waitForTimeout(4500);
   expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   const stopped=(await sample(b)).find((s:any)=>s.producerId===audio.producerId);await b.waitForTimeout(1100);expect((await sample(b)).find((s:any)=>s.producerId===audio.producerId).bytesReceived).toBe(stopped.bytesReceived);

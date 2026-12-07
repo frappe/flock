@@ -60,7 +60,6 @@ class TrelisRecognizer:
         self.torch = torch
 
     def transcribe(self, pcm: bytes, sample_rate: int, *, hints=None, speaker_name="") -> str:
-        # Whisper's feature extractor otherwise silently truncates long input.
         if sample_rate != 24000 or not pcm or len(pcm) % 2 or len(pcm) > 30 * 24000 * 2:
             raise WorkError("unsupported_source_format")
         if not any(pcm):
@@ -130,7 +129,6 @@ class TrelisRecognizer:
         eos = self.model.generation_config.eos_token_id
         eos = eos if isinstance(eos, list) else [eos]
         if not len(generated) or int(generated[-1]) not in eos:
-            # Token exhaustion cannot become a successful source checkpoint.
             raise WorkError("decoder_output_truncated", transient=True)
         result = tokenizer.decode(generated, skip_special_tokens=True)
         if not isinstance(result, str) or "\x00" in result:

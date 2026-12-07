@@ -17,8 +17,6 @@ from flock_control.authority.enforcement import lease, activate, moderate
 def connect():
     frappe.init(site='control.localhost', sites_path=os.getcwd())
     frappe.connect()
-    # Mirror the production WSGI boundary (api.py): join throughput depends on
-    # row locks without REPEATABLE READ gap locks.
     frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
 
 
@@ -83,13 +81,11 @@ def test_concurrent_consume_keeps_grant_single_use_and_idempotency(storm_room):
         assert not frappe.db.count('Outbox', {'project': project})
     finally:
         frappe.destroy()
-    # Same token twice: grant single-use survives concurrency.
     connect()
     try:
         with pytest.raises(ControlError, match='grant_replayed'):
             consume({'token': issued[0]['token'], 'project': project,
                      'room': room, 'protocol': 1, 'operation_id': uuid.uuid4().hex})
-        # Same operation id replays the saved result without a second intent.
         assert consume({'token': issued[1]['token'], 'project': project, 'room': room,
                         'protocol': 1, 'operation_id': op_ids[1]})['connection'] == connections[1]
         assert frappe.db.count('Connection Intent', {'project': project}) == 8
@@ -132,7 +128,6 @@ def test_concurrent_activate_then_ban_still_fences(storm_room):
     connect()
     try:
         assert frappe.db.count('Connection Intent', {'project': project, 'status': 'active'}) == 4
-        # A banned subject cannot issue, consume, or activate afterwards.
         moderate(project, dict(kind='ban_subject', room=room, subject='a0',
                                operation_id='ban-' + uuid.uuid4().hex))
         assert frappe.db.get_value('Connection Intent', claims[0]['connection'], 'status') == 'revoked'

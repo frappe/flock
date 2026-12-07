@@ -18,7 +18,6 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE_MODULES = ROOT / "node_modules"
-# Workspace package scopes, current and historical (renewal A/B checks out older revisions).
 WORKSPACE_SCOPES = {"@flock", "@finch", "@jetbridge"}
 DATA = ROOT / ".dev/data"
 ARTIFACTS = ROOT / ".dev/evidence/renewal-gap-artifacts"
@@ -117,7 +116,6 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worke
 
 
 def install_worker(installed, destination, binary):
-    # Keep module resolution and verifyNative() scoped to this worktree.
     (destination / "node").mkdir(parents=True)
     shutil.copytree(installed / "node/lib", destination / "node/lib")
     shutil.copyfile(installed / "package.json", destination / "package.json")
@@ -132,7 +130,6 @@ def remove_scratch_dir(path):
 
 
 def remove_worktree(path):
-    # An undrained spool still needs its owning gateway and credentials to retry.
     if (path / ".dev/retain-for-metering").exists():
         print(f"Retaining worktree with pending metering: {path}", flush=True)
         return
@@ -181,7 +178,6 @@ def drain_metering(gateway, log):
 
 @contextmanager
 def scratch_gateway(tree, env, label, *, packet_file=None, gateway_cpu=None, spec_gateway=False):
-    # Refuse to start or test against a service already using these ports.
     with ExitStack() as sockets:
         for port in (GATEWAY_PORT, DEMO_PORT):
             listener = sockets.enter_context(socket.socket())
@@ -209,11 +205,8 @@ def scratch_gateway(tree, env, label, *, packet_file=None, gateway_cpu=None, spe
     fixture_env.pop("MEDIASOUP_WORKER_BIN", None)
     gateway = f"http://127.0.0.1:{GATEWAY_PORT}"
     demo = f"http://127.0.0.1:{DEMO_PORT}"
-    # Service logs stay private, outside the evidence directory.
     with (tree / ".dev" / f"{label}.log").open("x") as log:
         if spec_gateway:
-            # The spec starts and closes the gateway so it can assert against
-            # the completed native trace before its Playwright result returns.
             spec_env = dict(fixture_env, SEAMLESS_DEMO=demo, SEAMLESS_TEST_RTC_PORT=str(RTC_PORT))
             spec_env.pop("SEAMLESS_GATEWAY", None)
             spec_env.pop("FLOCK_STALL_TRACE", None)
@@ -287,7 +280,7 @@ def stall_load(log, gateway_pid):
                     cpu_ms = (int(ticks[11]) + int(ticks[12])) * 1000 / ticks_per_second
                     workers.append([int(pid), cpu_ms, runtime, queued])
             except FileNotFoundError:
-                pass  # A child exited between reading the list and sampling its counters.
+                pass
             log.write(json.dumps([at, pressure, workers], separators=(",", ":")) + "\n")
 
     thread = Thread(target=sample)
@@ -509,7 +502,6 @@ def main():
                                 try:
                                     duration = observation_duration(logdir / f"{name}.log")
                                 except RuntimeError as error:
-                                    # Preserve startup failures and continue the remaining pairs.
                                     print(error, flush=True)
                                     break
 

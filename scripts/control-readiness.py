@@ -25,7 +25,6 @@ else:
         os.kill(pid, 0)
         assert ready == {'source': source, 'pid': pid}
         assert Path(f'/proc/{pid}/cwd').resolve() == bench / 'sites'
-        # Check the serving workers, since graceful reload retains the master.
         children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
         assert len(children) >= 2
         boot = float(Path('/proc/stat').read_text().split('btime ')[1].splitlines()[0])

@@ -22,7 +22,7 @@ try:
 
     team = ensure_team('flock-test', owner='Administrator')
     complete_billing_profile(team)
-    give_team_a_card(team)  # inert synthetic IDs; no gateway enabled or contacted
+    give_team_a_card(team)
     for mode in ('Authoritative', 'Incremental'):
         plan = 'flock-' + mode.lower()
         if not frappe.db.exists('Plan', plan):

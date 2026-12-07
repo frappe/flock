@@ -22,8 +22,6 @@ type TrackGap = {
   lastRtp?: number;
 };
 
-// Execute this observer inside the receiving browser. Presentation timestamps
-// measure video delivery even while native stats calls are blocked by SDP work.
 export function startRenewalObserver({denied, collectIntervals}: {denied: string[]; collectIntervals: boolean}) {
   const w = window as any;
   const call = w.finch;
@@ -51,8 +49,6 @@ export function startRenewalObserver({denied, collectIntervals}: {denied: string
   };
   const progress = (key: string, producerId: string, kind: TrackGap['kind'], count: number, now: number, rtp?: number) => {
     const gap = gaps[key] ??= {kind, producerId, count, last: now, startedAt: performance.timeOrigin + now, worst: 0, ...(collectIntervals ? {lastRtp: rtp} : {})};
-    // Firefox can reset an audio counter for the same SSRC during negotiation.
-    // A newer packet time still proves progress across that reset.
     if (gap.stopped || now <= gap.last || (producerId === gap.producerId && count === gap.count)) return;
     recordGap(gap, now, rtp, kind === 'video' && producerId === gap.producerId ? count - gap.count : undefined);
     if (collectIntervals) gap.lastRtp = rtp;
@@ -94,7 +90,6 @@ export function startRenewalObserver({denied, collectIntervals}: {denied: string
       if (track) elements.set(track.id, element);
     }
     for (const pc of w.peers as RTCPeerConnection[]) {
-      // A single receive-PC snapshot covers every mic on that connection.
       if (pc.signalingState === 'closed' || !pc.getReceivers().some(receiver => elements.has(receiver.track.id)))
         continue;
       for (const report of (await pc.getStats()).values()) {

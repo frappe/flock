@@ -89,7 +89,7 @@ createServer(async (req, res) => {
 ```js
 export default {
   // @finch/core loads mediasoup-client (CommonJS) lazily. Pre-bundle it for the dev server.
-  optimizeDeps: { include: ["mediasoup-client", "mediasoup-client/handlers/Firefox120"] },
+  optimizeDeps: { include: ["mediasoup-client"] },
   server: {
     port: 5173,
     proxy: {

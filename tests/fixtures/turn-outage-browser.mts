@@ -4,8 +4,9 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync, renameSync, copyFileSync} from 'node:fs';
 import {promisify} from 'node:util';
 import {expect} from '@playwright/test';
-import {chromium, firefox, type Page} from 'playwright';
+import {chromium, firefox, type BrowserContext, type Page} from 'playwright';
 import {build} from 'esbuild';
+import {directIce} from '../browser/direct-ice.js';
 import {start} from '../../packages/server/src/index.js';
 
 const browserName = process.argv[2];
@@ -31,6 +32,8 @@ const browser = await (browserName === 'firefox' ? firefox.launch({
   '--autoplay-policy=no-user-gesture-required']}));
 let app: Awaited<ReturnType<typeof start>> | undefined;
 let launcherPaused = false;
+let context: BrowserContext | undefined;
+let directContext: BrowserContext | undefined;
 try {
   app = await start({port:0, rtcPort:50195, workerCount:1});
   const address = app.server.address();
@@ -43,14 +46,20 @@ try {
     assert.equal(turnAvailable, turn.status==='ready');
     return turn;
   };
-  const context = await browser.newContext();
-  await context.addInitScript("globalThis.__name = value => value");
-  await context.route(base+'/', route => route.fulfill({contentType:'text/html', body:'<!doctype html><title>Relay outage test</title>'}));
-  await context.route(base+'/sdk.js', route => route.fulfill({contentType:'text/javascript', body:bundle.outputFiles[0].text}));
+  const setupContext = async (useDirectIce: boolean) => {
+    const created = await browser.newContext();
+    await created.addInitScript("globalThis.__name = value => value");
+    if (useDirectIce) await directIce(created);
+    await created.route(base+'/', route => route.fulfill({contentType:'text/html', body:'<!doctype html><title>Relay outage test</title>'}));
+    await created.route(base+'/sdk.js', route => route.fulfill({contentType:'text/javascript', body:bundle.outputFiles[0].text}));
+    return created;
+  };
+  context = await setupContext(false);
+  directContext = await setupContext(true);
 
-  const open = async (room: string, iceTransportPolicy: 'all'|'relay', turnTransport: 'udp'|'tcp') => {
+  const open = async (room: string, iceTransportPolicy: 'all'|'relay', targetContext: BrowserContext = context!) => {
     const subject = randomUUID();
-    const page = await context.newPage();
+    const page = await targetContext.newPage();
     await page.exposeFunction('freshGrant', async (renew: boolean) => {
       const result = await fetch(base+'/v1/grants', {
         method:'POST', headers:{authorization:'Bearer '+secret},
@@ -80,7 +89,7 @@ try {
       });
     });
     await page.goto(base);
-    await page.evaluate(async ({sdk,iceTransportPolicy,turnTransport}) => {
+    await page.evaluate(async ({sdk,iceTransportPolicy}) => {
       const w = window as any;
       const {Call} = await import(sdk);
       const configure = RTCPeerConnection.prototype.setConfiguration;
@@ -89,7 +98,7 @@ try {
         w.configChanges++;
         return configure.call(this,configuration);
       };
-      const call = w.call = new Call({iceTransportPolicy,turnTransport,recovery:{freshGrant:()=>w.freshGrant(true)}});
+      const call = w.call = new Call({iceTransportPolicy,recovery:{freshGrant:()=>w.freshGrant(true)}});
       call.onTrack = (track:MediaStreamTrack) => {
         const element = document.createElement(track.kind === 'video' ? 'video' : 'audio');
         element.autoplay = true;
@@ -100,7 +109,7 @@ try {
       await call.join(await w.freshGrant(false));
       await call.publishMic();
       await call.publishCamera();
-    }, {sdk:base+'/sdk.js',iceTransportPolicy,turnTransport});
+    }, {sdk:base+'/sdk.js',iceTransportPolicy});
     return {page, requests, authority};
   };
   const sample = (page:Page) => page.evaluate(() => (window as any).call.inboundStats()) as Promise<{
@@ -113,9 +122,9 @@ try {
     await expect.poll(() => page.evaluate(async () => (await (window as any).call.selectedCandidates())
       .map((pair:any) => pair.local.candidateType === 'relay')), {timeout:8000}).toEqual([relay,relay]);
   };
-  const pair = async (policy:'all'|'relay',turnTransport:'udp'|'tcp'='udp') => {
+  const pair = async (policy:'all'|'relay', targetContext: BrowserContext = context!) => {
     const room = 'outage-'+randomUUID();
-    const participants = [await open(room,policy,turnTransport), await open(room,policy,turnTransport)];
+    const participants = [await open(room,policy,targetContext), await open(room,policy,targetContext)];
     await Promise.all(participants.map(({page})=>media(page,policy==='relay')));
     return participants;
   };
@@ -136,9 +145,7 @@ try {
     }, {timeout:5000}).toBe(true);
   };
 
-  // The fixture offers only UDP TURN. Filter that URL for the existing call
-  // so that both browsers establish its direct path before the outage.
-  const direct = await pair('all','tcp');
+  const direct = await pair('all', directContext);
   const generation = (await health()).generation;
   const {supervisorPid,coturnPid} = JSON.parse(readFileSync(healthFile,'utf8'));
   process.kill(launcher,'SIGSTOP');
@@ -164,11 +171,11 @@ try {
   assert.notEqual((await health()).generation,generation);
   await Promise.all(admitted.map(member=>renew(member,false)));
   await Promise.all([...admitted,...direct].map(({page})=>page.close()));
+  await directContext.close();
+  directContext = undefined;
   const relayed = await pair('relay');
   console.log(browserName+': recovery refreshed ICE for outage joins and a new forced-relay call received audio and decoded video in both directions');
 
-  // Hide only the readiness result to isolate the SDK behavior while the old
-  // relay allocations are still forwarding media through a brief readiness gap.
   renameSync(healthFile,healthFile+'.held');
   try {
     assert.equal((await health()).status,'unavailable');
@@ -181,6 +188,8 @@ try {
   console.log(browserName+': relayed renewal preserved ICE and media during the readiness gap and refreshed after recovery');
 } finally {
   if (launcherPaused) process.kill(launcher,'SIGCONT');
+  await directContext?.close();
+  await context?.close();
   await browser.close();
   await app?.close();
 }

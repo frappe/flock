@@ -1,7 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {observeReceiveEpochs,sampleInbound,expectMediaProgress} from './progress';
 
-// Repeated cases share one browser, matching the full suite's media lifecycle.
 const iterations=Number(process.env.LAYER_ITERATIONS??1);
 for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refreshes decoder references without replacing healthy media'+(iterations>1?` (${iteration+1})`:''),async({browser})=>{
  test.setTimeout(60000);
@@ -57,7 +56,6 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
     if(!armed&&m.method==='requestKeyFrame')startupRequests.add(m.id);
     if(blockedAt&&!keyframeAt&&m.method==='requestKeyFrame'){
      keyframeAt=Date.now();
-     // Complete the real Worker control before forwarding the native request.
      await b.evaluate(async()=>{await (window as any).setLayerDrop(false);});
      releasedAt=Date.now();
     }
@@ -93,7 +91,6 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
   let largestClockErrorMs=0;
   for(let i=1;i<chronology.length;i++){
    const previous=chronology[i-1],current=chronology[i];
-   // RTP timestamps wrap at 2^32. Take the difference as a signed 32-bit delta.
    const ticks=(current.timestamp-previous.timestamp)|0;
    const error=Math.abs(ticks/90-(current.at-previous.at));
    largestClockErrorMs=Math.max(largestClockErrorMs,error);
@@ -101,7 +98,6 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
   }
   expect(keyframeAt-blockedAt).toBeLessThan(1000);
   const deadline=keyframeAt+1000,remaining=()=>Math.max(1,deadline-Date.now());
-  // Historical frames from before the fault cannot prove a fresh reference.
   const fresh=()=>b.evaluate(()=>(window as any).layerTimeline.find((e:any)=>e.trackId===(window as any).layerTargetTrackId&&e.event==='frame'&&e.type==='key'&&!e.drop));
   await expect.poll(fresh,{timeout:remaining(),intervals:[25]}).toBeTruthy();
   const reference=await fresh();expect(reference.at-releasedAt).toBeLessThan(1000);

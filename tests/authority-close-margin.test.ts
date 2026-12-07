@@ -4,9 +4,6 @@ import {bootMs,deadlines,createAuthorityWorker} from '../packages/server/src/aut
 
 const sleepUntil=(at:number)=>new Promise(r=>setTimeout(r,Math.max(0,at-bootMs())));
 
-// A loaded gateway stalls for tens of milliseconds at a time (GC, large
-// broadcasts). An expiry that lands in such a stall must close only the expired
-// resource; stopping the Worker would drop every room on it (ADR 0036).
 test('a gateway stall at expiry closes the expired transport without losing its Worker', {timeout:10000}, async()=>{
  const worker=await createAuthorityWorker();
  try{

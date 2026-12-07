@@ -64,8 +64,6 @@ export async function renewParticipantConnection<Transport, Peer extends Receive
   adapters.assertAuthority();
   if (adapters.nowBoot() >= peer.authority) throw new AuthError('authority_expired', 'Late renewal');
 
-  // Close denied resources under the old deadline and confirm their Worker close
-  // before extending the authority of the surviving transports.
   const demoted = peer.grant.role === 'cohost' && grant.role === 'member';
   peer.grant = grant;
   adapters.refreshCaptions(grant.connection, demoted);
@@ -97,7 +95,6 @@ function closeDeniedMedia<Peer extends Receiver>(
       : producer.appData.source === 'screen' ? actions.includes('publish_screen')
       : actions.includes('publish_video') && actions.includes('publish_screen');
     if (allowed) continue;
-    // Close endpoint Consumers explicitly so inventory is the single removal notification.
     for (const receiver of peers) {
       for (const consumer of [...receiver.consumers.values()]) {
         if (consumer.producerId === id) consumer.close();

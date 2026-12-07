@@ -60,7 +60,6 @@ def ensure_framework_assets(base):
     shutil.copytree(framework / 'apps/frappe/frappe/public', destination)
     shutil.copytree(framework / 'sites/assets/frappe', destination, dirs_exist_ok=True)
     validate(destination, manifests)
-    # A concurrent source rebuild must never publish a mismatched pair.
     if any((framework / 'sites/assets' / name).read_bytes() != raw for name, raw in manifests.items()):
         raise RuntimeError('Framework assets changed during copy; retry snapshot')
     for name, raw in manifests.items():

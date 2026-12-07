@@ -48,7 +48,6 @@ test('TURN REST credentials bind verified grant expiry and identity', ({mock}) =
     heartbeat('two');
     assert.equal(turn.available(),true,'the same gateway can use a newly supervised relay');
     assert.equal(turn.credentials(grant).iceServers.length,1);
-    // Lose a process identity during secret read, after the first readiness check.
     const read = fs.readFileSync;
     const secretRead = mock.method(fs,'readFileSync',(...args: Parameters<typeof read>) => {
       if (args[0] === process.env.TURN_SECRET_FILE) heartbeat('two',bootMs(),false);
@@ -106,7 +105,6 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
     rmSync(`${dir}/health`);
     assert.ok(await until(()=>!turn.available(),1500),'a TURN host without supervision withdraws readiness');
     relay.kill();
-    // Forged and replayed replies never grant readiness.
     for(const forge of ['signature','nonce'] as const) {
       const fakePort=await freePort();
       const fake=createHttpServer((req,res)=>{

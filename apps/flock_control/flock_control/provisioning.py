@@ -32,12 +32,11 @@ def _identity(site_uuid, environment):
 
 @contextmanager
 def _serialized(identity):
-    # Connection-scoped: remains held through DB commit and file publication.
     key = 'jb-site:' + identity[:56]
     if frappe.db.sql('select get_lock(%s, 10)', key)[0][0] != 1:
         raise ControlError('provisioning_busy')
     try:
-        frappe.db.rollback()  # discard any snapshot preceding the named lock
+        frappe.db.rollback()
         yield
     except BaseException:
         frappe.db.rollback()
@@ -58,7 +57,6 @@ def describe(site_uuid, environment):
 
 @contextmanager
 def _directory(path):
-    # Walk pinned descriptors, never follow symlinks, including ancestors.
     if not isinstance(path, str) or len(path) > 2048 or not path.startswith('/'):
         raise ControlError('unsafe_output_directory')
     parts = path.split('/')[1:]
@@ -135,7 +133,6 @@ def provision(site_uuid, environment, operation_id, output_dir, output_name='bac
         if rotate and (not row or row.credential_hash != expected_credential):
             raise ControlError('credential_conflict')
         with _directory(output_dir) as fd:
-            # Refuse any existing destination (including a dangling symlink).
             try:
                 os.stat(output_name, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
@@ -214,7 +211,6 @@ def main():
                 expected_credential=args.expected_credential)
         print(json.dumps(result))
     except Exception as error:
-        # Never print arbitrary exception text, config, locals or credential values.
         print(json.dumps(dict(code=error.code if isinstance(error, ControlError) else 'provisioning_failed',
                              recovery='describe mapping; inspect private output; explicitly rotate if output lost')))
         raise SystemExit(1) from None

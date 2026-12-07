@@ -40,7 +40,6 @@ for (const action of ['disconnect', 'leave'] as const) {
     const room = 'join-reply-' + crypto.randomUUID();
     let grants = 0;
     page.on('request', req => { if (req.url().endsWith('/join-token')) grants++; });
-    // Listen before the SDK so the held reply can only reach it on redelivery.
     await page.addInitScript(() => {
       let joins = 0;
       const NativeSocket = WebSocket;
@@ -114,7 +113,6 @@ for (const action of ['disconnect', 'leave'] as const) {
       } else {
         await expect.poll(async () => (await roster(peer)).map(row => row.subject)).toEqual(['stable']);
         await expect(peer.locator('#remote audio')).toHaveCount(0);
-        // Observe beyond the longest fresh-grant retry interval.
         await page.waitForTimeout(5500);
         expect(await page.evaluate(() => [(window as any).finch.state, !!(window as any).finch.localTracks().mic])).toEqual(['closed', false]);
         expect(grants).toBe(2);

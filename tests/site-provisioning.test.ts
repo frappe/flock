@@ -62,7 +62,6 @@ test('operator-generated site credentials isolate public sessions, grants and ga
  }finally{
   for(const socket of sockets)socket.terminate();
   await app?.close();
-  // Scope cleanup by generated site UUID; no shared demo or Suite records.
   await execute(python,['-c',`import frappe,json,sys
 frappe.init(site='control.localhost',sites_path='.');frappe.connect()
 from flock_control.tests.provisioning_fixtures import cleanup

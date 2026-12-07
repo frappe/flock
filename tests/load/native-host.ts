@@ -1,4 +1,3 @@
-// Isolated load host. Production startup and its participant cap remain unchanged.
 import {start} from '../../packages/server/src/index.js';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';

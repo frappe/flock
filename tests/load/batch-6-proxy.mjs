@@ -1,5 +1,3 @@
-// Generator-side loopback origin for one browser publisher. HTTP/WS goes directly
-// to the devbox; this is not an SSH tunnel. Media ICE remains direct UDP.
 import {createServer,request} from 'node:http';
 const target='103.48.90.155';
 export const server=createServer((req,res)=>{

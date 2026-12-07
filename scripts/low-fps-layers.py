@@ -105,7 +105,6 @@ def run_sample(args, label, rate, arm, tree, base_env, tmp, sha):
                     preload = ab.ROOT / "scripts/low-fps-feedback.cjs"
                     env = dict(env, NODE_OPTIONS=f"{env.get('NODE_OPTIONS', '')} --require={preload}".strip())
                 with ab.scratch_gateway(tree, env, label, packet_file=capture) as (browser_env, pid):
-                    # NODE_OPTIONS for the native observer belongs to the gateway process.
                     browser_env = {**browser_env, "LAYER_FPS": str(rate),
                                    "LAYER_DURATION_MS": str(args.duration_ms)}
                     browser_env.pop("NODE_OPTIONS", None)
@@ -167,8 +166,6 @@ def main():
                 env.pop(name)
         if args.browser == "firefox":
             firefox_audio(tmp, env, stack)
-        # Keep scratch state on tmpfs and retain it if the existing metering
-        # guard needs custody after an unsuccessful run.
         scratch = Path(tempfile.mkdtemp(prefix="flock-low-fps-gateway-", dir="/dev/shm"))
         stack.callback(ab.remove_scratch_dir, scratch)
         tree = scratch / "checkout"

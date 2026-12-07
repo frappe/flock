@@ -40,7 +40,6 @@ test('two isolated normal users join internal page and decode bidirectional medi
    console.log('NORMAL_USER_MIC_ENABLED');
   }
   for (const page of pages) await expectRemoteAudio(page, 1, 10000);
-  // Measure the actual receiving media elements, after normal UI capture actions.
   for(const page of pages) await page.getByRole('button',{name:'Enable camera',exact:true}).click();
   for(let i=0;i<pages.length;i++) {
    console.log('DECODED_AUDIO',i,JSON.stringify(await checkDecodedAudio(pages[i])));
@@ -58,7 +57,6 @@ test('two isolated normal users join internal page and decode bidirectional medi
    await page.getByRole('button',{name:'Disable camera',exact:true}).click();
    await page.getByRole('button',{name:'Enable camera',exact:true}).waitFor();
   }
-  // Publish both microphones again so removal is observed against active media.
   for(const page of pages) await page.getByRole('button',{name:'Enable microphone',exact:true}).click();
   for (const page of pages) await expectRemoteAudio(page, 1);
   const host=pages[0], target=pages[1];
@@ -71,7 +69,6 @@ test('two isolated normal users join internal page and decode bidirectional medi
   const moderationStatus=(await moderate.json()).data?.status;
   if(!['pending','enforced'].includes(moderationStatus))throw Error('Invalid moderation receipt status');
   console.log('LIVE_BAN_ACCEPTED',moderate.status(),moderationStatus);
-  // A normal grant callback performs bounded reconciliation; no private repair API.
   const admission=(await (await admissionRequests[0].response())!.json()).data;
   const hostParams=admissionRequests[0].postDataJSON();
   await expect.poll(async()=>{
@@ -88,13 +85,11 @@ test('two isolated normal users join internal page and decode bidirectional medi
   await expectRemoteAudio(host, 0, 20000);
   await expect(target.getByRole('button',{name:'Enable microphone',exact:true})).toBeDisabled({timeout:20000});
   await expect(target.locator('audio')).toHaveCount(0);
-  // Banned user cannot acquire a new activation through the real authenticated API.
   const deniedHeaders=await admissionRequests[1].allHeaders();
   const denied=await target.request.post(url+'/api/v2/method/suite.meet.api.internal_sdk.join',{
    headers:{'X-Frappe-CSRF-Token':deniedHeaders['x-frappe-csrf-token']},
    data:{meeting_id:state.room,activation:crypto.randomUUID()}});
   if(denied.status()!==403)throw Error('Banned admission was not forbidden: '+denied.status());
-  // The host remains joined with its capture intact after target enforcement.
   await expect(host.getByRole('button',{name:'Mute microphone',exact:true})).toBeEnabled();
   console.log('LIVE_BAN_MEDIA_REMOVED_AND_REJOIN_DENIED');
   for(const page of pages){await page.getByRole('button',{name:'Leave',exact:true}).click();await page.getByRole('button',{name:'Join',exact:true}).waitFor();}

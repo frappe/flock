@@ -1,4 +1,3 @@
-// Only this on-demand user service may create a public pilot tunnel.
 import {readFileSync,existsSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';

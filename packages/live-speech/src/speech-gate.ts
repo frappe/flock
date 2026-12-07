@@ -1,6 +1,4 @@
 import type {SpeechDetector} from './speech-detector.js';
-/** Serialized by the tap's bounded subscriber queue. Only speech plus bounded
- * pre-roll/tail is sent; DTX inactivity finalizes without synthesizing silence. */
 export class SpeechGate {
  private active=false;
  private stopped=false;

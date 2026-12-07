@@ -1,6 +1,5 @@
 import {randomUUID} from 'node:crypto';
 import {AuthError,type Grant} from './auth.js';
-/** Session-only control state shared by every execution shard in a Room. */
 export class Daily {
  private messages:{id:string;connection:string;subject:string;time:number;text:string}[]=[];
  private rates=new Map<string,number[]>();

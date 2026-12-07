@@ -9,7 +9,6 @@ manifest = json.loads(manifest_path.read_text())
 baseline = root / '.dev/suite-adapter/everyday-application-65cc8dc980314d58b450470245570706'
 source = root / '.dev/suite-pilot/source'
 track = 'frontend/src/apps/meet/components/InternalSDKTrack.vue'
-# The additional track renderer was unchanged by the earlier everyday patch.
 if track not in manifest['files']:
     manifest['files'][track] = hashlib.sha256((root/'.dev/suite-adapter/full-source'/track).read_bytes()).hexdigest()
 routes = 'frontend/src/apps/meet/routes.ts'

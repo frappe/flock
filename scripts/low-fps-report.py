@@ -107,8 +107,6 @@ def read_renewal(traces):
         groups = defaultdict(list)
         demand = []
         parameters = []
-        # Chromium attaches the mediaSourceId only to the base simulcast
-        # report. This fixture has one RID-bearing video sender per PC.
         cameras = {row["pc"]: row["producerId"] for row in rows
                    if row["event"] == "outbound" and row.get("source") == "camera" and row.get("producerId")}
         for row in rows:
@@ -218,9 +216,6 @@ def native_renewal(path, stops):
         at = stop["at"]
         before = bisect_right(packets, at)
         after = bisect_left(packets, at + stop["ms"])
-        # Inspect frame boundaries on all encodings. Lower-layer packet
-        # activity alone (padding or another packet from the same frame)
-        # does not establish that the lower layers remained live.
         windows = {}
         for ssrc in [stop["ssrc"], *stop["lower_ssrcs"]]:
             frames = markers[ssrc]

@@ -9,8 +9,6 @@ type Send=(event:WorkerEvent)=>boolean;
 
 const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>=0?value:3000;})();
 
-/** The stream keeps a single usage counter through upstream reconnects.
- * Each decoder replacement starts with fresh RTP and empty VAD buffers. */
 export class LiveSpeechStream {
  private readonly lifetime=new AbortController();
  private readonly transport=new AbortController();
@@ -31,7 +29,6 @@ export class LiveSpeechStream {
   try{
    this.tap=await AudioTap.open(this.payloadType,()=>{
     this.send({type:'status',stream:this.stream,status:'unavailable'});
-    // Decoder failure fences this transport. A fresh room attempt provisions a new tap.
     this.transport.abort();
    },this.lifetime.signal);
    if(this.lifetime.signal.aborted){await this.tap.close();return;}

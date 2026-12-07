@@ -1,5 +1,3 @@
-/** Retry only the recovery condition. An unaffected-path assertion must fail the
- * test immediately, never be swallowed by a polling assertion's retry loop. */
 export async function progressUntil(
   timeout: number,
   window: () => Promise<void>,
@@ -13,18 +11,8 @@ export async function progressUntil(
   throw new Error(`Media did not recover or give up within ${timeout}ms`);
 }
 
-import {test, expect, type BrowserContext} from '@playwright/test';
-import {waitForTurnReplayCapacity} from './turn-replay-capacity';
+import {expect, type BrowserContext} from '@playwright/test';
 
-// Isolated --repeat-each replays use a new worker per case. The beforeAll hook
-// has its own setup clock; the original test and media budgets stay unchanged.
-if(process.env.FLOCK_TURN_REPLAY_CAPACITY==='1')test.beforeAll(async()=>{
-  test.setTimeout(360000);
-  await waitForTurnReplayCapacity();
-});
-
-/** Native receive stats can disappear/reset between an offer and its answer.
- * An epoch ends at the completed answer, rather than halfway through negotiation. */
 export async function observeReceiveEpochs(context:BrowserContext) {
   await context.addInitScript(()=>{
     const w=window as any;
@@ -54,8 +42,6 @@ export async function observeReceiveEpochs(context:BrowserContext) {
     };
     const stats=RTCPeerConnection.prototype.getStats;
     RTCPeerConnection.prototype.getStats=async function(...args){return remember(await stats.apply(this,args),this);};
-    // Chromium's mediasoup handler reads the receiver directly; Firefox reads
-    // the PeerConnection. Capture both public native interfaces.
     const receiverStats=RTCRtpReceiver.prototype.getStats;
     RTCRtpReceiver.prototype.getStats=async function(){return remember(await receiverStats.call(this),w.nativeReceiverPeers.get(this),this);};
     const remote=RTCPeerConnection.prototype.setRemoteDescription;
@@ -76,11 +62,6 @@ export async function observeReceiveEpochs(context:BrowserContext) {
   });
 }
 
-/** Finish a native stats read in one settled receive SDP epoch. This only waits
- * for observability, never retries a progression assertion or substitutes counters.
- * Required publications must also have a native report; SDP can settle before
- * Firefox restores every report. Identity/progression assertions stay outside.
- * The 1500ms read budget matches the SDK's bounded native stats reads. */
 const latestWindows=new Map<string,any>();
 export async function sampleInbound(page:import('@playwright/test').Page, requiredProducers:string[] = []) {
   const result=await page.evaluate(async(requiredProducers)=>{
@@ -90,8 +71,8 @@ export async function sampleInbound(page:import('@playwright/test').Page, requir
       const pending=()=>[...(w.receiveNegotiations??[])].some((pc:any)=>pc.signalingState!=='closed');
       const rows=await w.finch.inboundStats();
       if(!pending() && epoch===(w.receiveEpoch??0)){
-        // Firefox can publish the answer before the first audio RTP report.
-        const warming=Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);
+        const expectsAudio=rows.some((r:any)=>r.kind==='audio')||(w.finch.getPublications?.().some((p:any)=>p.kind==='audio')??false);
+        const warming=expectsAudio && Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);
         if(!warming && requiredProducers.every(id=>rows.some((r:any)=>r.producerId===id))){
           const observation={wall:Date.now(),monotonic:performance.now(),peer:w.progressPeer,
             subject:(document.querySelector('#subject') as HTMLInputElement)?.value};
@@ -119,21 +100,15 @@ export function expectMediaProgress(before:any, after:any) {
   expect(after.producerId).toBe(before.producerId);
   expect(after.consumerId).toBe(before.consumerId);
   if(after.bytesReceived<before.bytesReceived){
-    // Positive packets in the new native epoch prove delivery after the
-    // SDP change, inside this window. A zero/missing counter cannot pass.
     expect(after.receiveEpoch).toBeGreaterThan(before.receiveEpoch);
     expect(after.bytesReceived).toBeGreaterThan(0);
     expect(after.packetsReceived).toBeGreaterThan(0);
-    // Audio energy may still be unavailable/zero while the new jitter buffer
-    // warms. RTP progression is asserted here; no audibility claim is made.
     if(before.kind==='video')expect(after.framesDecoded).toBeGreaterThan(0);
   }else{
     expect(after.bytesReceived).toBeGreaterThan(before.bytesReceived);
     if(before.kind==='video')expect(after.framesDecoded).toBeGreaterThan(before.framesDecoded);
   }
  }catch(error){
-    // Exactly the two endpoints of the failing exact-media window; never log
-    // passing samples or retain an unbounded browser trace.
     console.error('MEDIA_PROGRESS_WINDOW',JSON.stringify({before,after:after??null,...(!after?{afterWindow:latestWindows.get(before.observation?.peer)}:{})}));
     throw error;
   }

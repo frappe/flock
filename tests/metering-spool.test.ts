@@ -16,7 +16,6 @@ test('batch delivery acknowledges only the committed ordered prefix across resta
  spool.close();spool=new Spool(path);
  try{
   const sent:string[][]=[];
-  // Lost HTTP response after control commit must leave the exact suffix pending.
   await assert.rejects(spool.flushBatch(async rows=>{sent.push(rows.map((r:any)=>r.sequence));throw Error('lost response');}),/lost response/);
   await spool.flushBatch(async rows=>{sent.push(rows.map((r:any)=>r.sequence));return {results:rows.map(()=>({accepted:true}))};});
   assert.deepEqual(sent,[['2','3'],['2','3']]);

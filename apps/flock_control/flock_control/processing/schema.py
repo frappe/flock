@@ -78,8 +78,8 @@ def migrate():
             deleted tinyint not null default 0,
             attached tinyint not null default 0, realm char(64) not null
         ) engine=InnoDB""",
-        # `pcm` holds the segment as sent: raw PCM, or Ogg Opus (processing/audio.py).
         """alter table jb_capture_source add column if not exists codec varchar(8) not null default 'pcm'""",
+        """alter table jb_capture_source add column if not exists opus_digest char(64)""",
         """alter table jb_recording add column if not exists realm char(64) not null,
             add column if not exists source_bytes bigint not null default 0,
             add column if not exists attempt_gc tinyint not null default 0,

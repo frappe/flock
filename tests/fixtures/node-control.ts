@@ -1,5 +1,3 @@
-// Real control fixtures own their credentials, WAL spool and HTTP service.
-// Shared modes are diagnostic negative controls, never gate defaults.
 import {after} from 'node:test';
 import {createServer,request,type Server} from 'node:http';
 import {spawn,execFile} from 'node:child_process';
@@ -33,7 +31,6 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
  }
  const id=randomBytes(6).toString('hex'),location=resolve('.dev/node-control',id);
  mkdirSync(location,{recursive:true,mode:0o700});
- // The serving Control app checks custody paths against its physical checkout.
  const directory=realpathSync(location);
  writeFileSync(resolve(directory,'owner.pid'),String(process.pid),{mode:0o600});
  const projects:Credential[]=['a','b'].map(role=>({id:`nt-${label.slice(0,24)}-${id}-${role}`,secret:randomBytes(32).toString('hex')}));

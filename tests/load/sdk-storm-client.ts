@@ -1,4 +1,3 @@
-// Remote admission observation using the installed packed SDK; no browser media is allocated.
 import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
 import {WebSocket as NodeSocket} from 'ws';
 const joinSends:number[]=[];

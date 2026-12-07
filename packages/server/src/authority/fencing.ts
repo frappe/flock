@@ -1,5 +1,3 @@
-// The production adapter must authenticate these facts, not infer them from a
-// provider stop acknowledgement. No network implementation is supplied here.
 export type Binding = { project: string; session: string; generation: string; launch: string; placements: string[]; relays: string[] };
 export type FenceReceipt = { binding: Binding; nonce: string; retired: boolean; restartDenied: boolean; networkDenied: boolean; covered: string[] };
 export interface FenceAdapter {

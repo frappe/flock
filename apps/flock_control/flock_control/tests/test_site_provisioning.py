@@ -178,8 +178,6 @@ def test_clone_identity_attestation_and_occupied_output(operator, tmp_path):
     with pytest.raises(ControlError, match='identity_confirmation_required'):
         call()
     first = call(identity_confirmed=True)
-    # Different environment with copied config destination cannot overwrite or
-    # attach itself to the original Project, even with operator attestation.
     with pytest.raises(ControlError, match='output_exists'):
         p.provision(site_uuid=identity['site_uuid'], environment='fixture-copy', operation_id='initial',
                     output_dir=str(tmp_path/'private'), identity_confirmed=True)

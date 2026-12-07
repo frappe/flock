@@ -7,9 +7,6 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 
-// Independent joins share slow control instead of queueing behind one another.
-// With every consume delayed 300 ms, four serialized joins would take over
-// 1200 ms and the tail would exceed the 750 ms queue budget with room_busy.
 test('bounded lane admits concurrent joins through slow control without overload',async(t)=>{
   const original=process.env.CONTROL_URL;
   const proxy=createServer(async(req,res)=>{
@@ -42,8 +39,6 @@ test('bounded lane admits concurrent joins through slow control without overload
   assert.equal(censusRoom.participants,5,'concurrent first joins converge on one room');
 });
 
-// A consumed proof stays single-use when admissions overlap: replaying the
-// first join's grant on a fresh socket must not admit a second connection.
 test('concurrent lane keeps grant single-use',async(t)=>{
   const original=process.env.CONTROL_URL;
   const proxy=createServer(async(req,res)=>{

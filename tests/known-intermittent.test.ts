@@ -2,14 +2,11 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
-// The merge gate matches a browser failure to an entry by its exact test title.
-// A renamed or removed test would otherwise leave an entry that excuses nothing.
 type Entry={browser:string;file:string;case:string;symptom:string;observations:string};
 type Suite={file:string;title:string;specs?:{title:string}[];suites?:Suite[]};
 const entries:Entry[]=JSON.parse(readFileSync('tests/known-intermittent.json','utf8'));
 
 function titles(suite:Suite,prefix:string[]=[]):string[]{
- // Titles of top-level tests are bare; tests inside describe blocks carry its path.
  const path=suite.title===suite.file?prefix:[...prefix,suite.title];
  return [...(suite.specs??[]).map(spec=>[...path,spec.title].join(' › ')),...(suite.suites??[]).flatMap(child=>titles(child,path))];
 }

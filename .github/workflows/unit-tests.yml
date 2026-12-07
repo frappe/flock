@@ -41,6 +41,7 @@ jobs:
           echo "$RUNNER_TEMP/lint-env/bin" >> "$GITHUB_PATH"
       - run: yarn lint
       - run: yarn build
+      - run: yarn knip
       - run: yarn test:unit
 
   service-tests:

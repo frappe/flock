@@ -12,7 +12,6 @@ import subprocess
 from pathlib import Path
 
 RATE = 24_000
-# Opus restores the sample count exactly; allow one 20 ms frame of slack.
 TOLERANCE_SAMPLES = RATE // 50
 TIMEOUT_SECONDS = 15
 

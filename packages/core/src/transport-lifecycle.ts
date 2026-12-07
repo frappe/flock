@@ -95,7 +95,6 @@ export class TransportLifecycle {
       await this.allocate('recv', generation, 'join', ice);
       if (this.splitReceive) await this.allocate('recv-audio', generation, 'join', ice);
     }
-    // Admission wires all slots together after the last allocation.
     this.checkSetup(generation);
     for (const transport of this.all()) {
       if (transport) this.wire(transport, transport.direction, generation, true);
@@ -114,7 +113,6 @@ export class TransportLifecycle {
     if (this.adapters.isCurrent(generation)) await receiveAdded();
   }
 
-  /** Whether replace() would replace this slot now (once per slot per generation). */
   canReplace(slot: TransportSlot) {
     if (!this.transports[slot] || !this.device) return false;
     const state = this.budgetFor(slot);
@@ -154,8 +152,6 @@ export class TransportLifecycle {
     state.consecutive++;
 
     if (old) {
-      // Producers retain their tracks before the send slot is detached. Receivers
-      // lose routing before their callbacks can enqueue more subscriptions.
       if (slot === 'send') releaseMedia();
       delete this.transports[slot];
       if (slot !== 'send') releaseMedia();

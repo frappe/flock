@@ -52,8 +52,6 @@ async function join(i:number){
  await page.evaluate(({i,clip})=>{
   const canvas=(share:boolean)=>{
    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
-   // Firefox's canvas capture needs a canvas participating in the page's
-   // refresh steps. Keep the fixtures visible to the browser at one pixel.
    Object.assign(canvas.style,{position:'fixed',top:'0',left:'0',width:'1px',height:'1px',pointerEvents:'none'});
    document.body.append(canvas);
    const ctx=canvas.getContext('2d')!;

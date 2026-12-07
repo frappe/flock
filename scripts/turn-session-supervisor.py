@@ -16,13 +16,13 @@ import sys
 import time
 import uuid
 
-SCAN_INTERVAL = 50  # ms between scan starts
-SCAN_TIMEOUT = 200  # whole CLI exchange, including all cancellations
+SCAN_INTERVAL = 50
+SCAN_TIMEOUT = 200
 SCAN_STALL_TIMEOUT = 1000
-REPORT_GAP = 200  # ms, diagnostics only
+REPORT_GAP = 200
 STARTUP_TIMEOUT = 2000
-CLOSE_TIMEOUT = 150  # first cancellation request to confirmed disappearance
-MAX_LIST_BYTES = 16 * 1024 * 1024  # full listings for the 12,000-allocation pool
+CLOSE_TIMEOUT = 150
+MAX_LIST_BYTES = 16 * 1024 * 1024
 PROMPT = b'> '
 LOGIN = b'Enter password: \r\n'
 TOTAL = re.compile(rb'  Total sessions: ([0-9]{1,5})')
@@ -83,8 +83,6 @@ def send(sock, data, deadline):
 
 
 def parse_listing(listing):
-    # Require sequential rows, distinct session IDs and the final unfiltered
-    # count. A capped listing prints a warning and does not match this frame.
     lines = listing[:-len(PROMPT)].split(b'\r\n')
     if len(lines) < 3 or lines[-2:] != [b'', b'']:
         raise Unavailable('malformed CLI listing')
@@ -158,7 +156,6 @@ def supervise(port, password_file):
 
 
 def child_of(owner):
-    # The kernel kills both children even when the owner is SIGKILLed.
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != owner:
         os._exit(1)
@@ -216,9 +213,6 @@ def own(args):
                         os.read(timer, 8)
                     elif key.data != 'heartbeat':
                         raise Unavailable(f'owned {key.data} process exited')
-                # Timer wakeup can be late. Validate all available heartbeats
-                # in send order before expiring by local time. A send after
-                # its predecessor's deadline cannot revive the instance.
                 before = scans
                 oldest = None
                 while True:
@@ -234,8 +228,6 @@ def own(args):
                         if len(line) > 20 or not line.isdigit():
                             raise Unavailable('invalid supervisor heartbeat')
                         sent = int(line)
-                        # Fast catch-up scans can finish in the same
-                        # clock tick. Equality cannot extend the deadline.
                         if sent > now_ms() or sent < heartbeat:
                             raise Unavailable(f'invalid supervisor heartbeat time (last={heartbeat} sent={sent})')
                         if sent >= deadline:
@@ -276,8 +268,6 @@ def own(args):
 
 
 def run(args):
-    # A generation owns its own deadlines and reaps both children on failure.
-    # Keep restart policy outside it so even loss of the owner triggers recovery.
     stopping = False
 
     def stop(signum, frame):
@@ -309,7 +299,6 @@ def run(args):
         except OSError as error:
             failure = type(error).__name__
         finally:
-            # In particular, SIGKILL bypasses the owner's health cleanup.
             args.health.unlink(missing_ok=True)
 
         if now_ms() - started >= 30_000:

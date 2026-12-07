@@ -155,8 +155,6 @@ export class VideoAllocation {
     }
     if (consumer.closed || (!explicit && !this.eligible(consumer, observation))) return;
 
-    // Keep the ceiling while the receiver is below the affected encoding, including
-    // a transition with no current layer while the Worker waits on a keyframe.
     const current = consumer.currentLayers?.spatialLayer;
     const suspendedLayer = state.suspendedLayer;
     const affected = suspendedLayer ?? current;
@@ -180,8 +178,6 @@ export class VideoAllocation {
     }
 
     const previous = consumer.preferredLayers?.spatialLayer;
-    // A native target-layer change requests that layer's keyframe immediately.
-    // requestKeyFrame() here would also request the old, silent current layer.
     const writing = consumer.setPreferredLayers(target);
     state.writing = writing;
     try {
@@ -218,7 +214,6 @@ export class VideoAllocation {
   }
 
   private trackUpshift(consumer: Consumer, observation: Observation, preferred: number) {
-    // Before the first layerschange, sending the base encoding is ordinary startup.
     const current = consumer.currentLayers?.spatialLayer ?? 0;
     if (preferred <= current || !this.eligible(consumer, observation)) return;
 
@@ -337,7 +332,6 @@ export class VideoAllocation {
     if (trigger) {
       await this.reallocate(trigger);
       for (const { consumer, observation, idle } of recovering) {
-        // An event during the transaction can cancel or replace this idle edge.
         if (observation.idle !== idle) continue;
         if (this.eligible(consumer, observation) && this.needsIdleRecheck(consumer)) {
           this.enqueueIdle(consumer, observation, { due: now + cooldownMs, followUp: true });

@@ -29,12 +29,12 @@ than 0 and at most 100. The gateway samples each Worker's resource usage every
 busy above the threshold and recovers below 90% of that threshold (63% of one
 core at the default). `scripts/dev.sh start` forwards the setting.
 
+`FLOCK_ADMISSION_CONCURRENCY` defaults to `8` (integers `1`–`32`) and bounds concurrent `consume` / placement / `admit` transactions per room with a `750 ms` queue-wait budget before returning `room_busy` ([ADR 0043](../adr/0043-large-room-admission-and-roster.md)). Bulk connection release calls during room teardown serialize in the background so they cannot starve live admissions.
+
 Each receiver hears up to three selected microphones (all other microphones
-when three or fewer exist), requests up to 16 visible cameras by default, and
-receives screenshares independently of its camera demand. Rooms of 25 or fewer
-retain independent receiver selections under the default shared-stage threshold.
-Audio selection uses the current room size to apply the ordinary cadence through
-25 participants.
+when three or fewer exist, including below-threshold quiet mics once active), requests up to 16 visible cameras by default (with `initialReceiverDemand` committed on join when supplied, and immediate upshifts / `3 s` cancellable downshifts aggregated in `PublisherDemand`), and receives screenshares independently of its camera demand. Rooms of 25 or fewer
+retain independent receiver selections under the default shared-stage threshold and coalesce roster deltas only above `sharedStageThreshold` (`rosterSummary` over `FLOCK_ROSTER_COALESCE_MS`, default `200 ms`).
+Audio selection runs room-wide at `200 ms` cadence (`0 ms` hold / `3 dB` margin / `300 ms` freshness through 25 participants, plus immediate self-exclusion fast path in ordinary rooms; `200 ms` hold / `6 dB` / `800 ms` freshness above 25 participants; see [ADR 0044](../adr/0044-audio-selection-and-warm-consumers.md)).
 
 The managed TURN defaults budget 12 allocations per credential and 12,000 total.
 The default UDP relay range is 20000–32000, below Linux’s default ephemeral

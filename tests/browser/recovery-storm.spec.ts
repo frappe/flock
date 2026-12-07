@@ -93,7 +93,6 @@ test('going online wakes one pending retry and an expired login ends recovery', 
   rebuilding = true;
   disconnect();
   await third.promise;
-  // A completed third failure normally sleeps 1–2 seconds before retrying.
   await page.waitForTimeout(100);
   const onlineAt = performance.now();
   await page.evaluate(() => window.dispatchEvent(new Event('online')));

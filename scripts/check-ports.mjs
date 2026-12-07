@@ -23,8 +23,6 @@ try {
    const socket=kind==='tcp'?net.createServer():dgram.createSocket('udp4');
    held.push(socket);
    await new Promise((resolve,reject)=>{socket.once('error',reject);if(kind==='tcp')socket.listen(port,ip,resolve);else socket.bind(port,ip,resolve);});
-  // Keep the endpoint listeners bound while checking relay ports individually.
-  // Holding the whole relay pool can exhaust the process's file descriptors.
   if(!retain){
    held.pop();
    await new Promise(resolve=>socket.close(resolve));

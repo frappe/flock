@@ -1,10 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AuthorizationError, Call} from '../packages/core/src/index.js';
+import {AuthorizationError, Call, FinchError} from '../packages/core/src/index.js';
 
-// The gateway can close a fresh consumer before the receiver resumes it: a
-// concurrent consume evicts a warm audio slot, or speaker selection moves on.
-// That loss is transient and must not exclude the producer until renewal.
 function joinedCall(t: import('node:test').TestContext, resume: (attempt: number) => unknown) {
   const call = new Call();
   const requests: string[] = [];
@@ -32,7 +29,7 @@ function joinedCall(t: import('node:test').TestContext, resume: (attempt: number
 
 test('a consumer closed by the gateway before resume is retried, not exhausted until renewal', async t => {
   const f = joinedCall(t, attempt => {
-    if (attempt === 1) throw new AuthorizationError('scope_mismatch', 'Unknown consumer');
+    if (attempt === 1) throw new FinchError('consumer_closed', 'Consumer closed before readiness');
     return {};
   });
   f.subscribe('speaker');
@@ -44,16 +41,22 @@ test('a consumer closed by the gateway before resume is retried, not exhausted u
 });
 
 test('repeated loss before resume stays within the existing retry budget', async t => {
-  const f = joinedCall(t, () => { throw new AuthorizationError('scope_mismatch', 'Unknown consumer'); });
+  const f = joinedCall(t, () => { throw new FinchError('consumer_closed', 'Consumer closed before readiness'); });
   f.subscribe('speaker');
   await Reflect.get(f.call, 'subscriptions');
   assert.equal(f.consumers().has('speaker'), false);
   assert.equal(f.requests.filter(m => m === 'consume').length, 3, 'retries stay within the existing budget');
 });
 
-// A rejected receive offer leaves mediasoup-client's remote SDP ahead of the
-// RTCPeerConnection, so every later consume on that transport fails too. Seen
-// once in a 50-person run: "Failed to set up audio demuxing for mid='286'".
+test('genuine scope_mismatch during resume stays terminal', async t => {
+  const f = joinedCall(t, () => { throw new AuthorizationError('scope_mismatch', 'Consumer not owned by connection'); });
+  f.subscribe('speaker');
+  await Reflect.get(f.call, 'subscriptions');
+  assert.equal(f.exhausted().has('speaker'), true);
+  assert.equal(f.requests.filter(m => m === 'consume').length, 1);
+  assert.equal(f.errors.length, 1);
+});
+
 test('a receive transport that rejects its remote offer is replaced instead of exhausting producers', async t => {
   const f = joinedCall(t, () => ({}));
   const lifecycle = Reflect.get(f.call, 'transports');

@@ -1,5 +1,4 @@
 import {suitePilotTurn} from './turn-config.mjs';
-// Verify the actual persistent local pilot. Never print account credentials.
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -32,8 +31,6 @@ try{
     if(project&&result?.session)sessions.push({project,session:result.session});
     joins.delete(id);
     if(Array.isArray(result?.iceServers)){
-     // Use the private listener locally and retain the announced SFU candidates
-     // so TURN applies its configured public-to-private peer address mapping.
      result.iceServers=result.iceServers.map((server: RTCIceServer)=>({
       ...server,urls:['turn:172.16.0.2:13479?transport=udp'],
      }));
@@ -86,7 +83,6 @@ try{
      const stats=await pc.getStats();const transport=[...stats.values()].find(s=>s.type==='transport'&&s.selectedCandidatePairId);const pair=transport&&stats.get(transport.selectedCandidatePairId),local=pair&&stats.get(pair.localCandidateId);
      return {protocol:local?.relayProtocol,kind:local?.candidateType,port:local?.port};
     })));
-    // Chromium can nominate a peer-reflexive candidate on the colocated path.
     return selected.length===2&&selected.every(row=>row.protocol==='udp'&&
      ['relay','prflx'].includes(row.kind??'')&&row.port!==undefined&&row.port>=relayMin&&row.port<=relayMax);
    },{timeout:10000}).toBe(true);

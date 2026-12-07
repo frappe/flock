@@ -34,7 +34,6 @@ function client(url: string) {
   };
 }
 test("real gateway rejects cross-project/room join, read and signaling; expires/replays grants", async () => {
-  // Retained owner generations must not be force-retired to reuse a test fixture.
   const room = `same-${randomUUID()}`;
   const app = await start({
     port: Number(process.env.TEST_SERVER_PORT ?? 7888),

@@ -93,8 +93,6 @@ test('successor rejected during retired-owner drain does not prevent old room te
  let resume!:()=>void,retired!:()=>void;
  const held=new Promise<void>(r=>resume=r),committed=new Promise<void>(r=>retired=r);
  let oldSession:string|undefined,holding=false;
- // Delay only this fixture's retirement response, after real native exit and DB
- // commit. This preserves the old gateway map until the test releases cleanup.
  app.store.call=async(method:string,body:any,observe?:any)=>{
   if(holding&&method==='pending')return [] as any;
   if(holding&&method==='lease'&&body.session===oldSession)await held;

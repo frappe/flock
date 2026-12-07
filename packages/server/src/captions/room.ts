@@ -19,7 +19,6 @@ type Options<S>={
  demand?:(enabled:boolean)=>void;
 };
 
-/** All callbacks are fenced to the current attempt and current room authority. */
 export class CaptionRoom<S extends CaptionSource> {
  private subscribers=new Set<string>();
  private streams=new Map<string,Subscription>();

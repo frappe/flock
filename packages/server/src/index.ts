@@ -72,28 +72,19 @@ export async function start(
   const maximumParticipantLimit = options.testParticipantLimit === undefined ? productionParticipantLimit : 1004;
   if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > maximumParticipantLimit)
     throw new Error(`participantLimit must be an integer from 2 to ${maximumParticipantLimit}`);
-  // Bounded per-room admission concurrency (test override or deployment env).
-  // 1 reproduces the legacy serialized lane; the default overlaps independent
-  // joins while the reservation cap still bounds the backlog.
   const admissionConcurrency = options.testAdmissionConcurrency ?? Number(process.env.FLOCK_ADMISSION_CONCURRENCY ?? 8);
   if (!Number.isSafeInteger(admissionConcurrency) || admissionConcurrency < 1 || admissionConcurrency > 32)
     throw new Error("admissionConcurrency must be an integer from 1 to 32");
-  // Visible-camera budget per receiver; pins and recorder scoped demand sit on top.
   const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.FLOCK_MAX_VISIBLE_CAMERAS ?? 16);
   if (!Number.isSafeInteger(maxVisibleCameras) || maxVisibleCameras < 1 || maxVisibleCameras > 49)
     throw new Error("maxVisibleCameras must be an integer from 1 to 49");
-  // Only rooms above this participant count use the shared stage; smaller
-  // rooms keep independent per-receiver selection.
   const sharedStageThreshold = options.sharedStageThreshold ?? Number(process.env.FLOCK_SHARED_STAGE_THRESHOLD ?? 25);
   if (!Number.isSafeInteger(sharedStageThreshold) || sharedStageThreshold < 2 || sharedStageThreshold > 1004)
     throw new Error("sharedStageThreshold must be an integer from 2 to 1004");
-  // Large-room roster fan-out coalesces per-member deltas into one periodic
-  // count summary per window instead of one message per change per member.
-  // Small rooms keep immediate per-member deltas; 0 restores legacy fan-out.
   const rosterCoalesceMs = options.rosterCoalesceMs ?? Number(process.env.FLOCK_ROSTER_COALESCE_MS ?? 200);
-  if (!Number.isSafeInteger(rosterCoalesceMs) || rosterCoalesceMs < 0 || rosterCoalesceMs > 1000)
-    throw new Error("rosterCoalesceMs must be an integer from 0 to 1000");
-  if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
+  if (!Number.isSafeInteger(rosterCoalesceMs) || rosterCoalesceMs < 1 || rosterCoalesceMs > 1000)
+    throw new Error("rosterCoalesceMs must be an integer from 1 to 1000");
+  if(options.testNativeLeaseMs!==undefined&&((!options.testFaults && options.rtcPort===undefined)||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires 1000–60000 ms');
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
@@ -157,9 +148,6 @@ export async function start(
   let connectionReleases:Promise<unknown>=Promise.resolve();
   const releaseConnection=(peer:Peer)=>{
     const {project,connection}=peer.grant;
-    // Closing a large Room must not fill the shared control service's request
-    // queue ahead of live admission/renewal. Native transport closure remains
-    // immediate; the shutdown barrier owns even releases not yet submitted.
     connectionReleases=connectionReleases.then(()=>store.call("release-connection",{project,connection}))
       .catch(e=>console.error("Connection release pending",e.code));
     ownCleanup(connectionReleases);
@@ -213,8 +201,6 @@ export async function start(
   };
   function sendFrame(ws: WebSocket, encoded: string) {
     if (ws.readyState !== WebSocket.OPEN) return;
-    // ws includes the in-flight frame in bufferedAmount. Never enqueue beyond 256 KiB.
-    // A slow consumer reconnects with fresh authority and starts a new roster snapshot.
     if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
     ws.send(encoded);
   };
@@ -227,15 +213,10 @@ export async function start(
       for (const other of room.peers)
         sendFrame(other.ws, other.signaling?.record(message) ?? encoded);
     };
-    if (room.peers.size<=sharedStageThreshold||rosterCoalesceMs<=0) {
-      // Small rooms keep immediate per-member deltas; legacy escape hatch.
+    if (room.peers.size<=sharedStageThreshold) {
       broadcast({event:"rosterDelta",data});
       return;
     }
-    // Large rooms coalesce: one count summary per window replaces N
-    // per-member messages. The paged snapshot/cursor model stays the source
-    // of truth; the summary carries the newest cursor, the member count and
-    // the latest deltas so near-current viewers converge without resync.
     room.rosterPending.push(data);
     if (room.rosterTimer) return;
     room.rosterTimer=setTimeout(()=>{
@@ -249,7 +230,6 @@ export async function start(
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
   const videoDefaults=(room:Room,peer:Peer)=>(()=>{
     if(room.peers.size>sharedStageThreshold){
-      // Large rooms follow the shared stage; personal pins arrive as explicit demand.
       const ids:string[]=[];
       for(const id of room.stage.members()){const owner=room.videos.get(id);if(owner&&owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length>=maxVisibleCameras)break;}}
       return ids;
@@ -258,8 +238,6 @@ export async function start(
   const isScreenVideo=(room:Room,id:string)=>{const owner=room.videos.get(id);const p=owner?.producers.get(id);return !!owner&&!!p&&!p.closed&&p.kind==='video'&&p.appData?.source==='screen';};
   const isCameraVideo=(room:Room,id:string,owner:Peer)=>{const p=owner.producers.get(id);return !!p&&!p.closed&&p.kind==='video'&&p.appData?.source!=='screen';};
   const stageView=(room:Room):SharedStageSnapshot=>{const active=room.peers.size>sharedStageThreshold;return {active,version:room.stage.version,epoch:room.stage.epoch,members:active?room.stage.members():[],spotlight:active?room.stageSpotlight:null};};
-  /** Recompute the shared stage from active speakers, the moderator spotlight
-   * and pin popularity, and fan the versioned snapshot out on change. */
   function recomputeStage(room:Room){
     const active=room.peers.size>sharedStageThreshold;
     let moderator:string|null=null;
@@ -287,7 +265,6 @@ export async function start(
       room.stage.update(desired,moderator??speakers[0]??null);
       room.stageSpotlight=moderator??speakers[0]??null;
     }else if(room.stageSpotlight!==null||room.stage.members().length){
-      // Leaving stage mode keeps the last version; only the active flag flips.
       room.stageSpotlight=null;
     }
     const view=stageView(room),encoded=JSON.stringify(view);
@@ -321,18 +298,16 @@ export async function start(
       if(!peer.grant.actions.includes('subscribe')){room.audioSlots.delete(peer.grant.connection);room.audio.forget(peer.grant.connection);continue;}
       const all=[...owners.keys()].filter(id=>owners.get(id)!==peer);
       const candidates=[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer);
-      // Every open microphone fits: readiness must not wait for a level report.
       const next=all.length<=3?all:room.audio.select(peer.grant.connection,candidates,performance.now());
       room.audioSlots.set(peer.grant.connection,[...next]);
-      for(const id of previous)if(!next.includes(id)){
-        // Expectation changes before native closure and before any readiness continuation.
-        for(const c of peer.consumers.values())if(c.producerId===id){if(c.appData.remote){c.close();peer.consumers.delete(c.id);send(peer.ws,{event:'receiverEvicted',data:{producerId:id}});}else void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});}
-        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
-      }
       for(const id of next)if(!previous.includes(id)){
         const owner=owners.get(id);
         for(const c of peer.consumers.values())if(c.producerId===id&&c.appData.ready&&!c.appData.testPaused)void c.resume().catch(()=>{});
         send(peer.ws,{event:'receiverPolicy',data:{producerId:id,connection:owner?.grant.connection,selected:true}});
+      }
+      for(const id of previous)if(!next.includes(id)){
+        for(const c of peer.consumers.values())if(c.producerId===id){if(c.appData.remote){c.close();peer.consumers.delete(c.id);send(peer.ws,{event:'receiverEvicted',data:{producerId:id}});}else void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});}
+        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
       }
     }
   }
@@ -356,7 +331,6 @@ export async function start(
     for(const id of peer.producers.keys()){room.audio.remove(id);room.publisherDemand.remove(id);room.videos.delete(id);}
     notifyParticipants(room,peer,true);
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
-    // Fault entries are receiver-owned, including publications owned by another peer.
     for(const key of testBlackholes.keys())if(key.startsWith(peer.grant.connection+":"))testBlackholes.delete(key);
     releaseConnection(peer);
     clearTimeout(peer.timer);
@@ -365,9 +339,6 @@ export async function start(
         send(other.ws, { event: "producerClosed", data: { id: p.id } });
     }
     for (const { transport } of peer.transports.values()) transport.close();
-    // Expiration may interrupt an awaited native creation before its result is
-    // installed in peer.transports. Drain that socket's accepted requests, then
-    // close late results and obtain the native barrier before acknowledging.
     const drained = peer.drained().catch(() => {});
     const closureState = {
       createdAt: Date.now(),
@@ -423,8 +394,9 @@ export async function start(
         try{await streamDeadlines(t.transport,c.id,origin.authority,origin.shard.lease,receiver.shard.lease);}catch(error){
           if(c.closed||t.transport.closed||!room.peers.has(origin)||!room.peers.has(receiver))return;
           if(String(error).includes('flock_deadline_expired')){
-            c.close();send(receiver.ws,{event:'receiverEvicted',data:{producerId:c.producerId}});
-            if(selected(room,receiver,c.producerId,c.kind))send(receiver.ws,{event:'receiverPolicy',data:{producerId:c.producerId,connection:origin.grant.connection,selected:true}});
+            const replacing=selected(room,receiver,c.producerId,c.kind);
+            c.close();send(receiver.ws,{event:'receiverEvicted',data:{producerId:c.producerId,...(replacing?{replacing:true}:{})}});
+            if(replacing)send(receiver.ws,{event:'receiverPolicy',data:{producerId:c.producerId,connection:origin.grant.connection,selected:true}});
             return;
           }
           throw error;
@@ -469,10 +441,6 @@ export async function start(
       for(const row of rows){
         if(['end_session','end_room'].includes(row.payload.reason))roomDataSessions.delete(row.payload.session);
         if(row.payload.reason==='spotlight'){
-          // Moderator spotlight overrides the automatic speaker spotlight in
-          // the shared stage. Delivery is idempotent and audited through the
-          // ordinary moderation outbox; an unknown generation still retires
-          // the row because a spotlight carries no per-assignment barrier.
           const room=rooms.get(roomKey(row.payload.project,row.payload.room));
           if(!room || (row.payload.session && row.payload.session!==room.session))continue;
           room.spotlightSubject=row.payload.subject??null;
@@ -491,9 +459,6 @@ export async function start(
           if(!assigned)continue;
           const key=row.id+':'+shard.generation;
           if(!enforced.has(key)){
-            // Register rejection before the native barrier. An accepted admit
-            // response may still be in flight: it must never install a peer
-            // after we acknowledge closure. Entries exist before admit is sent.
             for(const pending of attachments)if(pending.shard===shard&&assigned.includes(pending.connection))pending.revoked=true;
             const targets=room?[...room.peers].filter(p=>p.shard===shard&&assigned.includes(p.grant.connection)):[];
             for(const p of targets)expire(p,room!,row.payload.reason);
@@ -742,7 +707,6 @@ export async function start(
         res.setHeader("Content-Type","application/json");
         const b=JSON.parse(body),result:any=await store.call(url.pathname.endsWith("manage")?"room-manage":"room-policy",{backend_authorization:req.headers.authorization,request:b});
         if(url.pathname.endsWith('manage')){
-          // Project comes from authenticated control, never the request body.
           const current=rooms.get(roomKey(result.project,b.room));
           if(current && b.action==='role')for(const target of current.peers)if(target.grant.subject===result.subject){target.grant.role=result.role;send(target.ws,{event:'roleChanged',data:{role:result.role}});notifyParticipants(current,target);}
           notifyLobby(result.project,b.room);
@@ -793,17 +757,16 @@ export async function start(
     }
   });
   const wss = new WebSocketServer({
-    server,
-    path: "/signal",
+    noServer: true,
     maxPayload: 65536,
   });
-  // HTTP startup errors are rejected by start(), including the forwarded ws error.
-  wss.on("error",()=>{});
-  // Bounded per-room admission lanes: up to admissionConcurrency joins run their
-  // consume/placement/activation concurrently per room instead of one at a time.
-  // The reservation cap still bounds the backlog, overload stays a typed
-  // room_busy, and grant single-use plus the authority/lease rules live in the
-  // control app untouched. admissionConcurrency 1 is the legacy serialized lane.
+  server.on("upgrade", (req, socket, head) => {
+    if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
+  });
   const admissionLanes = new Map<string,{active:number;waiting:Array<()=>void>}>();
   const laneEnter=(laneKey:string)=>new Promise<void>((resolve,reject)=>{
     let lane=admissionLanes.get(laneKey);
@@ -900,7 +863,6 @@ export async function start(
         if(event.type==='subscription'){
           send(p.ws,{event:'caption',data:event});return;
         }
-        // Yield to signaling traffic, including during a sustained burst.
         const backlog=p.ws.bufferedAmount;
         if(backlog<65536){
           p.captionOutputOverloaded=false;
@@ -930,9 +892,6 @@ export async function start(
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
   };
-  // Tear down an empty room only when no join is mid-flight and this object is
-  // still the mapped one. Every check and mutation here is synchronous, so a
-  // concurrent join entry either sees the room first or creates a fresh one.
   const teardownEmptyRoom=(laneKey:string,room:Room)=>{
     if(room.peers.size===0&&room.inflight===0&&rooms.get(laneKey)===room){
       clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();room.captions.close();
@@ -1080,8 +1039,6 @@ export async function start(
                   "unsupported_protocol",
                   "Only protocol 1 is supported",
                 );
-              // Commit explicit initial receiver intent before any room-wide layer aggregation.
-              // Omission preserves protocol-1 default selection for existing clients.
               const admissionDemand=new ReceiverDemand(maxVisibleCameras);
               if(b.initialReceiverDemand!==undefined){
                 if(b.receiverDemandProtocol!==1||!b.initialReceiverDemand||typeof b.initialReceiverDemand!=='object')throw new AuthError('invalid_demand','Initial intent requires receiver-demand protocol 1');
@@ -1094,8 +1051,6 @@ export async function start(
               const admissionKey=roomKey(b.project,b.room);
               const reserved=reservations.get(admissionKey)??0;
               const available=participantLimit-(rooms.get(admissionKey)?.peers.size??0);
-              // Keep one validation lane in a full Room for fresh replacement proofs.
-              // Native capacity is still checked after authenticated attachment replacement.
               if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
               let admitted:Grant|undefined;
@@ -1104,30 +1059,20 @@ export async function start(
               let home:Awaited<ReturnType<ExecutionPool["reserve"]>>|undefined;
               let key=admissionKey;
               try{
-                // Only a still-queued request can expire here: the 750 ms budget
-                // covers the wait for a lane permit. Once admission starts,
-                // the join runs to its unambiguous commit outcome.
                 await laneEnter(admissionKey);
                 try{
                   if(ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
-                // Placement reserves before the single admit transaction: the
-                // proof is consumed only after a live execution assignment exists.
-                // A reserve failure leaves the grant untouched and reusable.
                 try{
                   const selected=await store.call<{session:string;connection:string}>('inspect-grant',b);
                   const mapped=rooms.get(admissionKey);
-                  // A stopped native owner may still have signaling cleanup in
-                  // flight. Retry before consuming this successor's grant.
                   if(mapped && mapped.session!==selected.session)throw new AuthError('room_busy','Prior call cleanup is still in progress');
                   home=await pool.reserve(b.project,selected.session);
                   if(!selected.connection)throw new AuthError('unsupported_protocol','Control must identify pending attachments');
                   attachment={connection:selected.connection,project:b.project,room:b.room,session:selected.session,shard:home.shard,revoked:false};
                   attachments.add(attachment);
                 }catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
-                // One control transaction consumes the grant and activates the
-                // intent (single use, ban fencing, idempotency, outbox atomicity).
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
                 if (lobbyGrant) removeLobbyWaiter(lobbyGrant.project, lobbyGrant.room, ws);
@@ -1136,29 +1081,15 @@ export async function start(
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
                 key = roomKey(g.project, g.room);
-                // The read and the conditional insert share one synchronous
-                // section, so concurrent first joins converge on one room.
                 room=rooms.get(key);
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
                 if(!room){room=createRoom(g);rooms.set(key,room);}
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
-                  // Volume reports only feed the level history; selection and the
-                  // shared stage recompute on the room's 200 ms cadence. Fanning
-                  // a full reconciliation out to every peer per shard report
-                  // (12 shards at 4 Hz) wedges the loop in large rooms while
-                  // buying nothing for the sub-second switch budget.
-                  // A change in the room's leading microphones reconciles at once,
-                  // and again after the large-room challenger hold. Ordinary rooms
-                  // already use a 100 ms averaged level window without an extra hold.
                   const onVolumes=(rows:any[])=>{
                     const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
                     const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();
-                    // A receiver excludes itself: its weakest slot can cross the configured
-                    // margin without changing the global top-three set. Ordinary
-                    // rooms reconcile that report immediately; large-room report
-                    // coalescing and its 200 ms cadence remain bounded as before.
                     if(lead===currentRoom.audioLead){
                       if(currentRoom.peers.size<=ORDINARY_AUDIO_ROOM_SIZE)reconcileAudio(currentRoom);
                       return;
@@ -1169,18 +1100,13 @@ export async function start(
                   room.volumeHandlers.set(home.shard,onVolumes);
                   home.shard.observer.on('volumes',onVolumes);
                 }
-                // Fresh admitted proof excludes the previous attachment.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
                   send(old.ws,{event:"authorityClosed",data:{reason:"attachment_replaced"}});
                   cleanup(old,room,true,false,"attachment_replaced"); old.ws.close(4003,"attachment_replaced");
                   await pool.barrier();
                 }
-                // cleanup may remove the empty router; allocate on the next fresh proof.
                 if (home.shard.router.closed) throw new AuthError("retry_required","Previous attachment retired; request fresh grant");
                 if (ws.readyState !== WebSocket.OPEN) throw new Error("Socket closed");
-                // The limit check stays in the same synchronous section as the
-                // insertion below, so concurrent joins cannot over-admit past it.
-                // A rejected join releases its activation in the catch handler.
                 if (room.peers.size >= participantLimit) throw new AuthError("room_full",`Room is full (maximum ${participantLimit} participants)`);
 
                 pool.assertAuthority();
@@ -1214,8 +1140,6 @@ export async function start(
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
                   maxVisibleCameras,sharedStage:stageView(room),
-                  // Large rooms skip the eager full walk and converge at
-                  // quiescence; the count lets viewers size the room now.
                   memberCount:room.peers.size,
                   ...relay,
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
@@ -1258,7 +1182,6 @@ export async function start(
               if(bootMs()>=peer.shard.lease)throw new AuthError('lease_expired','Execution lease expired');
               if (bootMs()>=peer.authority || peer.grant.exp <= Date.now() / 1000)
                 throw new AuthError("grant_expired", "Grant expired");
-              // All resources resolve through the authenticated connection; client scope never selects a room.
               if (b.project !== undefined || b.room !== undefined)
                 scope(
                   peer.grant,
@@ -1392,8 +1315,6 @@ export async function start(
                     throw new Error("Invalid or duplicate transport");
                   const t = await peer.shard.router.createWebRtcTransport({
                     webRtcServer: peer.shard.rtc,
-                    // Start with the negotiated three-layer camera budget;
-                    // receiver congestion feedback can reduce the estimate.
                     initialAvailableOutgoingBitrate: 3_000_000,
                     enableUdp: true,
                     enableTcp: options.testRtcTcp??false,
@@ -1444,8 +1365,6 @@ export async function start(
                   break;
                 case "produce": {
                   requireAction(b.kind === "audio" ? "publish_audio" : b.source === "screen" ? "publish_screen" : "publish_video");
-                  // Video without a source assertion needs both permissions; a malicious
-                  // browser cannot prove camera versus display capture over RTP.
                   if (b.kind === "video" && b.source !== "screen") requireAction("publish_screen");
                   if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
                   const t = ownTransport();
@@ -1482,8 +1401,6 @@ export async function start(
                   requireAction("subscribe");
                   const previousVideo=new Map([...peer.demand.requests(()=>videoDefaults(room!,peer!))].filter(r=>room!.videos.has(r.producerId)&&room!.videos.get(r.producerId)!==peer).map(r=>[r.producerId,r]));
                   if(room!.peers.size>sharedStageThreshold){
-                    // Personal camera pins sit inside the shared 16-camera budget;
-                    // screenshares stay on top of it.
                     const cameras=new Set<string>();
                     for(const d of [...(b.visible??[]),...(b.pins??[])]){
                       const owner=room!.videos.get(d.producerId);
@@ -1581,16 +1498,15 @@ export async function start(
                   };
                   break;
                 }
-                // Only an explicitly constructed, isolated test instance exposes this fixture.
                 case "testHangRequest": {
-                  if(!options.testFaults || options.port===undefined)throw new Error("Unknown method");
+                  if(!options.testFaults)throw new Error("Unknown method");
                   const ms=Math.max(50,Math.min(10000,Number(b.durationMs??2500)||2500));
                   await new Promise(resolve=>setTimeout(resolve,ms));
                   result={waitedMs:ms};
                   break;
                 }
                 case "testPauseConsumer": {
-                  if(!options.testFaults || options.port===undefined)throw new Error("Unknown method");
+                  if(!options.testFaults)throw new Error("Unknown method");
                   const c=peer.consumers.get(b.consumerId);
                   if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
                   c.appData.testPaused=true;
@@ -1611,8 +1527,6 @@ export async function start(
                   await c.requestKeyFrame();break;
                 }
                 case "mediaEvidence": {
-                  // Health is a hot control-path read. OS/Worker diagnostics and
-                  // outbound Consumer stats belong to explicit problem reports.
                   const healthOnly=b.detail==='health';
                   const counters=async (media:{getStats():Promise<any[]>})=>{
                     let timer:NodeJS.Timeout|undefined;
@@ -1647,14 +1561,17 @@ export async function start(
                 case "resume": {
                   requireAction("subscribe");
                   const c = peer.consumers.get(b.consumerId);
-                  if (!c)
-                    throw new AuthError("scope_mismatch", "Unknown consumer");
+                  if (!c) {
+                    if ([...room.peers].some(p => p !== peer && p.consumers.has(b.consumerId)))
+                      throw new AuthError("scope_mismatch", "Consumer not owned by connection");
+                    throw new AuthError("consumer_closed", "Consumer closed before readiness");
+                  }
                   if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
                   const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
                   if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
                   meter.mediaActive(peer.grant.connection);
                   c.appData.ready=true;
-                  if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
+                  if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
                   peer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
                   break;
                 }
@@ -1779,7 +1696,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.FLOCK_WORKERS??1),...(process.env.FLOCK_TEST_NATIVE_LEASE_MS?{testFaults:true,testNativeLeaseMs:Number(process.env.FLOCK_TEST_NATIVE_LEASE_MS)}:{})}:{});
+  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.FLOCK_WORKERS??1),...(process.env.FLOCK_TEST_NATIVE_LEASE_MS?{testNativeLeaseMs:Number(process.env.FLOCK_TEST_NATIVE_LEASE_MS)}:{})}:{});
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => void app.close().then(() => process.exit(0)));
 }

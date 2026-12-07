@@ -19,9 +19,10 @@ before comparing it with the request. For example, a reported 8 MiB from an
   `receive` and `send`, request-comparable `effectiveReceive` and
   `effectiveSend`, and the observed `grant` status. It also reports socket
   `drops`, the observation time and the startup check under `startup`.
-  `/health.udp` represents the first Worker. Authorized
-  `mediaEvidence` includes the same observations. Missing observations remain
-  null.
+  `/health.udp` represents the first Worker. Full on-demand
+  `mediaEvidence` (when `detail` is not `'health'`) includes the same
+  socket observations; recurring gateway polls omit `ss -p` to avoid
+  scanning `/proc`. Missing observations remain null.
 
 `node scripts/udp-buffer-burst.mjs` compares two isolated owned gateways on
 HTTP 7898 / UDP 50105. Each receives 10000 datagrams of 1200 bytes while its own

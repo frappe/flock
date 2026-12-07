@@ -4,7 +4,6 @@ export type DataEntry={sequence:number;id:string;time:number;subject:string;conn
 export type DataWrite={channel:string;value:DataValue;key?:string;clientId?:string;target?:string;remove?:boolean};
 export type RoomDataState={sequence:number;channels:{channel:string;policy:DataPolicy;entries:DataEntry[]}[]};
 export type DataDelta={sequence:number;entry?:DataEntry;policy?:{channel:string;value:DataPolicy};deleted?:{channel:string;key:string}};
-/** Serial snapshot/replay reconciliation; duplicate notices never duplicate entries. */
 export class RoomDataClient {
  state:RoomDataState={sequence:0,channels:[]};
  onChange?:(state:RoomDataState)=>void;

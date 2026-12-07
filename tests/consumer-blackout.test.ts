@@ -4,8 +4,6 @@ import {test} from 'node:test';
 import * as mediasoup from 'mediasoup';
 
 const scenarios = [
-  // Native inactivity takes 1,500 ms and the single scheduled PLI retry
-  // follows 1,000 ms after the first request.
   {name: 'an established simulcast Consumer falls back before the first Sender Report', drops: 0, budget: 2000},
   {name: 'simulcast fallback retries a lost base-layer keyframe request', drops: 1, budget: 3000},
   {name: 'simulcast fallback can resume on an unsolicited keyframe after its scheduled retry is lost', drops: 2, budget: 4250},
@@ -76,8 +74,6 @@ for (const {name, drops, budget} of scenarios) test(name, async () => {
       };
       if (sendHigh) send(highSsrc, highTimestamp);
       if (sendBase) send(baseSsrc, 100_000);
-      // No Sender Reports during the observation. The two RTP clocks start
-      // at different offsets, as they do on the Firefox sender.
     }, 20);
 
     await delay(100);
@@ -85,8 +81,6 @@ for (const {name, drops, budget} of scenarios) test(name, async () => {
     assert(arrivals.length > 0);
     assert.equal(arrivals[0].timestamp, highTimestamp + 1800, 'Forward the first keyframe on a fresh RTP clock');
 
-    // Add a sibling after the affected Consumer has established its upper
-    // RTP clock. A fresh Consumer can select the now-live base clock directly.
     sendBase = true;
     await delay(60);
     const sibling = await output.consume({producerId: producer.id, rtpCapabilities,
@@ -100,9 +94,6 @@ for (const {name, drops, budget} of scenarios) test(name, async () => {
     droppedRequestsRemaining = drops;
     sendHigh = false;
     if (drops === 2) {
-      // Wait beyond the initial request, its scheduled retry, and one further
-      // retry interval. A fresh base keyframe still allows this Consumer to
-      // resume without any extra autonomous retries.
       await delay(3750);
       assert.equal(droppedRequestsRemaining, 0, 'Dropped the initial PLI and its scheduled retry');
       assert(!arrivals.some(packet => packet.base), 'No extra PLI recovered the base layer');

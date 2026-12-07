@@ -12,11 +12,10 @@ import hashlib
 import fcntl
 
 
-def cleanup(directory, root, live_paths, parent=False):
+def cleanup(directory, root, parent=False):
     directory=Path(directory)
     if directory.is_symlink() or directory.parent != root or not re.fullmatch('[0-9a-f]{12}',directory.name):
         raise ValueError('not_a_node_fixture')
-    if str(directory) in live_paths:return 'live'
     owner=directory/'owner.pid'
     if owner.exists():
         pid=int(owner.read_text())
@@ -34,8 +33,6 @@ def cleanup(directory, root, live_paths, parent=False):
     for p in projects:
         project=p['id']
         if not frappe.db.exists('Project',project):
-            # Bootstrap may have died before Project creation. Only remove its
-            # files if there are no orphaned project rows in any owned table.
             for table in tables:
                 quoted='`'+table.replace('`','``')+'`'
                 if frappe.db.sql(f'SELECT 1 FROM {quoted} WHERE project=%s LIMIT 1',project):return 'orphan_rows'
@@ -54,15 +51,6 @@ def run():
     import argparse
     parser=argparse.ArgumentParser();parser.add_argument('--directory');args=parser.parse_args()
     repo=Path(__file__).resolve().parents[3];root=repo/'.dev/node-control'
-    # Legacy fixtures have no owner marker. Protect every live process referring
-    # to a directory, without logging command lines or environment secrets.
-    live_paths=set()
-    for proc in Path('/proc').iterdir():
-        if not proc.name.isdigit() or int(proc.name) in (os.getpid(),os.getppid()):continue
-        try:
-            data=(proc/'cmdline').read_bytes()+(proc/'environ').read_bytes()
-        except (FileNotFoundError,PermissionError,ProcessLookupError):continue  # other users cannot own these 0700 fixtures
-        for match in re.finditer(re.escape(str(root).encode())+rb'/[0-9a-f]{12}',data):live_paths.add(match.group().decode())
     os.chdir(repo/'.dev/control-bench/sites');frappe.init(site='control.localhost');frappe.connect()
     frappe.db.sql('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');frappe.db.rollback()
     counts={}
@@ -74,7 +62,7 @@ def run():
                     for attempt in range(3):
                         try:
                             if not directory.exists():result='already_removed'
-                            else:result=cleanup(directory,root,live_paths,parent=bool(args.directory))
+                            else:result=cleanup(directory,root,parent=bool(args.directory))
                             frappe.db.rollback();break
                         except frappe.QueryDeadlockError:
                             frappe.db.rollback()

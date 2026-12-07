@@ -28,9 +28,7 @@ export interface MeetingSnapshot {
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
   readonly remoteTracks: readonly RemoteTrack[];
-  /** Visible-camera budget reported by the joined gateway (default before join). */
   readonly visibleCameraLimit: number;
-  /** Server-chosen shared stage (undefined before join). */
   readonly sharedStage?: SharedStageState;
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
@@ -65,7 +63,6 @@ export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'onTra
   | "visibleCameraLimit"
   | "sharedStage"
 >;
-/** Inert, exclusive owner of one Call. All browser work requires an explicit action. */
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
@@ -206,7 +203,6 @@ export class MeetingSession {
   setChatOpen(open:boolean){this.chatOpen=open;if(open)this.update({unreadChat:0});}
   setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.call.setReceiverDemand(...args));}
   setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.call.setPins(...args));}
-  /** Visible-camera budget most recently reported by the joined gateway. */
   get visibleCameraLimit(){return this.call.visibleCameraLimit ?? DEFAULT_VISIBLE_CAMERA_LIMIT;}
   async join(url: string, grant: Parameters<Call["join"]>[0]) {
     if (
@@ -282,7 +278,6 @@ export class MeetingSession {
   restartIce = () => this.action(() => this.call.restartIce());
   inboundStats = () => this.call.inboundStats();
 }
-/** One document-level listener set shared by all framework attachments. */
 const playbackDocuments = new WeakMap<Document, { add: (resume: (interaction: boolean) => void) => () => void }>();
 function ownPlaybackEvents(document: Document, resume: (interaction: boolean) => void) {
   let owner = playbackDocuments.get(document);
@@ -318,7 +313,6 @@ function ownPlaybackEvents(document: Document, resume: (interaction: boolean) =>
 const trackSinks=new WeakMap<MediaStreamTrack,string>();
 const trackElements=new WeakMap<MediaStreamTrack,Set<HTMLMediaElement>>();
 const playbackOwners = new WeakMap<HTMLMediaElement, () => void>();
-/** Borrow a track for playback. Detach never stops capture; playback retries are core-owned. */
 export function attachTrack(
   element: HTMLMediaElement,
   track: MediaStreamTrack,

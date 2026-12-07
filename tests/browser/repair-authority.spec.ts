@@ -76,8 +76,6 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   const heldVideo = (await sample(b)).find(row => row.producerId === affected.producerId);
   expect(heldVideo).toBeTruthy();
   await a.evaluate(()=>{(window as any).releaseRepair();});
-  // The repaired Consumer already has nonzero counters from before the fault.
-  // Require a newly decoded frame and keep measuring the three unaffected paths.
   await progressUntil(10000, unaffected, async () => {
     const video = (await sample(b)).find(row => row.producerId === affected.producerId);
     return !!video && video.consumerId === heldVideo.consumerId &&

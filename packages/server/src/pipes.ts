@@ -5,8 +5,6 @@ import {bootMs,deadlines,streamDeadlines,deadlineBatch,createAuthorizedStream} f
 export type Origin={shard:ExecutionShard;producer:types.Producer;authority:()=>number};
 type Pair={source:types.PipeTransport;destination:types.PipeTransport;entries:number;from:ExecutionShard;to:ExecutionShard};
 type Entry={origin:Origin;destination:ExecutionShard;references:Set<string>;ready:Promise<void>;pair?:Pair;consumer?:types.Consumer;producer?:types.Producer;closed:boolean;detachOrigin?:()=>void};
-/** One representation per activation/destination; callers own idempotent demand
- * references, while pair creation, stale completions and teardown stay here. */
 export class RoomPipes{
  private pairs=new Map<string,Promise<Pair>>();
  private claims=new Map<string,number>();
@@ -104,8 +102,6 @@ export class RoomPipes{
  }
  async refresh(publications?:ReadonlySet<string>){
   const entries=[...this.entries.values()].filter(entry=>!publications||publications.has(entry.origin.producer.id));
-  // Participant authority changes only its own publications. Execution-lease
-  // refreshes omit this filter and still cover every representation and pair.
   const pairs=publications?[...new Set(entries.flatMap(entry=>entry.pair?[entry.pair]:[]))]:await Promise.all([...this.pairs.values()]);
   await Promise.all(pairs.map(p=>this.armPair(p)));
   await deadlineBatch(entries.map(entry=>async()=>{await entry.ready;if(!entry.closed)await this.arm(entry);}),32);

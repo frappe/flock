@@ -23,7 +23,6 @@ def after_migrate():
     ]:
         frappe.db.add_unique(doctype, fields)
 
-    # Metering history is append-only: hot lookups must remain scoped as it grows.
     for doctype, fields in [
         ('Session', ['project', 'room', 'incarnation']),
         ('Usage Ledger Entry', ['project', 'session']),

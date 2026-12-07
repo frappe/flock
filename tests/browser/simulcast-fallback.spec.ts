@@ -1,8 +1,6 @@
 import {demoOrigin} from './stack-urls';
 import {expect, test} from '@playwright/test';
 
-// Keep the same Consumer and resume video on a live lower layer within
-// 2,000 ms, including upstream's 1,500 ms inactivity interval.
 test('a stalled high camera layer falls back while lower RTP stays live', async ({browser}) => {
   const context = await browser.newContext({
     permissions: browser.browserType().name() === 'firefox' ? [] : ['camera', 'microphone'],
@@ -62,7 +60,6 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
         .flatMap(pc => pc.getSenders()).find(track => track.track?.kind === 'video')!;
       const parameters = rtcSender.getParameters();
       if (!parameters.encodings[layer]?.active) throw Error('Expected a live enhancement encoding');
-      // Leave all lower encodings active and prevent a concurrent upgrade.
       for (const encoding of parameters.encodings.slice(layer)) encoding.active = false;
       const start = Date.now();
       await rtcSender.setParameters(parameters);

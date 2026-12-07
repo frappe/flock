@@ -25,7 +25,6 @@ type Options={
  videoReady?:(run:string)=>Promise<boolean>;
  names:()=>string[];
  sources:()=>Iterable<Track>;
- /** Ogg Opus for one segment of 24 kHz mono PCM, about a twelfth of its size. */
  encode?:(pcm:Buffer)=>Promise<Buffer>;
 };
 type OpenTrack={
@@ -51,7 +50,6 @@ type Active={
  cap?:NodeJS.Timeout;
  closing?:Promise<void>;
  touching:boolean;
- /** Control decodes Opus segments; otherwise they go as raw PCM. */
  opus?:boolean;
 };
 
@@ -91,8 +89,6 @@ export class TranscriptionCapture {
    run.opus=audio==='opus'&&!!this.options.encode;
   }catch(error){
    if(this.active===run)this.active=undefined;
-   // A lost response can still have committed admission. The ownership lease
-   // closes it if this best-effort stop cannot reach control.
    void this.call(run,'stop',{reason:'source_interrupted'}).catch(()=>{});
    throw error;
   }
@@ -254,7 +250,7 @@ export class TranscriptionCapture {
  private async audio(run:Active,pcm:Buffer):Promise<Record<string,unknown>>{
   if(run.opus){
    try{return {opus:(await this.options.encode!(pcm)).toString('hex'),samples:pcm.length/2};}
-   catch{/* Raw PCM still reaches control, only larger. */}
+   catch{}
   }
   return {pcm:pcm.toString('hex')};
  }

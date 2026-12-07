@@ -232,7 +232,7 @@ The packages are standard ES modules and work with any bundler. `@finch/core` lo
 ```js
 // vite.config.js
 export default {
-  optimizeDeps: { include: ["mediasoup-client", "mediasoup-client/handlers/Firefox120"] },
+  optimizeDeps: { include: ["mediasoup-client"] },
 };
 ```
 

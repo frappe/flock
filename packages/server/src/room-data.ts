@@ -5,7 +5,6 @@ export type DataPolicy={mode:'append'|'state';write:'all'|'host'|'self';history?
 export type DataEntry={sequence:number;id:string;time:number;subject:string;connection:string;channel:string;key?:string;value:DataValue;clientId?:string;target?:string};
 export type DataDelta={sequence:number;entry?:DataEntry;policy?:{channel:string;value:DataPolicy};deleted?:{channel:string;key:string}};
 export type DataWrite={channel:string;value:DataValue;key?:string;clientId?:string;target?:string;remove?:boolean};
-/** Bounded session-local state. Configure is privileged; every write rechecks current authority. */
 export class RoomData {
  private sequence=0;
  private channels=new Map<string,{policy:DataPolicy;entries:DataEntry[]}>();

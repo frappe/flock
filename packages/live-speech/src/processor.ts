@@ -1,8 +1,6 @@
 import {WebSocket} from 'ws';
 import type {CaptionText, CaptionStatus, SpeechHints} from '@flock/processing-protocol';
 export type ProcessorOptions={url:string;key:string;language?:string;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;pingMs?:number;timeoutMs?:number;maxBufferedBytes?:number};
-/** One bounded, ephemeral processor attempt. A caller may replace a failed attempt;
- * audio is never replayed across attempts, so failures cannot duplicate metering. */
 export class CaptionProcessor {
  private socket?:WebSocket;
  private ready=false;

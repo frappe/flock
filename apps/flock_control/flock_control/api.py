@@ -109,10 +109,6 @@ def application(environ, start_response):
             if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
                 raise ControlError('invalid_fleet_credentials')
         protocol = environ.get('HTTP_X_FLOCK_PROTOCOL')
-        # Processing workers run apart from control, and those deployed before the
-        # Flock rename still send the old header. Everything else uses the new one.
-        if protocol is None and authenticated_worker:
-            protocol = environ.get('HTTP_X_JETBRIDGE_PROTOCOL')
         if protocol != '1':
             raise ControlError('unsupported_protocol')
         if environ.get('REQUEST_METHOD') != 'POST':
@@ -136,9 +132,6 @@ def application(environ, start_response):
         frappe.connect()
         frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
         frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 5")
-        # Cold framework initialization can read metadata before request dispatch.
-        # Discard that pre-request transaction and BEGIN with the session profile;
-        # no policy callback or request mutation has run at this point.
         frappe.db.rollback()
         path = environ['PATH_INFO']
         retryable = False
@@ -185,11 +178,9 @@ def application(environ, start_response):
         if getattr(frappe.local, 'db', None):
             frappe.db.rollback()
         import traceback
-        if capture_action is None and recording_action is None:
+        if capture_action is None and recording_action is None and processing_action is None:
             traceback.print_exc()
-        elif recording_action is not None or capture_action in ('start', 'touch', 'stop'):
-            # Processing requests can contain media and credentials. Log exception
-            # locations without the request, exception text, or local variables.
+        elif recording_action is not None or processing_action is not None or capture_action in ('start', 'touch', 'stop'):
             frame = traceback.extract_tb(error.__traceback__)[-1]
             print(f'Processing error {type(error).__name__} in {Path(frame.filename).name}:{frame.lineno}', flush=True)
         status, result = '500 Internal Server Error', dict(code='control_unavailable')

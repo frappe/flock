@@ -16,8 +16,6 @@ export function udpGrantPolicy(receive:number,send:number){
  return {policy,minimumReceive:receive,minimumSend:send};
 }
 
-/** Linux reports doubled SO_*BUF accounting. Verify ownership when qualifying a
- * startup grant. Recurring observations use the bound port without a process scan. */
 export async function udpObservation(port:number,requestedReceive:number,requestedSend:number,pid?:number){
  let receive:number|null=null,send:number|null=null,drops:number|null=null;
  try{
@@ -31,7 +29,7 @@ export async function udpObservation(port:number,requestedReceive:number,request
    const d=memory.match(/(?:^|,)d(\d+)/);
    drops=d?Number(d[1]):null;
   }
- }catch{} // Non-Linux/missing ss is explicitly unavailable.
+ }catch{}
  const effectiveReceive=receive===null?null:receive/2;
  const effectiveSend=send===null?null:send/2;
  const grant=effectiveReceive===null||effectiveSend===null?'unavailable':

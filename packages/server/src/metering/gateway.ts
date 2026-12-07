@@ -106,8 +106,6 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
       r.c.observe(false,String(stats.bytesSent),epoch);
       continue;
      }
-    // Require consecutive native connectivity observations. A stalled sampler
-    // cannot turn an unobserved gap into duration; ICE consent bounds liveness.
      if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
       const stop=Math.min(now,r.b.exp*1000);
       r.milliseconds+=BigInt(stop-previous);
@@ -118,8 +116,6 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
     }
    }
    sampleOffset=live.length?(sampleOffset+sampled)%live.length:0;
-   // Union the two native transports before checkpointing. This is the same
-   // Participant Connection interval union used by control, with no new time.
    const checkpoints=samples.filter(s=>s.leg_type!=='duration');
    const connectionWindows=new Map<string,number>();
    const intervals=samples.filter(s=>s.leg_type==='duration').sort((a,b)=>Date.parse(String(a.window_start))-Date.parse(String(b.window_start)));
@@ -131,8 +127,6 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
     if(!observed)continue;
     const checkpoint={...sample,source_id:source,boot_id:prior.boot,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)};
     const index=connectionWindows.get(source),previous=index===undefined?undefined:checkpoints[index];
-    // One connection observation per sampling pass. Only contiguous union
-    // intervals combine; an unobserved gap remains a separate checkpoint.
     if(previous&&previous.window_end===checkpoint.window_start)checkpoints[index!]={...checkpoint,window_start:previous.window_start};
     else{connectionWindows.set(source,checkpoints.length);checkpoints.push(checkpoint);}
    }
@@ -170,7 +164,6 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
   if(closing)return;
   stateDirty=true;stateVersion++;
  }
- // Upload latency must never hold the native observation cadence hostage.
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
   checkpoint,

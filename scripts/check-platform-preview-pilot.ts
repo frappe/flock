@@ -1,4 +1,3 @@
-// Exercise only the isolated snapshot; keep account credentials private.
 import {readFileSync} from 'node:fs';
 import {chromium,expect} from '@playwright/test';
 const accounts=JSON.parse(readFileSync('.dev/suite-pilot/private/accounts.json','utf8'));

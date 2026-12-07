@@ -12,8 +12,6 @@ from flock_control.metering import finalized_retention, receipts
 
 
 def _outbox_batch(topic, limit, cutoff, *, after='', project=None, delivered=False):
-    # InnoDB appends the primary key to the delivery index. Within one topic
-    # and null delivery time this also makes a name continuation inexpensive.
     operator = 'IS NOT NULL' if delivered else 'IS NULL'
     index = 'project_index' if project else 'delivered_at_topic_index'
     project_filter = ' AND project=%s' if project else ''
@@ -43,8 +41,8 @@ def _checkpoint_operations(rows):
             AND (g.project=o.project OR q.name IS NOT NULL)""", names, as_dict=True)
 
 
-def _copy_receipts(rows):
-    copies, verified = [], []
+def _verified_checkpoint_operations(rows):
+    verified = []
     for row in _checkpoint_operations(rows):
         identity = row.entry or row.quarantine
         if row.operation_id != 'usage-' + identity or row.name != digest([row.project, row.operation_id]):
@@ -53,14 +51,8 @@ def _copy_receipts(rows):
         if not isinstance(result, dict):
             continue
         if row.entry:
-            quantity = result.get('quantity')
-            disposition = result.get('disposition')
-            if (not isinstance(quantity, str) or disposition not in ('measured', 'waived')
-                    or result != receipts.accepted(identity, quantity, disposition)):
-                continue
-            if row.accepted_quantity is None:
-                copies.append(dict(name=identity, quantity=quantity, disposition=disposition))
-            elif result != receipts.accepted(identity, row.accepted_quantity, row.accepted_disposition):
+            if (row.accepted_quantity is None
+                    or result != receipts.accepted(identity, row.accepted_quantity, row.accepted_disposition)):
                 continue
         else:
             checkpoint = json.loads(row.checkpoint)
@@ -68,14 +60,7 @@ def _copy_receipts(rows):
                     or row.request_digest != digest([dict(kind='usage_checkpoint', payload=checkpoint), None])):
                 continue
         verified.append(row.name)
-    if copies:
-        frappe.db.sql("""UPDATE JSON_TABLE(%s, '$[*]' COLUMNS (
-                name VARCHAR(140) PATH '$.name', quantity VARCHAR(140) PATH '$.quantity',
-                disposition VARCHAR(140) PATH '$.disposition')) AS receipt
-            STRAIGHT_JOIN `tabUsage Sequence` s ON s.name=receipt.name COLLATE utf8mb4_unicode_ci
-            SET s.accepted_quantity=receipt.quantity, s.accepted_disposition=receipt.disposition
-            WHERE s.accepted_quantity IS NULL""", json.dumps(copies))
-    return len(copies), verified
+    return verified
 
 
 def _delete_names(table, names):
@@ -92,7 +77,7 @@ def _expire_outbox(topic, limit, cutoff, *, project=None, delivered=False):
     rows = _outbox_batch(topic, limit, cutoff, project=project, delivered=delivered)
     operations = 0
     if topic == 'usage_checkpoint':
-        _, verified = _copy_receipts(rows)
+        verified = _verified_checkpoint_operations(rows)
         operations = _delete_names('Operation', verified)
     deleted = _delete_names('Outbox', [row.name for row in rows])
     return deleted, operations

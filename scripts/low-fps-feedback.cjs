@@ -1,4 +1,3 @@
-// Loaded only into the scratch gateway, before its managed Worker factory.
 const {createRequire} = require('node:module');
 const {resolve} = require('node:path');
 const {observer} = createRequire(resolve('package.json'))('mediasoup');

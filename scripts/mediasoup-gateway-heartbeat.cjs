@@ -1,5 +1,3 @@
-// The heartbeat tests process liveness. Resource-close deadlines still test
-// whether the gateway event loop and Worker channel can confirm a close.
 const { spawn } = require('node:child_process');
 const { readFileSync } = require('node:fs');
 const { createInterface } = require('node:readline');

@@ -82,8 +82,6 @@ def status(claims, state):
     current = state['entries'].get(entry_key(claims))
     if claims['subject'] in state['denied'] or (current and current['status'] == 'denied'): raise ControlError('lobby_denied')
     if role(claims, state) in ('host', 'cohost') or state['meeting_type'] == 'open' or claims['subject'] in state['approved']: return 'admitted'
-    # Admission survives a fresh grant for the same Session/Subject/endpoint.
-    # Each grant still passes expiry, ban and endpoint-closure fences above.
     if current and current['status']=='admitted': return 'admitted'
     if current and current['connection'] == claims['connection'] and current['expires'] > time.time(): return current['status']
     return 'waiting'
@@ -148,13 +146,10 @@ def decide(b):
     def fence():
         for target in entries:
             current=state['entries'].get(target.get('id'))
-            # Keep the established ban fence even for a terminal lobby presence.
             if current:
                 from .grants import allowed
                 allowed(claims['project'],claims['room'],current['subject'])
             if not current or current['revision']!=target.get('revision') or current['status']!='waiting' or current['session']!=claims['session'] or current['expires']<=time.time(): raise ControlError('stale_lobby')
-            from .grants import allowed
-            allowed(claims['project'],claims['room'],current['subject'])
             endpoints.require_open(claims['project'],claims['session'],current['subject'],current['endpoint'])
     def apply():
         fence()
@@ -226,8 +221,6 @@ def policy(project, b):
 
 
 def manage(project, b):
-    # Application adapter asserts the authenticated actor, never a role. Every
-    # command reuses the participant transaction's current-role checks and fences.
     load(project, b['room'])
     sessions.require_active(project, b['room'], b['session'])
     connection = frappe.db.get_value('Connection Intent', dict(project=project,

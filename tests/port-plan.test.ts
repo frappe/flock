@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {relayPortRange} from '../scripts/turn-config.mjs';
-// Fixture RTC ports must not overlap the dev stack's live TURN relay range.
 const {min:turnMin,max:turnMax}=relayPortRange({});
 const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):/\.(ts|mjs|js)$/.test(e.name)?[join(dir,e.name)]:[]);
 test('test fixture ports stay outside the TURN relay range',()=>{
- // Match port literals at fixture bind sites and in URLs, excluding unrelated
- // five-digit values such as timeouts and audio sample rates.
  const literalPort=/(?:\b(?:\w*Port|port|\w*_PORT)\s*[:=]\s*['"]?|\.(?:bind|listen)\(\s*|(?:localhost|127\.0\.0\.1):)(\d{5})\b/g;
  const hits=files('tests').flatMap(f=>[...readFileSync(f,'utf8').matchAll(literalPort)]
   .map(m=>Number(m[1])).filter(p=>p>=turnMin&&p<=turnMax).map(p=>`${f}:${p}`));

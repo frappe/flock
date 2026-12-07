@@ -69,7 +69,7 @@ def test_concurrent_ensure_and_retained_receipt(storm_room):
         second = sessions.ensure(p, dict(room=r, operation_id='next'))
         assert second['incarnation'] == 2
         assert second['session'] != first['session']
-        assert sessions.ensure(p, request) == first  # lost/reordered reply is historical
+        assert sessions.ensure(p, request) == first
         assert sessions.get(p, dict(room=r)) == second
     finally:
         frappe.db.rollback(); frappe.destroy()
@@ -89,7 +89,7 @@ def test_end_waits_for_owner_proof_and_fences_old_authority(storm_room):
             sessions.ensure(p, dict(room=r, operation_id='too-soon'))
         with pytest.raises(ControlError, match='session_ended'):
             lease(owner)
-        retire(owner)  # trusted native router-close barrier, not moderation acceptance
+        retire(owner)
         second = sessions.ensure(p, dict(room=r, operation_id='next'))
         assert second['incarnation'] == 2
         for action in [lambda: consume(dict(token=grant['token'], project=p, room=r, protocol=1)),
@@ -171,7 +171,6 @@ def test_legacy_adoption_expiry_margin_and_meter_scope(storm_room):
         ledger.accept(old_sample)
         sessions.end(p, dict(room=r, session=first['session'], operation_id='end'))
         assignment = digest([p, first['session'], 'owner'])
-        # Expiry without the existing skew margin is insufficient.
         frappe.db.set_value('Execution Assignment', assignment, 'lease_expires_at',
                             datetime.fromtimestamp(time.time()-1, timezone.utc).replace(tzinfo=None))
         with pytest.raises(ControlError, match='session_ending'):
@@ -181,7 +180,6 @@ def test_legacy_adoption_expiry_margin_and_meter_scope(storm_room):
         fresh = issue(p, dict(room=r, subject='alice', session=second['session'], incarnation=2))
         new_sample = attach(fresh, 'owner2')
         ledger.accept({**new_sample, 'cumulative':'250'})
-        # Late evidence stays attributed to the old session; it cannot pollute the new one.
         ledger.accept({**old_sample, 'sequence':'2', 'cumulative':'150'})
         assert ledger.evidence(dict(project=p, session=first['session']))['direct'] == '150'
         assert ledger.evidence(dict(project=p, session=second['session']))['direct'] == '250'
@@ -196,7 +194,6 @@ def test_pending_delivery_selects_live_incarnation_before_batch_limit(storm_room
     connect()
     try:
         first = sessions.ensure(p, dict(room=r, operation_id='ensure'))
-        # Historical commands must not starve the selected session's delivery.
         for i in range(101):
             moderate(p, dict(kind='spotlight', room=r, subject=None, operation_id='old%d' % i))
         sessions.end(p, dict(room=r, session=first['session'], operation_id='end'))

@@ -9,3 +9,7 @@ export MEDIASOUP_WORKER_BIN="$PWD/node_modules/mediasoup/worker/out/Release/medi
 ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --check-files
 ./scripts/fetch-mediasoup.sh
 yarn setup
+
+if [[ -z "${CI:-}" ]] && command -v pre-commit >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
+  pre-commit install --allow-missing-config
+fi
