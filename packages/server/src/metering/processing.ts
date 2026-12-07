@@ -6,11 +6,16 @@ type Observation=Binding&{
  source_id:string;boot_id:string;leg_type:'caption';cumulative:string;window_start:string;window_end:string;
 };
 
+type SpoolSink = {
+ observeMany(samples:Record<string,unknown>[],force?:boolean):void|Promise<void>;
+ finish(source:string):void|Promise<void>;
+};
+
 /** Monotone PCM sample counts, partitioned by attempt and UTC month. Pending
  * observations are bounded even during persistent spool failure. */
 export class ProcessingMeter {
  private rows=new Map<string,{observation?:Observation;total:bigint;closed:boolean;dirty:boolean}>();
- constructor(private spool:Pick<Spool,'observeMany'|'finish'>,private boot:string,private limit=128){}
+ constructor(private spool:SpoolSink,private boot:string,private limit=128){}
 
  open(binding:()=>Binding,producerId:string){
   if(this.rows.size>=this.limit)return;
@@ -48,12 +53,19 @@ export class ProcessingMeter {
   if(current)current.closed=true;
  }
 
- checkpoint(force=false){
-  const pending=[...this.rows].filter(([,row])=>row.dirty);
-  if(pending.length)this.spool.observeMany(pending.map(([,row])=>row.observation!),force);
-  for(const [,row] of pending)row.dirty=false;
-  for(const [id,row] of this.rows)if(row.closed||force){
-   this.spool.finish(id);this.rows.delete(id);
+ async checkpoint(force=false){
+  const pending=[...this.rows].filter(([,row])=>row.dirty).map(([,row])=>({row,observation:row.observation!}));
+  if(pending.length)await this.spool.observeMany(pending.map(entry=>entry.observation),force);
+  for(const {row,observation} of pending)if(row.observation===observation)row.dirty=false;
+  if(force){
+   const retry=[...this.rows].filter(([,row])=>row.dirty).map(([,row])=>({row,observation:row.observation!}));
+   if(retry.length){
+    await this.spool.observeMany(retry.map(entry=>entry.observation),true);
+    for(const {row,observation} of retry)if(row.observation===observation)row.dirty=false;
+   }
+  }
+  for(const [id,row] of this.rows)if((row.closed||force)&&(force||!row.dirty)){
+   await this.spool.finish(id);this.rows.delete(id);
   }
  }
 }

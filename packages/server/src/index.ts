@@ -108,13 +108,15 @@ export async function start(
     publicUrl:process.env.FLOCK_PROCESSING_URL,
   }):undefined;
   const stopWebhooks=deliverWebhooks(store);
-  const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
+  const loopDelay = monitorEventLoopDelay({ resolution: 10 });
+  loopDelay.enable();
+  let meter:Awaited<ReturnType<typeof metering>>;
+  try{meter=await metering(store,String(options.port??process.env.SERVER_PORT??7880));}
+  catch(error){loopDelay.disable();await processing?.close();await stopWebhooks();throw error;}
   const localDecoder=resolve(repoRoot,'.dev/captions/bin/ffmpeg');
   const captureDecoder=process.env.FFMPEG_PATH??(existsSync(localDecoder)?localDecoder:'ffmpeg');
   const captureEncoder=opusEncoder(captureDecoder);
   const captureGateway=generation.replaceAll('-','');
-  const loopDelay = monitorEventLoopDelay({ resolution: 10 });
-  loopDelay.enable();
   let lagWindow = { p50: 0, p99: 0, max: 0, lifetimeMax: 0 };
   const sampleLagWindow = () => {
     if (loopDelay.count > 0) {
@@ -517,12 +519,12 @@ export async function start(
     transcriptionMaintenance=(async()=>{
       await store.call('transcription-maintain',{});
       const rows=await store.call<(Record<string,unknown>&{source_id:string})[]>('transcription-usage',{});
-      for(const row of rows)meter.completeProcessing(row);
+      for(const row of rows)await meter.completeProcessing(row);
       if(rows.length)await store.call('transcription-usage-ack',{sources:rows.map(row=>row.source_id)});
       transcriptionMetrics=await store.call('transcription-metrics',{});
       recordingMetrics=await store.call('recording-maintain',{});
       const video=await store.call<(Record<string,unknown>&{source_id:string})[]>('recording-usage',{});
-      for(const row of video)meter.completeProcessing(row);
+      for(const row of video)await meter.completeProcessing(row);
       if(video.length)await store.call('recording-usage-ack',{sources:video.map(row=>row.source_id)});
     })().catch(()=>{}).finally(()=>{transcriptionMaintenance=undefined;});
   },5000).unref();
@@ -554,6 +556,7 @@ export async function start(
     }
     return {p50, p99, max, lifetimeMax, alarm};
   };
+  const readMeterHealth=()=>meter.health();
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
@@ -566,17 +569,18 @@ export async function start(
           withTimeout(workerObservations(),1500,'health.workers').catch(()=>null),
         ]);
         const liveWorkers=workers?.filter((worker:any)=>worker.available).length??0;
-        const status=!pool.authorityAvailable?"authority_unavailable":(liveWorkers===0?"degraded":"ok");
-        const ready=pool.authorityAvailable&&liveWorkers>0;
+        const mh=readMeterHealth();
+        const status=!pool.authorityAvailable?"authority_unavailable":(liveWorkers===0||!mh.spoolAlive?"degraded":"ok");
+        const ready=pool.authorityAvailable&&liveWorkers>0&&mh.spoolAlive;
         if (req.url === "/health/ready") {
           if (!ready) res.statusCode = 503;
-          res.end(JSON.stringify({ status, ready, liveWorkers, stuckNativeClosures }));
+          res.end(JSON.stringify({ status, ready, liveWorkers, stuckNativeClosures, spoolAlive:mh.spoolAlive }));
           return;
         }
         if(!pool.authorityAvailable)res.statusCode=503;
         const {p50, p99, max, lifetimeMax, alarm} = readEventLoopLag();
         const eventLoopLagMs={p50, p99, max, lifetimeMax};
-        res.end(JSON.stringify({ status, ready, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        res.end(JSON.stringify({ status, ready, spoolAlive:mh.spoolAlive, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:mh, protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
       if (req.method === "GET" && req.url === "/metrics") {
@@ -593,14 +597,14 @@ export async function start(
         const liveWorkers = workers.filter((worker:any) => worker.available).length;
         const peersCount = [...rooms.values()].reduce((n, r) => n + r.peers.size, 0);
         const rss = process.memoryUsage().rss;
-        const mh = meter.health();
+        const mh = readMeterHealth();
         const lines = [
           '# HELP flock_authority_available 1 when the independent media authority supervisor is live',
           '# TYPE flock_authority_available gauge',
           `flock_authority_available ${pool.authorityAvailable ? 1 : 0}`,
-          '# HELP flock_degraded 1 when the media authority or every worker slot is unavailable',
+          '# HELP flock_degraded 1 when the media authority, every worker slot, or the metering spool is unavailable',
           '# TYPE flock_degraded gauge',
-          `flock_degraded ${!pool.authorityAvailable || liveWorkers === 0 ? 1 : 0}`,
+          `flock_degraded ${!pool.authorityAvailable || liveWorkers === 0 || !mh.spoolAlive ? 1 : 0}`,
           '# HELP flock_event_loop_lag_ms Windowed (10s) Gateway Node event-loop delay quantiles in milliseconds',
           '# TYPE flock_event_loop_lag_ms gauge',
           `flock_event_loop_lag_ms{quantile="0.5"} ${p50}`,
@@ -638,6 +642,15 @@ export async function start(
           '# HELP flock_metering_cursors_used Active metering cursor count',
           '# TYPE flock_metering_cursors_used gauge',
           `flock_metering_cursors_used ${mh.cursors.used}`,
+          '# HELP flock_metering_spool_alive 1 when the metering spool worker is alive',
+          '# TYPE flock_metering_spool_alive gauge',
+          `flock_metering_spool_alive ${mh.spoolAlive ? 1 : 0}`,
+          '# HELP flock_metering_spool_restarts_total In-process metering spool worker respawns',
+          '# TYPE flock_metering_spool_restarts_total counter',
+          `flock_metering_spool_restarts_total ${mh.restarts}`,
+          '# HELP flock_metering_last_write_timestamp_seconds Unix timestamp of the last durable metering spool write',
+          '# TYPE flock_metering_last_write_timestamp_seconds gauge',
+          `flock_metering_last_write_timestamp_seconds ${(mh.lastWriteAt ?? 0) / 1000}`,
           '# HELP flock_process_resident_memory_bytes Gateway Node process RSS in bytes',
           '# TYPE flock_process_resident_memory_bytes gauge',
           `flock_process_resident_memory_bytes ${rss}`,
@@ -1076,6 +1089,7 @@ export async function start(
               }
               const admissionStarted=performance.now();
               const scaleTiming:{queueMs:number;admit?:unknown}={queueMs:0};
+              if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
               assertName(b.project);assertName(b.room);
               const admissionKey=roomKey(b.project,b.room);
               const reserved=reservations.get(admissionKey)??0;
@@ -1433,6 +1447,7 @@ export async function start(
                   // Video without a source assertion needs both permissions; a malicious
                   // browser cannot prove camera versus display capture over RTP.
                   if (b.kind === "video" && b.source !== "screen") requireAction("publish_screen");
+                  if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
                   const t = ownTransport();
                   if (t.direction !== "send" || peer.producers.size >= 3)
                     throw new Error("Publication limit or wrong transport");
@@ -1726,6 +1741,7 @@ export async function start(
   return {
     server,
     store,
+    ...(options.testFaults ? {testKillSpoolWorker: () => meter.testKillSpoolWorker()} : {}),
     close() {return closing??=(async()=>{
       clearInterval(lagWindowTimer);
       loopDelay.disable();

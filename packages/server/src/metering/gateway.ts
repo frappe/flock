@@ -2,7 +2,7 @@ import { repoRoot } from '../paths.js';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { types } from 'mediasoup';
-import { Spool } from './spool.js';
+import { AsyncSpool } from './async-spool.js';
 import { ConnectionDuration } from './duration.js';
 import { ProcessingMeter } from './processing.js';
 import { EgressCounter } from './counters.js';
@@ -11,63 +11,113 @@ type Binding={project:string;connection:string;execution_generation:string;jti:s
 type Tracked={t:types.WebRtcTransport;b:Binding;c:EgressCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
-export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
+export async function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
  const dir=process.env.FLOCK_DATA_DIR??resolve(repoRoot,'.dev/data');
  const maxCursors=Number(process.env.FLOCK_METERING_MAX_CURSORS??100000);
  if(!Number.isSafeInteger(maxCursors)||maxCursors<1||maxCursors>10000000)throw Error('Invalid FLOCK_METERING_MAX_CURSORS');
- const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`),100000,{maxCursors});
- try{spool.recover();}catch(error){spool.close();throw error;}
+ const spool=await AsyncSpool.open(resolve(dir,`metering-${instance}.sqlite`),100000,{maxCursors});
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const durations=new Map<string,{counter:ConnectionDuration;jti:string}>();
  const promptUntil=new Map<string,number>();
  let closing=false;
+ let stateDirty=false;
+ let stateVersion=0;
+ let sampleOffset=0;
+ const pendingFinishes=new Map<string,(()=>void)|undefined>();
+ const queueFinish=(source:string,onDone?:()=>void)=>{
+  const prior=pendingFinishes.get(source);
+  pendingFinishes.set(source,prior&&onDone?()=>{prior();onDone();}:onDone??prior);
+ };
+ async function drainPendingFinishes(){
+  for(const [source,onDone] of pendingFinishes){
+   try{await spool.finish(source);}catch{return false;}
+   pendingFinishes.delete(source);
+   onDone?.();
+  }
+  return true;
+ }
  let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
  const send=(checkpoints:any[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined;
  const processing=new ProcessingMeter(spool,boot);
+ async function readTransportStats(t:types.WebRtcTransport){
+  let timer:NodeJS.Timeout|undefined;
+  try{
+   return await Promise.race([
+    t.getStats(),
+    new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),400).unref();}),
+   ]);
+  }catch{return undefined;}
+  finally{clearTimeout(timer);}
+ }
  async function tick(force=false) {
   if(flight){await flight;if(force)return tick(true);return;}
   flight=sample(force);
   try {await flight;} finally {flight=undefined;}
  }
  async function sample(force=false) {
+  const sampledAt=Date.now(),end=utc(),version=stateVersion;
   try {
-   if(force)spool.checkpoint();
-   try{processing.checkpoint(force||closing);}catch(error){console.error('Caption metering pending:',(error as Error).message);}
-   const samples:Record<string,unknown>[]=[],end=utc();
+   if(!(await drainPendingFinishes()))return;
+   const flushNow=force||stateDirty;
+   const samples:Record<string,unknown>[]=[],live:[string,Tracked][]=[];
+   const rollovers:[string,Tracked][]=[],closed:string[]=[],liveConnections=new Set<string>();
+   for(const [,r] of tracked)if(!r.t.closed)liveConnections.add(r.b.connection+'-'+r.period);
    for(const [id,r] of tracked) {
     if(r.t.closed){
-     spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);
+     queueFinish(id+'-duration-'+r.period);queueFinish(id+'-'+r.period);closed.push(id);
      const source='connection-'+r.b.connection+'-duration-'+r.period;
-     if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){
-      spool.finish(source);durations.get(source)?.counter.rotateGeneration();
-     }
+     if(!liveConnections.has(r.b.connection+'-'+r.period))queueFinish(source,()=>durations.get(source)?.counter.rotateGeneration());
      continue;
     }
     if(r.period!==end.slice(0,7)){
-     const source='connection-'+r.b.connection+'-duration-'+r.period;spool.finish(source);durations.delete(source);
-     spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);r.connectedAt=undefined;r.milliseconds=0n;r.c=new EgressCounter();r.start=end;r.period=end.slice(0,7);
+     queueFinish('connection-'+r.b.connection+'-duration-'+r.period);
+     queueFinish(id+'-duration-'+r.period);queueFinish(id+'-'+r.period);
+     rollovers.push([id,r]);continue;
     }
-    const epoch=r.epoch;
-    const stats=(await r.t.getStats())[0];
-    if(!Number.isSafeInteger(stats.bytesSent)){spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
-    const now=Date.now();
-    const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
-    const previous=r.connectedAt;r.connectedAt=connected?now:undefined;
-    if(!connected || expiry(r.b)<r.start || end<r.start){
-     r.c.observe(false,String(stats.bytesSent),epoch);
-     continue;
-    }
+    live.push([id,r]);
+   }
+   if(!(await drainPendingFinishes()))return;
+   for(const id of closed)tracked.delete(id);
+   for(const [id,r] of rollovers){
+    durations.delete('connection-'+r.b.connection+'-duration-'+r.period);
+    r.connectedAt=undefined;r.milliseconds=0n;r.c=new EgressCounter();r.start=end;r.period=end.slice(0,7);live.push([id,r]);
+   }
+   const shift=live.length?sampleOffset%live.length:0;
+   const rotated=live.length?[...live.slice(shift),...live.slice(0,shift)]:[];
+   let sampled=0;
+   const tickDeadline=performance.now()+900;
+   for(let offset=0;offset<rotated.length;offset+=32){
+    if(performance.now()>=tickDeadline)break;
+    const batch=rotated.slice(offset,offset+32);
+    const results=await Promise.all(batch.map(async([id,r])=>{
+     const epoch=r.epoch;
+     const rows=await readTransportStats(r.t);
+     return {id,r,epoch,stats:rows?.[0]};
+    }));
+    sampled+=results.length;
+    for(const {id,r,epoch,stats} of results){
+     if(!stats||r.t.closed)continue;
+     if(!Number.isSafeInteger(stats.bytesSent)){queueFinish(id+'-'+r.period);tracked.delete(id);continue;}
+     const now=sampledAt;
+     const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
+     const previous=r.connectedAt;r.connectedAt=connected?now:undefined;
+     if(!connected || expiry(r.b)<r.start || end<r.start){
+      r.c.observe(false,String(stats.bytesSent),epoch);
+      continue;
+     }
     // Require consecutive native connectivity observations. A stalled sampler
     // cannot turn an unobserved gap into duration; ICE consent bounds liveness.
-    if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
-     const stop=Math.min(now,r.b.exp*1000);
-     r.milliseconds+=BigInt(stop-previous);
-     samples.push({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:new Date(previous).toISOString().replace('T',' ').slice(0,-1),window_end:new Date(stop).toISOString().replace('T',' ').slice(0,-1)});
+     if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
+      const stop=Math.min(now,r.b.exp*1000);
+      r.milliseconds+=BigInt(stop-previous);
+      samples.push({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:new Date(previous).toISOString().replace('T',' ').slice(0,-1),window_end:new Date(stop).toISOString().replace('T',' ').slice(0,-1)});
+     }
+     r.c.observe(now<r.b.exp*1000 && epoch===r.epoch,String(stats.bytesSent),epoch);
+     samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'sfu_egress',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
     }
-    r.c.observe(now<r.b.exp*1000 && epoch===r.epoch,String(stats.bytesSent),epoch);
-    samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'sfu_egress',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
    }
+   sampleOffset=live.length?(sampleOffset+sampled)%live.length:0;
    // Union the two native transports before checkpointing. This is the same
    // Participant Connection interval union used by control, with no new time.
    const checkpoints=samples.filter(s=>s.leg_type!=='duration');
@@ -86,12 +136,20 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     if(previous&&previous.window_end===checkpoint.window_start)checkpoints[index!]={...checkpoint,window_start:previous.window_start};
     else{connectionWindows.set(source,checkpoints.length);checkpoints.push(checkpoint);}
    }
+   const activeConnections=new Set<string>();
+   const activeJtis=new Set<string>();
+   for(const r of tracked.values()){activeConnections.add(r.b.connection);activeJtis.add(r.b.jti);}
    for(const [source,entry] of durations){
     const binding=bindings.get(entry.jti);
-    if(!source.endsWith('-duration-'+end.slice(0,7)) || !binding || (binding.exp*1000<Date.now() && ![...tracked.values()].some(r=>r.b.connection===binding.connection))){spool.finish(source);durations.delete(source);}
+    if(!source.endsWith('-duration-'+end.slice(0,7)) || !binding || (binding.exp*1000<Date.now() && !activeConnections.has(binding.connection))){queueFinish(source,()=>durations.delete(source));}
+    else activeJtis.add(entry.jti);
    }
+   for(const jti of bindings.keys())if(!activeJtis.has(jti))bindings.delete(jti);
    for(const [connection,until] of promptUntil)if(until<Date.now())promptUntil.delete(connection);
-   spool.observeMany(checkpoints,closing||force,new Set(promptUntil.keys()));
+   if(!(await drainPendingFinishes()))return;
+   if(flushNow){await spool.checkpoint();if(stateVersion===version)stateDirty=false;}
+   try{await processing.checkpoint(force||closing);}catch(error){console.error('Caption metering pending:',(error as Error).message);}
+   await spool.observeMany(checkpoints,closing||force||flushNow,new Set(promptUntil.keys()));
   } catch(e) {console.error('Metering pending:',(e as Error).message);}
 
  }
@@ -103,34 +161,42 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    .finally(()=>{delivery=undefined;});
   return delivery;
  }
- function checkpoint(){
+ async function checkpoint(){
   if(closing)return;
-  try{spool.checkpoint();void deliver();}catch(error){console.error('Metering pending:',(error as Error).message);}
+  const version=stateVersion;
+  try{await spool.checkpoint();if(stateVersion===version)stateDirty=false;void deliver();}catch(error){console.error('Metering pending:',(error as Error).message);}
+ }
+ function markStateChanged(){
+  if(closing)return;
+  stateDirty=true;stateVersion++;
  }
  // Upload latency must never hold the native observation cadence hostage.
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
   checkpoint,
+  tick:()=>tick(),
   processing,
   completeProcessing:(sample:Record<string,unknown>)=>spool.complete(sample),
   mediaActive(connection:string){promptUntil.set(connection,Date.now()+5000);},
+  spoolAlive:()=>spool.health().spoolAlive,
   health:()=>({...spool.health(),controlTiming}),
+  testKillSpoolWorker:()=>spool.testTerminateWorker(),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
    const row={t,b,c:new EgressCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
-   t.on('iceselectedtuplechange',checkpoint);
+   t.on('iceselectedtuplechange',markStateChanged);
    const connectivityChanged=()=>{
     if(t.dtlsState!=='connected'||!['connected','completed'].includes(t.iceState))row.epoch++;
-    checkpoint();
+    markStateChanged();
    };
    t.on('icestatechange',connectivityChanged);
    t.on('dtlsstatechange',connectivityChanged);
-   t.observer?.once('close',checkpoint);
+   t.observer?.once('close',markStateChanged);
   },
   renew(connection:string,exp:number){
    for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;
    for(const b of bindings.values())if(b.connection===connection)b.exp=exp;
   },
-  async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const source of durations.keys())spool.finish(source);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},
+  async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){queueFinish(id+'-duration-'+r.period);queueFinish(id+'-'+r.period);}tracked.clear();for(const source of durations.keys())queueFinish(source);durations.clear();await drainPendingFinishes();let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{await spool.close();}},
  };
 }
