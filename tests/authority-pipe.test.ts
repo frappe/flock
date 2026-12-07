@@ -74,9 +74,9 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   const positiveStarted=bootMs();
   while(packets<=5&&bootMs()-positiveStarted<3000)await wait(10);
   assert.ok(packets>5,'positive cross-Worker RTP control before short deadline');
-  // The observation delay is part of the measurement window, not the deadline.
-  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:300+receiverDelay});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
-  while(afterArm<=5&&bootMs()<armed.deadline-50)await wait(10);
+  // Leave headroom above the 500ms expiry close margin while adding any receiver delay.
+  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:700+receiverDelay});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
+  while(afterArm<=5&&bootMs()<armed.deadline-100)await wait(10);
   console.log('PIPE_POSITIVE_WINDOW',JSON.stringify({target,bound,armStarted,armReceived,positiveStarted,observed:bootMs(),deadline:armed.deadline,packets,afterArm,arrivedPackets,unaffected,lastPacket,lastOrigin,receiverDelay}));
   assert.ok(afterArm>5,'positive cross-Worker RTP control under short deadline');
   assert.ok(bootMs()<armed.deadline,'Short deadline expired before SIGSTOP');

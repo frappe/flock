@@ -82,14 +82,12 @@ export function groupCallBody(count:number){
    return {subject,producerId:s.publications.find((p:any)=>p.connection===connection&&p.source==='camera')?.id,visibility:document.visibilityState,
     clock:w.groupCamera?.clock??'timer',draws:w.groupCamera?.draws,ownAudioContext:w.groupToneMaster?.context.state};
   })))));
-  // Observe receivers in bounded batches. Running all ten loops at once used to
-  // starve one peer's VP8 decoder/encoder on a four-vCPU runner: every page
-  // polled stats and drew canvases simultaneously, and the last video track
-  // never reached its decoded frame. Three at a time still overlaps the work
-  // (~3x faster than serial) without slamming every renderer at once.
+  // Observe receivers in bounded batches (serial for 10-peer rooms so stats
+  // polling never contends with 10 simultaneous VP8 decoders on a 4-vCPU runner).
   const rows=[];
-  for(let batchStart=0;batchStart<pages.length;batchStart+=3){
-   rows.push(...await Promise.all(pages.slice(batchStart,batchStart+3).map(async(p,batchOffset)=>{
+  const batchSize=count>=10?1:3;
+  for(let batchStart=0;batchStart<pages.length;batchStart+=batchSize){
+   rows.push(...await Promise.all(pages.slice(batchStart,batchStart+batchSize).map(async(p,batchOffset)=>{
     const receiver=batchStart+batchOffset;
     const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
     const stats=()=>sampleInbound(p);

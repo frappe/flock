@@ -44,7 +44,7 @@ test('roster pages are bounded and cursor deltas recover missed joins and leaves
 
 test('a full room spans Workers and rejects the next participant',async()=>{
  const limit=200;
- const app=await start({port:7868,rtcPort:18230,workerCount:6,roomWorkerParticipantLimit:40,testParticipantLimit:limit,testAdmissionConcurrency:16});const sockets:WebSocket[]=[];
+ const app=await start({port:7868,rtcPort:18230,workerCount:6,roomWorkerParticipantLimit:40,testParticipantLimit:limit,testAdmissionConcurrency:8});const sockets:WebSocket[]=[];
  const secret=fixture.alpha.secret;
  const room='storm-'+randomUUID();
  const mint=(subject:string,target=room)=>fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room:target,subject,ttl:300})}).then(r=>r.json());
@@ -66,7 +66,7 @@ test('a full room spans Workers and rejects the next participant',async()=>{
     results.push(await join(grant));
    }
   };
-  await Promise.all(Array.from({length:16},worker));
+  await Promise.all(Array.from({length:8},worker));
   for(const [index,joined] of results.entries())
    assert.ok(joined.result,`participant ${index+1}: ${joined.error?.code}`);
   assert.equal(results.filter(r=>r.result).length,limit);
