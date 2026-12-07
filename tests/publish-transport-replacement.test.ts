@@ -2,10 +2,6 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 
-// Media health can replace the send transport while a publication is in
-// flight. mediasoup-client then rejects the pending produce with
-// AwaitQueueStoppedError. The publication belongs to the call, not to that
-// transport, so it continues on the replacement with the same track.
 test('a publication in flight when the send transport is replaced continues on the replacement', async t => {
   if (!('MediaStream' in globalThis)) {
     Reflect.set(globalThis, 'MediaStream', class { constructor(private tracks: unknown[]) {} getTracks() { return this.tracks; } });
@@ -59,8 +55,6 @@ test('a publication waits out a send transport replacement that has detached the
   let send: unknown = {id: 'send-1', produce: () => new Promise((_, reject) => { stopQueue = reject; })};
   const lifecycle = Reflect.get(call, 'transports');
   t.mock.getter(lifecycle, 'send', () => send);
-  // As TransportLifecycle.replace: detach and close the old send transport,
-  // then allocate the replacement asynchronously.
   t.mock.method(lifecycle, 'replace', async (_slot: string, _generation: number, releaseMedia: () => void) => {
     releaseMedia();
     send = undefined;
@@ -78,8 +72,6 @@ test('a publication waits out a send transport replacement that has detached the
   assert.equal((Reflect.get(call, 'publications') as Map<string, {id: string}>).get('camera')?.id, 'producer-2');
 });
 
-// Shared fixture: a joined call publishing a camera whose first send
-// transport is detached mid-produce, with the replacement under test control.
 function replacing(t: import('node:test').TestContext) {
   if (!('MediaStream' in globalThis)) {
     Reflect.set(globalThis, 'MediaStream', class { constructor(private tracks: unknown[]) {} getTracks() { return this.tracks; } });

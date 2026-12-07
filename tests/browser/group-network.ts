@@ -2,8 +2,6 @@ import {createSocket} from 'node:dgram';
 import {networkInterfaces} from 'node:os';
 import type {Page} from '@playwright/test';
 
-/** An owned UDP hop for one browser's real ICE candidates. Other peers retain
- * their direct paths. Packet counters prove the fault affected media traffic. */
 export async function groupNetwork(page:Page,address=Object.values(networkInterfaces()).flat().find(row=>row?.family==='IPv4'&&!row.internal)?.address??'127.0.0.1'){
  const bridges:{close:()=>void; clientPort:()=>number|undefined}[]=[];
  const state={drop:false,dropEvery:0,delayMs:0,droppedUp:0,droppedDown:0,forwardedUp:0,forwardedDown:0};
@@ -44,8 +42,6 @@ export async function groupNetwork(page:Page,address=Object.values(networkInterf
  return {state,clientPorts:()=>bridges.map(bridge=>bridge.clientPort()).filter((port):port is number=>port!==undefined),close(){for(const bridge of bridges)bridge.close();}};
 }
 
-/** Timing one speaker must read that receiver once per poll. Reading every
- * camera's stats at 40 Hz changes the workload being measured. */
 export async function observeGroupTiming(context:import('@playwright/test').BrowserContext){
  await context.addInitScript(()=>{const w=window as any,Socket=WebSocket;w.groupTrace=[];w.WebSocket=class extends Socket{pending=new Map();constructor(url:string,protocols?:string|string[]){super(url,protocols);this.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.event==='receiverPolicy')w.groupTrace.push({at:Date.now(),event:m.event,...m.data});const method=this.pending.get(m.id);if(method){this.pending.delete(m.id);w.groupTrace.push({at:Date.now(),method,reply:true,id:m.id,consumerId:m.result?.id,producerId:m.result?.producerId,error:m.error?.code});}});}send(data:any){try{const m=JSON.parse(data);if(['consume','resume','requestKeyFrame','produce','connectTransport','createTransport','mediaEvidence'].includes(m.method)){this.pending.set(m.id,m.method);w.groupTrace.push({at:Date.now(),method:m.method,id:m.id,producerId:m.data?.producerId,consumerId:m.data?.consumerId});}}catch{}super.send(data);}};for(const method of ['setRemoteDescription','createAnswer','setLocalDescription'] as const){const native=RTCPeerConnection.prototype[method] as Function;(RTCPeerConnection.prototype as any)[method]=async function(...args:any[]){const at=Date.now();try{return await native.apply(this,args);}finally{w.groupTrace.push({at,method,ms:Date.now()-at,peer:w.groupPeers?.indexOf(this),transceivers:this.getTransceivers().length});}};}const Native=RTCPeerConnection;w.groupPeers=[];w.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);w.groupPeers.push(this);}};});
 }
@@ -81,7 +77,6 @@ export async function cameraPixels(page:Page,expected:number){
  }
 }
 
-/** Observe the decoded waveform without a high-rate native stats polling loop. */
 export async function armSpeakerWaveform(page:Page,producerId:string){
  await page.evaluate(async id=>{
   const w=window as any;w.groupSpeakerCancel?.();

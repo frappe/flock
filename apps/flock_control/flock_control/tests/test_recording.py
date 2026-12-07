@@ -10,12 +10,30 @@ from flock_control.tests.test_processing_runs import session
 @pytest.fixture
 def capture_storage(monkeypatch, tmp_path):
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
-    # The fixtures write small files and can run on a tmpfs. Keep production
-    # reservations and the production free-space floor out of these cases.
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', uuid4().hex)
     for kind in ('RECORDING', 'TRANSCRIPTION'):
         monkeypatch.setenv(f'FLOCK_{kind}_CAPTURE_BYTES', str(1024**2))
         monkeypatch.setenv(f'FLOCK_{kind}_MIN_FREE_BYTES', '0')
     return tmp_path
+
+
+def test_recording_realm_validation_and_isolation(session, monkeypatch, capture_storage):
+    from flock_control.processing import recording
+
+    first_realm = 'realm-' + uuid4().hex[:8]
+    second_realm = 'realm-' + uuid4().hex[:8]
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', first_realm)
+    worker = dict(pool='recording', worker=uuid4().hex)
+    assert recording.dispatch('claim', worker) is None
+    body = {**session, 'outputs': dict(video=True, transcription=False), 'recording_url': 'ws://127.0.0.1:8300/signal'}
+    capture.dispatch('start', body)
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', second_realm)
+    assert recording.dispatch('claim', worker) is None
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', 'bad realm!')
+    with pytest.raises(ValueError, match='invalid_recording_realm'):
+        recording._realm()
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', first_realm)
+    assert recording.dispatch('claim', worker)['capture'] == body['run']
 
 
 def test_default_allowance_holds_a_whole_capture_at_the_encoder_peak():
@@ -25,7 +43,6 @@ def test_default_allowance_holds_a_whole_capture_at_the_encoder_peak():
 
     worker = Path(__file__).resolve().parents[4] / 'workers' / 'recording'
     media, renderer = ((worker / name).read_text() for name in ('media.ts', 'renderer.ts'))
-    # The allowance is derived from these encoder settings; changing them needs a new one.
     assert "'-maxrate','650k'" in media and "'-b:a','64k'" in media
     assert 'videoBitsPerSecond:550_000,audioBitsPerSecond:64_000' in renderer
     assert recording.CAPTURE_BYTES * 8 >= recording.PEAK_BITS_PER_SECOND * capture.CAP_MS / 1000

@@ -41,7 +41,6 @@ def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quaranti
     first = request('usage-checkpoints', batch)
     assert len(first['results']) == 1 and first['results'][0]['quantity'] == '100'
     assert first['error']['code'] == 'ambiguous_window'
-    # The gateway lost the HTTP response after the prefix committed.
     assert request('usage-checkpoints', batch) == first
     assert not frappe.db.count('Operation', {'project': b['project'], 'operation_id': ['like', 'usage-%']})
     assert not frappe.db.count('Outbox', {'project': b['project'], 'topic': 'usage_checkpoint'})
@@ -49,7 +48,7 @@ def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quaranti
     assert view()['direct'] == '100' and view()['watermarks'][0]['sequence'] == '1'
     receipt_request = dict(checkpoint=json.dumps(bad), reason='Unprovable historical window')
     quarantine(receipt_request, 'batch-test-operator')
-    frappe.db.rollback()  # Receipt did not commit: delivery must still stop.
+    frappe.db.rollback()
     assert request('usage-checkpoints', batch) == first
     quarantine(receipt_request, 'batch-test-operator'); frappe.db.commit()
     accepted = request('usage-checkpoints', batch)
@@ -164,14 +163,14 @@ def test_legacy_prefix_backfill_preserves_result_conflict_and_retirement():
         entry = result['entry']
         operation_id = 'usage-' + entry
         operation = digest([b['project'], operation_id])
-        # Reconstruct the pre-migration schema using its original digest and result.
         frappe.db.set_value('Usage Sequence', entry, dict(accepted_quantity=None, accepted_disposition=None))
         insert('Operation', operation, project=b['project'], operation_id=operation_id,
                request_digest=digest([dict(kind='usage_checkpoint', payload=checkpoint), None]),
                status='accepted', result=canonical(result))
         insert('Outbox', operation, project=b['project'], operation=operation, topic='usage_checkpoint',
                payload=canonical(result))
-    assert ledger.accept_batch(dict(checkpoints=[b, tail])) == first
+    with pytest.raises(RuntimeError, match='missing_checkpoint_receipt'):
+        ledger.accept_batch(dict(checkpoints=[b, tail]))
     from flock_control.metering.migrations.checkpoint_receipts import copy_receipts
     from flock_control.benchmark_cleanup import delete_project_rows
 

@@ -34,8 +34,6 @@ for pid in clients:
     try:
         if Path('/proc',str(pid),'cmdline').read_bytes().split(b'\0')[0]==str(work/'receivers').encode():os.kill(pid,signal.SIGKILL)
     except OSError:pass
-# Read results into memory before deleting the owned directory. All output comes
-# after critical cleanup, so a closed SSH output pipe cannot strand resources.
 artifacts={}
 for filename in ('receivers.jsonl','receivers.stderr'):
     try:artifacts[filename]=(work/filename).read_text()

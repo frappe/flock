@@ -28,7 +28,6 @@ export type {
   SharedStageState,
 } from "@finch/core";
 const key: InjectionKey<MeetingSession> = Symbol("flock");
-/** Install once per app; app.unmount owns leave. No browser work during installation. */
 export function createMeetingPlugin(session = new MeetingSession()): Plugin {
   return {
     install(app) {

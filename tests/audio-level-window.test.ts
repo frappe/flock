@@ -1,11 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Worker} from 'node:worker_threads';
-import {setTimeout as delay} from 'node:timers/promises';
 import * as mediasoup from 'mediasoup';
 
-// The observer's JS callback must not also own the clock feeding native RTP.
-// A blocked callback thread otherwise stops input and falsely blames the SFU.
 const pacedSender=`
  const {parentPort,workerData}=require('node:worker_threads');
  const {createSocket}=require('node:dgram');
@@ -46,8 +43,7 @@ for(const stall of [0,350])test(`native audio observations honor the ${interval}
   await started;const began=Date.now();sender.postMessage('start');
   if(stall)block=setTimeout(()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,stall),500);
   const sends=await completed;
-  // Drain notifications generated during the fixed 800-ms input window.
-  await delay(25);
+  await worker.dump();
   console.log('LEVEL_WINDOW',JSON.stringify({interval,stall,reports:reports.map(at=>at-began),sends}));
   assert.equal(sends.length,40);
   assert.ok(reports.length>=2,`only ${reports.length} observations in 800ms`);

@@ -1,4 +1,3 @@
-// Real-form login and decoded-media qualification. Never log credentials.
 import {readFileSync} from 'node:fs';
 import {chromium,firefox,expect,type Browser} from '@playwright/test';
 import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
@@ -13,8 +12,6 @@ if(!Number.isInteger(count)||count<2||accounts.length!==count||accounts.some(acc
 console.log('PILOT_CHECK_LAYOUT',JSON.stringify({browser:type.name(),count,ownerIncluded:withOwner,participantsPerBrowser:1}));
 const tone=root+'/private/share-tone.wav';writeTone(tone);
 const launchOptions={headless:true,...type===firefox?{firefoxUserPrefs:{'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,'media.autoplay.default':0,'media.autoplay.block-webaudio':false}}:{args:['--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]}};
-// Separate processes model independent devices. A shared Chromium fake camera
-// divides native capture cadence across contexts (20 -> ~6 fps at three).
 const browsers:Browser[]=[];
 const pages=[];
 try{

@@ -30,8 +30,6 @@ class Central:
         if set(payload)!={'service','quantity','cluster','sequence','period'}: raise ValueError('Central report contract')
         try: quantity=Decimal(str(payload['quantity']))
         except InvalidOperation: raise ValueError('invalid quantity')
-        # Central converts through binary64 before decimal(21,9) storage.
-        # Reject values whose float conversion crosses the cumulative ceiling.
         if not quantity.is_finite() or quantity<0 or quantity>=Decimal('1000000000000') or float(quantity)>=1e12:
             raise ValueError('quantity outside Central storage')
         if type(payload['sequence']) is not int or not -2147483648<=payload['sequence']<=2147483647:
@@ -40,8 +38,6 @@ class Central:
             result=self.request('POST',PREFIX+'report_usage',self.headers,payload)
             return dict(state='recorded' if result.get('recorded') else 'unrecorded',receipt=result)
         except Exception:
-            # Includes timeout after server commit. Retry EXACT payload, never create
-            # a replacement incremental sequence until this outcome is reconciled.
             return dict(state='unknown')
 
     def payment(self,reference):
@@ -97,7 +93,6 @@ class FakeCentral:
             else:
                 if q<quantity: raise ValueError('Usage total can only increase')
                 quantity=q
-            # Frappe flt input followed by Central's decimal(21,9) storage.
             quantity=float(Decimal(str(quantity)).quantize(Decimal('0.000000001'), rounding=ROUND_HALF_UP))
             self.rollups[key]=(quantity,sequence);self.quantity=quantity;self.sequence=sequence
             if self.lose_response:

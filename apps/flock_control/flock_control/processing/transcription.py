@@ -22,10 +22,6 @@ LEASE_MS = 30_000
 KEEP_MS = 7 * 24 * 60 * 60 * 1000
 SEGMENT_MS = 15_000
 MAX_SEGMENTS = 10_000
-# Opus segments average about 4 kB/s per unmuted participant, speaking or not
-# (audio.py). The default allowance holds a whole Capture with five of them,
-# with a tenth more for bitrate peaks and Ogg framing. A gateway that sends raw
-# audio uses it twelve times faster.
 OPUS_BYTES_PER_SECOND = 4_000
 CAPTURE_BYTES = CAP_MS // 1000 * 5 * OPUS_BYTES_PER_SECOND * 11 // 10
 RATE = 24000
@@ -130,9 +126,6 @@ def _purge(row):
 
 
 def _prune_workers(now):
-    # Lock only stale rows, by key. A locking scan also locks live workers'
-    # rows, and a concurrent heartbeat then fails it with MariaDB 1020, which
-    # aborts the whole request transaction.
     stale = now - LEASE_MS * 2
     for worker, in frappe.db.sql('select id from jb_transcription_worker where seen<=%s', stale):
         frappe.db.sql('delete from jb_transcription_worker where id=%s and seen<=%s', (worker, stale))
@@ -257,13 +250,11 @@ def _append(row, body, now):
         return _stop(row, now, 'storage_limit')
     speaker = _text(body.get('speaker_id'), 256)
     name = _text(body.get('speaker_name'), 200)
-    # mysqlclient's query logger decodes interpolated SQL as UTF-8. Audio is
-    # binary, and private payloads do not belong in SQL debug telemetry.
-    # `digest` and `size` describe the decoded PCM the worker verifies.
+    opus_sha = hashlib.sha256(stored).hexdigest() if codec == 'opus' else None
     frappe.db._cursor.execute("""insert into jb_capture_source
-        (capture,id,speaker_id,speaker_name,start_ms,end_ms,digest,size,pcm,codec)
-        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (row.id, source, speaker, name, start, end, sha, len(pcm), stored, codec))
+        (capture,id,speaker_id,speaker_name,start_ms,end_ms,digest,opus_digest,size,pcm,codec)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (row.id, source, speaker, name, start, end, sha, opus_sha, len(pcm), stored, codec))
     binding = body.get('binding')
     if binding is not None:
         connection = _text(binding.get('connection'), 140)
@@ -447,19 +438,37 @@ def _worker(action, body, now):
         runs._end_attempt(run, 'failed' if discard else 'complete', now)
         return _publish(run, row, now)
     source = _key(body, 'source')
-    entry = _row('select pcm,codec,size,digest,transcript from jb_capture_source where capture=%s and id=%s',
-                 (row.id, source))
+    CaptureSource = frappe.qb.Table('jb_capture_source')
+    rows = (
+        frappe.qb.from_(CaptureSource)
+        .select(
+            CaptureSource.pcm,
+            CaptureSource.codec,
+            CaptureSource.size,
+            CaptureSource.digest,
+            CaptureSource.opus_digest,
+            CaptureSource.transcript,
+        )
+        .where((CaptureSource.capture == row.id) & (CaptureSource.id == source))
+        .run(as_dict=True)
+    )
+    entry = rows[0] if rows else None
     if not entry:
         raise ControlError('not_found')
     if action == 'source':
         if entry.codec != 'opus':
             return dict(pcm=entry.pcm.hex())
+        if not entry.opus_digest or hashlib.sha256(entry.pcm).hexdigest() != entry.opus_digest:
+            raise ControlError('capture_corrupted')
         pcm = _decode(entry.pcm, entry.size // 2)
         sha = hashlib.sha256(pcm).hexdigest()
         if sha != entry.digest:
-            # Another ffmpeg build decodes differently. This attempt fails its
-            # integrity check; the next claim carries the new digest.
-            frappe.db.sql('update jb_capture_source set digest=%s where capture=%s and id=%s', (sha, row.id, source))
+            (
+                frappe.qb.update(CaptureSource)
+                .set(CaptureSource.digest, sha)
+                .where((CaptureSource.capture == row.id) & (CaptureSource.id == source))
+                .run()
+            )
         return dict(pcm=pcm.hex())
     text = _text(body.get('text'), 8000)
     if entry.transcript is not None and entry.transcript != text:
@@ -502,8 +511,6 @@ def dispatch(action, body):
         raise ControlError('invalid_processing_request')
     if action in WORKER_ACTIONS and body.get('pool') != POOL:
         raise ControlError('invalid_processor_credentials')
-    # Recording admission takes its pool lock before touching shared capture
-    # rows. Recorder RPCs take the same order when checking a live capture.
     outputs = body.get('outputs')
     if action == 'start' and isinstance(outputs, dict) and outputs.get('video') is True:
         from flock_control.processing import recording

@@ -99,7 +99,9 @@ request digest and credential hash. Existing Project and Backend Credential
 meaning is unchanged. No plaintext secret field was added.
 
 A connection-scoped MariaDB named lock serializes each identity through commit
-and file publication (10-second bounded wait); existing project row locking
+and file publication (10-second bounded wait), immediately discarding any
+pre-lock transaction snapshot (`rollback`) after acquiring the lock since the
+CLI runs under `REPEATABLE READ`; existing project row locking
 coordinates credential rotation with project operations. DB connection death
 releases the named lock. The local function owns its transaction and must run
 on a dedicated connection, never inside an unrelated caller transaction.

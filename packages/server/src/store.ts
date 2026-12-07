@@ -1,5 +1,4 @@
 import { repoRoot } from './paths.js';
-// Gateway adapter only. Durable policy and identities belong to the control app.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AuthError } from "./auth.js";

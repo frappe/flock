@@ -4,8 +4,6 @@ import {observeReceiveEpochs,sampleInbound} from './progress';
 import {readFileSync} from 'node:fs';
 const cycles=Number(process.env.RENEWAL_CYCLES??2);
 if(!Number.isSafeInteger(cycles)||cycles<2||cycles>30)throw Error('RENEWAL_CYCLES must be from 2 to 30');
-// Baseline SDK predates replaceInput; opt out only for matched SDK comparisons.
-const replacement=process.env.RENEWAL_REPLACEMENT!=='0';
 const direct=process.env.RENEWAL_ICE==='direct';
 const relay=!direct&&process.env.RENEWAL_ICE!=='all';
 const protocols=process.env.TEST_TURN?[process.env.TEST_TURN]:relay?['udp','tcp']:['udp'];
@@ -13,7 +11,6 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  test.setTimeout(Math.max(65000,cycles*10000));
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  if(direct)await directIce(context);
- // Serve an isolated consumer build without changing the running demo or SDK.
  if(process.env.RENEWAL_CONSUMER_DIR)await context.route('http://127.0.0.1:7881/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path!=='/'&&!/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))return route.fallback();
@@ -47,26 +44,13 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
   await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
  }
  if(holdInitial)await heldReady;
- // UI clicks start asynchronous capture; they do not establish the call. Keep
- // this renewal proof's precondition explicit. The legacy opt-in reproduces
- // the separate pending-capture lifecycle defect recorded in issue 30.
- const unsettled=process.env.RENEWAL_UNSETTLED_STARTUP!=='0';
- if(!unsettled){
-  releaseHeld?.();
-  for(const p of pages)await p.evaluate(async()=>{await Promise.all([(window as any).finch.publishMic(),(window as any).finch.publishCamera()]);});
-  for(const p of pages)await expect.poll(async()=>(await sampleInbound(p)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
- }
  for(const [i,p] of pages.entries()){
   const pairs=await p.evaluate(()=>(window as any).finch.selectedCandidates());
   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'before-renewal',participant:i,pairs}));
   observePorts(i,pairs);
  }
- // Exercise two real renewals without scheduling a third reconstruction inside
- // a fixed-identity media proof. Automatic scheduling is covered separately.
  for(let cycle=1;cycle<=cycles;cycle++){
-  // Hold the browser's native replacement completion across renewal. The
-  // source fixture separately exercises the narrower resolved-AwaitQueue window.
-  if(cycle===2&&replacement)for(const p of pages){
+  if(cycle===2)for(const p of pages){
    await p.evaluate(()=>{
     const w=window as any,call=w.finch,old=call.localTracks().mic;
     w.replacementOld=old;w.replacementEntered=false;
@@ -81,13 +65,13 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
    await expect.poll(()=>p.evaluate(()=>(window as any).replacementEntered)).toBe(true);
   }
   phase='renew-'+cycle;const renewal=Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finch.renew())));
-  if(holdInitial&&unsettled&&cycle===1){await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(1);const inventory=await pages[1].evaluate(()=>(window as any).finch.mediaInventory());console.log('RENEWAL_CAPTURE_ORDER_PROOF',JSON.stringify({heldId,epochs,inventory}));releaseHeld!();}
-  if(cycle===2&&replacement){
+  if(holdInitial&&cycle===1){await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(1);const inventory=await pages[1].evaluate(()=>(window as any).finch.mediaInventory());console.log('RENEWAL_CAPTURE_ORDER_PROOF',JSON.stringify({heldId,epochs,inventory}));releaseHeld!();}
+  if(cycle===2){
    await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(cycle);
    for(const p of pages)await p.evaluate(()=>(window as any).releaseReplacement());
   }
   await renewal;
-  if(cycle===2&&replacement)for(const p of pages){
+  if(cycle===2)for(const p of pages){
    expect(await p.evaluate(async()=>{const w=window as any;return {obsolete:await w.replacementResult,same:w.finch.localTracks().mic===w.replacementOld,old:w.replacementOld.readyState,candidate:w.replacementCandidate.readyState};})).toEqual({obsolete:true,same:true,old:'live',candidate:'ended'});
   }
   await expect.poll(()=>Math.min(...epochs),{timeout:20000}).toBeGreaterThanOrEqual(cycle);

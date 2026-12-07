@@ -71,7 +71,6 @@ def main():
     project = json.loads((private / 'backend.json').read_text())['id']
     users = ['flock-host@example.invalid', 'flock-member@example.invalid']
     accounts = {user: secrets.token_urlsafe(24) for user in users}
-    # Initialize the copied app on this NEW site only, in a separate process.
     payload = dict(site_uuid=identity, users=users, accounts=accounts, project=project)
     (private / 'setup-input.json').write_text(json.dumps(payload))
     code = '''

@@ -1,4 +1,3 @@
-// The parent observes the gateway closing individual resources over the UDP path.
 import * as mediasoup from 'mediasoup';
 import {once} from 'node:events';
 import {bootMs,deadlines,streamDeadlines,createAuthorityWorker} from '../../packages/server/src/authority/native.js';
@@ -16,8 +15,6 @@ const paths:{source:mediasoup.types.Producer;pipe:mediasoup.types.Consumer;remot
 async function bounds(path:typeof paths[number],kind:string,until:number,fault?:string){
  const future=bootMs()+45000;
  const values=[future,future,future];values[kind==='sourceLease'?1:kind==='destinationLease'?2:0]=until;
- // Origin transport owns its authority/source lease; a destination lease
- // belongs to the representations and endpoint, never to the shared origin.
  if(fault!=='feedback')await deadlines(sources[publications.indexOf(path.source)],values[0],values[1]);
  const resources:[mediasoup.types.Transport,string,string][]=[[pipes[0],path.pipe.id,'feedback'],[pipes[1],path.remote.id,'remote'],[endpoint,path.consumer.id,'endpoint']];
  for(const [transport,id,role] of resources){

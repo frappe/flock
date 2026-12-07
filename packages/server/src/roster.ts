@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { AuthError } from './auth.js';
 type Participant = {connection:string;subject:string;role?:import("./auth.js").Grant["role"];name?:string};
 export type Delta = {cursor:number;participant?:Participant;removed?:string};
-/** Room-local history. A stale cursor requires a new snapshot, never a partial replay. */
 export class Roster {
   private members = new Map<string,Participant>();
   private history:Delta[]=[];
@@ -22,7 +21,6 @@ export class Roster {
     return {items,cursor:items.at(-1)?.cursor??cursor,more:(items.at(-1)?.cursor??cursor)<this.cursor};
   }
 }
-/** One bounded, short-lived snapshot per socket; continuation tokens cannot cross sockets. */
 export function rosterReader(roster:Roster,local:string){
   let snapshot:ReturnType<Roster['snapshot']>|undefined,token='',offset=0,expires=0;
   return (b:{limit?:number;next?:string})=>{

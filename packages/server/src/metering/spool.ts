@@ -1,7 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-// SQLite FULL commits precede checkpoint acknowledgement. Never delete before receipt.
 export class Spool {
  private db: DatabaseSync;
  private stmts = new Map<string, ReturnType<DatabaseSync['prepare']>>();
@@ -58,7 +57,6 @@ export class Spool {
   try {
    this.assertUnretired(identity);
    const prior=this.stmt('SELECT sequence FROM cursors WHERE identity=?').get(identity) as any;
-   // Only control-confirmed terminal sources can leave this finite budget.
    if(!prior && (this.stmt('SELECT COUNT(*) AS n FROM cursors').get() as any).n >= (this.limits.maxCursors??100000)) throw Error('metering_cursor_full');
    const sequence=(BigInt(prior?.sequence??'0')+1n).toString();
    const body={...sample,sequence};
@@ -77,8 +75,6 @@ export class Spool {
    if(ownTransaction)this.db.exec('COMMIT'); return body;
   } catch(e) { if(ownTransaction)this.db.exec('ROLLBACK');throw e; }
  }
- // One FULL durability boundary per native sampling tick, with all-or-none
- // capacity/cursor updates. No transaction is held across asynchronous media I/O.
  appendMany(samples:Record<string,unknown>[]){
   if(!samples.length)return [];
   this.db.exec('BEGIN IMMEDIATE');this.batching=true;
@@ -86,15 +82,11 @@ export class Spool {
   catch(error){this.db.exec('ROLLBACK');throw error;}
   finally{this.batching=false;}
  }
- /** Commit the measurement and terminal observation atomically. Replay of the
-  * same immutable source uses the existing cursor or retirement receipt. */
  complete(sample:Record<string,unknown>){
   const identity=this.identity(sample);
   if(this.stmt('SELECT 1 FROM cursors WHERE identity=? UNION SELECT 1 FROM retired_sources WHERE identity=?').get(identity,identity))return;
   this.appendMany([sample,{...sample,waived:true,reason:'unprovable_close_tail'}]);
  }
- // Exact observations spill durably when the delivery queue is full. They are
- // never coalesced: duration windows carry independent liveness evidence.
  retainMany(samples:Record<string,unknown>[]){
   if(!samples.length)return;
   if(!(this.stmt('SELECT 1 FROM deferred LIMIT 1').get())){
@@ -107,8 +99,6 @@ export class Spool {
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
- // Native observations remain FULL-durable every 500 ms. Only contiguous
- // duration windows coalesce; gaps and source changes retain separate evidence.
  observeMany(samples:Record<string,unknown>[],force=false,promptConnections:ReadonlySet<string>=new Set()){
   this.db.exec('BEGIN IMMEDIATE');
   try{
@@ -126,8 +116,6 @@ export class Spool {
     }
     const start=duration?body.window_start:(old?.checkpoint_start??sample.window_end);
     if(!duration)body.checkpoint_start=start;
-    // Overlapping native transports can add several union endpoints per tick.
-    // Publish before exceeding control's unchanged 32-point liveness bound.
     if(force || (duration&&body.observations?.length>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
      const {checkpoint_start,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
     }
@@ -158,13 +146,10 @@ export class Spool {
   const rows=this.stmt('SELECT id,body FROM deferred ORDER BY id LIMIT 32').all() as any[];
   if(!rows.length){this.deferredBlocked=false;return 0;}
   let blocked=false,applied=0;
-  // Bound synchronous work between network requests; one FULL commit transfers
-  // this ordered prefix, including cursor advancement and deferred deletion.
   this.db.exec('BEGIN IMMEDIATE');this.batching=true;
   try{
    for(const row of rows){
     try{this.append(JSON.parse(row.body));}
-    // A saturated cursor budget must not prevent reaching the retirement sweep.
     catch(error){if(['metering_spool_full','metering_cursor_full'].includes((error as Error).message)){blocked=true;break;}throw error;}
     this.stmt('DELETE FROM deferred WHERE id=?').run(row.id);applied++;
    }
@@ -248,8 +233,6 @@ export class Spool {
    const result=await send(checkpoints);
    const received=performance.now();
    if(!Array.isArray(result.results)||result.results.length>ids.length||result.results.some(r=>r.accepted!==true))throw Error('usage_not_accepted');
-   // The response acknowledges only the committed prefix. A lost response or
-   // an invalid acknowledgement leaves custody unchanged for idempotent replay.
    this.ackBatch(ids,result.results.length,received-started,result.error?.code);
    if(result.error)throw Error(result.error.code);
    if(result.results.length!==ids.length)throw Error('usage_not_accepted');
@@ -258,8 +241,6 @@ export class Spool {
  }
  recover(){
   this.flushObservations();
-  // Reserve restart custody independently of the full pending-record budget.
-  // The source cursor and every pending checkpoint remain untouched.
   this.db.exec('BEGIN IMMEDIATE');
   try{
    this.db.exec('INSERT OR IGNORE INTO restart_tails SELECT identity,body FROM active; DELETE FROM active;');
@@ -281,8 +262,6 @@ export class Spool {
   for(const table of ['records','deferred'])if(this.stmt(`SELECT 1 FROM ${table} WHERE json_array(json_extract(body,'$.project'),json_extract(body,'$.source_id'),json_extract(body,'$.boot_id'),json_extract(body,'$.execution_generation'),json_extract(body,'$.leg_type'))=? ${table==='records'?'AND ack=0':''} LIMIT 1`).get(identity))return true;
   return false;
  }
- // No network I/O inside a SQLite transaction. The control receipt and every
- // local reference are revalidated after the asynchronous boundary.
  async retire(confirm:(sources:{identity:string;sequence:string}[])=>Promise<{retired:{identity:string;sequence:string}[]}>){
   const candidates=this.retirementCandidates();
   if(!candidates.length)return;

@@ -47,7 +47,6 @@ test('waiting survives absent host and host departure; live cohost can admit',as
   return p;
  }
  try{
-  // Establish restricted policy without a host connection.
   await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject:'host',role:'host',meeting_type:'restricted'})});
   const waiter=await join('waiter','guest');
   await expect.poll(async()=>(await snap(waiter)).admission?.status,{intervals:[20]}).toBe('waiting');
@@ -102,7 +101,6 @@ test('ten six-person admissions deliver decoded video and rotating-speaker audio
    if(sample<9)void guest(sample+1);
    const entry=await host.p.evaluate(async()=>((await (window as any).finch.lobbySnapshot()).waiting)[0]);
    await host.p.evaluate(entry=>{const w=window as any,button=document.createElement('button');button.id='admit-timing';button.textContent='Admit';button.onclick=()=>{w.admitClicked=Date.now();w.finch.decideLobby('admit',[entry])};document.body.append(button)},entry);
-   // Observe decoded media inside the admitted browser, independently of join state.
    await waiter.p.evaluate(()=>{
     const w=window as any;w.mediaObserved={};w.mediaObservation=(async()=>{
      const ctx=new AudioContext();await ctx.resume();const analysers=new Map<string,AnalyserNode>(),deadline=Date.now()+10000;

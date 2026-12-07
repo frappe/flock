@@ -57,8 +57,6 @@ def issue(project, b):
         sessions.room_lock(project, room, create=True)
         selected = sessions.current(project, room)
         if selected is None:
-            # Versioned legacy compatibility: unbound issuance may create only
-            # the original incarnation. Later calls require explicit selection.
             selected = sessions.create(project, room)
         if 'incarnation' in b and b['incarnation'] != selected['incarnation']: raise ControlError('scope_mismatch')
         if b.get('session') is None:
@@ -101,8 +99,6 @@ def consume(b):
         raise ControlError('invalid_grant')
     sessions.room_lock(b.get('project'), b.get('room'))
     encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
-    # The Grant row lock — not the project row — serializes same-grant
-    # consumption. Different rooms proceed concurrently.
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
     grant = frappe._dict(rows[0])
     claims = json.loads(grant.claims)
@@ -110,7 +106,6 @@ def consume(b):
         raise ControlError('scope_mismatch')
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
-    # Check persisted policy before execute_fast can replay a receipt.
     if encrypted:
         raise ControlError('e2ee_unsupported')
     def apply():
@@ -137,7 +132,6 @@ def consume(b):
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='intended', expires_at=grant.expires_at)
-        # Recheck policy before returning the transaction outcome.
         endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
@@ -162,8 +156,6 @@ def admit(b):
         raise ControlError('invalid_grant')
     sessions.room_lock(b.get('project'), b.get('room'))
     encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
-    # The Grant row lock — not the project row — serializes same-grant
-    # admission. Different rooms proceed concurrently.
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
     grant = frappe._dict(rows[0])
     claims = json.loads(grant.claims)
@@ -171,12 +163,9 @@ def admit(b):
         raise ControlError('scope_mismatch')
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
-    # Check persisted policy before execute_fast can replay a receipt.
     if encrypted:
         raise ControlError('e2ee_unsupported')
     def fence():
-        # The Room lock was acquired before Session/Grant and remains held
-        # through commit. Repeat the policy check at the operation fence.
         if lock_room(grant.project, claims['room']) is None:
             raise ControlError('not_found')
         endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
@@ -192,8 +181,6 @@ def admit(b):
             raise ControlError('grant_expired')
         if grant.consumed_at:
             raise ControlError('grant_replayed')
-        # Placement reserves before admitting, so the execution assignment
-        # must already exist and be live.
         assignment = frappe.db.get_value('Execution Assignment',
             digest([grant.project, grant.session, generation]), ['lease_expires_at','status'], as_dict=True)
         if (not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None)):

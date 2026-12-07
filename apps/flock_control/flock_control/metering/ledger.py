@@ -42,8 +42,6 @@ def _period(value):
 
 
 def _duration_observations(b, start, end):
-    # Legacy checkpoints retain the one-second bound. Coalesced checkpoints
-    # carry every native observation endpoint, including both window bounds.
     observations=b.get('observations')
     if observations is None:
         if end-start>timedelta(seconds=1): raise ControlError('unbounded_liveness')
@@ -121,7 +119,6 @@ def _prefetch(checkpoints, cache):
     if intervals:
         try: lo=min(i[0] for i in intervals); hi=max(i[1] for i in intervals)
         except TypeError: return
-        # Sparse historical windows retain the original narrow per-row reads.
         if hi-lo<=timedelta(seconds=60):
             connections=list({i[2] for i in intervals})
             for connection in connections: cache[('intervals',connection)]=[]
@@ -139,8 +136,6 @@ def accept(b):
 
 
 def _accept(b, values, cache, write):
-    # Request-local projections live only while this batch holds the Project
-    # lock. Never share them between requests or across a rejected savepoint.
     def cached(key, load):
         if key not in cache: cache[key] = load()
         return cache[key]
@@ -184,8 +179,6 @@ def _accept(b, values, cache, write):
             quantity=total-int(previous.cumulative)
             if end<get_datetime(previous.window_end): raise ControlError('reversed_window')
     if duration:
-        # Serialized by Project: union all established transport/reconnect
-        # intervals for this logical Participant Connection, across sources.
         intervals=cache.get(('intervals',connection.name))
         if intervals is None:
             intervals=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,connection=connection.name,leg_type='duration',disposition='measured',window_start=['<',end],window_end=['>',start]),fields=['window_start','window_end'])
@@ -196,8 +189,6 @@ def _accept(b, values, cache, write):
             if lo>cursor: quantity+=(lo-cursor)//timedelta(milliseconds=1)
             cursor=max(cursor,hi)
         quantity+=max(0,(end-cursor)//timedelta(milliseconds=1))
-    # A quarantined prefix is unprovable forever, including later cumulative
-    # checkpoints. Use it only as an exclusion floor, never as ledger usage.
     quarantined=cached(('quarantine',connection.name),lambda:frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project,connection=connection.name),fields=['payload']))
     floors=[json.loads(r.payload) for r in quarantined]
     floors=[r for r in floors if digest([r['project'],r['source_id'],r['boot_id'],r['execution_generation'],r['leg_type']])==gid]
@@ -315,8 +306,6 @@ def accept_batch(b):
         return dict(results=[],error=dict(code=error.code))
     _prefetch(checkpoints,cache)
     def write(kind, name, **fields):
-        # Generations exist before validating later rows. The receipt and ledger
-        # inserts are grouped at finish() and projected during validation.
         if kind=='Usage Generation':
             return _append_checkpoint_document(kind,name,**fields)
         doc=frappe.get_doc(dict(doctype=kind,name=name,**fields))
@@ -327,7 +316,6 @@ def accept_batch(b):
             cache.setdefault(('pending_intervals',fields['connection']),[]).append(frappe._dict(window_start=fields['window_start'],window_end=fields['window_end']))
         return doc
     def finish(error=None):
-        # A storage failure aborts the HTTP request before any receipt escapes.
         for kind,rows in pending.items():
             fields=tuple(rows[0])
             frappe.db.bulk_insert(kind,fields=fields,values=[tuple(row.get(key) for key in fields) for row in rows])
@@ -423,7 +411,6 @@ def retirement(b):
         gid=digest(identity)
         latest=frappe.db.sql("SELECT sequence,disposition,reason FROM `tabUsage Ledger Entry` WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1",(gid,),as_dict=True)
         if not latest or latest[0].sequence!=row['sequence'] or latest[0].disposition!='waived' or latest[0].reason not in ('gateway_restart','unprovable_close_tail'): continue
-        # Query immutable receipts by project, then compare the full identity.
         project=identity[0]
         if project not in quarantines_by_project:
             rows=frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project),fields=['payload'])

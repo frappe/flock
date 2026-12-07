@@ -6,8 +6,6 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 
-// Shared stage: server-chosen, versioned, epoch-gated ordered stage per room.
-// These tests are red before the batch-8 implementation.
 const PORT=7840,RTC=50040,THRESHOLD=5;
 let app:Awaited<ReturnType<typeof start>>|undefined;
 const sockets:WebSocket[]=[];

@@ -1,4 +1,3 @@
-/** Actual packed MeetingSession + gateway + owned Frappe control project. No media mock. */
 import { nodeControl } from '../node-control.js'
 import { start } from '../../../packages/server/src/index.js'
 import { createServer } from 'node:http'
@@ -30,7 +29,6 @@ test('public SDK joins backend-issued identity through a prefixed signaling endp
     const selected = await call('/v1/sessions/ensure', { room, operation_id: crypto.randomUUID() })
     const admission = async () => ({
       route: { version: 'v1', backend: 'owned', signaling_url: `ws://127.0.0.1:${(proxy.address() as any).port}/pilot/signal`, project: fixture.alpha.id, room, session: selected.session, incarnation: selected.incarnation, protocol: 1, policy: 'plaintext-restricted-v1', release: 'flock-dc37960-protocol1' },
-      // Empty actions are the gateway's parked SDK handshake profile, no fake WebRTC device.
       grant: await call('/v1/grants', { room, session: selected.session, incarnation: selected.incarnation, subject: 'adapter', endpoint: crypto.randomUUID(), actions: [], ttl: 60, operation_id: crypto.randomUUID() }),
     })
     active = createActivation('pilot', { join: admission, fresh: admission, leave: async () => {} })

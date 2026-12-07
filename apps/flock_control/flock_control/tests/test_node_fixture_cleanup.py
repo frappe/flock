@@ -15,28 +15,26 @@ def test_node_cleanup_proves_credential_and_preserves_pending_and_live(tmp_path)
             insert('Project',p['id'],status='active',resource_version=0)
             key=hashlib.sha256(p['secret'].encode()).hexdigest()
             insert('Backend Credential',key,project=p['id'],secret_hash=key,status='active')
-        assert cleanup(directory,tmp_path,{str(directory)})=='live'
+        assert cleanup(directory,tmp_path)=='recent_legacy'
         (directory/'owner.pid').write_text(str(os.getpid()))
-        assert cleanup(directory,tmp_path,set())=='live'
+        assert cleanup(directory,tmp_path)=='live'
         (directory/'owner.pid').write_text('2147483647')
         import sqlite3
         with sqlite3.connect(directory/'spool.sqlite') as db:
             db.execute('create table records(body text,ack int)')
             db.execute('insert into records values (?,0)',(json.dumps(dict(project=projects[0]['id'])),))
-        assert cleanup(directory,tmp_path,set())=='pending'
-        # Only this synthetic spool is discarded; real spools deliver normally.
+        assert cleanup(directory,tmp_path)=='pending'
         (directory/'spool.sqlite').unlink()
         bad=projects.copy();bad[0]={**bad[0], 'secret':'wrong'}
         (directory/'credentials.json').write_text(json.dumps(dict(projects=bad)))
-        assert cleanup(directory,tmp_path,set())=='credential_mismatch'
+        assert cleanup(directory,tmp_path)=='credential_mismatch'
         (directory/'credentials.json').write_text(json.dumps(dict(projects=projects)))
-        assert cleanup(directory,tmp_path,set())=='removed'
+        assert cleanup(directory,tmp_path)=='removed'
         assert not directory.exists()
         assert all(not frappe.db.exists('Project',p['id']) for p in projects)
-        # A bootstrap crash can leave files before either Project exists.
         directory.mkdir();(directory/'credentials.json').write_text(json.dumps(dict(projects=projects)))
         (directory/'owner.pid').write_text('2147483647')
-        assert cleanup(directory,tmp_path,set())=='removed'
-        with pytest.raises(ValueError):cleanup(tmp_path/'alpha',tmp_path,set())
+        assert cleanup(directory,tmp_path)=='removed'
+        with pytest.raises(ValueError):cleanup(tmp_path/'alpha',tmp_path)
     finally:
         frappe.db.rollback();frappe.destroy()

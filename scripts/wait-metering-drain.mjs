@@ -1,4 +1,3 @@
-// Preserve FIFO custody while making the live-usage gate start from a caught-up spool.
 import {setTimeout as delay} from 'node:timers/promises';
 const began=Date.now();
 for(;;){

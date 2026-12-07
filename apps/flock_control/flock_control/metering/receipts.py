@@ -1,7 +1,5 @@
 """Replay exact checkpoint acceptance under the caller's Project lock."""
 
-import json
-
 import frappe
 
 from flock_control.authority.operations import ControlError, digest
@@ -38,17 +36,6 @@ def replay(checkpoint, identity, receipt):
     request_digest, result = receipt
     if request_digest != digest(checkpoint):
         raise ControlError('operation_conflict')
-    if result is not None:
-        return result
-
-    # A legacy worker can commit after the migration's cursor has passed.
-    # Read its original committed result until maintenance verifies the copy.
-    operation_id = 'usage-' + identity
-    rows = frappe.db.sql("""SELECT request_digest, result FROM `tabOperation`
-        WHERE name=%s AND status='accepted' FOR UPDATE""",
-        digest([checkpoint['project'], operation_id]), as_dict=True)
-    if not rows:
+    if result is None:
         raise RuntimeError('missing_checkpoint_receipt')
-    if rows[0].request_digest != digest([dict(kind='usage_checkpoint', payload=checkpoint), None]):
-        raise ControlError('operation_conflict')
-    return json.loads(rows[0].result)
+    return result

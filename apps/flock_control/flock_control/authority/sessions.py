@@ -12,7 +12,7 @@ import frappe
 from frappe.utils import get_datetime
 from .operations import ControlError, digest, insert, execute_fast, lock_room, lock_session
 
-MAX_INCARNATION = 2147483647  # existing MariaDB Int, exactly representable in JS
+MAX_INCARNATION = 2147483647
 
 
 def lease_settings():
@@ -35,8 +35,6 @@ def room_lock(project, room, create=False):
     name(room)
     rid = digest([project, room])
     if create:
-        # A duplicate INSERT followed by SELECT FOR UPDATE can deadlock on
-        # shared duplicate-key locks. Upsert obtains the exclusive lock directly.
         frappe.db.sql("""insert into `tabRoom`
             (name, creation, modified, owner, modified_by, docstatus, idx,
              project, room_id, status, resource_version)
@@ -85,8 +83,6 @@ def mark_ended(project, room, row):
 
 
 def reconnect_grace_elapsed(project, session):
-    # Protect in-flight admissions and callers attempting to renew after a
-    # disconnect. Wait through the most recent issued authority plus 60 seconds.
     grants = frappe.get_all('Grant', filters=dict(project=project, session=session),
                             pluck='expires_at', order_by='expires_at desc', limit_page_length=1)
     last_authority = grants[0] if grants else frappe.db.get_value('Session', session, 'creation')
@@ -121,8 +117,6 @@ def ensure(project, b):
             policy = caption_policy(selected['session'])
             if 'e2ee_required' in b and policy['e2ee_required']:
                 raise ControlError('session_policy_mismatch')
-            # Titles are advisory metadata. A legacy session may be enrolled
-            # before its application supplies one.
             if title and not policy['caption_title']:
                 frappe.db.set_value('Session', selected['session'], 'caption_title', title)
             return selected

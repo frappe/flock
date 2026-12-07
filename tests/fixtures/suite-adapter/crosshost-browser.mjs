@@ -1,7 +1,5 @@
 import {chromium} from 'playwright-core';
 import {resolve} from 'node:path';
-// Run only inside the owned temporary native runtime. stdout is a private pipe:
-// the Playwright endpoint is never copied into published evidence.
 const server=await chromium.launchServer({
  executablePath:resolve('chrome/chrome-headless-shell'),port:18081,host:'127.0.0.1',headless:true,
  args:['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',

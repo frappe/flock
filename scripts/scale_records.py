@@ -32,8 +32,6 @@ def read_records(text):
  normalized=text.replace('\n','').replace('\r','')
  local=extract(normalized,re.compile(r'\{"probeSupervisorPid"\s*:'),lambda r:isinstance(r,dict) and 'ownedProcesses'in r)
  remote_stream=remove(normalized,local)
- # Pion logger writes to stderr independently of the JSON writer. Remove only
- # this exact, complete diagnostic text, retaining its count and hash below.
  pion=re.compile(r'pc ERROR: \d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} Incoming unhandled RTP ssrc\(1234\), OnTrack will not be fired\. (?:EOF|codec not found)')
  diagnostics=pion.findall(remote_stream)
  remote_stream=pion.sub('',remote_stream)
@@ -44,14 +42,12 @@ def read_records(text):
  ids=[(r.get('receiver'),r.get('producer'),'path' if 'packets'in r else 'join' if 'timings'in r else 'error' if 'error'in r else 'summary') for _,_,r,_ in go]
  if len(ids)!=len(set(ids)):raise ValueError('Duplicate receiver record in recovered stream')
  diagnostic=dict(pionDiagnosticCount=len(diagnostics),pionDiagnosticsSha256=hashlib.sha256(''.join(diagnostics).encode()).hexdigest(),rawUtf8Sha256=hashlib.sha256(text.encode()).hexdigest(),localSamples=len(local),remoteSamples=sum(bool(r.get('remoteSample')) for _,_,r,_ in other),goRecords=len(go),standaloneGoRecords=len(standalone),recoveredGoRecords=len(go)-len(standalone),normalizedStreamSha256=hashlib.sha256(remote_stream.encode()).hexdigest(),method='remove CR/LF framing, extract verified local JSON objects, then exact complete Go objects; no numeric reconstruction')
- # Require every mandatory native health field after demultiplexing.
  required={'twccNegotiated','twccPackets','twccFeedbackEmitted','connectionState','iceState','temporalLayers','resolutions','receiver','holdPackets','holdFrames','holdFps','kind','producer','packets','bytes','payloadChanges','timestampChanges','sequenceGaps','completeFrames','keyframes','width','height','firstMs','ssrc'}
  for r in records:
   if 'producer'in r and 'packets'in r:
    assert required<=r.keys(), 'Incomplete or contaminated native health schema'
    assert r['kind'] in ('audio','video')
    assert re.fullmatch(r'[0-9a-f-]{36}',r['producer'])
- # Record exact positions/hash in the normalized stream for recovered audit.
  if diagnostic['recoveredGoRecords']:
   diagnostic['goObjectSpans']=[dict(start=a,end=b,sha256=hashlib.sha256(raw.encode()).hexdigest(),receiver=r.get('receiver'),producer=r.get('producer')) for a,b,r,raw in go]
  return records,diagnostic,cleaned

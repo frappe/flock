@@ -57,6 +57,10 @@ missing sockets or an unknown execution generation are never sufficient proof.
 
 The gateway registers pending attachments before sending admit, so an admit
 response held after commit cannot install a peer after closure is acknowledged.
+If a stopped prior session incarnation still has signaling cleanup in flight,
+joins return `room_busy` before calling `consume` / `admit` so the successor's
+single-use grant is not consumed prematurely; if the allocated shard router
+closes asynchronously before commit, join rejects with `retry_required`.
 It also drains accepted socket requests and closes late native results before
 its barrier/receipt. Duplicate grant admissions still reach the existing
 single-use transaction and preserve replay/backpressure semantics. Ordinary

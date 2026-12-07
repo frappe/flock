@@ -9,8 +9,6 @@ test.describe.configure({mode:'parallel'});
 for(const scenario of ['stopped','encoder','never','missing','brief','post-pause','post-pause-relay','transport','permanent'])test(`video sender ${scenario}: bounded repair and exact unaffected progression`,async({browser})=>{
  const forcedRelay=scenario==='post-pause-relay';
  const firefox=browser.browserType().name()==='firefox';
- // Coturn's error responses are recorded by the isolated fixture with verbose
- // protocol logging. Firefox does not reliably expose TURN 486 via DOM events.
  const turnProtocolLog=process.env.TEST_TURN_PROTOCOL_LOG;
  test.skip(forcedRelay&&(!firefox||!turnProtocolLog),'requires Firefox and the fixture coturn protocol log');
  const mode=forcedRelay?'post-pause':scenario;
@@ -124,8 +122,6 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     }
     expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   }
-  // Different counter origins need not share an offset. Expose one genuine
-  // native counter with a deliberate observation offset, then restore SFU ingress.
   if(mode==='encoder'){const values=await a.evaluate(()=>(window as any).finch.mediaHealth());expect(values.find((p:any)=>p.id===affected.producerId).packets).toBeGreaterThan(1000000);console.log('COUNTER_ORIGIN_OFFSET_OBSERVED');hideIngress=false;await a.evaluate(()=>{(window as any).counterOffset=false;});}
   if(mode==='missing'){hideSourceStats=true;await a.evaluate(()=>{(window as any).hideSourceStats=true;});}
   await a.evaluate(async()=>{(window as any).staticVideo=false;});
@@ -166,8 +162,6 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     for(let i=0;i<2;i++){const before=(await sample(b)).find((s:any)=>s.producerId===audioId);await unaffected();expectMediaProgress(before,(await sample(b)).find((s:any)=>s.producerId===audioId));}
     expect(JSON.parse(await a.evaluate(async()=> (window as any).finch.exportDiagnostics())).recovery).toHaveLength(count);return;
   }
-  // A republish can leak one frame before the old-transport fault is reapplied.
-  // Full transport recovery requires a new native send transport as well as decode.
   await progressUntil(35000,unaffected,async()=>{const rows=await sample(b);const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());const expected=current.producers.find((p:any)=>p.kind==='video')?.id;if(mode==='transport'&&current.transports.some((t:any)=>t.id===originalSend))return false;return rows.some((s:any)=>s.producerId===expected&&(mode!=='transport'||s.producerId!==affected.producerId)&&s.framesDecoded>(mode==='transport'||mode==='never'?0:stopped.framesDecoded)&&s.bytesReceived>(mode==='transport'||mode==='never'?0:stopped.bytesReceived)&&(typeof stopped?.totalAudioEnergy!=='number'||s.totalAudioEnergy>stopped.totalAudioEnergy));});
   const repairMs=Date.now()-start;const report=JSON.parse(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));if(mode==='transport')console.log('SENDER_PHASE_PROOF',JSON.stringify({mode,start,repairMs,recovery:report.recovery,phases:report.recoveryPhases,layers}));if(mode==='transport')expect(repairMs).toBeLessThan(9000);const attempt=report.recovery.find((e:any)=>e.id===affected.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();if(mode==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_send_transport')).toBe(true);console.log('sender',mode,'detection/repair ms',attempt.at-start,repairMs);
   for(let i=0;i<2;i++){const x=await sample(b);await unaffected();
@@ -210,7 +204,6 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());
     expect(current.producers.find((p:any)=>p.kind==='audio').id).toBe(healthyAudio.producerId);
     expect(current.transports.find((t:any)=>t.direction==='send').id).toBe(originalSend);
-    // Read only this test's window. Keep protocol log contents out of reports.
     const stream=turnLog.createReadStream({start:turnLogStart,autoClose:false});
     let successes=0,rejections=0;
     for await(const line of createInterface({input:stream,crlfDelay:Infinity})){

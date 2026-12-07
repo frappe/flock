@@ -4,7 +4,6 @@ import {repoRoot} from '../paths.js';
 
 const MAX_PENDING_BYTES=96_000;
 
-/** The gateway brokers bounded RTP and PCM. Decode runs in an owned process. */
 export async function openCaptureDecoder(
  payloadType:number,ffmpeg:string,frame:(pcm:Buffer)=>void,lost:()=>void,signal:AbortSignal,
 ){

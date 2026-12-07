@@ -27,7 +27,6 @@ for unit in ('GB','Minutes'):
         outcomes=[]
         for quantity,sequence in zip(quantities,sequences):
             payload=dict(service='Flock Incremental '+unit,quantity=quantity,sequence=sequence,period='2026-10',cluster=cluster)
-            # Raw HTTP deliberately bypasses our validation to inspect pinned Central.
             try:
                 receipt=adapter.request('POST',PREFIX+'report_usage',adapter.headers,payload)
                 http='recorded' if receipt.get('recorded') else 'unrecorded'
@@ -40,7 +39,6 @@ for unit in ('GB','Minutes'):
                 outcomes.append(dict(quantity=quantity,sequence=sequence,http=http,http_status=status,sql=[dict(r) for r in rows]))
             finally: frappe.destroy()
         results[unit+' '+label]=outcomes
-# Independently worked decimal storage examples; do not reproduce float conversion.
 for unit in ('GB','Minutes'):
     assert results[unit+' largest_integral'][0]['sql']==[dict(quantity='999999999999.000000000',sequence=1)]
     assert results[unit+' decimal_boundary'][0]['sql']==[dict(quantity='1.000000001',sequence=1)]

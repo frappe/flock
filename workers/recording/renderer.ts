@@ -6,7 +6,6 @@ type Snapshot={version:1;revision:number;observedMs:number;members:Member[];stag
  spotlight:string|null;activeSpeaker:string|null;publications:Publication[]};
 type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
 
-/** Application renderer contract v1. Draw a frame synchronously to the supplied canvas. */
 type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
 declare global {
  interface Window {
@@ -34,7 +33,6 @@ let stopping=false;
 let writes=Promise.resolve();
 let pending=0;
 
-// Neutral dark palette: recordings should not compete with the people in them.
 const PAGE='#0f0f10',TILE='#1c1c1e',SPEAKER='#6b6b70',INITIAL='#9a9aa0',LABEL='rgba(0,0,0,0.55)',NAME='#e6e6e8';
 
 function drawTile(member:Member,video:HTMLVideoElement|undefined,x:number,y:number,width:number,height:number,highlight:boolean){
@@ -111,8 +109,6 @@ async function attach(publication:Publication){
  const stream=new MediaStream([consumer.track]);
  const feed:{consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement}={consumer};
  if(publication.kind==='audio'){
-  // Chromium starts the remote audio playout pipeline when a media element
-  // consumes the track. Route the same track into the capture mix.
   const player=document.createElement('audio');
   player.volume=0;
   player.srcObject=stream;
@@ -143,8 +139,6 @@ async function refresh(){
   feeds.delete(id);
   await window.recorderRequest('release',{consumer:feed.consumer.id});
  }
- // Device initialization and DTLS are serialized per renderer so one shard
- // cannot accidentally get two concurrent receive transports.
  for(const publication of next.publications)if(!feeds.has(publication.id))await attach(publication);
  snapshot=next;
 }

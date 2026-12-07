@@ -1,5 +1,4 @@
 import type {openStore} from './store.js';
-/** Independent delivery loop: no receiver IO on admission/media request paths. */
 export function deliverWebhooks(store:ReturnType<typeof openStore>){
  let stopped=false,flight:Promise<void>|undefined;
  const tick=async()=>{
@@ -10,7 +9,7 @@ export function deliverWebhooks(store:ReturnType<typeof openStore>){
     try{const response=await fetch(e.url,{method:'POST',headers:e.headers,body:e.body,redirect:'error',signal:AbortSignal.timeout(3000)});ok=response.ok;await response.body?.cancel();}catch{}
     await store.call('webhook-ack',{id:e.id,token:e.token,ok});
    }));
-  }catch{/* Durable leases allow retry after control/network outage. */}
+  }catch{}
  };
  const timer=setInterval(()=>{if(!stopped&&!flight){flight=tick().finally(()=>{flight=undefined;});}},250);timer.unref();
  return async()=>{stopped=true;clearInterval(timer);await flight;};

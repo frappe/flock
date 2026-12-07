@@ -63,7 +63,6 @@ export function observeSenderEncodings({screen}: {screen: boolean}) {
     if (encodings.length) (samples[producer.id] ??= []).push({at, sampledAt, encodings});
   };
   const poll = async () => {
-    // A missing sample cannot establish that an encoding stopped.
     await Promise.allSettled(screen ? [read('camera'), read('screen')] : [read('camera')]);
     if (!stopped) timer = window.setTimeout(poll, 80);
   };
@@ -77,9 +76,6 @@ export function observeSenderEncodings({screen}: {screen: boolean}) {
 
 export type IceRestart = {started: number; completed?: number; pc: number};
 
-// The SDK updates configuration for each existing PeerConnection immediately
-// before requesting its fresh ICE parameters. Observe the native negotiation
-// and nominated pair without sending credentials or addresses out of the page.
 export function observeRenewalIce() {
   const w = window as any;
   const restarts: IceRestart[] = [];
@@ -117,7 +113,6 @@ export function observeRenewalIce() {
             return;
           }
         } catch {
-          // A snapshot racing renegotiation can be incomplete.
         }
       }
       window.setTimeout(check, 25);
@@ -163,7 +158,6 @@ export function observeScreenIce() {
         transports.length === 0 && selected.length === 1 ? selected[0] : undefined;
       const local = pair && stats.get(pair.localCandidateId);
       if (pair?.state === 'succeeded' && local && stats.has(pair.remoteCandidateId)) {
-        // Keep only an opaque identity for the selected path in the trace.
         const identity = JSON.stringify([sample.pc, pair.id, pair.localCandidateId, pair.remoteCandidateId]);
         if (!pairs.has(identity)) pairs.set(identity, pairs.size);
         sample.pair = pairs.get(identity);
@@ -242,7 +236,6 @@ function largestOverlap(gaps: Interval[], interval: Interval) {
   return gaps.reduce((largest, candidate) => Math.max(largest, overlap(candidate, interval)), 0);
 }
 
-// Polling must cover the interval at close to the fixture's 80 ms cadence.
 const maxSampleSpacingMs = 125;
 
 function stablePath(path: ScreenPath | undefined, interval: Interval) {
@@ -263,8 +256,6 @@ function stablePath(path: ScreenPath | undefined, interval: Interval) {
 
 function matchedMarkers(packets: Packet[], gap: BrowserGap) {
   const markers = (timestamp: number | undefined) => {
-    // The trace can emit the same Consumer packet twice. Its first observation
-    // is the forwarding time, so deduplicate by stream and sequence number.
     const matches = new Map<string, Packet>();
     for (const packet of packets) {
       if (!packet.marker || packet.timestamp !== timestamp) continue;
@@ -287,14 +278,10 @@ function matchedMarkers(packets: Packet[], gap: BrowserGap) {
     if (packet.timestamp !== to.timestamp || offset === 0 || offset > span) interveningFrame = true;
     else sequences.add(offset);
   }
-  // Require all original packets for the next frame and rule out any
-  // intermediate frame, including one for which the marker never arrived.
   return {from, to, consecutive: !interveningFrame && span > 0 && sequences.size === span};
 }
 
 function encoderCountersFlat(samples: EncodingSample[], interval: Interval, ssrc: number) {
-  // The bounding frames legitimately advance the counters. Require a plateau
-  // inside those markers, with coverage near both edges and no intervening RTP.
   const flat = samples.filter(sample => sample.at >= interval.since &&
     (sample.sampledAt ?? Infinity) < interval.at);
   if (flat.length < 2 || flat[0].sampledAt! - interval.since > maxSampleSpacingMs ||
@@ -318,13 +305,10 @@ function matchScreenGap(gap: BrowserGap, ingress: Packet[], egress: Packet[]) {
   if (rawMs <= 300 || gap.progressDelta !== 1 || gap.previousRtp === undefined || gap.nextRtp === undefined) return;
   const output = matchedMarkers(egress, gap);
   if (!output || output.from.at > gap.since || output.to.at > gap.at) return;
-  // The fixture's single-encoding screen Consumer rewrites SSRC, preserving
-  // timestamps. Require exact matches; a rewritten timestamp stays unclassified.
   const input = matchedMarkers(ingress, gap);
   if (!input || input.from.at > output.from.at || input.to.at > output.to.at) return;
   const inputMs = input.to.at - input.from.at;
   const outputMs = output.to.at - output.from.at;
-  // Allow one to two presentation ticks of jitter across the three clocks.
   const frameJitterMs = 50;
   const rtpMs = ((input.to.timestamp - input.from.timestamp) >>> 0) / 90;
   const nativeAccountsForGap = input.consecutive && output.consecutive &&
@@ -353,8 +337,6 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
       ? 'egress-only' : 'downstream';
   };
   const frameInterval = (gap: BrowserGap) => {
-    // Match the browser's RTP frame identifiers when available. Otherwise
-    // use its observed interval with a small presentation-lead estimate.
     const since = gap.previousRtp === undefined ? undefined :
       egress.findLast(packet => packet.marker && packet.timestamp === gap.previousRtp && packet.at <= gap.since);
     const at = gap.nextRtp === undefined ? undefined :
@@ -365,8 +347,6 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
 
   const senderLayerStop = (gap: Interval) => {
     if (kind !== 'video' || elapsed(gap) <= 300) return;
-    // The native layerschange notification follows the downswitch keyframe.
-    // Allow for delivery of the notification and the first complete frame.
     const high = layers.findLast(change => change.at <= gap.since && change.spatial !== null)?.spatial;
     if (high == null) return;
     const downswitch = layers.find(change => change.at > gap.since &&
@@ -375,9 +355,6 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
         Math.abs(downswitch.at - gap.at) > 150) return;
     const low = downswitch.spatial;
 
-    // Two endpoint samples and all intervening samples must identify the
-    // same SSRC and packet count for the upper encoding. Require the exact
-    // fallback encoding to progress in both sender stats and native ingress.
     const flatFrom = gap.since + 150;
     const flatTo = gap.at - 100;
     if (flatTo <= flatFrom) return;
@@ -416,8 +393,6 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
         stablePath(sendPath, pathInterval) && stablePath(receivePath, pathInterval);
       return {...match, encoderDrop};
     },
-    // Exclude open tails and any browser gap that does not line up with the
-    // native frame gap. This leaves downstream decoder and compositor stalls.
     layerStop(gap: BrowserGap) {
       if (!gap.progressDelta || gap.progressDelta < 1) return;
       const frameGap = frameInterval(gap);

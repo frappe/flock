@@ -39,12 +39,11 @@ _LIVE_STATUSES = ('active', 'suspended')
 
 @contextmanager
 def _serialized(identity, timeout=10):
-    # Connection-scoped: remains held through DB commit and file publication.
     key = 'jb-site:' + identity[:56]
     if frappe.db.sql('select get_lock(%s, %s)', (key, timeout))[0][0] != 1:
         raise ControlError('provisioning_busy')
     try:
-        frappe.db.rollback()  # discard any snapshot preceding the named lock
+        frappe.db.rollback()
         yield
     except BaseException:
         frappe.db.rollback()
@@ -65,7 +64,6 @@ def describe(site_uuid, environment):
 
 @contextmanager
 def _directory(path):
-    # Walk pinned descriptors, never follow symlinks, including ancestors.
     if not isinstance(path, str) or len(path) > 2048 or not path.startswith('/'):
         raise ControlError('unsafe_output_directory')
     parts = path.split('/')[1:]
@@ -99,7 +97,6 @@ def _publish(fd, temporary, filename):
 @contextmanager
 def _file_output(output_dir, output_name):
     with _directory(output_dir) as fd:
-        # Refuse any existing destination (including a dangling symlink).
         try:
             os.stat(output_name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -247,7 +244,6 @@ def set_status(site_uuid, environment, action, lock_timeout=10):
 
 
 PROVISIONER_PREFIX = 'flpv_'
-# Below the gateway's default 5 s control timeout, so contention answers provisioning_busy.
 API_LOCK_TIMEOUT = 3
 _SITE_FIELDS = {'site_uuid', 'environment'}
 _ISSUE_FIELDS = _SITE_FIELDS | {'operation_id', 'hostname', 'label', 'identity_confirmed'}
@@ -392,7 +388,6 @@ def main():
                 expected_credential=args.expected_credential)
         print(json.dumps(result))
     except Exception as error:
-        # Never print arbitrary exception text, config, locals or credential values.
         print(json.dumps(dict(code=error.code if isinstance(error, ControlError) else 'provisioning_failed',
                              recovery='describe mapping; inspect private output; explicitly rotate if output lost')))
         raise SystemExit(1) from None

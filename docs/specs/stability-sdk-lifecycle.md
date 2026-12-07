@@ -93,12 +93,29 @@ restart, republication of the owned track, then send transport replacement. Vide
 receive repair requests a keyframe, recreates the Consumer once, then tries
 receive transport replacement. Audio tries three Consumer recreations before
 transport replacement. A path with no positive packet count gets a three-second
-startup grace. After a stall is confirmed, subsequent steps generally need two
+startup grace (which never resets once positive media arrives). After a stall is confirmed, subsequent steps generally need two
 flat samples, or one for send transport replacement after republication.
-Transport replacement is limited to once per slot for the lifetime of the
-Participant Connection's transport lifecycle. It uses current authority and owned
+Transport replacement spends a per-slot token bucket (`3` replacements per
+`10 min`) with a `30 s` exponential cooldown refunded on failed allocation and
+cleared after `30 s` of continuous healthy eligible delivery
+([ADR 0040](../adr/0040-sdk-resilience-and-repair-budgets.md)). It uses current authority and owned
 tracks and recreates other paths sharing that slot. Other transport slots stay
 in place.
+
+`MediaHealth` schedules checks at a fixed `500 ms` rate (waiting `500 ms` minus
+sample duration, with both native `getStats()` and signaling evidence inside that
+interval). Before any async `evidence()` read, it snapshots live `consumers` so
+concurrently announced Consumers are not deleted if the snapshot races; exact SFU
+ingress counts take priority over redundant native sender stats, transport-wide
+native reports are fenced to the Consumer's SSRCs or `trackIdentifier`, and
+switching counter origin resets flat/progress baselines without clearing attempt
+counts. Republishing with a retained track keeps capture activity meters so
+post-republish confirmation retains its baseline. Asymmetric slot teardown
+detaches send media before clearing the send transport reference, while clearing
+receive transport routing before closing receive media so in-flight callbacks
+cannot queue new subscriptions onto a closing transport. Concurrent `consume()`
+calls run without serializing across the public `join()` barrier so
+`mediasoup-client` coalesces receive SDP renegotiations into one batch.
 
 Continued flat samples after the last attempt cause typed exhaustion. Three
 successive progress samples clear degradation without resetting the attempt
@@ -108,16 +125,31 @@ baselines while preserving attempt budgets.
 
 Authority Renewal keeps the Participant Connection, allowed Publication
 Activations and Consumers, transport callbacks, and repair budgets. It applies
-the new permissions before refreshing ICE on the existing authorized transports.
-If a sender track reattachment is in flight, send ICE refresh waits for it.
-Renewal waits for receive refresh and, on an observed relay path, for fresh
-candidate selection. A deferred refresh failure closes the connection if it is
+the new permissions before refreshing ICE on the existing authorized transports,
+normalizes wire closure reasons (`remove_participant -> removed`,
+`ban_subject -> banned`, expiry/lease reasons -> `authority_expired`), and leaves
+non-resumable foreground relay-nomination failures to socket-close recovery.
+If a sender track reattachment is in flight, renewal sets `repair.renewed = true`,
+defers send ICE refresh until attachment completes, and re-applies `senderDemand`
+active encodings after `track_attach`. Renewal waits for receive refresh and, on an observed relay path, for fresh
+local relay-port selection (falling back to stats ID or `ufrag` if ports are absent). A deferred refresh failure closes the connection if it is
 still current. Renewal cancels pending input replacements on existing
 Publications while letting an authorized first publication finish under its
-original capture intent. Obsolete work checks current ownership before
-stopping capture.
+original capture intent, and an in-flight `publish()` survives mid-publication
+send-transport replacement by retaining its captured track, active
+`MediaProcessor`, and transfer ownership across `sourceTails` until `produce` commits. Obsolete work checks current ownership before
+stopping capture. Screen sharing sets `track.contentHint = "detail"` alongside
+best-effort `degradationPreference = "maintain-resolution"`, ignoring browser
+rejections where unsupported.
 
-Inventory polling reconciles both lost publication and lost closure events.
+`MediaHealth` background polling uses the lightweight `mediaEvidence` projection
+(`detail: 'health'`) that skips `ss` worker UDP checks and outbound Consumer
+stats, reserving full OS/Worker observations and raw diagnostics for explicit
+local calls to `createProblemReport()` and `exportDiagnostics()`.
+`createProblemReport()` never uploads automatically, emits only allowlisted
+enumerated states and numeric stats, and excludes raw diagnostics, participant
+identities, and device IDs. Inventory polling reconciles both lost publication
+and lost closure events.
 `exportDiagnostics([{producerId, playRejected, paused, readyState}])` accepts only
 application-supplied playback metadata: playback rejection and actual media loss
 are different observations. RTP and decode may continue while an element cannot

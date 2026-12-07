@@ -49,7 +49,6 @@ test('a busy home spills new joins to the least-loaded non-busy Worker and reuse
  for(let i=0;i<4;i++){
   const spill=await reserve('large');
   assert.equal(spill.shard.index,2);
-  // An idle Worker with less video work does not displace the spill Router.
   video[2]=10;
  }
  assert.deepEqual(pool.activeShards().map(shard=>[shard.index,shard.participants]),[[0,2],[2,4]]);
@@ -81,8 +80,8 @@ test('the busy state holds in the hysteresis band and clears below it',async t=>
  cpu[0]=100;
  const spill=await reserve('hysteresis');
  assert.equal(spill.shard.index,1);
- cpu[0]=58; // Smoothed CPU is 66.5%, inside the hysteresis band.
+ cpu[0]=58;
  assert.equal((await reserve('hysteresis')).shard,spill.shard);
- cpu[0]=50; // Smoothed CPU is 58.25%, below the recovery threshold.
+ cpu[0]=50;
  assert.equal((await reserve('hysteresis')).shard,first.shard);
 });

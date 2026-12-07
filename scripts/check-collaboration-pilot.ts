@@ -1,4 +1,3 @@
-// Verify the actual persistent local pilot. Never print account credentials.
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';

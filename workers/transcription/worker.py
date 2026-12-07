@@ -43,10 +43,10 @@ class Control:
             raise WorkError('control_unavailable', transient=True) from None
 
 
-FRAME = 480              # 20 ms at 24 kHz
-LEVEL = 128              # a frame peaking at or below this is room noise
-MIN_SOUNDING_FRAMES = 13  # 260 ms; less is a breath or a click, not a word
-PAD_FRAMES = 25          # keep 500 ms of quiet around the speech
+FRAME = 480
+LEVEL = 128
+MIN_SOUNDING_FRAMES = 13
+PAD_FRAMES = 25
 
 
 def speech(pcm: bytes) -> bytes:
@@ -184,8 +184,6 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 response = control.call('source', fence, source=source.source_id)
                 pcm = bytes.fromhex(response['pcm'])
                 source.check_audio(pcm)
-                # Skip inference for silence. The capture source remains intact
-                # and is still attributed on the shared timeline.
                 heard = speech(pcm)
                 transcribed = bool(heard)
                 if transcribed:

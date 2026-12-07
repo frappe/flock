@@ -10,7 +10,7 @@ import time
 gateway = int(sys.argv[1])
 heartbeat_ms = int(sys.argv[2])
 timer = os.timerfd_create(time.CLOCK_BOOTTIME)
-workers = {}  # PID -> (pidfd, earliest pending deadline in boottime ms)
+workers = {}
 buffer = b''
 outbox = bytearray()
 stdout_fd = sys.stdout.fileno()
@@ -48,7 +48,6 @@ def flush_outbox():
 
 
 def reply(message):
-    # A stopped or dead gateway must not block supervision.
     payload = (json.dumps(message) + '\n').encode()
     if len(outbox) + len(payload) > MAX_OUTBOX_BYTES:
         raise OutboxOverflowError('Watchdog stdout outbox overflow')
@@ -85,8 +84,6 @@ def accept(message):
     sent = message['sentAt']
     if sent > now_ms() or (heartbeat is not None and sent < heartbeat):
         raise ValueError('Invalid gateway boottime')
-    # Check for a gap before accepting this message. Processing a timely
-    # queued message late is different from sending it after a missed bound.
     expire(sent)
     if 'id' not in message:
         heartbeat = sent
@@ -140,8 +137,6 @@ with selectors.DefaultSelector() as selector:
                     flush_outbox()
                 elif key.data != 'gateway' and key.data in workers:
                     remove(key.data)
-            # Drain queued heartbeats and close confirmations before checking
-            # the current time. The supervisor itself can be scheduled late.
             while True:
                 try:
                     data = os.read(sys.stdin.fileno(), 65536)

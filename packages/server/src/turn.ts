@@ -6,8 +6,6 @@ import { bootMs } from "./authority/supervisor.js";
 import { repoRoot } from "./paths.js";
 
 const credentialLifetimeSeconds = 300;
-// Remote TURN health (ADR 0035): probe often enough that one lost reply does
-// not lapse a heartbeat window, and never trust a reply for longer than this.
 const remoteProbeMs = 250;
 const remoteTimeoutMs = 1000;
 const remoteMaxValidityMs = 2000;
@@ -27,7 +25,6 @@ export function turnAuthority() {
   let remote: {generation: string; deadline: number} | undefined;
   async function probe(url: string, secretPath: string) {
     const nonce = randomBytes(16).toString("hex");
-    // Count validity from before the request so transit delay only shortens it.
     const sent = bootMs();
     try {
       const response = await fetch(`${url}?nonce=${nonce}`, {signal: AbortSignal.timeout(remoteTimeoutMs)});
@@ -44,7 +41,6 @@ export function turnAuthority() {
         ? {generation: state.generation, deadline: sent + Math.min(state.remainingMs, remoteMaxValidityMs)}
         : undefined;
     } catch {
-      // An unreachable TURN host keeps the last signed window, which then lapses.
     }
   }
   if (remoteUrl && secretFile) {
@@ -60,13 +56,10 @@ export function turnAuthority() {
           Number.isSafeInteger(state.heartbeat) && Number.isSafeInteger(state.deadline) &&
           state.processes?.length === 3 && state.processes.every(processAlive)) {
         const now = bootMs();
-        // /proc/uptime floors to a centisecond. Reserve that rounding margin
-        // at the stale edge and tolerate it when a heartbeat was just published.
         if (state.heartbeat <= now + 9 && now + 10 < state.deadline)
           return {status: "ready", generation: state.generation};
       }
     } catch {
-      // Startup, corrupt state and process loss all deny credential issuance.
     }
     return {status: "unavailable"};
   }

@@ -4,7 +4,6 @@ from pathlib import Path
 import re,sys,gzip,json
 patterns=[r'"token"\s*:\s*"[A-Za-z0-9_-]{32,}"',r'Bearer\s+[A-Za-z0-9_-]{32,}',r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',r'"credential"\s*:\s*"[^"\s]{12,}"']
 found=[]
-# Also compare configured credential material without exposing candidate values.
 secrets=[]
 for config in Path('.dev/data').glob('*secret'):
  value=config.read_text().strip()

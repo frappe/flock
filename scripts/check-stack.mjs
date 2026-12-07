@@ -1,4 +1,3 @@
-// Refuse before test discovery: a listening HTTP process alone is insufficient.
 const checks=[
  [`http://127.0.0.1:${process.env.SERVER_PORT??7880}/health`,data=>data.status==='ok'&&data.turnAvailable!==false&&data.protocol===1&&Array.isArray(data.workers)&&data.workers.length>0&&data.workers.every(w=>w.available===true)],
  [`http://127.0.0.1:${process.env.DEMO_PORT??7881}/config`,data=>typeof data.signaling==='string'&&data.signaling.length>0],

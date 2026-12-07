@@ -6,8 +6,6 @@ import {createServer} from 'node:http';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('queued join returns typed overload before socket timeout and leaves its proof unconsumed',async(t)=>{
- // Serialized corner: concurrency 1 keeps the legacy queue-expiry behavior while
- // the default lane overlaps independent joins.
  const original=process.env.CONTROL_URL;let release!:()=>void,entered!:()=>void;
  const hold=new Promise<void>(r=>release=r),blocked=new Promise<void>(r=>entered=r);let firstConsume=true;
  const proxy=createServer(async(req,res)=>{

@@ -1,4 +1,3 @@
-// Actual isolated Suite pilot. Credentials stay inside the local browser context.
 import {readFileSync} from 'node:fs';
 import {chromium,expect} from '@playwright/test';
 import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';

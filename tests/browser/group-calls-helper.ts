@@ -84,8 +84,6 @@ export function groupCallBody(count:number){
     const receiver=batchStart+batchOffset;
     const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
     const stats=()=>sampleInbound(p);
-    // Unsettled observation is unknown, not a failed progression window. Keep
-    // the existing setup/stability deadlines; never retry a stable flat window.
     const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
     let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
     const decodeTimeout=count>=10?90000:60000;
@@ -115,11 +113,7 @@ export function groupCallBody(count:number){
    })));
   }
   console.log('GROUP_RESULT',JSON.stringify({cpu:cpu().map(row=>({pid:row.pid,percent:100*(row.ticks-(cpuStart.find(r=>r.pid===row.pid)?.ticks??row.ticks))/(Date.now()-cpuAt)*10})),browser:browser.browserType().name(),count,joins,microphoneIds,receivers:rows}));
-  // Promote a previously quiet publisher, then require its decoded audio at
-  // every other receiver inside the speaker-selection budget.
   const promoted=count-1;
-  // Use the complete pre-promotion sample, so speaker SDP cannot silently
-  // shrink the baseline. Only the departing camera may acquire a new Consumer.
   const departingCamera=await pages[1].evaluate(()=>{const s=(window as any).finch.getSnapshot(),connection=s.participants.find((p:any)=>p.subject==='group-'+(s.participants.length-1)).connection;return s.publications.find((p:any)=>p.connection===connection&&p.source==='camera').id;});
   const unaffectedBefore=rows[1].stats.filter((r:any)=>r.kind==='video'&&r.producerId!==departingCamera);
   expect(unaffectedBefore).toHaveLength(count-2);
@@ -129,7 +123,6 @@ export function groupCallBody(count:number){
   const measured:{receiver:number;ms:number|null}[][]=[];
   for(let run=0;run<Number(process.env.GROUP_SPEAKER_RUNS??1);run++){
    if(run){
-    // Each repetition is a new publication: every remote consumer is cold.
     await toggleMicrophone(pages[promoted]);
     await expect.poll(()=>pages[0].evaluate(id=>(window as any).finch.getSnapshot().publications.some((p:any)=>p.id===id),promotedId)).toBe(false);
     await toggleMicrophone(pages[promoted]);
@@ -153,7 +146,6 @@ export function groupCallBody(count:number){
    for(const sample of measured)for(const row of sample){expect(row.ms).not.toBeNull();expect(row.ms!).toBeLessThan(1000);}
    return;
   }
-  // Leave/rejoin one member. The other members retain their existing paths.
   const target=pages.at(-1)!,observer=pages[0];
   await target.getByRole('button',{name:'Leave',exact:true}).click();
   await Promise.all(pages.slice(0,-1).map(p=>expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count-1)));
@@ -164,7 +156,6 @@ export function groupCallBody(count:number){
   const rejoinMs=Date.now()-rejoinAt;expect(rejoinMs).toBeLessThan(10000);
   const unaffectedAfter=await sampleInbound(pages[1],unaffectedBefore.map((r:any)=>r.producerId));
   for(const r of unaffectedBefore){const after=unaffectedAfter.find((a:any)=>a.producerId===r.producerId);expect(after,`retained video ${r.producerId}`).toBeTruthy();expect(after.consumerId).toBe(r.consumerId);}
-  // Drop both real UDP directions for this member only, retaining WebSocket.
   await expect.poll(()=>target.evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.camera)).toBe(true);
   await expect.poll(()=>observer.evaluate(()=>(window as any).finch.getSnapshot().publications.filter((p:any)=>p.source==='camera').length)).toBe(count-1);
   const targetConnection=await observer.evaluate(()=>(window as any).finch.getSnapshot().participants.find((p:any)=>p.subject==='group-'+((window as any).finch.getSnapshot().participants.length-1)).connection);

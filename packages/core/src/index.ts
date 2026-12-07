@@ -29,16 +29,10 @@ export class FinchError extends Error {
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
-/** Default per-receiver visible-camera budget. Pins and recorder scoped demand sit
- * on top of this; the gateway enforces its own configured limit and reports it on
- * join, so a room may allow a different budget than this default. */
 export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;}
-/** Server-chosen shared stage (decision 0012): ordered camera members plus the
- * effective spotlight, versioned and epoch-gated. Undefined before join. */
 export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
-// Public closure codes are stable across gateway wire method names.
 const closureCodes: Record<string,string> = {
   remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended', end_session: 'session_ended',
   grant_expired: 'authority_expired', lease_expired: 'authority_expired',
@@ -61,7 +55,6 @@ const authCodes = new Set([
   "session_ended",
   "session_required",
 ]);
-/** Immutable authority selected by the trusted backend, independent of placement. */
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
 export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1}> & SessionIdentity;
 export type ChatMessage=Readonly<{id:string;connection:string;subject:string;time:number;text:string}>;
@@ -76,7 +69,6 @@ export type LobbyEntry=Readonly<{id:string;revision:string;connection:string;sub
 export type AdmissionState=Readonly<{status:'waiting'|'admitted'|'denied';role:ParticipantRole;expires_at?:number}>;
 export type LobbyState=Readonly<{role:ParticipantRole;waiting:readonly LobbyEntry[]}>;
 export type LocalInput = "camera" | "mic";
-/** App owns its processing graph; SDK owns the returned track and calls dispose. */
 export interface ProcessorContext {readonly onError:(cause:unknown)=>void;}
 export type MediaProcessor = (raw: MediaStreamTrack, context:ProcessorContext) => {track: MediaStreamTrack; dispose?: () => void} | Promise<{track: MediaStreamTrack; dispose?: () => void}>;
 export interface ProcessorError {readonly code:"processor_failed"; readonly source:LocalInput; readonly cause:unknown;}
@@ -170,12 +162,8 @@ export class Call {
     turnTransport?: "udp" | "tcp" | "tls";
     requestTimeoutMs?: number;
     recovery?: {
-      /** Fresh-grant rebuild deadline in milliseconds. Defaults to 60 seconds.
-       * With the default, gateway takeover allows 70 seconds for the old owner lease. */
       reconnectBudgetMs?: number;
-      /** Throw AuthorizationError for denied credentials. Pass signal to fetch to cancel a rebuild request. */
       freshGrant: (reason: "reconnect" | "renew", signal?: AbortSignal) => Promise<JoinGrant>;
-      /** Explicit consent to reacquire mic/camera after signaling loss. Screen is never recaptured. */
       recapture?: boolean;
     };
   } = {}) {
@@ -233,7 +221,6 @@ export class Call {
       return output.track;
     }catch(cause){if(cause instanceof FinchError && cause.code==='obsolete_capture')throw cause;this.onProcessorError?.({code:'processor_failed',source,cause});this.processing.set(source,{raw,track:raw});return raw;}
   }
-  /** Replace the sender track in place. The raw capture remains live for detach. */
   setProcessor(source:LocalInput,processor:MediaProcessor|undefined):Promise<void> {
     const previous=this.sourceTails.get(source)??Promise.resolve();
     const work=previous.catch(()=>{}).then(async()=>{
@@ -242,7 +229,6 @@ export class Call {
       const old=this.processing.get(source),raw=old?.raw??producer?.track??preview;
       if(processor)this.processors.set(source,processor);else this.processors.delete(source);
       if(!raw)return;
-      // Keep the previous graph until sender replacement has succeeded.
       this.processing.delete(source);
       const track=processor?await this.processInput(source,raw,()=>generation===this.generation && (producer?this.publications.get(source)===producer:this.previews.get(source)===preview)):raw;
       const candidate=this.processing.get(source);
@@ -261,7 +247,6 @@ export class Call {
   private previews = new Map<"mic" | "camera", MediaStreamTrack>();
   private previewIntents = new Map<"mic" | "camera", symbol>();
   devices() { return navigator.mediaDevices.enumerateDevices(); }
-  /** Own capture outside a call. Publishing transfers this exact track. */
   async preview(source: "mic" | "camera", deviceId?: string): Promise<MediaStreamTrack> {
     if (this.state !== 'idle' && this.state !== 'closed') throw new FinchError('invalid_state','Preview requires an idle call');
     const intent=Symbol(source);this.previewIntents.set(source,intent);
@@ -295,13 +280,9 @@ export class Call {
   private rosterDirty=false;
   private lastRosterSyncAt=0;
   private rosterSummaryTimer?:ReturnType<typeof setTimeout>;
-  /** Latest member count reported by the gateway (large-room summaries or resync). */
   rosterCount=0;
-  /** Page the reconciled roster without copying it into UI state on each change. */
   async *participants():AsyncGenerator<import("./session.js").Participant[]> {
     const generation=this.generation;
-    // A known cursor gap may leave the local set between a delayed departure
-    // and its replacement. An explicit page read must reconcile that gap first.
     if(this.state==='joined'&&(this.rosterSync||this.rosterSummaryTimer||this.rosterDirty)){
       clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;
       await (this.rosterSync??this.syncRoster());
@@ -311,10 +292,8 @@ export class Call {
     for(let offset=0;offset<members.length;offset+=64)yield members.slice(offset,offset+64);
   }
   onParticipantDelta?: (change:{cursor:number;participant?:import("./session.js").Participant;removed?:string;reset?:boolean})=>void;
-  /** Shared stage most recently reported by the joined gateway (undefined before join). */
   sharedStage?: SharedStageState;
   onSharedStage?: (stage:SharedStageState|undefined)=>void;
-  /** Apply a versioned epoch-gated stage update; stale updates are ignored. */
   applySharedStage(data:any):void{
     if(!data||typeof data.version!=='number'||typeof data.epoch!=='number')return;
     const cur=this.sharedStage;
@@ -322,10 +301,6 @@ export class Call {
     this.sharedStage=Object.freeze({active:!!data.active,version:data.version,epoch:data.epoch,members:Object.freeze([...(data.members??[])]),spotlight:data.spotlight??null});
     this.onSharedStage?.(this.sharedStage);
   }
-  /** Seed the member count from admission; walk the roster now only when it
-   * fits on one page. Larger rooms track the count plus summary recents and
-   * converge with one walk once summaries go quiet, so a join storm does
-   * not pay a full page walk inside every 3 s join budget. */
   private trackRosterSize(joined:any):Promise<void>|void{
     const count=joined.memberCount;
     if(typeof count==='number'&&Number.isSafeInteger(count)&&count>=0)this.rosterCount=count;
@@ -335,10 +310,6 @@ export class Call {
   }
   private lastParticipantsEmitAt=0;
   private participantsEmitTimer?:ReturnType<typeof setTimeout>;
-  /** Coalesce rapid full-roster emissions: a storm applying hundreds of
-   * deltas per second must not rebuild and fan out the member array per
-   * delta. Single deltas still emit promptly; bursts share one trailing
-   * emission. Incremental consumers use onParticipantDelta. */
   private emitParticipants(){
     const now=Date.now();
     if(now-this.lastParticipantsEmitAt>=100){
@@ -364,12 +335,6 @@ export class Call {
     this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
     return true;
   }
-  /** Quiescence-gated resync: summaries re-arm a 1 s quiet timer and the
-   * sync runs only after summaries stop arriving. A join storm would
-   * otherwise turn every viewer into a continuous page pump (each sync
-   * marks the roster dirty again). Recent deltas still apply eagerly, so
-   * the local set tracks the storm approximately and converges fully
-   * once it subsides. */
   private kickRosterSync(){
     if(this.rosterSync){this.rosterDirty=true;return;}
     if(this.rosterSummaryTimer)clearTimeout(this.rosterSummaryTimer);
@@ -382,10 +347,6 @@ export class Call {
     const work=(async()=>{
       let members=new Map<string,import("./session.js").Participant>();
       let cursor=0,snapshotted=false;
-      // Bounded convergence: at most one full snapshot per sync, then
-      // delta-only catch-up. A join storm keeps marking the roster dirty;
-      // re-walking the whole snapshot every time would turn every viewer
-      // into an unbounded page pump. A fresh summary re-kicks if needed.
       for(let round=0;round<6;round++){
         this.rosterDirty=false;
         this.lastRosterSyncAt=Date.now();
@@ -407,7 +368,6 @@ export class Call {
             cursor=page.cursor;more=page.more;guard++;
           }while(more&&guard<8);
         }catch(e){
-          // A cursor gap means the snapshot is stale: take a fresh one next round.
           if((e as any)?.code==='roster_reset'){cursor=0;snapshotted=false;continue;}
           throw e;
         }
@@ -415,7 +375,6 @@ export class Call {
         this.rosterMembers=members;this.rosterCursor=cursor;this.rosterCount=members.size;
         this.onParticipants?.([...members.values()]);
         this.onParticipantDelta?.({cursor,reset:true});
-        // Converged for now: a fresh summary re-kicks if the room moved on.
         return;
       }
     })();
@@ -483,19 +442,14 @@ export class Call {
     sync.spatial=data.layers.spatialLayer;sync.changedAt=Date.now();++sync.revision;
     if(sync.pending)return;
     const generation=this.generation,state=sync;
-    // Let layer-switch feedback settle before requesting a fresh reference.
-    // An early request can be acknowledged while the encoder continues deltas.
-    // Each spatial change restarts this window; temporal-only updates do not.
     const owned=()=>generation===this.generation&&this.state==='joined'&&!consumer.closed&&this.consumers.get(data.producerId)===consumer&&!this.policyPaused.has(data.producerId)&&this.layerSyncs.get(consumer.id)===state&&state.spatial!==undefined;
     const schedule=()=>{
       clearTimeout(state.timer);
       state.timer=setTimeout(()=>{
         state.timer=undefined;if(!owned())return;
         const revision=state.revision;state.pending=true;
-        void this.requestVideoKeyFrame(consumer, true).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{
+        void this.requestVideoKeyFrame(consumer, true).catch(()=>{}).finally(()=>{
           state.pending=false;
-          // A different spatial update during an in-flight request still earns
-          // its own settled reference; keep at most one request in flight.
           if(owned()&&state.revision!==revision)schedule();
         });
       },Math.max(0,500-(Date.now()-state.changedAt)));
@@ -517,7 +471,6 @@ export class Call {
     try{return await work();}
     finally{this.recordHealthPhase(id,phase,at,activation);}
   }
-  /** Per-path evidence, independent of signaling join state. */
   mediaHealth() {return this.health.snapshot();}
   private recordHealth(id:string, action:string) {
     this.healthEvents.push({at:Date.now(),activation:this.generation,id,action});
@@ -535,8 +488,6 @@ export class Call {
     const track=p.track;
     if(!track || track.readyState!=="live" || !track.enabled || track.muted)return false;
     if(p.kind==="video"){
-      // Compare captured pixels, independently of the encoder/RTP stats. A frame
-      // timestamp alone advances on static sources and is not positive activity.
       let meter=this.videoMeters.get(p.id);
       if(!meter){
         const video=document.createElement("video"),canvas=document.createElement("canvas");
@@ -576,8 +527,6 @@ export class Call {
         }
         await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
         if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
-          // Renewal used to restore disabled encoders by republishing. Repair
-          // only this faulty source and retain its exact receiver demand.
           const parameters=p.rtpSender.getParameters(),layer=this.senderDemand.get(p.id)?.layer??2;
           parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});
           await p.rtpSender.setParameters(parameters);
@@ -608,7 +557,6 @@ export class Call {
     if(generation!==this.generation || !this.desired.has(source))return;
     await this.measureHealthPhase(p.id,'republish',()=>this.publish(source));
     const replacement=this.publications.get(source);
-    // Republish keeps capture activity observation when it retains the track.
     if(replacement?.track===track){
       const video=this.videoMeters.get(p.id);
       if(video){this.videoMeters.delete(p.id);this.videoMeters.set(replacement.id,video);}
@@ -711,8 +659,6 @@ export class Call {
     if(!selected){this.policyPaused.add(p.id);this.buffered=this.buffered.filter(b=>b.id!==p.id);return;}
     this.policyPaused.delete(p.id);
     const kind=this.announced.get(p.id)?.kind;
-    // Audio Selection can announce readiness before the publication arrives.
-    // Wait for its kind before choosing a dedicated receive transport.
     if(!this.transports.canRoute(kind))return;
     if(!this.transports.receive(kind)||this.state!=='joined'){
       if(!this.buffered.some(b=>b.id===p.id))this.buffered.push({...p,expected:true});
@@ -731,7 +677,6 @@ export class Call {
   private demandConfigured=false;
   private visibleDemand:LayerDemand[]=[];
   private pinnedDemand:LayerDemand[]=[];
-  /** Visible-camera budget most recently reported by the joined gateway (default before join). */
   visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT;
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
@@ -798,10 +743,8 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c,Boolean(m.data.replacing));else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
-        // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
-        // can reset unrelated Firefox receive reports and delay speaker reuse.
         const {producerId,selected,connection}=m.data;
         this.policySelection.set(producerId,selected);
         if(selected){
@@ -1218,7 +1161,6 @@ export class Call {
     if(generation!==this.generation)return;
     this.health.start(generation);
   }
-  /** Replace only the exhausted direction; native close remains authority gated. */
   private sendReplacement?:Promise<unknown>;
   private async replaceMediaTransport(slot:TransportSlot, generation:number) {
     let replaced!:(value?:unknown)=>void;
@@ -1281,7 +1223,6 @@ export class Call {
       });
     }, Math.max(1, delay));
   }
-  /** Consume fresh authority and refresh ICE in the existing media activation. */
   renew(): Promise<void> {
     if (this.renewing) return this.renewing;
     const work = this.renewAuthority();
@@ -1336,7 +1277,6 @@ export class Call {
         if (this.resumeKey) return;
         const socket=this.socket;
         socket?.close();
-        // Leave a foreground relay nomination failure to socket-close recovery.
         if(!socket || !this.isRelayRefreshFailure(error))this.dispose();
       },
       reportError:error=>{
@@ -1347,16 +1287,12 @@ export class Call {
   }
   private applyRenewedActions(actions:string[]) {
     clearTimeout(this.renewalTimer);
-    // Renewal keeps the media activation and its transport callbacks alive.
-    // Pending input replacements retain the existing renewal cancellation rule;
-    // pending first publication is still owned by its original capture intent.
     for (const source of this.publications.keys()) this.sourceIntents.delete(source);
     const subscribed=this.actions.has("subscribe");
     this.actions = new Set(actions);
     for (const source of [...this.desired]) {
       const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
       if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) continue;
-      // The SFU has already closed the denied Producer before acknowledging.
       this.desired.delete(source);this.sourceIntents.delete(source);this.publishing.delete(source);
       const p=this.publications.get(source);this.publications.delete(source);p?.close();p?.track?.stop();
       this.retained.get(source)?.stop();this.retained.delete(source);
@@ -1375,21 +1311,7 @@ export class Call {
   }
   private async createMediaDevice():Promise<Device>{
     const {Device}=await import('mediasoup-client');
-    const device=new Device();
-    if(device.handlerName!=='Firefox120')return device;
-    const {Firefox120}=await import('mediasoup-client/handlers/Firefox120');
-    const factory=Firefox120.createFactory();
-    return new Device({handlerFactory:{...factory,factory:options=>{
-      const handler=factory.factory(options);
-      // mediasoup-client 3.18.8's Firefox120 handler unconditionally rejects
-      // this method even on Firefox versions implementing setConfiguration.
-      // Keep this pinned dependency adapter at the handler factory boundary.
-      handler.updateIceServers=async iceServers=>{
-        const pc=(handler as unknown as {_pc:RTCPeerConnection})._pc;
-        pc.setConfiguration({...pc.getConfiguration(),iceServers});
-      };
-      return handler;
-    }}});
+    return new Device();
   }
   private renewalIceServers(servers:RTCIceServer[]):RTCIceServer[]{
     return servers.map(server=>({...server,urls:(Array.isArray(server.urls)?server.urls:[server.urls]).filter(url=>{
@@ -1397,7 +1319,6 @@ export class Call {
       return !protocol || (protocol==='tls'?url.startsWith('turns:'):url.startsWith('turn:')&&url.includes(`transport=${protocol}`));
     })})).filter(server=>server.urls.length);
   }
-  /** Refresh ICE credentials on established transports without a new connection. */
   async restartIce() {
     if (this.state !== 'joined') throw new FinchError('invalid_state','Join before restarting ICE');
     const results = await Promise.allSettled(this.transports.all().map(async transport => {
@@ -1414,8 +1335,6 @@ export class Call {
     const transports=this.transports.all(), [,,audio]=transports;
     for (const transport of transports) {
       if (!transport) continue;
-      // Report one selected pair per direction. Use the audio receive pair
-      // when the video receive transport has yet to nominate a pair.
       if (transport === audio && hasReceivePair) continue;
       const stats = await transport.getStats();
       const rows = [...stats.values()];
@@ -1433,31 +1352,60 @@ export class Call {
     }
     return result;
   }
-  private retiredAudio=new Map<string,{producerId:string;consumer:types.Consumer;timer:ReturnType<typeof setTimeout>}>();
+  private retiredAudio=new Map<string,{producerId:string;consumer:types.Consumer;waitFor?:string;finish:()=>void;timer?:ReturnType<typeof setTimeout>}>();
   private closeRetiredAudio(producerId?:string){
     for(const [id,entry] of this.retiredAudio)if(producerId===undefined||entry.producerId===producerId){clearTimeout(entry.timer);entry.consumer.close();this.retiredAudio.delete(id);}
   }
-  private retireAudio(producerId:string,consumer:types.Consumer){
-    // Native RTP is already fenced by the SFU. Detach the disabled old track
-    // immediately, then finish the replacement before another receive SDP.
+  private retireAudio(producerId:string,consumer:types.Consumer,replacing=false){
     consumer.track.enabled=false;
-    const deadline=Date.now()+1500;
+    const pending=[...this.pendingSubscriptions.entries()].filter(([id])=>this.announced.get(id)?.kind==='audio').map(([,work])=>work);
+    if(!pending.length&&!replacing){consumer.close();return;}
     const finish=()=>{
       if(this.retiredAudio.get(consumer.id)!==entry)return;
       clearTimeout(entry.timer);
-      // Eviction can precede the replacement's policy frame. Give it the same
-      // bounded grace as an already pending consume, and do not queue a stop
-      // ahead of its receive SDP while that replacement is still progressing.
-      if(Date.now()<deadline && [...this.pendingSubscriptions.keys()].some(id=>this.announced.get(id)?.kind==='audio')){
-        entry.timer=setTimeout(finish,Math.min(25,deadline-Date.now()));return;
-      }
       consumer.close();this.retiredAudio.delete(consumer.id);
     };
-    const entry={producerId,consumer,timer:setTimeout(finish,1500)};
+    const entry:{producerId:string;consumer:types.Consumer;waitFor?:string;finish:()=>void;timer?:ReturnType<typeof setTimeout>}={
+      producerId,consumer,waitFor:replacing?producerId:undefined,finish,timer:setTimeout(finish,1500),
+    };
     this.retiredAudio.set(consumer.id,entry);
-    void this.subscriptions.then(()=>{if(this.retiredAudio.get(consumer.id)===entry){clearTimeout(entry.timer);entry.timer=setTimeout(finish,Math.min(250,Math.max(0,deadline-Date.now())));}},finish);
+    if(pending.length)void Promise.allSettled(pending).then(()=>{if(entry.waitFor===undefined)finish();});
   }
   private pendingSubscriptions=new Map<string,Promise<void>>();
+  private consumeRequestsInFlight=new Map<types.Transport,number>();
+  private consumeBatch=new Map<types.Transport,Array<{options:any;resolve:(consumer:types.Consumer)=>void;reject:(error:Error)=>void}>>();
+  private consumeBatchTimers=new Map<types.Transport,ReturnType<typeof setTimeout>>();
+  private beginConsumeRequest(recv:types.Transport){this.consumeRequestsInFlight.set(recv,(this.consumeRequestsInFlight.get(recv)??0)+1);}
+  private endConsumeRequest(recv:types.Transport){
+    const remaining=(this.consumeRequestsInFlight.get(recv)??1)-1;
+    if(remaining>0){this.consumeRequestsInFlight.set(recv,remaining);return;}
+    this.consumeRequestsInFlight.delete(recv);
+    this.flushConsumeBatch(recv);
+  }
+  private queueConsumer(recv:types.Transport,options:any):Promise<types.Consumer>{
+    return new Promise((resolve,reject)=>{
+      const batch=this.consumeBatch.get(recv);
+      if(batch)batch.push({options,resolve,reject});else this.consumeBatch.set(recv,[{options,resolve,reject}]);
+      if(!this.consumeBatchTimers.has(recv)){
+        const timer=setTimeout(()=>{this.consumeBatchTimers.delete(recv);this.flushConsumeBatch(recv);},300);
+        timer.unref?.();
+        this.consumeBatchTimers.set(recv,timer);
+      }
+      if((this.consumeRequestsInFlight.get(recv)??0)===0)this.flushConsumeBatch(recv);
+    });
+  }
+  private flushConsumeBatch(recv:types.Transport){
+    const timer=this.consumeBatchTimers.get(recv);
+    if(timer){clearTimeout(timer);this.consumeBatchTimers.delete(recv);}
+    const batch=this.consumeBatch.get(recv);
+    if(!batch?.length)return;
+    this.consumeBatch.delete(recv);
+    for(const {options,resolve,reject} of batch){
+      let consumer:Promise<types.Consumer>;
+      try{consumer=recv.consume(options);}catch(error){reject(error as Error);continue;}
+      consumer.then(resolve,reject);
+    }
+  }
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
     if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
     this.health.noteSubscription(id);
@@ -1470,19 +1418,26 @@ export class Call {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
         let offered: RejectedOffer | undefined;
-        let resuming = false;
         try {
-          const options = await this.request("consume", {
-            transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
-          });
+          let options: any;
+          this.beginConsumeRequest(recv);
+          try {
+            options = await this.request("consume", {
+              transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
+            });
+          } catch (error) {
+            this.endConsumeRequest(recv);
+            throw error;
+          }
           serverId = options.id;
           offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap((e: {ssrc?: number; rtx?: {ssrc?: number}}) => [e.ssrc, e.rtx?.ssrc]).filter((x: unknown): x is number => typeof x === 'number')};
-          if (!current()) return;
+          if (!current()) { this.endConsumeRequest(recv); return; }
           this.offersInFlight.add(offered);
-          consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
+          const batched = this.queueConsumer(recv, options);
+          this.endConsumeRequest(recv);
+          consumer = await this.measureHealthPhase(options.id,'consume',()=>batched);
           this.receivingConsumers.add(consumer);
           if (!current()) return;
-          resuming = true;
           await this.request("resume", {consumerId: consumer.id});
           if (!current()) return;
           this.consumers.set(id, consumer);
@@ -1494,18 +1449,11 @@ export class Call {
           if(serverId && !consumer && (e as Error)?.name==='OperationError')this.noteRejectedOffer(offered);
           if (!current()) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
-          // The receive PeerConnection rejected its remote offer (for example a
-          // demux conflict). mediasoup-client's remote SDP is now ahead of the
-          // PeerConnection, so every later consume on it fails. Replace the
-          // transport; its replacement resubscribes current producers.
           if(serverId && !consumer && (e as Error)?.name==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
             return;
           }
-          // The gateway may close a fresh consumer before resume (a concurrent
-          // consume evicted its warm slot, or selection moved on). Retry rather
-          // than excluding the producer until the next renewal.
-          const terminal = e instanceof AuthorizationError && !(resuming && e.code === 'scope_mismatch');
+          const terminal = e instanceof AuthorizationError;
           if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
         } finally {
           if (offered) this.offersInFlight.delete(offered);
@@ -1536,8 +1484,10 @@ export class Call {
     })();
     this.pendingSubscriptions.set(id,work);
     void work.finally(()=>{if(this.pendingSubscriptions.get(id)===work)this.pendingSubscriptions.delete(id);}).catch(()=>{});
-    // mediasoup-client coalesces concurrent consume calls into receive SDP
-    // batches. Preserve the public join barrier without serial negotiations.
+    if(kind==='audio')for(const entry of this.retiredAudio.values())if(entry.waitFor===id){
+      entry.waitFor=undefined;
+      void work.finally(entry.finish);
+    }
     this.subscriptions=Promise.all([this.subscriptions,work]).then(()=>{});
   }
   publish(source: Source, deviceId?: string): Promise<MediaStreamTrack> {
@@ -1553,8 +1503,6 @@ export class Call {
     }).catch(() => {});
     return work;
   }
-  /** Media health can replace the send transport mid-publication. The
-   * publication belongs to the call, so continue on the replacement. */
   private async captureAcrossSendReplacement(source: Source, intent: symbol, deviceId?: string): Promise<MediaStreamTrack> {
     const generation = this.generation;
     const wanted = () => generation === this.generation && this.state === "joined" && this.sourceIntents.get(source) === intent;
@@ -1568,9 +1516,7 @@ export class Call {
           await this.sendReplacement;
           if (wanted() && this.transports.send) continue;
         }
-        // A newer publish, unpublish or teardown owns the retained capture.
         if (!wanted()) throw new FinchError("obsolete_capture", "Publication superseded");
-        // The replacement failed or the retry budget is spent: release the capture.
         if (this.retained.get(source) === error.track) this.retained.delete(source);
         if (source !== 'screen' && this.processing.get(source)?.track === error.track && this.previews.get(source) !== error.track && !this.publications.has(source)) this.releaseProcessing(source);
         for (const track of error.tracks) this.stopUnownedTrack(track);
@@ -1590,8 +1536,6 @@ export class Call {
     const wanted = () => generation === this.generation && this.state === "joined" && this.sourceIntents.get(source) === intent;
     const sendReplaced = () => wanted() && this.transports.send !== send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
-    // Keep the transfer owner until produce commits, including while waiting
-    // for an obsolete replacement to release the source tail.
     const stream = retained ? new MediaStream([retained]) :
       source === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: {width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:10,max:20}} })
@@ -1601,7 +1545,6 @@ export class Call {
           });
     const raw = stream.getTracks()[0];
     if (source === "screen" && "contentHint" in raw) raw.contentHint = "detail";
-    // A send transport replacement does not cancel processing; only a stale intent does.
     const track = source==='screen'?raw:await this.processInput(source,raw,wanted);
     if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(new FinchError("obsolete_capture", "Send transport replaced"), track, stream.getTracks()); }
     if (!current()) {
@@ -1624,7 +1567,6 @@ export class Call {
         const parameters = producer.rtpSender.getParameters();
         parameters.degradationPreference = "maintain-resolution";
         await producer.rtpSender.setParameters(parameters).catch(() => {
-          // Some browsers only honor the display track's content hint.
         });
       }
       if (!current()) {
@@ -1639,7 +1581,6 @@ export class Call {
       });
       return track;
     } catch (e) {
-      // Keep the captured track for the retry on the replacement transport.
       if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e, track, stream.getTracks()); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
       if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
@@ -1654,9 +1595,6 @@ export class Call {
       }
     }
   }
-  /** Acquire first; replace the existing Producer track only after validation.
-   * Latest input intent wins. Failed rollback retires the publication and retains
-   * working capture for explicit republish; it never claims rollback succeeded. */
   async replaceInput(source: "mic" | "camera", deviceId: string): Promise<MediaStreamTrack> {
     const producer=this.publications.get(source);
     if(!producer)return this.publish(source,deviceId);
@@ -1680,14 +1618,16 @@ export class Call {
       if(raw)track=await this.processInput(source,raw,current);candidate=this.processing.get(source);
       if(!current())throw new FinchError('obsolete_capture','Input replacement superseded');
       if(!track||track.readyState!=='live')throw new FinchError('invalid_capture','Replacement input is unavailable');
-      await producer.replaceTrack({track});
+      try {
+        await producer.replaceTrack({track});
+      } catch (replaceError) {
+        if (!current()) throw new FinchError('obsolete_capture', 'Input replacement superseded');
+        throw replaceError;
+      }
       if(!current()){
         if(generation===this.generation && this.publications.get(source)===producer && old?.readyState==='live'){
           try {await producer.replaceTrack({track:old});}
           catch(rollbackError){
-            // Native rollback failed: the candidate is still the Producer track.
-            // Retire that publication visibly; retain working capture for an
-            // explicit publish, rather than claiming it is still being sent.
             if(this.publications.get(source)===producer){
               this.publications.delete(source);this.desired.delete(source);
               if(old.readyState==='live'&&!this.retained.has(source))this.retained.set(source,old);
@@ -1752,7 +1692,6 @@ export class Call {
       if (!this.resumingSignal) throw error;
     }
   }
-  /** Authoritative inventories owned by this Participant Connection. */
   mediaInventory(): Promise<{
     producers: {id:string;kind:string}[];
     consumers: {id:string;producerId:string;paused:boolean;preferredLayers?:{spatialLayer:number;temporalLayer?:number};currentLayers?:{spatialLayer:number;temporalLayer?:number}}[];
@@ -1782,8 +1721,6 @@ export class Call {
     this.reportErrors.push({at:Date.now(),code});this.reportErrors=this.reportErrors.slice(-32);
   }
   private reportError(error:Error){this.rememberReportError(error);this.onError?.(error);}
-  /** Explicit local export. Only enumerated states and numeric stats leave the SDK.
-   * Never uploads, and never includes raw diagnostics, identities or device IDs. */
   async createProblemReport():Promise<string>{
     const allowedStates=['new','connecting','connected','disconnected','failed','closed','checking','completed'];
     const media=await Promise.all([...this.publications.values(),...this.consumers.values()].slice(0,32).map(async m=>{
@@ -1807,7 +1744,6 @@ export class Call {
     const encoded=JSON.stringify(report);
     return new TextEncoder().encode(encoded).length<=32768?encoded:JSON.stringify({version:1,sdkVersion:'0.1.0',at:report.at,state:this.state,truncated:true});
   }
-  /** Redacted JSON suitable for a user-initiated problem report. No DOM discovery. */
   async exportDiagnostics(playback: {producerId:string;paused?:boolean;readyState?:number;playRejected?:boolean}[] = []):Promise<string> {
     const generation=this.generation;
     const sample=async()=>{
@@ -1841,8 +1777,6 @@ export class Call {
       const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
       return {id:t.id,direction:t.direction,state:t.connectionState,localClass:local?.candidateType??null,remoteClass:remote?.candidateType??null,protocol:local?.protocol??null};
     }));
-    // Background health uses the cheap source/selection projection. A problem
-    // report explicitly requests the full OS/Worker observations once.
     let diagnosticEvidence=this.health.lastEvidence;
     if(this.state==='joined'&&this.socket?.readyState===WebSocket.OPEN){
       try{diagnosticEvidence=await this.request('mediaEvidence');}catch{}
@@ -1961,8 +1895,6 @@ export class Call {
     try {
       if (joined && this.socket?.readyState === WebSocket.OPEN) await this.request("leave");
     } finally {
-      // Admission may already have committed while its reply is still in flight.
-      // Explicit Leave abandons that attachment even without a confirmed join.
       this.socket?.close(4008, "leave");
       this.dispose();
     }
@@ -1991,6 +1923,12 @@ export class Call {
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
     this.pendingSubscriptions.clear();
+    for(const timer of this.consumeBatchTimers.values())clearTimeout(timer);
+    this.consumeBatchTimers.clear();
+    const supersededConsumers=[...this.consumeBatch.values()].flat();
+    this.consumeBatch.clear();this.consumeRequestsInFlight.clear();
+    const supersededError=new FinchError("obsolete_activation", "Media setup superseded");
+    for(const queued of supersededConsumers)queued.reject(supersededError);
     this.socket = undefined;
     this.resumeKey = undefined;
     if (!this.recovering) ++this.recoveryEpoch;

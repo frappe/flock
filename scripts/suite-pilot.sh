@@ -16,7 +16,7 @@ for ip,port,kind in [('127.0.0.1',18082,socket.SOCK_STREAM),('127.0.0.1',18083,s
 PY
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \
       --property=KillMode=mixed --property=TimeoutStopSec=20s \
-      env "PATH=$PATH" "FLOCK_PROCESSING_POOL=pilot" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-runtime.ts"
+      env "PATH=$PATH" "FLOCK_PROCESSING_POOL=pilot" "FLOCK_RECORDING_REALM=pilot" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-runtime.ts"
     ;;
   share|unshare|share-status)
     action=$1; shift

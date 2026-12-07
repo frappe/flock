@@ -11,8 +11,6 @@ type SpoolSink = {
  finish(source:string):void|Promise<void>;
 };
 
-/** Monotone PCM sample counts, partitioned by attempt and UTC month. Pending
- * observations are bounded even during persistent spool failure. */
 export class ProcessingMeter {
  private rows=new Map<string,{observation?:Observation;total:bigint;closed:boolean;dirty:boolean}>();
  constructor(private spool:SpoolSink,private boot:string,private limit=128){}

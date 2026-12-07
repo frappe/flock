@@ -61,7 +61,6 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[0]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
   const quietSwitchMs=Date.now()-quietBegan;console.log('QUIETER_SPEAKER_SWITCH_MS',quietSwitchMs);expect(quietSwitchMs).toBeLessThan(1000);
   console.log('SPEAKER_TIMING_PROOF',JSON.stringify({fullHealth,diagnosticDelayMs,began,switchMs,quietSwitchMs,evidenceMs,signal}));
-  // Focused distribution runs keep the same setup, switches and latency budget.
   if(process.env.SPEAKER_TIMING_ONLY==='1')return;
   await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length,{timeout:3000,intervals:[50]}).toBe(3);
   await receiver.waitForTimeout(1500);

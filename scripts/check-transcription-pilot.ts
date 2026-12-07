@@ -1,4 +1,3 @@
-// Three independent pilot browser contexts, signed webhook and actual Drive access.
 import {readFileSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';

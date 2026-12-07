@@ -1,19 +1,8 @@
-import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve as resolvePath } from "node:path";
-
-const run = (cmd, args, cwd = ".") =>
-  new Promise((resolve, reject) => {
-    execFile(cmd, args, { cwd, stdio: "inherit" }, (error) =>
-      error ? reject(error) : resolve(),
-    );
-  });
+import { runCommand, setupExample } from "./setup-example.mjs";
 
 await Promise.all(
   ["core", "react", "vue", "react-ui", "vue-ui"].map((name) =>
-    run("npm", [
+    runCommand("npm", [
       "pack",
       "./packages/" + name,
       "--pack-destination",
@@ -30,56 +19,6 @@ const examples = [
     : ["examples/two-person"]),
 ];
 
-const integrityOf = async (path) =>
-  "sha512-" +
-  createHash("sha512").update(await readFile(path)).digest("base64");
+const cached = process.env.CI_NODE_DEPS_CACHED === "1";
 
-await Promise.all(
-  examples.map(async (cwd) => {
-    const lockPath = `${cwd}/package-lock.json`;
-    const lockText = await readFile(lockPath, "utf8");
-    const lock = JSON.parse(lockText);
-    const sdkTarballs = Object.entries(lock.packages ?? {}).filter(
-      ([, entry]) =>
-        entry.resolved?.startsWith("file:") &&
-        entry.resolved.includes("/artifacts/finch-"),
-    );
-    const tarballAt = (entry) =>
-      resolvePath(cwd, entry.resolved.slice("file:".length));
-    try {
-      if (
-        process.env.CI_NODE_DEPS_CACHED === "1" &&
-        existsSync(resolvePath(cwd, "node_modules"))
-      ) {
-        await Promise.all(
-          sdkTarballs.map(async ([relPath, entry]) => {
-            const dest = resolvePath(cwd, relPath);
-            await rm(dest, { recursive: true, force: true });
-            await mkdir(dest, { recursive: true });
-            await run("tar", [
-              "-xzf",
-              tarballAt(entry),
-              "--strip-components=1",
-              "-C",
-              dest,
-            ]);
-          }),
-        );
-      } else {
-        await Promise.all(
-          sdkTarballs.map(async ([, entry]) => {
-            entry.integrity = await integrityOf(tarballAt(entry));
-          }),
-        );
-        await writeFile(lockPath, JSON.stringify(lock, null, 2) + "\n");
-        await run("npm", ["ci", "--no-audit", "--no-fund"], cwd);
-      }
-      await run("npm", ["run", "build"], cwd);
-    } catch (error) {
-      console.error(`Example setup failed: ${cwd}`);
-      throw error;
-    } finally {
-      await writeFile(lockPath, lockText);
-    }
-  }),
-);
+await Promise.all(examples.map((cwd) => setupExample(cwd, { cached })));

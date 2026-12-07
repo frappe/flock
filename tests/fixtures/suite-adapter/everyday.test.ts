@@ -84,7 +84,6 @@ test('everyday Suite calls rejoin, remove/readmit, expire login and start the ne
   console.log('READMITTED_AUDIO',JSON.stringify(await checkDecodedAudio(host)));
   console.log('READMITTED_VIDEO',JSON.stringify(await checkMovingVideo(host)));
   console.log('EVERYDAY_REMOVE_REQUIRES_HOST_READMISSION_WITHOUT_BAN');
-  // A fresh-grant rebuild must check the expired Suite login.
   const expired=member.waitForResponse((r:any)=>r.url().endsWith('/suite.meet.api.internal_sdk.fresh_grant'));
   await member.context().clearCookies();sockets[1]();
   expect([401,403]).toContain((await expired).status());
@@ -92,7 +91,6 @@ test('everyday Suite calls rejoin, remove/readmit, expire login and start the ne
   const login=await member.context().request.post(url+'/api/method/login',{form:{usr:state.users[1],pwd:state.password}});expect(login.ok()).toBe(true);
   await new Promise(r=>setTimeout(r,5000));
   await expectRemoteAudio(host, 0);
-  // Suite may redirect an expired session to login. Returning still needs Join.
   await member.goto(url+'/meet/internal-sdk/'+state.room);
   await expect(member.getByRole('button',{name:'Join',exact:true})).toBeEnabled({timeout:15000});
   await expect(member.locator('audio')).toHaveCount(0);await expect(member.locator('video')).toHaveCount(0);

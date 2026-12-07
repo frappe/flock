@@ -128,9 +128,8 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       if (!current() || !this.adapters.isJoined()) return;
       const started = performance.now();
       try { await this.adapters.measure('health', 'sample', () => this.sample(generation)); }
-      catch { /* unavailable is unknown */ }
+      catch { }
       if (current()) this.adapters.onUpdate();
-      // Native and signalling work belong inside the sampling interval.
       if (current()) this.timer = setTimeout(tick, Math.max(0, 500 - (performance.now() - started)));
     };
     this.timer = setTimeout(tick, 500);
@@ -166,7 +165,6 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       return;
     }
     const consumers = adapters.consumers(), publications = adapters.publications();
-    // A snapshot may not delete Consumers announced while the read was pending.
     const inventory = [...consumers];
     let evidence: Evidence | undefined;
     try { evidence = await adapters.evidence(); } catch {}
@@ -174,7 +172,6 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     this.evidenceSnapshot = evidence;
 
     for (const [source, producer] of publications) {
-      // Exact SFU ingress takes priority over native sender counters.
       const ingress = sourceCounters(evidence?.producers.find(p => p.id === producer.id)?.stats ?? [], 'inbound-rtp').packetsReceived;
       const rows = typeof ingress === 'number' ? [] : await this.readStats(producer);
       if (!adapters.isCurrent(generation)) return;
@@ -182,8 +179,6 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       const active = adapters.sourceActive(producer);
       const path = this.observeHealth(producer.id, ingress ?? sender.packetsSent, active, typeof ingress === 'number' ? 'ingress' : 'sender', 'send');
 
-      // Initial confidence takes six observations. After republish, one fresh
-      // flat observation with ongoing capture confirms the previous failures.
       if (path.flat < (path.confirmed ? (path.attempts === 3 ? 1 : 2) : 6)
         || path.attempts >= 4 || publications.get(source) !== producer) continue;
       this.beginRepair(path);
@@ -218,21 +213,17 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         if (!consumer) continue;
         const ssrcs = new Set(consumer.rtpParameters.encodings?.flatMap(e => typeof e.ssrc === 'number' ? [e.ssrc] : []) ?? []);
         const receiveRows = adapters.receiveSlot(consumer.kind) === 'recv-audio' ? audioRows : videoRows;
-        // Fence the shared native report to this Consumer's encodings or track.
         const rows = receiveRows.length ? receiveRows.filter(row => row.type === 'inbound-rtp'
           && (ssrcs.has(row.ssrc) || row.trackIdentifier === consumer.track.id)) : await this.readStats(consumer);
         if (!adapters.isCurrent(generation)) return;
         const rtp = rows.find(row => row.type === 'inbound-rtp');
         const minIngressPackets = consumer.kind === 'video' ? 2 : 5;
         const eligible = !producer.paused && typeof packets === 'number' && typeof previous === 'number' && packets - previous > minIngressPackets;
-        // Positive ingress and a paused or natively muted receiver can establish
-        // absent delivery before the first RTP report.
         const paused = evidence.consumers.find(c => c.id === consumer.id)?.paused === true;
         const count = (consumer.kind === 'video' ? rtp?.framesDecoded : rtp?.packetsReceived)
           ?? ((paused || consumer.track.muted) ? 0 : undefined);
         const path = this.observeHealth(consumer.id, count, eligible, 'receiver', adapters.receiveSlot(consumer.kind));
 
-        // Video asks for a keyframe first and recreates its Consumer once.
         path.maxAttempts = consumer.kind === 'video' ? 3 : 4;
         if (path.flat < (path.confirmed ? 2 : 6) || path.attempts >= path.maxAttempts || consumers.get(producer.id) !== consumer) continue;
         this.beginRepair(path);
@@ -288,10 +279,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     let path=this.paths.get(id);
     if(!path){path={since:now,flat:0,moving:0,attempts:0,state:"checking",slot};this.paths.set(id,path);}
     if(slot)path.slot=slot;
-    // A positive counter proves this activation has started; subsequent stalls
-    // need confidence, not a fresh initial-media startup grace.
     if(typeof packets==="number" && packets>0)path.started=true;
-    // Sender egress and SFU ingress do not share a counter baseline.
     if(path.counterOrigin!==counterOrigin){path.counterOrigin=counterOrigin;path.packets=undefined;path.reset=false;path.flat=0;path.moving=0;}
     path.expectedActivity=eligible?"active":"unknown";
     if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;

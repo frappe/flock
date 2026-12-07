@@ -1,8 +1,6 @@
 import type {BrowserContext,Page} from '@playwright/test';
 
 const frames=new WeakMap<Page,any[]>();
-// Passive public WebSocket events are observed in the runner independently of
-// the page's event loop. Only protocol method/identity/timing fields are retained.
 export async function observeJoins(context:BrowserContext){
  context.on('page',page=>{
   const rows:any[]=[];frames.set(page,rows);

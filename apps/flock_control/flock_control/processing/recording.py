@@ -25,15 +25,8 @@ GATEWAY_ACTIONS = {'attach', 'verify', 'status', 'maintain', 'usage', 'usage-ack
 APPLICATION_ACTIONS = {'artifact', 'ack', 'delete', 'delivery-status'}
 MAX_ATTEMPTS = 4
 WORKER_TTL = 5_000
-# The recording worker encodes both the source and the MP4 at 550 kbit/s video,
-# peaking at 650, plus 64 kbit/s audio (workers/recording). A Capture can run for
-# capture.CAP_MS, so the default allowance holds a whole one at the peak rate,
-# with a tenth more for container overhead: a recording is never cut short while
-# its Capture is still allowed to run.
 PEAK_BITS_PER_SECOND = 650_000 + 64_000
 CAPTURE_BYTES = PEAK_BITS_PER_SECOND // 8 * capture.CAP_MS // 1000 * 11 // 10
-# Each active recording reserves twice its allowance (source and MP4); the default
-# fits the default capacity of one. Deployments size it to their disk.
 STORAGE_BYTES = 4 * 1024**3
 
 
@@ -45,9 +38,14 @@ def _root():
     return Path(os.environ.get('FLOCK_DATA_DIR', '.'), 'recordings')
 
 
+_REALM_RE = re.compile(r'^[a-zA-Z0-9._-]{1,64}$')
+
+
 def _realm():
-    # Dev and pilot share Control's database and have distinct filesystem roots.
-    return digest([str(_root().resolve())])
+    realm = os.environ.get('FLOCK_RECORDING_REALM', 'default')
+    if not _REALM_RE.fullmatch(realm):
+        raise ValueError('invalid_recording_realm')
+    return digest([realm])
 
 
 def _media(row, attempt):

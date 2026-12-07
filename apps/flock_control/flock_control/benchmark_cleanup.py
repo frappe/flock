@@ -53,7 +53,6 @@ def delete_project_rows(project,tables=None):
     frappe.db.sql('DELETE s FROM `tabUsage Sequence` s JOIN `tabUsage Generation` g ON s.generation=g.name WHERE g.project=%s',project)
     for table in tables:
         quoted='`'+table.replace('`','``')+'`'
-        # Bound statements and undo volume; keep the enclosing transaction atomic.
         while True:
             frappe.db.sql(f'DELETE FROM {quoted} WHERE project=%s LIMIT 5000',project)
             if frappe.db._cursor.rowcount<5000:break

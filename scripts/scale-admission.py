@@ -22,7 +22,6 @@ def processes(root):
         owned |= found
     return [row for pid,row in rows.items() if pid in owned]
 
-# One writer owns stdout. Copy complete child lines while serializing samples.
 output_lock = threading.Lock()
 owned_remote_rows=set()
 remote_ready=threading.Event()
@@ -87,7 +86,6 @@ try:
         time.sleep(1)
     raise SystemExit(child.returncode)
 finally:
-    # Kill only the new session we own; never match global process names.
     try:
         os.killpg(child.pid,signal.SIGTERM)
         child.wait(timeout=3)

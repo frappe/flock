@@ -5,7 +5,6 @@ import {resolve} from 'node:path';
 import type {types} from 'mediasoup';
 import {repoRoot} from '../paths.js';
 
-// /proc/uptime is CLOCK_BOOTTIME rounded down to a centisecond.
 let bootAnchorUptime = -1;
 let bootAnchorPerf = 0;
 let lastBootMs = 0;
@@ -22,8 +21,6 @@ export const bootMs = () => {
 };
 const heartbeatMs = 100;
 const defaultHeartbeatTimeoutMs = 1000;
-// Dispatch closes early enough that a loaded gateway's event-loop stalls do not
-// reach the supervisor's stop margin and take the whole Worker (ADR 0036).
 const defaultCloseMarginMs = 500;
 const stopMarginMs = 20;
 const confirmDumpTimeoutMs = 2500;
@@ -133,7 +130,6 @@ export class AuthoritySupervisor {
     this.workers.add(worker);
     worker.once('subprocessclose', () => {
       this.workers.delete(worker);
-      // The supervisor also observes Worker exit via the pidfd.
     });
     await this.request({pid, started});
 
@@ -164,8 +160,6 @@ export class AuthoritySupervisor {
         confirming = false;
         const closing = [...closed];
         closed.clear();
-        // A JS close only queues a native request. A subsequent dump on the
-        // same ordered channel confirms the Worker processed those closes.
         void withTimeout(worker.dump(), confirmDumpTimeoutMs, 'worker.dump').then(() => {
           for (const key of closing) deadlines.delete(key);
           return publish();
@@ -201,8 +195,6 @@ export class AuthoritySupervisor {
       router.observer.on('newtransport', transport => {
         const resources = new Map<string, Registration>();
         tracked.set(transport, {resources, reserve: async (deadline, create) => {
-          // A Pipe Consumer can forward inside the Worker before create()
-          // returns. Cover the in-flight allocation with its own deadline.
           const pending = {};
           const now = bootMs();
           const closeMargin = adaptiveCloseMargin(deadline - now);

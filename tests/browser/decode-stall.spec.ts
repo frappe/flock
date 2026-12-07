@@ -60,8 +60,6 @@ test('encoded-frame loss stops decode while RTP advances; owned keyframe restore
   await b.evaluate(async id=>(window as any).finch.setReceiverDemand(1,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),video.producerId);
   await unaffected();const frozen=(await sample(b)).find((s:any)=>s.producerId===video.producerId);await unaffected();const stopped=(await sample(b)).find((s:any)=>s.producerId===video.producerId);
   expect(stopped.framesDecoded).toBe(frozen.framesDecoded);expect(stopped.bytesReceived).toBeGreaterThan(frozen.bytesReceived);
-  // Keep the real encoded-loss observation independent of faster spatial
-  // synchronization requests; release the owned keyframe after both windows.
   await expect.poll(()=>b.evaluate(id=>(window as any).finch.mediaHealth().find((p:any)=>p.id===id)?.attempts??0,video.consumerId),{timeout:6000}).toBe(1);
   console.log('KEYFRAME_OVERLAP_PROOF',JSON.stringify({requests:keyframes,health:await b.evaluate(()=>(window as any).finch.mediaHealth())}));
   releaseKeyframe();

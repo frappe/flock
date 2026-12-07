@@ -1,8 +1,5 @@
 import {AuthError} from './auth.js';
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
-/** Complete receiver intent. Publication IDs are activation identities, never authority.
- * The visible-camera budget is a gateway setting (default 16); pins and recorder
- * scoped demand sit on top of it and screenshares keep their existing treatment. */
 export class ReceiverDemand {
   revision=0;
   private video?:Map<string,LayerDemand>;
@@ -22,7 +19,6 @@ export class ReceiverDemand {
     }
     this.video=next;this.pinList=pins.map(d=>({...d}));this.revision=revision;return true;
   }
-  /** Explicit pins, for shared-stage popularity aggregation. */
   pins():readonly LayerDemand[]{return this.pinList;}
   requests(defaults:()=>string[]):Iterable<Readonly<LayerDemand>>{
     return this.video?.values()??defaults().slice(0,this.maxVisible).map(producerId=>({producerId,spatialLayer:2,temporalLayer:2}));
@@ -30,7 +26,6 @@ export class ReceiverDemand {
   layer(id:string){return this.video?.get(id);}
   allows(id:string,kind:string,defaults:()=>string[]){return kind==='audio'||(this.video?this.video.has(id):defaults().slice(0,this.maxVisible).includes(id));}
 }
-/** Maximum requested layers, with immediate upshift and a cancellable downshift. */
 export class PublisherDemand {
   private sources=new Map<string,{layer:number;revision:number;timer?:NodeJS.Timeout;target:number}>();
   update(id:string,layer:number,emit:(revision:number,layer:number)=>void){

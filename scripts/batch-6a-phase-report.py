@@ -32,8 +32,6 @@ for path in a.logs:
         row=dict(log=str(path),line=number,**meta,direction=direction,scenario=d.get('scenario',d.get('mode')),start=start,observedDecodeAt=end,totalMs=d['repairMs'],actions=actions,spans=spans,work=phases)
         rows.append(row)
     if any(line.startswith(('SENDER_PHASE_PROOF ','RECEIVE_PHASE_PROOF ')) for line in lines):continue
-    # Attempt 3's failed receive test predates the per-phase recorder. Preserve
-    # exact inter-action deltas; its missing start/work timestamps stay unknown.
     if 'video Consumer exhaustion' in '\n'.join(lines):
         failure=re.search(r'Expected: < 9000\s+Received:\s+(\d+)','\n'.join(lines))
         if failure:

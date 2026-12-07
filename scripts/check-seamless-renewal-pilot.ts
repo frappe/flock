@@ -2,7 +2,6 @@ import {chromium, expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 
-// Never probe a pilot that may still be in use by the public share.
 const share=execFileSync('./scripts/suite-pilot.sh',['share-status'],{encoding:'utf8'});
 if(!share.startsWith('Pilot not shared'))throw Error('Pilot is still shared');
 const state=JSON.parse(readFileSync('.dev/suite-pilot/state.json','utf8'));
@@ -61,7 +60,6 @@ try{
      for(const row of (await pc.getStats()).values())if(row.type==='inbound-rtp'&&tracks.has(row.trackIdentifier)){
       const kind=row.kind,count=kind==='video'?row.framesDecoded:row.totalSamplesReceived;
       if(!Number.isFinite(count)||count<=0)continue;
-      // Native report time avoids assigning an old async read a later JS time.
       const now=row.timestamp-performance.timeOrigin;
       const state=w.renewalGaps[row.trackIdentifier]??={kind,count,last:now,sampled:now,worst:0,samplingGap:0};
       if(now<state.sampled)continue;
@@ -83,7 +81,6 @@ try{
   void Promise.all(pages.map(page=>page.evaluate(()=>{const w=window as any,rows=Object.values(w.renewalGaps) as any[];return {tracks:rows.length,gap:Math.max(...rows.map(s=>s.worst)),sampling:Math.max(...rows.map(s=>s.samplingGap)),error:w.renewalSamplingError};})))
    .then(metrics=>console.log('PILOT_HOLD_PROGRESS',JSON.stringify({elapsedSeconds:Math.round((Date.now()-holdStarted)/1000),renewals,metrics}))).catch(()=>{});
  },60000);
- // Use the pilot's real five-minute grants and its ordinary scheduling jitter.
  const deadline=Date.now()+1000000;
  while(Math.min(...renewals.map((n,i)=>n-started[i]))<3){
   const windows=await Promise.all(pages.map(page=>page.evaluate(()=>{const w=window as any;return {error:w.renewalSamplingError,tracks:w.renewalGaps};})));

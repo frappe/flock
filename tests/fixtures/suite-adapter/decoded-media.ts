@@ -1,7 +1,6 @@
 import {writeFileSync} from 'node:fs'
 import {expect, type Page} from '@playwright/test'
 
-// Known microphone input passes through browser capture, Opus, SFU and decoding.
 export function writeTone(path: string) {
  const rate=48000, seconds=8, samples=rate*seconds;
  const wav=Buffer.alloc(44+samples*2);
@@ -13,7 +12,6 @@ export function writeTone(path: string) {
  writeFileSync(path,wav,{mode:0o600});
 }
 
-// Suite renders the local speaking meter as a muted audio element.
 export async function expectRemoteAudio(page: Page, count: 0 | 1, timeout = 5000) {
  await expect.poll(() => page.locator('audio').evaluateAll((elements: HTMLAudioElement[]) =>
   elements.filter(element => !element.muted).map(element =>
@@ -29,14 +27,11 @@ export async function checkDecodedAudio(page: Page) {
   if(!element)throw Error('Remote audio absent');
   if(element.paused||element.muted||element.volume===0)throw Error('Remote audio playback blocked');
   const context=new AudioContext();
-  // Inspect decoded samples without rerouting or replacing app playback.
   const input=context.createMediaStreamSource(element.srcObject as MediaStream), analyser=context.createAnalyser();
   analyser.fftSize=8192;input.connect(analyser);
   await context.resume();
   try {
    const samples=new Float32Array(analyser.fftSize), spectrum=new Float32Array(analyser.frequencyBinCount);
-   // A resumed consumer can attach before its first decoded sample. Bound
-   // startup separately, then apply the unchanged steady-audio quality gate.
    let warmupMs=0;
    for(;warmupMs<2000;warmupMs+=100){
     await new Promise(r=>setTimeout(r,100));
@@ -56,7 +51,6 @@ export async function checkDecodedAudio(page: Page) {
    return {sampleRate:context.sampleRate,warmupMs,rows};
   } finally {input.disconnect();analyser.disconnect();await context.close();}
  });
- // Most samples must contain the transmitted tone, not merely nonzero RTP bytes.
  expect(result.rows.filter(row=>row.rms>0.005&&Math.abs(row.hz-440)<25).length,JSON.stringify(result)).toBeGreaterThanOrEqual(8);
  return result;
 }
@@ -70,8 +64,6 @@ export async function checkMovingVideo(page: Page) {
   const context=canvas.getContext('2d',{willReadFrequently:true})!;
   const before=element.getVideoPlaybackQuality().totalVideoFrames;
   const initialTrack=(element.srcObject as MediaStream)?.getVideoTracks()[0];
-  // Count displayed callbacks over the window. The cumulative element counter
-  // resets when recovery replaces srcObject, so subtracting it can go negative.
   let presented=0,callback=0;
   const watcher={} as {frame:VideoFrameRequestCallback};
   watcher.frame=()=>{presented++;callback=element.requestVideoFrameCallback(watcher.frame);};

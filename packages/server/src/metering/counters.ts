@@ -1,4 +1,3 @@
-// A transport owns one SFU egress counter across ICE path changes.
 export class EgressCounter {
  total=0n;
  private prior?:{raw:bigint;epoch:number};

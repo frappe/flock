@@ -43,18 +43,25 @@ export function openStallTrace(env = process.env) {
 
   return {
     async watch(target: Target, workerPid: number) {
+      const seen = new Set<string>();
       const onTrace = (trace: TraceEvent) => {
         if (trace.type !== 'rtp') return;
-        if (packetRows.length >= MAX_PACKETS) {
-          droppedPackets++;
-          return;
-        }
         const {rtpPacket, isRtx} = trace.info as {
           rtpPacket?: {ssrc: number; timestamp: number; sequenceNumber: number; marker: boolean; payloadSize: bigint};
           isRtx: boolean;
         };
         if (!rtpPacket) {
-          traceErrors++;
+          if (packetRows.length < MAX_PACKETS) traceErrors++;
+          return;
+        }
+        if (!isRtx) {
+          const key = `${trace.direction}:${rtpPacket.ssrc}:${rtpPacket.sequenceNumber}`;
+          if (seen.has(key)) return;
+          if (seen.size >= 65536) seen.delete(seen.values().next().value!);
+          seen.add(key);
+        }
+        if (packetRows.length >= MAX_PACKETS) {
+          droppedPackets++;
           return;
         }
         packetRows.push(['rtp', trace.direction, target.id, workerPid, trace.timestamp, rtpPacket.ssrc,

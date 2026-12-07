@@ -38,7 +38,6 @@ test('connection duration union preserves native intervals across overlap, ICE g
  assert.deepEqual(union.observe(600,1100),{start:630,end:1100,cumulative:'1000'});
  assert.deepEqual(union.observe(630,1140),{start:1100,end:1140,cumulative:'1040'});
  assert.equal(union.observe(630,1140),undefined);
- // Neither the native restart gap nor the failed setup interval is invented.
  assert.deepEqual(union.observe(3000,3500),{start:3000,end:3500,cumulative:'1540'});
  assert.equal(union.total,1540n);
 });

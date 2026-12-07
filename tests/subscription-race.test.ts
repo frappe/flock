@@ -1,10 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AuthorizationError, Call} from '../packages/core/src/index.js';
+import {AuthorizationError, Call, FinchError} from '../packages/core/src/index.js';
 
-// The gateway can close a fresh consumer before the receiver resumes it: a
-// concurrent consume evicts a warm audio slot, or speaker selection moves on.
-// That loss is transient and must not exclude the producer until renewal.
 function joinedCall(t: import('node:test').TestContext, resume: (attempt: number) => unknown) {
   const call = new Call();
   const requests: string[] = [];
@@ -32,7 +29,7 @@ function joinedCall(t: import('node:test').TestContext, resume: (attempt: number
 
 test('a consumer closed by the gateway before resume is retried, not exhausted until renewal', async t => {
   const f = joinedCall(t, attempt => {
-    if (attempt === 1) throw new AuthorizationError('scope_mismatch', 'Unknown consumer');
+    if (attempt === 1) throw new FinchError('consumer_closed', 'Consumer closed before readiness');
     return {};
   });
   f.subscribe('speaker');
@@ -44,16 +41,22 @@ test('a consumer closed by the gateway before resume is retried, not exhausted u
 });
 
 test('repeated loss before resume stays within the existing retry budget', async t => {
-  const f = joinedCall(t, () => { throw new AuthorizationError('scope_mismatch', 'Unknown consumer'); });
+  const f = joinedCall(t, () => { throw new FinchError('consumer_closed', 'Consumer closed before readiness'); });
   f.subscribe('speaker');
   await Reflect.get(f.call, 'subscriptions');
   assert.equal(f.consumers().has('speaker'), false);
   assert.equal(f.requests.filter(m => m === 'consume').length, 3, 'retries stay within the existing budget');
 });
 
-// A rejected receive offer leaves mediasoup-client's remote SDP ahead of the
-// RTCPeerConnection, so every later consume on that transport fails too. Seen
-// once in a 50-person run: "Failed to set up audio demuxing for mid='286'".
+test('genuine scope_mismatch during resume stays terminal', async t => {
+  const f = joinedCall(t, () => { throw new AuthorizationError('scope_mismatch', 'Consumer not owned by connection'); });
+  f.subscribe('speaker');
+  await Reflect.get(f.call, 'subscriptions');
+  assert.equal(f.exhausted().has('speaker'), true);
+  assert.equal(f.requests.filter(m => m === 'consume').length, 1);
+  assert.equal(f.errors.length, 1);
+});
+
 test('a receive transport that rejects its remote offer is replaced instead of exhausting producers', async t => {
   const f = joinedCall(t, () => ({}));
   const lifecycle = Reflect.get(f.call, 'transports');
@@ -110,6 +113,39 @@ test('a rejected receive offer is classified in the problem report without ident
     [{kind: 'audio', conflict: 'mid', liveConsumers: 1}]);
   assert.equal(report.includes('consumer-old'), false);
   assert.equal(report.includes('2222'), false);
+});
+
+test('a slow consume reply holds the receive batch until every concurrent reply arrives', async t => {
+  const call = new Call();
+  Reflect.set(call, 'state', 'joined');
+  Reflect.set(call, 'actions', new Set(['subscribe']));
+  const consume: string[] = [];
+  const replies = new Map<string, (id: string) => void>();
+  const recv = {id: 'recv', closed: false, consume(options: {id: string}) {
+    consume.push(options.id);
+    return Promise.resolve({id: options.id, kind: 'audio', closed: false, track: {},
+      observer: {on() {}}, close() {}});
+  }};
+  const lifecycle = Reflect.get(call, 'transports');
+  t.mock.method(lifecycle, 'receive', () => recv);
+  t.mock.getter(lifecycle, 'rtpCapabilities', () => ({}));
+  t.mock.method(call, 'request', (method: string, data: {producerId: string}) => {
+    if (method === 'consume') return new Promise(resolve => replies.set(data.producerId, id =>
+      resolve({id, producerId: data.producerId, kind: 'audio', rtpParameters: {}})));
+    return Promise.resolve({});
+  });
+  const subscribe = (id: string) => (Reflect.get(call, 'subscribe') as (id: string, connection: string, kind: string) => void).call(call, id, 'remote', 'audio');
+  subscribe('first');
+  subscribe('second');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(consume, [], 'no receive negotiation before the first reply settles');
+  replies.get('first')!('consumer-1');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(consume, [], 'a settled reply waits for the other in-flight consume');
+  replies.get('second')!('consumer-2');
+  await Reflect.get(call, 'subscriptions');
+  assert.deepEqual(consume, ['consumer-1', 'consumer-2'], 'both Consumers enter one mediasoup-client batch');
+  assert.equal((Reflect.get(call, 'consumers') as Map<string, unknown>).size, 2);
 });
 
 test('rejected offers coalesced into one receive batch are classified against each other', async t => {

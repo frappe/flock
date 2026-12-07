@@ -1,4 +1,3 @@
-/** Real browser startup observations; participant-facing RTP/decode, not audibility. */
 import {chromium} from 'playwright';
 import {readFileSync} from 'node:fs';
 import {Worker} from 'node:worker_threads';
@@ -17,7 +16,6 @@ try{
   await p.goto('http://127.0.0.1:7881');
   if(publisher)await p.evaluate(()=>{const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);const ctx=new AudioContext(),osc=ctx.createOscillator(),dest=ctx.createMediaStreamDestination();osc.connect(dest);osc.start();navigator.mediaDevices.getUserMedia=async c=>{if(c?.audio){await ctx.resume();return dest.stream;}return original(c);};});
   await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);
-  // One browser monotonic clock covers click dispatch, grant, admission and media.
   await p.evaluate(()=>{const w=window as any;w.startupBegin=performance.now();w.startupResult={};w.startupTimer=setInterval(async()=>{const rows=await w.finch?.inboundStats().catch(()=>[]);for(const s of rows??[]){if(s.kind==='audio'&&s.bytesReceived>0)w.startupResult.audio??=performance.now()-w.startupBegin;if(s.kind==='video'&&s.framesDecoded>0)w.startupResult.video??=performance.now()-w.startupBegin;}},20);});
   await p.locator('#join').click();await p.locator('#status').filter({hasText:'joined'}).waitFor({timeout:5000});return p;
  }

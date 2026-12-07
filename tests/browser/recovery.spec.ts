@@ -34,8 +34,6 @@ for(let iteration=0;iteration<Number(process.env.RECOVERY_LOOP??1);iteration++)f
   for(const [i,p] of pages.entries()){
    await p.goto('http://127.0.0.1:7881?recovery=1');await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
-  // No publication can block initial join preparation. The owned held consume
-  // is a later subscription, independent of the peer's three-second join timer.
   for(const page of pages){await page.locator('#mic').click();await page.locator('#camera').click();}
   const progressing=async()=>{for(const p of pages){const sample=()=>p.evaluate(async()=> (window as any).finch.inboundStats());await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);}};
   if(browser.browserType().name()==='chromium'){

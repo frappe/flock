@@ -17,7 +17,7 @@ test('native verification and gateway startup are independent of cwd',async()=>{
  } finally {if(child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
 });
 test('endpoint Consumer origin bounds are terminal independently of its live receiving transport',async()=>{
- const {pipeStreamDeadlines}=await import('../packages/server/src/authority/native.js');
+ const {streamDeadlines}=await import('../packages/server/src/authority/native.js');
  const worker=await createAuthorityWorker();
  try{
   const router=await worker.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]});
@@ -28,10 +28,10 @@ test('endpoint Consumer origin bounds are terminal independently of its live rec
   const consumer=await endpoint.consume({producerId:producer.id,rtpCapabilities:router.rtpCapabilities,paused:true});
   const other=await source.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],encodings:[{ssrc:23456}]}});
   const neighbour=await endpoint.consume({producerId:other.id,rtpCapabilities:router.rtpCapabilities,paused:true});
-  await pipeStreamDeadlines(endpoint,neighbour.id,bootMs()+5000,bootMs()+5000,bootMs()+5000);
-  await pipeStreamDeadlines(endpoint,consumer.id,bootMs()+700,bootMs()+5000,bootMs()+5000);
+  await streamDeadlines(endpoint,neighbour.id,bootMs()+5000,bootMs()+5000,bootMs()+5000);
+  await streamDeadlines(endpoint,consumer.id,bootMs()+700,bootMs()+5000,bootMs()+5000);
   await new Promise(r=>setTimeout(r,400));
-  await assert.rejects(pipeStreamDeadlines(endpoint,consumer.id,bootMs()+5000,bootMs()+5000,bootMs()+5000),/flock_deadline_expired/);
+  await assert.rejects(streamDeadlines(endpoint,consumer.id,bootMs()+5000,bootMs()+5000,bootMs()+5000),/flock_deadline_expired/);
   assert.equal(consumer.closed,true,"The gateway closes the individual expired Consumer");
   assert.equal(neighbour.closed,false,"The live Consumer on the same transport remains available");
   assert.equal(endpoint.closed,false, "The live receiving transport remains available");
@@ -108,8 +108,6 @@ test('a short gateway scheduling stall preserves live resources before their dea
   const router=await worker.createRouter();
   const transport=await router.createDirectTransport();
   await deadlines(transport,bootMs()+3000,bootMs()+3000);
-  // Model a scheduling pause longer than the rejected 200 ms heartbeat
-  // budget while the independently scheduled supervisor remains active.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,350);
   await worker.dump();
   assert.equal(transport.closed,false);

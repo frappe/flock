@@ -12,9 +12,6 @@ test('bounded lease renewal preserves exact media past its native horizon under 
  const port=await freePort();
  let app:Awaited<ReturnType<typeof start>>;
  try{app=await start({port,rtcPort:await freeRtcBase(1),workerCount:1,testParticipantLimit:160,testFaults:true,testNativeLeaseMs:5000});}catch(error){restoreTurn();throw error;}
- // A stricter test horizon, never a production budget increase. Native boottime
- // continues while the Worker is repeatedly descheduled. Real control leases
- // remain the standard sixty seconds.
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='lease-fanout-'+Date.now(),sockets:WebSocket[]=[];
  const context=await browser.newContext();await observeReceiveEpochs(context);

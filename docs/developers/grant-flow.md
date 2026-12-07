@@ -86,7 +86,7 @@ Response:
 {"project": "alpha", "room": "standup", "session": "<opaque id>", "incarnation": 1, "status": "active"}
 ```
 
-While the session is active, every call returns the same session. After the session has ended, `ensure` starts the next incarnation (`incarnation` + 1). While a session is still shutting down, `ensure` fails with `session_ending`. Retry after a short delay.
+While the session is active, every call returns the same session (`caption_title` is write-once backfillable while still empty on an active session; subsequent non-empty titles do not overwrite it). After the session has ended, `ensure` starts the next incarnation (`incarnation` + 1). While a session is still shutting down, `ensure` fails with `session_ending`. Retry after a short delay.
 
 ### `POST /v1/grants`
 
@@ -112,7 +112,7 @@ Actions:
 | Action | Allows |
 | --- | --- |
 | `publish_audio` | Publishing a microphone |
-| `publish_video` | Publishing a camera |
+| `publish_video` | Publishing a camera (without an explicit `screen` source assertion, video also requires `publish_screen`) |
 | `publish_screen` | Publishing a screen share |
 | `subscribe` | Receiving other participants' media |
 | `moderate_hands` | Lowering other participants' raised hands, and host-only chat actions (polls, pinning) for grants issued without `role` |

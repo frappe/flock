@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto';
-/** Monotonic union of chronological native intervals for one connection. */
 export class ConnectionDuration {
  total=0n;
  private generation=randomUUID();
  get boot(){return this.generation;}
- // A resumed span keeps its counter but cannot reuse a terminal identity.
  rotateGeneration(){this.generation=randomUUID();}
  private end=0;
  observe(start:number,end:number){

@@ -88,7 +88,6 @@ window.startSpot=async({room,subject})=>{
  const pubs=call.getPublications(),cameras=pubs.filter(p=>p.kind==='video'&&p.source==='camera'),screens=pubs.filter(p=>p.source==='screen');
  const visible=cameras.slice(0,1).map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}));
  const pins=[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))];
- // Initial scoped intent is configured through the public inventory/demand seam during preparation.
  await demandPromise;
  window.spot={call,
  frame(id){const el=elements.get(id);if(!el?.videoWidth)return null;const c=document.createElement('canvas');c.width=el.videoWidth;c.height=el.videoHeight;c.getContext('2d').drawImage(el,0,0);return c.toDataURL('image/png');},

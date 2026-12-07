@@ -1,4 +1,3 @@
-# Applied only to the throwaway copy inside the remote container.
 import json,subprocess
 from pathlib import Path
 repo=Path('/home/t3code/projects/flock')

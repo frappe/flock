@@ -1,3 +1,10 @@
 # Record the shared stage as a durable processing job
 
 Start one host-authorized Capture for video, transcription or both, reserving all selected outputs together, refusing encrypted Sessions and granting the video renderer a separate receive-only Shared Stage attachment. Write separate temporary outputs per attempt, publish only the selected terminal result atomically, and retain durable readback with attempt fencing. Meter actual eligible recording duration in milliseconds with the authorized capture attachment as the attribution boundary.
+
+## Quota, realm isolation, and renderer pipeline
+
+- **Quota coupling (`CAPTURE_BYTES`) and free-space floor**: `recording.CAPTURE_BYTES` matches `workers/recording/{media,renderer}.ts` at the peak encoder rate (`650k` video `-maxrate` + `64k` AAC audio = `714 kbit/s`) over `CAP_MS` (`4 h`) plus `10%` container overhead, guaranteeing a live capture is never truncated while active. Control reserves twice `CAPTURE_BYTES` per active recording (raw source + finalized MP4) against `STORAGE_BYTES` (`4 GiB` default) and enforces a `9 GiB` default free-space floor (`FLOCK_RECORDING_MIN_FREE_BYTES`).
+- **Realm isolation (`FLOCK_RECORDING_REALM`)**: Deployments sharing one Control database across distinct storage roots (such as local dev and the isolated Suite pilot) isolate `jb_recording`, `jb_recording_worker`, and `jb_recording_usage` rows via `FLOCK_RECORDING_REALM` (validated `[a-zA-Z0-9._-]{1,64}`, defaulting to `default`, hashed with `digest([realm])`).
+- **Renderer contract and DTLS serialization**: Custom renderers implement `window.flockRenderer` v1 (`draw(context, frame)` synchronously onto the worker canvas). Device loading and DTLS receive transport setup are serialized per renderer so a shard cannot allocate two concurrent receive transports.
+- **Chromium WebRTC-to-WebAudio playout**: Headless Chromium's WebRTC remote playout pipeline does not pump audio frames into an `AudioContext` `MediaStreamAudioSourceNode` unless an `<audio>` element also plays the stream (`volume = 0`), so the renderer attaches each audio track to a muted `<audio>` element alongside the Web Audio capture mix.

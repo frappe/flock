@@ -47,8 +47,6 @@ for(let iteration=0;iteration<Number(process.env.HEALTH_LOOP??1);iteration++)tes
     const diagnostics=!!m.result?.udp||Array.isArray(m.result?.workers);
     timeline.push({at:Date.now(),event:'evidence-ready',diagnostics});
     try{
-     // Preserve the gateway's FIFO semantics while injecting diagnostic work
-     // latency. Real evidence/counters are unchanged; RTP keeps flowing.
      if(diagnostics)await diagnosticDelay();
      if(!closing)socket.send(raw);
     }finally{barriers.delete(m.id);release();}
@@ -61,8 +59,6 @@ for(let iteration=0;iteration<Number(process.env.HEALTH_LOOP??1);iteration++)tes
   }
   await a.locator('#mic').click();
   await expect.poll(async()=>(await sampleInbound(b)).some((r:any)=>r.kind==='audio'&&r.bytesReceived>0)).toBe(true);
-  // Qualify the source before timing a new subscription. Camera capture and
-  // first encoder output are independent of the receiver's control queue.
   cameraAt=Date.now();timeline.push({at:cameraAt,event:'source-start'});await a.locator('#camera').click();
   await expect.poll(async()=>(await a.evaluate(async()=>(window as any).finch.mediaInventory())).producers.some((r:any)=>r.kind==='video')).toBe(true);
   announcedAt=Date.now();timeline.push({at:announcedAt,event:'publication-ready'});

@@ -25,9 +25,6 @@ test('microphones that fit the selection slots receive media before a level repo
   const first=await join('first',.1);await first.locator('#mic').click();
   const receiver=await join('receiver',0);
   await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.inboundStats())).filter((s:any)=>s.bytesReceived>0).length).toBe(1);
-  // A below-threshold source produces real RTP but no qualifying level report.
-  // Once room observation has begun this must still be ready without waiting
-  // for speech: both microphones fit in the three selection slots.
   const quiet=await join('quiet',.00001);await quiet.locator('#mic').click();
   await expect.poll(()=>quiet.evaluate(async()=>(await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
   const id=await quiet.evaluate(async()=>(await (window as any).finch.mediaInventory()).producers[0].id);

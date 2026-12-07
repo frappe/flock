@@ -82,9 +82,6 @@ def test_real_database_race_between_issue_and_endpoint_closure():
     p,s=setup(); issue(p); frappe.db.commit()
     def request(close):
         frappe.init(site='control.localhost',sites_path=os.getcwd()); frappe.connect()
-        # Match api.application: discard cold metadata reads before dispatching
-        # the request with the production transaction profile. REPEATABLE READ
-        # can fail a waiting Room lock with MariaDB 1020 after admission changes.
         frappe.db.sql('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED')
         frappe.db.rollback()
         try:

@@ -5,8 +5,6 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
-// Packed SDK surface: large-room roster arrives as a count summary, not a
-// per-member flood; the client resyncs through the paged snapshot/cursor.
 import {Call} from '../examples/two-person/node_modules/@finch/core/dist/index.js';
 
 type Rec={event:string;bytes:number;data:any};
@@ -46,17 +44,12 @@ test('large rooms coalesce roster fan-out into count summaries with cursor recov
     console.log('ROSTER_FANOUT',JSON.stringify({members:N,totalDeltas,totalSummaries,rosterBytes,
       socket0Deltas:deltas[0].length,socket0Summaries:summaries[0].length,
       gatewayCpuMs:Math.round((cpuAfter.user+cpuAfter.system)/1000)}));
-    // Storm-shaped bound: 40 sequential joins fanned out one-by-one would
-    // deliver 780 deltas; coalesced summaries must stay far below that and
-    // no single socket may see the full per-member flood.
     assert.ok(summaries.some(s=>s.length>0),'large room members receive roster summaries');
     assert.ok(totalDeltas<=400,'coalesced delta total '+totalDeltas);
     assert.ok(deltas[0].length<=26,'first socket deltas '+deltas[0].length);
     const last=summaries.map(s=>s.at(-1)).find(s=>s);
     assert.equal(last?.data.count,N,'summary carries the member count');
     assert.ok(typeof last?.data.cursor==='number');
-    // Cursor recovery: a full snapshot plus deltas from zero rebuilds the
-    // same member set, and leaves remove without ghosts.
     const probe=sockets[0];
     let items:any[]=[],next:string|null=null,cursor=0;
     do{const page=await rpc(probe,1000+Math.floor(Math.random()*1000), 'rosterSnapshot',next?{next}:{limit:16});items.push(...page.items);next=page.next;cursor=page.cursor;}while(next);

@@ -47,7 +47,6 @@ def serve(config):
                         scans.write(f'{time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000}\n')
                 else:
                     raise AssertionError('unexpected command')
-        # A lost supervisor should stop the relay even if the CLI disconnects.
         time.sleep(10)
 
 
@@ -78,8 +77,6 @@ else:
 """)
             command = [sys.executable, str(wrapper), 'own', '0', str(password),
                        str(health), '/bin/sleep', '5']
-            # The owner passes -c CONFIG to its executable. This fake relay
-            # keeps its PID alive while the deterministic scanner writes.
             relay = directory / 'relay'
             relay.write_text('#!/bin/sh\nexec sleep 5\n')
             relay.chmod(0o700)

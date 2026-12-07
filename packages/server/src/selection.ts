@@ -1,6 +1,5 @@
 export const ORDINARY_AUDIO_ROOM_SIZE = 25;
 
-/** Room-wide level history; a receiver excludes itself before choosing three slots. */
 export class AudioSelection {
   constructor(private challengerHoldMs=200,private challengerMarginDb=6,private freshnessMs=800){}
   tuneForRoomSize(participants: number) {
@@ -22,10 +21,6 @@ export class AudioSelection {
   private fresh(id:string,now:number){
     if(!this.observed)return true;
     const level=this.levels.get(id);if(!level)return false;
-    // A delayed observer callback is unknown, not evidence that every speaker
-    // stopped. Native silence also includes insufficient packet confidence, so
-    // it cannot turn missing telemetry into a negative observation. Bound
-    // unknown retention by the existing 800 ms room-level observation horizon.
     const clock=this.observedAt;
     return clock-level.at<this.freshnessMs && now-level.at<Math.max(800,this.freshnessMs);
   }
@@ -40,9 +35,6 @@ export class AudioSelection {
     for(const id of ranked)if(selected.length<3&&!selected.includes(id))selected.push(id);
     const challenger=ranked.find(id=>!selected.includes(id));
     const weakest=[...selected].sort((a,b)=>this.compare(b,a))[0];
-    // A challenger must be observed now, but a single omitted incumbent report
-    // is not proof of silence. Its fresh level retains the configured margin until
-    // the configured freshness bound expires.
     if(challenger&&weakest&&this.levels.get(challenger)?.epoch===this.epoch&&(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+this.challengerMarginDb){
       const old=this.challengers.get(receiver);
       if(this.challengerHoldMs===0||old?.id===challenger&&now-old.since>=this.challengerHoldMs){selected[selected.indexOf(weakest)]=challenger;this.challengers.delete(receiver);}

@@ -1,4 +1,3 @@
-// usage: node probe.mjs <url> <subject> <room> <seconds> [query]
 import { chromium } from "playwright";
 const [url, subject, room, seconds = "40", query = ""] = process.argv.slice(2);
 const browser = await chromium.launch({

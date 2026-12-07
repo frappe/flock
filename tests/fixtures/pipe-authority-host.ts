@@ -1,4 +1,4 @@
-import {bootMs,deadlines,pipeStreamDeadlines,createAuthorityWorker} from '../../packages/server/src/authority/native.js';
+import {bootMs,deadlines,streamDeadlines,createAuthorityWorker} from '../../packages/server/src/authority/native.js';
 import {AuthoritySupervisor} from '../../packages/server/src/authority/supervisor.js';
 import {once} from 'node:events';
 const supervisor=await AuthoritySupervisor.start();
@@ -36,17 +36,17 @@ process.on('message',async (message:any)=>{
    for(let i=0;i<4;i++){
     const expiry=now+message.duration;
     await deadlines(transports[i],message.target===`transport-${i}`&&message.bound==='authority'?expiry:now+20000,message.target===`transport-${i}`&&message.bound==='lease'?expiry:now+20000);
-    await pipeStreamDeadlines(transports[i],streams[i].id,
+    await streamDeadlines(transports[i],streams[i].id,
      message.target===`stream-${i}`&&message.bound==='authority'?expiry:now+20000,
      message.target===`stream-${i}`&&message.bound==='sourceLease'?expiry:now+20000,
      message.target===`stream-${i}`&&message.bound==='destinationLease'?expiry:now+20000);
-    await pipeStreamDeadlines(transports[i],unaffected[i].id,now+20000,now+20000,now+20000);
+    await streamDeadlines(transports[i],unaffected[i].id,now+20000,now+20000,now+20000);
    }
    process.send!({ok:true,deadline:now+message.duration});return;
   }else if(message.op==='renew'){
    const i=Number(message.target.split('-')[1]),now=bootMs();
    if(message.target.startsWith('transport'))await deadlines(transports[i],now+10000,now+10000);
-   else await pipeStreamDeadlines(transports[i],streams[i].id,now+10000,now+10000,now+10000);
+   else await streamDeadlines(transports[i],streams[i].id,now+10000,now+10000,now+10000);
   }else if(message.op==='close'){
    await close();process.disconnect();return;
   }

@@ -1,4 +1,3 @@
-// Local pilot: loopback-only app/control and authenticated public media.
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {resolve} from 'node:path';
@@ -9,6 +8,7 @@ import {start} from '../packages/server/src/index.js';
 const root=process.cwd(),base=resolve('.dev/suite-pilot');
 const children:ReturnType<typeof spawn>[]=[];
 process.env.FLOCK_DATA_DIR=base+'/data';
+process.env.FLOCK_RECORDING_REALM??='pilot';
 process.env.CONTROL_URL='http://127.0.0.1:18084';
 process.env.RTC_LISTEN_IP='172.16.0.2';process.env.RTC_ANNOUNCED_IP='103.48.90.246';
 process.env.TURN_SECRET_FILE=base+'/data/turn-secret';
