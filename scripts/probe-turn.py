@@ -61,7 +61,7 @@ def probe():
                 t,a=req(3,[attr(25,b'\x11\0\0\0'), *auth],key)
                 if scenario!='valid': assert code(a) in [401,441],(t,a); print(proto,scenario,code(a));continue
                 assert t==0x103,(t,a); print(proto,'valid allocation accepted')
-                for ip in ['127.0.0.2','10.0.0.1','172.16.0.2','169.254.169.254','192.168.1.1','8.8.8.8']:
+                for ip in ['127.0.0.2','10.0.0.1','172.16.0.1','169.254.169.254','192.168.1.1','8.8.8.8']:
                     encoded=struct.pack('!BBH',0,1,50000^(COOKIE>>16))+bytes(x^y for x,y in zip(socket.inet_aton(ip),struct.pack('!I',COOKIE),strict=True))
                     t,a=req(8,[attr(18,encoded), *auth],key)
                     allowed=os.getenv('PROBE_SFU_PRIVATE_EXCEPTION')

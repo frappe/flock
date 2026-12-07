@@ -9,9 +9,11 @@ case "${1:-status}" in
     python3 scripts/check-suite-pilot-assets.py --sdk-only
     # Bind probes fail before starting any new process if a port is in use.
     python3 - <<'PY'
+import os
 import socket
+listen_ip=os.environ.get('TURN_LISTEN_IP') or os.environ.get('RTC_LISTEN_IP') or '127.0.0.1'
 held=[]
-for ip,port,kind in [('127.0.0.1',18082,socket.SOCK_STREAM),('127.0.0.1',18083,socket.SOCK_STREAM),('127.0.0.1',18084,socket.SOCK_STREAM),('127.0.0.1',15766,socket.SOCK_STREAM),('172.16.0.2',50576,socket.SOCK_DGRAM),('172.16.0.2',13479,socket.SOCK_STREAM),('172.16.0.2',13479,socket.SOCK_DGRAM)]:
+for ip,port,kind in [('127.0.0.1',18082,socket.SOCK_STREAM),('127.0.0.1',18083,socket.SOCK_STREAM),('127.0.0.1',18084,socket.SOCK_STREAM),('127.0.0.1',15766,socket.SOCK_STREAM),(listen_ip,50576,socket.SOCK_DGRAM),(listen_ip,13479,socket.SOCK_STREAM),(listen_ip,13479,socket.SOCK_DGRAM)]:
     s=socket.socket(socket.AF_INET,kind);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((ip,port));held.append(s)
 PY
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \

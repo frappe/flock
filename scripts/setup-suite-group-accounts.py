@@ -5,7 +5,7 @@ import pathlib
 import secrets
 import frappe
 from frappe.utils.password import update_password
-base = pathlib.Path('/home/t3code/projects/flock/.dev/suite-pilot')
+base = pathlib.Path(__file__).resolve().parents[1] / '.dev/suite-pilot'
 file = base / 'private/group-accounts.json'
 accounts = json.loads(file.read_text()) if file.exists() else {f'flock-group-{i}@example.invalid': secrets.token_urlsafe(24) for i in range(3, 7)}
 frappe.init(site='suite-flock-pilot.localhost', sites_path='.')

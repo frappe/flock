@@ -427,7 +427,7 @@ func (s *source) send(stop <-chan struct{}) {
 	}
 }
 func main() {
-	base := flag.String("url", "http://103.48.90.155:7898", "grant/signaling endpoint")
+	base := flag.String("url", "http://127.0.0.1:7898", "grant/signaling endpoint")
 	room := flag.String("room", "", "room")
 	n := flag.Int("n", 49, "publishers")
 	screenPublishers := flag.Int("screen-publishers", 2, "number of publishers sharing a screen (up to n)")

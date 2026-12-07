@@ -5,7 +5,7 @@ ROOT="$PWD"
 BENCH="$ROOT/.dev/control-bench"
 export FLOCK_DATA_DIR="${FLOCK_DATA_DIR:-$ROOT/.dev/data}"
 export CONTROL_DB_PORT="${CONTROL_DB_PORT:-3320}" CONTROL_REDIS_PORT="${CONTROL_REDIS_PORT:-13320}" CONTROL_PORT="${CONTROL_PORT:-8020}"
-MDB="${CONTROL_MARIADB_HOME:-/home/t3code/projects/exp/fc-bench/vendor/mariadb-11.8.6-linux-systemd-x86_64}"
+MDB="${CONTROL_MARIADB_HOME:-$HOME/projects/exp/fc-bench/vendor/mariadb-11.8.6-linux-systemd-x86_64}"
 export PATH="$MDB/bin:$BENCH/env/bin:$PATH"
 export LD_LIBRARY_PATH="${CONTROL_REDIS_LIBS:-$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [[ -f "$BENCH/root-password" ]]; then

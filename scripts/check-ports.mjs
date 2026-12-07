@@ -6,7 +6,7 @@ import {relayPortRange} from './turn-config.mjs';
 const env=process.env;
 const publicMode=env.FLOCK_PROFILE==='public';
 const turn=env.CHECK_TURN==='1';
-const turnIP=env.TURN_LISTEN_IP ?? (publicMode?'172.16.0.2':'127.0.0.1');
+const turnIP=env.TURN_LISTEN_IP ?? (publicMode?(env.RTC_LISTEN_IP ?? '0.0.0.0'):'127.0.0.1');
 const ports=workerPortPlan(Number(env.RTC_PORT),Number(env.FLOCK_WORKERS??Math.max(1,availableParallelism()-1)));
 const bindings=[['tcp',env.SERVER_PORT,'127.0.0.1'],['tcp',env.DEMO_PORT,'127.0.0.1'],...ports.map(port=>['udp',port,env.RTC_LISTEN_IP??'127.0.0.1'])];
 if(turn){

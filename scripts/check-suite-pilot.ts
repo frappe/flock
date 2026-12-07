@@ -32,7 +32,7 @@ try{
     joins.delete(id);
     if(Array.isArray(result?.iceServers)){
      result.iceServers=result.iceServers.map((server: RTCIceServer)=>({
-      ...server,urls:['turn:172.16.0.2:13479?transport=udp'],
+      ...server,urls:[`turn:${process.env.TURN_LISTEN_IP ?? process.env.RTC_LISTEN_IP ?? '127.0.0.1'}:13479?transport=udp`],
      }));
      socket.send(JSON.stringify({id,result}));
     }else socket.send(message);

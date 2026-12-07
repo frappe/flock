@@ -4,6 +4,7 @@ Run from Flock root. --cleanup removes only this helper's marked runtime.
 """
 import argparse
 import io
+import os
 import pathlib
 import re
 import shutil
@@ -16,8 +17,10 @@ parser.add_argument('--cleanup', action='store_true')
 args = parser.parse_args()
 base = pathlib.Path('.dev/suite-crosshost')
 base.mkdir(parents=True, exist_ok=True, mode=0o700)
-ssh = ['ssh', '-F', '/dev/null', '-i', '/home/t3code/.ssh/runway-experiments-20261010',
-       '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', 'root@103.48.90.155']
+ssh_target = os.environ['CROSSHOST_SSH_TARGET']
+ssh_key = os.environ.get('CROSSHOST_SSH_KEY')
+ssh = ['ssh', '-F', '/dev/null', *(['-i', ssh_key] if ssh_key else []),
+       '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', ssh_target]
 marker = 'flock-suite-crosshost-native-v1'
 if args.cleanup:
     remote = (base / 'remote-path').read_text().strip()

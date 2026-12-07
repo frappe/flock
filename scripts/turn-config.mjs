@@ -37,10 +37,11 @@ function splitReceiveTurnProfile(participants, urls, minPort, maxPort) {
   return Object.freeze({ urls: Object.freeze(urls), minPort, maxPort, userQuota, totalQuota });
 }
 
+const publicHost = process.env.PUBLIC_IP ?? '127.0.0.1';
 export const suitePilotTurn = splitReceiveTurnProfile(25, [
-  'turn:103.48.90.246:13479?transport=udp',
-  'turn:103.48.90.246:13479?transport=tcp',
+  `turn:${publicHost}:13479?transport=udp`,
+  `turn:${publicHost}:13479?transport=tcp`,
 ], 50650, 50849);
 export const suiteCrosshostTurn = splitReceiveTurnProfile(2, [
-  'turn:103.48.90.246:13478?transport=udp',
+  `turn:${publicHost}:13478?transport=udp`,
 ], 50620, 50640);

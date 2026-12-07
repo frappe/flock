@@ -27,8 +27,9 @@ export FLOCK_PROFILE="${FLOCK_PROFILE:-loopback}"
 if [[ "${2:-}" == --public ]]; then export FLOCK_PROFILE=public; fi
 export TURN_PORT="${TURN_PORT:-3478}" TURN_TLS_PORT="${TURN_TLS_PORT:-5349}" TURN_CLI_PORT="${TURN_CLI_PORT:-5766}"
 if [[ "$FLOCK_PROFILE" == public ]]; then
-  export PUBLIC_IP="${PUBLIC_IP:-103.48.90.246}"
-  export RTC_LISTEN_IP="${RTC_LISTEN_IP:-172.16.0.2}" RTC_ANNOUNCED_IP="${RTC_ANNOUNCED_IP:-$PUBLIC_IP}"
+  : "${PUBLIC_IP:?PUBLIC_IP is required for --public}"
+  export PUBLIC_IP
+  export RTC_LISTEN_IP="${RTC_LISTEN_IP:-0.0.0.0}" RTC_ANNOUNCED_IP="${RTC_ANNOUNCED_IP:-$PUBLIC_IP}"
 fi
 export SERVER_PORT="${SERVER_PORT:-7880}" DEMO_PORT="${DEMO_PORT:-7881}" RTC_PORT="${RTC_PORT:-50000}"
 export FLOCK_DATA_DIR="${FLOCK_DATA_DIR:-$ROOT/.dev/data}"

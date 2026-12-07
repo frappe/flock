@@ -12,12 +12,13 @@ chmodSync(secret, 0o600);
 const cert = process.env.TURN_CERT_FILE ?? resolve(data,'turn-cert.pem'), key = process.env.TURN_KEY_FILE ?? resolve(data,'turn-key.pem');
 if (!process.env.TURN_CERT_FILE && (!existsSync(cert) || !existsSync(key))) {
   const prefixed = resolve(process.env.TURN_INSTALL_PREFIX ?? '.dev/turn','bin/openssl');
-  execFileSync(existsSync(prefixed) ? prefixed : 'openssl', ['req','-config','/dev/null','-x509','-newkey','rsa:2048','-nodes','-days','30','-subj',`/CN=${process.env.PUBLIC_IP ?? '103.48.90.246'}`,'-keyout',key,'-out',cert], {stdio:'ignore'});
+  execFileSync(existsSync(prefixed) ? prefixed : 'openssl', ['req','-config','/dev/null','-x509','-newkey','rsa:2048','-nodes','-days','30','-subj',`/CN=${process.env.PUBLIC_IP ?? 'flock.local'}`,'-keyout',key,'-out',cert], {stdio:'ignore'});
 }
 if (!process.env.TURN_KEY_FILE) chmodSync(key,0o600);
 const publicProfile = process.env.FLOCK_PROFILE === 'public';
-const local = process.env.TURN_LISTEN_IP ?? (publicProfile ? '172.16.0.2' : '127.0.0.1');
-const external = process.env.PUBLIC_IP ?? '103.48.90.246';
+const local = process.env.TURN_LISTEN_IP ?? (publicProfile ? (process.env.RTC_LISTEN_IP ?? '0.0.0.0') : '127.0.0.1');
+if (publicProfile && !process.env.PUBLIC_IP) throw new Error('PUBLIC_IP is required for public profile');
+const external = process.env.PUBLIC_IP ?? '127.0.0.1';
 const peers = process.env.TURN_ALLOWED_PEER_IPS?.split(',').filter(Boolean) ?? [publicProfile ? external : '127.0.0.1'];
 const userQuota = (3 + 1) * 3;
 const totalQuota = Math.min(1000 * userQuota, relayPorts.max - relayPorts.min + 1);

@@ -12,17 +12,21 @@ import {checkDecodedAudio, checkMovingVideo, writeTone} from './decoded-media.js
 const relay=process.env.SUITE_TEST_ICE==='relay';
 const fixture=await nodeControl(import.meta.url)
 test('cross-host Suite call and recovery over real public media paths',async(t)=>{
- process.env.RTC_LISTEN_IP='172.16.0.2';process.env.RTC_ANNOUNCED_IP='103.48.90.246';
+ const listenIp=process.env.CROSSHOST_LISTEN_IP??'127.0.0.1',publicIp=process.env.CROSSHOST_PUBLIC_IP??'127.0.0.1';
+ process.env.RTC_LISTEN_IP=listenIp;process.env.RTC_ANNOUNCED_IP=publicIp;
  const root=process.cwd(),base=resolve('.dev/suite-adapter'),bench=base+'/test-bench';
  const cross=resolve('.dev/suite-crosshost');mkdirSync(cross,{recursive:true,mode:0o700});
- const ssh=['-F','/dev/null','-i','/home/t3code/.ssh/runway-experiments-20261010','-o','IdentitiesOnly=yes','-o','BatchMode=yes'];
+ const sshTarget=process.env.CROSSHOST_SSH_TARGET;if(!sshTarget)throw Error('CROSSHOST_SSH_TARGET is required');
+ const sshKey=process.env.CROSSHOST_SSH_KEY;
+ const ssh=['-F','/dev/null','-o','IdentitiesOnly=yes','-o','BatchMode=yes'];
+ if(sshKey)ssh.splice(2,0,'-i',sshKey);
  const remote=readFileSync(cross+'/remote-path','utf8').trim();
  if(!/^\/tmp\/flock-suite-crosshost-[a-f0-9]{12}$/.test(remote))throw Error('Unexpected remote runtime');
  let turn:any;
  if(relay){
   const {urls,minPort,maxPort,userQuota,totalQuota}=suiteCrosshostTurn;
   const secret=randomBytes(32).toString('hex');writeFileSync(cross+'/turn-secret',secret,{mode:0o600});
-  const lines=['listening-ip=172.16.0.2','relay-ip=172.16.0.2','external-ip=103.48.90.246/172.16.0.2','listening-port=13478',`min-port=${minPort}`,`max-port=${maxPort}`,'realm=suite-crosshost','fingerprint','use-auth-secret','static-auth-secret='+secret,'no-tls','no-dtls','no-cli','no-multicast-peers','no-tcp-relay',`user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=1','log-file=stdout','simple-log','pidfile='+cross+'/turn.pid','allowed-peer-ip=172.16.0.2','allowed-peer-ip=103.48.90.246','denied-peer-ip=0.0.0.0-255.255.255.255','denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'];
+  const lines=[`listening-ip=${listenIp}`,`relay-ip=${listenIp}`,`external-ip=${publicIp}/${listenIp}`,'listening-port=13478',`min-port=${minPort}`,`max-port=${maxPort}`,'realm=suite-crosshost','fingerprint','use-auth-secret','static-auth-secret='+secret,'no-tls','no-dtls','no-cli','no-multicast-peers','no-tcp-relay',`user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=1','log-file=stdout','simple-log','pidfile='+cross+'/turn.pid',`allowed-peer-ip=${listenIp}`,`allowed-peer-ip=${publicIp}`,'denied-peer-ip=0.0.0.0-255.255.255.255','denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'];
   writeFileSync(cross+'/turn.conf',lines.join('\n')+'\n',{mode:0o600});
   turn=spawn(resolve('.dev/turn/bin/turnserver'),['-c',cross+'/turn.conf'],{stdio:'ignore'});
   t.after(()=>turn.kill('SIGTERM'));await new Promise(r=>setTimeout(r,1000));
@@ -47,9 +51,9 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
   for(let i=0;i<50;i++){try{await fetch(url+'/api/method/ping',{headers:{'X-Frappe-Site-Name':'suite-adapter-review.localhost'}});break}catch{await new Promise(r=>setTimeout(r,100))}}
   const tone=resolve(base,'browser-private/tone.wav');writeTone(tone);
   browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]});
-  execFileSync('ssh',[...ssh,'root@103.48.90.155','cat > '+remote+'/tone.wav'],{input:readFileSync(tone)});
-  execFileSync('ssh',[...ssh,'root@103.48.90.155','cat > '+remote+'/browser-server.mjs'],{input:readFileSync('tests/fixtures/suite-adapter/crosshost-browser.mjs')});
-  const sshProcess=spawn('ssh',[...ssh,'-o','ExitOnForwardFailure=yes','-L','127.0.0.1:18081:127.0.0.1:18081','-R','127.0.0.1:18079:127.0.0.1:18079','-R','127.0.0.1:18080:127.0.0.1:18080','root@103.48.90.155','cd '+remote+' && exec env LD_LIBRARY_PATH='+remote+'/libs ./node browser-server.mjs'],{stdio:['pipe','pipe','pipe']});
+  execFileSync('ssh',[...ssh,sshTarget,'cat > '+remote+'/tone.wav'],{input:readFileSync(tone)});
+  execFileSync('ssh',[...ssh,sshTarget,'cat > '+remote+'/browser-server.mjs'],{input:readFileSync('tests/fixtures/suite-adapter/crosshost-browser.mjs')});
+  const sshProcess=spawn('ssh',[...ssh,'-o','ExitOnForwardFailure=yes','-L','127.0.0.1:18081:127.0.0.1:18081','-R','127.0.0.1:18079:127.0.0.1:18079','-R','127.0.0.1:18080:127.0.0.1:18080',sshTarget,'cd '+remote+' && exec env LD_LIBRARY_PATH='+remote+'/libs ./node browser-server.mjs'],{stdio:['pipe','pipe','pipe']});
   remoteProcess=sshProcess;
   const endpoint=await new Promise<string>((ready,reject)=>{
    let output='';const timer=setTimeout(()=>reject(Error('Remote native browser did not start')),20000);
@@ -133,7 +137,7 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
      })()]:[]));
     });
     expect(paths.length).toBe(2);
-    for(const path of paths){expect(path.remoteAddress).toBe('103.48.90.246');if(relay){expect(path.policy).toBe('relay');expect(path.relayProtocol).toBe('udp');}else expect(['host','srflx','prflx']).toContain(path.type);}
+    for(const path of paths){expect(path.remoteAddress).toBe(publicIp);if(relay){expect(path.policy).toBe('relay');expect(path.relayProtocol).toBe('udp');}else expect(['host','srflx','prflx']).toContain(path.type);}
     console.log('CROSSHOST_SELECTED_PATHS',JSON.stringify(paths));
    }
    console.log('RECOVERY_SELECTED_ICE_PATHS',relay?'forced-relay-udp':'direct');

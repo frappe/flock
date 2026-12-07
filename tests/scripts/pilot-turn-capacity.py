@@ -40,7 +40,7 @@ try:
         for direction in range(2):
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.settimeout(3)
-            sock.connect(('172.16.0.2', 13479))
+            sock.connect((os.environ.get('TURN_LISTEN_IP', '127.0.0.1'), 13479))
             try:
                 _, challenge = request(sock, 3, [attribute(25, b'\x11\0\0\0')])
                 username = f'{int(time.time()) + 120}:group-proof-{member}-{direction}'.encode()
