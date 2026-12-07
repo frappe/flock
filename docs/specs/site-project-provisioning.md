@@ -1,10 +1,12 @@
-# Operator site/environment provisioning
+# Site/environment provisioning
 
-This is a local Flock control-bench operation, adjacent to demo bootstrap.
-It does not enroll a Suite site or read/write its configuration. Alpha/beta
-bootstrap is unchanged. No provisioning HTTP route or whitelisted Frappe method
-exists; backend credentials cannot create projects. `describe` returns public
-mapping metadata and credential hash, never secret material or file contents.
+Two callers provision site projects: a local operator through the control-bench
+CLI, and Suite Cloud through the provisioning API (ADR 0042). Both share one
+implementation, identity rules, receipts and locking. Neither enrolls a Suite site
+or reads/writes its configuration. Alpha/beta bootstrap is unchanged. There is no
+whitelisted Frappe method, and backend credentials cannot create projects.
+`describe` returns public mapping metadata and credential hash, never secret
+material or file contents.
 
 Use the app's installed bench interpreter from its sites directory, or the local
 wrapper below. The control site is selected with `--control-site` (default
@@ -101,3 +103,42 @@ and file publication (10-second bounded wait); existing project row locking
 coordinates credential rotation with project operations. DB connection death
 releases the named lock. The local function owns its transaction and must run
 on a dedicated connection, never inside an unrelated caller transaction.
+
+## Provisioning API
+
+Suite Cloud calls the gateway with its provisioner token. Each route is
+`POST`, takes a JSON body and answers with `Cache-Control: no-store`:
+
+| Route | Body | Result |
+|---|---|---|
+| `/v1/provisioning/bootstrap` | `site_uuid`, `environment`, `operation_id`, `identity_confirmed`, optional `hostname`, `label` | `project`, `credential_hash`, `output_state`; `credential: {id, secret}` only when `created` |
+| `/v1/provisioning/rotate` | as bootstrap, plus `expected_credential` | as bootstrap |
+| `/v1/provisioning/describe` | `site_uuid`, `environment` | public mapping metadata |
+| `/v1/provisioning/revoke` | `site_uuid`, `environment` | `status: credentials_revoked` |
+
+```sh
+curl -X POST https://flock.example/v1/provisioning/bootstrap \
+  -H "Authorization: Bearer $FLOCK_PROVISIONER_TOKEN" \
+  -d '{"site_uuid":"<uuid>","environment":"production","operation_id":"initial","identity_confirmed":true}'
+```
+
+The secret appears in exactly one response, the one that created it. Repeat and
+recovery follow the CLI rules above: a retried `operation_id` answers
+`not_replayed` without a secret, so a lost response is recovered with `describe`
+and an explicit `rotate`. Unknown body fields are refused. Control logs only the
+exception location for provisioning failures, never the request or exception text.
+
+Provisioner tokens start with `flpv_`. Control keeps only their SHA-256 in
+`$FLOCK_DATA_DIR/provisioners.json` (mode 0600), keyed by provisioner identity.
+Tokens are separate from backend credentials and the fleet secret, which are
+both refused. A provisioner can provision any site; it cannot issue grants or
+act as a project. Issue and revoke one on the control host:
+
+```sh
+./scripts/control-bench.sh provision provisioner-issue --provisioner suite-cloud \
+  --output-dir /operator/private/flock --output-name suite-cloud.json
+./scripts/control-bench.sh provision provisioner-revoke --provisioner suite-cloud
+```
+
+Issuing again replaces that identity's token immediately. The token file follows
+the same private no-clobber rules as backend credential output.
