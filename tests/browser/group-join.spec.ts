@@ -14,7 +14,12 @@ test('group join prepares existing media within three seconds when receive negot
    await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill('publisher-'+i);
    await page.evaluate(()=>{const w=window as any,join=w.finch.join.bind(w.finch);w.finch.join=async(...args:any[])=>{const at=performance.now();try{await join(...args);w.groupJoined={ok:true,ms:performance.now()-at,inventory:await w.finch.mediaInventory()};}catch(error:any){w.groupJoined={ok:false,code:error.code,ms:performance.now()-at};throw error;}};});
    await page.locator('#join').click();
-   await expect.poll(()=>page.evaluate(()=>(window as any).groupJoined?.ok),{timeout:5000}).toBe(true);
+   try{
+    await expect.poll(()=>page.evaluate(()=>(window as any).groupJoined?.ok),{timeout:15000}).toBe(true);
+   }catch(error){
+    const status=await page.locator('#status').textContent({timeout:1000}).catch(()=>null);
+    throw new Error(`${(error as Error).message}; #status=${JSON.stringify(status)}`);
+   }
    const joined=await page.evaluate(()=>(window as any).groupJoined);
    expect(joined.ms).toBeLessThan(3000);
    if(i<6){await page.locator('#mic').click();await page.locator('#camera').click();await expect.poll(()=>page.evaluate(()=>{const t=(window as any).finch.localTracks();return !!t.mic&&!!t.camera;})).toBe(true);}

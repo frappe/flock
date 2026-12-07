@@ -99,31 +99,33 @@ const weightOf = name => weights[name] ?? defaultWeight;
 // second on worker 1, and each worker takes the next file as it frees up.
 // `makespan()` replays exactly that order, so the seconds it prints are the
 // timeline CI actually sees. Warm-cache run 47726236620 measured 643.9s of
-// test bodies; this plan redistributes them to 223.7/197.9/222.3 body seconds
-// with parallel-file makespans of ~113.7/113.4/111.9s — every shard stays
+// test bodies; this plan redistributes them to 217.4/200.7/225.8 body seconds
+// with parallel-file makespans of ~110.5/116.2/114.3s — every shard stays
 // strictly below the 180s budget, and every spec runs exactly once.
 //
 // 1. video-health ('v') is the only video-heavy suite here. Its eight tests are
 //    parallel, so both workers share the tail instead of one worker blocking for
-//    100.5s; the other files are light enough to keep the body near 223.7s. No
+//    100.5s; the other files are light enough to keep the body near 217.4s. No
 //    ten-peer group suite runs in this shard, so the 3s
 //    detector windows and the 9s transport-repair budget keep their CPU.
 //    sharded-media lives here, not in shard 2: its four multi-worker mediasoup
 //    tests must never start while seamless-renewal's seven workers are holding
-//    the strict 300ms gap budget. group-join and camera-publish moved here while
-//    media-health moved to shard 2; publication moved here from shard 3 so the
-//    three totalled at 223.7s.
+//    the strict 300ms gap budget. group-join keeps this shard's early slot
+//    after media-health moved to shard 2; camera-publish moved out to shard 3
+//    and publication to shard 2 so the three totalled at 217.4s.
 // 2. Shard 2 holds no video-* spec, no group-calls-large, no sharded-media and
-//    nothing that sorts after seamless-renewal ('s'). All ~81s of earlier work
+//    nothing that sorts after seamless-renewal ('s'). All ~83s of earlier work
 //    is shared by both workers, and nothing dispatches after seamless-renewal, so
-//    it finishes alone at ~113.4s with no competing video/server spec on its
-//    300ms ingress gap budget. diagnostics moved here from shard 3.
-// 3. group-calls-large ('g') gets an early worker and finishes by ~34s, while
-//    video-demand and video-receive-health ('v') start after ~77s, so the
+//    it finishes alone at ~116.2s with no competing video/server spec on its
+//    300ms ingress gap budget. diagnostics moved here from shard 3, publication
+//    from shard 1.
+// 3. group-calls-large ('g') gets an early worker and finishes by ~35s, while
+//    video-demand and video-receive-health ('v') start after ~78s, so the
 //    ten-peer decode never competes with either receive-health video suite.
-//    video-receive-health's five parallel tests keep the tail at ~111.9s; the
+//    video-receive-health's five parallel tests keep the tail at ~114.3s; the
 //    parallel daily-features, metering and repair-authority files also spread
-//    across the workers instead of blocking one.
+//    across the workers instead of blocking one. camera-publish moved here from
+//    shard 1 to fill the light early slot.
 const plan = [
   [
     'video-health.spec.ts',
@@ -139,8 +141,6 @@ const plan = [
     'sharded-media.spec.ts',
     'worker-failure.spec.ts',
     'group-join.spec.ts',
-    'camera-publish.spec.ts',
-    'publication.spec.ts',
   ],
   [
     'seamless-renewal.spec.ts',
@@ -162,6 +162,7 @@ const plan = [
     'group-screen.spec.ts',
     'roster.spec.ts',
     'diagnostics.spec.ts',
+    'publication.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
@@ -178,6 +179,7 @@ const plan = [
     'group-mixed.spec.ts',
     'simulcast-fallback.spec.ts',
     'metering.spec.ts',
+    'camera-publish.spec.ts',
     'daily-features.spec.ts',
     'repair-authority.spec.ts',
     'video-demand.spec.ts',
