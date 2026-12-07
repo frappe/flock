@@ -17,6 +17,7 @@ export class RoomPipes{
  private pairKey(a:ExecutionShard,b:ExecutionShard){return [a.generation,b.generation].sort().join(':');}
  private key(origin:Origin,to:ExecutionShard){return origin.producer.id+':'+to.generation;}
  private async pair(from:ExecutionShard,to:ExecutionShard):Promise<Pair>{
+  if(this.stopped)throw Error('Publication unavailable');
   if(from.index>to.index)return this.pair(to,from);
   const key=this.pairKey(from,to);this.claims.set(key,(this.claims.get(key)??0)+1);let pending=this.pairs.get(key);
   if(!pending){
@@ -24,9 +25,12 @@ export class RoomPipes{
     const source=await from.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false});
     let destination:types.PipeTransport|undefined;
     try{
+     if(this.stopped)throw Error('Publication unavailable');
      destination=await to.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false});
+     if(this.stopped)throw Error('Publication unavailable');
      const pair={source,destination,entries:0,from,to};await this.armPair(pair);
      await Promise.all([source.connect({ip:'127.0.0.1',port:destination.tuple.localPort}),destination.connect({ip:'127.0.0.1',port:source.tuple.localPort})]);
+     if(this.stopped)throw Error('Publication unavailable');
      return pair;
     }catch(error){source.close();destination?.close();throw error;}
    })();this.pairs.set(key,pending);void pending.catch(()=>{if(this.pairs.get(key)===pending)this.pairs.delete(key);});
