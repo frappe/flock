@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {groupNetwork,observeGroupTiming,speakerEnergy,cameraPixels} from './group-network';
-import {writeTone} from '../../tests/fixtures/suite-adapter/decoded-media';
+import {writeTone} from '../fixtures/tone';
 
 for(const nativePublisherCount of [0,14])test(`25 participants decode media with ${nativePublisherCount?4:3} browsers, ${nativePublisherCount} native publishers and ${nativePublisherCount?7:22} native receivers`,async({browser})=>{
  test.setTimeout(300000);

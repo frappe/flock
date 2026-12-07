@@ -10,34 +10,19 @@
   "workspaces": {
     ".": {
       "entry": [
-        "scripts/check-captions-pilot.ts",
-        "scripts/check-collaboration-pilot.ts",
-        "scripts/check-daily-pilot.ts",
-        "scripts/check-guests-lobby-pilot.ts",
-        "scripts/check-lobby-refresh-pilot.ts",
-        "scripts/check-pilot-share.ts",
-        "scripts/check-platform-preview-pilot.ts",
         "scripts/check-ports.mjs",
-        "scripts/check-recording-pilot.ts",
-        "scripts/check-seamless-renewal-pilot.ts",
         "scripts/check-stack.mjs",
-        "scripts/check-suite-pilot.ts",
-        "scripts/check-transcription-pilot.ts",
         "scripts/configure-turn.mjs",
         "scripts/copy-ui-css.mjs",
         "scripts/mediasoup-gateway-heartbeat.cjs",
         "scripts/reliability-load.ts",
         "scripts/reliability-soak.ts",
-        "scripts/suite-pilot-runtime.ts",
-        "scripts/suite-pilot-share.ts",
         "scripts/verify-mediasoup-bindings.cjs",
         "tests/*.test.ts",
         "tests/browser/sharded-host.mjs",
         "tests/fixtures/authority-wire-browser.ts",
         "tests/fixtures/authority-wire-host.ts",
         "tests/fixtures/pipe-authority-host.ts",
-        "tests/fixtures/suite-adapter/*.test.ts",
-        "tests/fixtures/suite-adapter/crosshost-browser.mjs",
         "tests/fixtures/turn-fault-gateway.mts",
         "tests/fixtures/turn-outage-browser.mts",
         "tests/load/group-host.ts",
@@ -61,11 +46,7 @@
         "playwright",
         "playwright-core"
       ],
-      "ignoreBinaries": [
-        "flock"
-      ],
       "ignoreUnresolved": [
-        "./scripts/suite-pilot.sh",
         "./scripts/check-stack.sh",
         "./scripts/control-bench.sh"
       ],

@@ -16,8 +16,5 @@
     "tests/**/*.d.ts",
     "tests/**/*.ts",
     "tests/**/*.mts"
-  ],
-  "exclude": [
-    "tests/fixtures/suite-adapter/handshake.test.ts"
   ]
 }

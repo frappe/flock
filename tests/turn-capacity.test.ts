@@ -29,18 +29,3 @@ test('default TURN capacity covers 1,000 participants and overlapping send ICE r
   assert.ok(aggregateQuota<=value('cli-max-output-sessions'),'the supervisor must be able to list all allocations');
  }finally{rmSync(root,{recursive:true,force:true});}
 });
-
-test('Suite pilot and cross-host relay pools cover the full split and send-restart budget',async()=>{
- const {suitePilotTurn:pilot,suiteCrosshostTurn:crosshost}=await import('../scripts/turn-config.mjs');
- for(const [profile,participants,protocols] of [
-  [pilot,25,['udp','tcp']],
-  [crosshost,2,['udp']],
- ] as const){
-  assert.deepEqual(profile.urls.map((url:string)=>url.split('?transport=')[1]),protocols);
-  assert.ok(profile.urls.every((url:string)=>url.startsWith('turn:')));
-  assert.equal(profile.userQuota,4*protocols.length);
-  assert.equal(profile.totalQuota,participants*profile.userQuota);
-  assert.ok(profile.totalQuota<=profile.maxPort-profile.minPort+1);
- }
- assert.ok(crosshost.maxPort<pilot.minPort);
-});

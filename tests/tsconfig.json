@@ -7,8 +7,5 @@
     "**/*.js",
     "**/*.mjs",
     "**/*.cjs"
-  ],
-  "exclude": [
-    "fixtures/suite-adapter/handshake.test.ts"
   ]
 }

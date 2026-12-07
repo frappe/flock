@@ -27,7 +27,6 @@ exec tsx --test --test-reporter=tap \
   tests/metering-quarantine-cli.test.ts \
   tests/metering-retirement.test.ts \
   tests/metering-spool.test.ts \
-  tests/pilot-share.test.ts \
   tests/pilot-usage-readback.test.ts \
   tests/playback.test.ts \
   tests/port-plan.test.ts \

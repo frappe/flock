@@ -105,27 +105,10 @@ Additional environment configuration: `PUBLIC_IP` (public media/TURN IP, require
 
 See [TURN and public development](adr/0002-turn-public.md) for peer restrictions, certificate trust and reachability qualification.
 
-## Isolated local pilot
+## Operational & test harness invariants
 
-Use `.dev/control-bench/env/bin/python scripts/setup-suite-pilot.py` to provision the owned pilot from the verified adapter snapshot, then use `scripts/suite-pilot.sh start|stop|status`. The pilot runs with `FLOCK_RECORDING_REALM=pilot` (isolating recording DB rows from local `.dev` calls sharing `control.localhost`) and consumes packed SDK assets. Refresh an already installed dependency tree inside the owned snapshot with:
-
-```bash
-yarn build
-cp -a packages/core/dist/. .dev/suite-pilot/source/node_modules/@finch/core/dist/
-cp -a packages/vue/dist/. .dev/suite-pilot/source/node_modules/@finch/vue/dist/
-npm --prefix .dev/suite-pilot/source/frontend run build
-python3 scripts/check-suite-pilot-assets.py
-```
-
-Pilot proxy and operational script invariants:
-
-- **Pilot share proxy (`scripts/pilot-share-proxy.ts`)**: Rejects Frappe legacy `cmd` selectors in query strings, JSON bodies, and URL-encoded forms (and refuses multipart bodies with HTTP `415`) before proxy routing so allowed endpoints cannot invoke arbitrary Frappe RPCs; keys rate limits from Cloudflare's `cf-connecting-ip` (stripping `Forwarded` / `X-Forwarded-For`) or a shared local loopback bucket. Never probe a pilot while the public share tunnel may be active.
-- **Asset & account tooling**: `scripts/pilot_assets.py` verifies source/build timestamps under a snapshot check so concurrent builds never publish mismatched asset pairs. `scripts/setup-suite-team-accounts.py` saves generated credentials before creating Suite user records so interrupted runs remain recoverable.
 - **Operational checks**: `scripts/check-ports.mjs` keeps endpoint listeners bound to detect endpoint-vs-relay overlap while probing relay ports individually so testing 12,001 UDP ports never hits `EMFILE`. `scripts/control-readiness.py` counts Gunicorn serving workers (`>= 2`) under `/proc/<pid>/task/<pid>/children` rather than master PID age because graceful `SIGHUP` reload retains the master process.
 - **Cleanup invariants**: `benchmark_cleanup.py` chunks `DELETE ... LIMIT 5000` inside one uncommitted transaction so project deletion stays atomic without oversized single statements. `node_fixture_cleanup.py` verifies live ownership via `owner.pid` and refuses to delete a directory whose `Project` is absent if any owned table still holds orphaned project rows. `tests/fixtures/node-control.ts` resolves physical `realpathSync` custody paths to match Control's server-side checks.
-
-## Browser & native test harness invariants
-
 - **Progress & stats epochs (`tests/browser/progress.ts`)**: Poll only the expected recovery transition—never wrap unaffected-path progression assertions in retry loops. Receive stats epochs advance when `setLocalDescription` commits an `answer` (`observeReceiveEpochs`), `sampleInbound` waits at most `1,500 ms` inside a single settled epoch across both Chromium receiver stats and Firefox PeerConnection stats (gating Firefox's first-audio warmup only when audio receivers are expected), and positive progression in the new native epoch (or `requestVideoFrameCallback` / `MediaStreamTrackProcessor` decoded frames when elements are scrolled or compositor-delayed, or distinct progress timestamps on Firefox audio counter resets) proves delivery.
 - **Speaker latency, demand & metering**: Speaker-switch timing reads only the measured receiver per poll (`40 Hz` multi-receiver stats polling perturbs load) or observes decoded audio RMS. `VideoDemand` sorts SSRC reports canonically and verifies real decoded FPS instead of browser-dependent `T2` metadata. `metering.spec.ts` mutes senders intentionally during boundary quiescence (`METER_QUIET_MS`) and waits for accepted watermark timestamps on both boundaries.
-- **Native Worker & browser isolation**: `tests/audio-level-window.test.ts` paces RTP packets from a dedicated Node `worker_thread` and synchronizes via `worker.dump()` so event-loop blocks do not starve packet transmission. `tests/fixtures/supervisor-process.ts` scans `/proc/self/task/<tid>/children` across worker threads. `tests/integration.test.ts` never force-retires retained owner generations to reuse a fixture; `seamless-renewal.spec.ts` launches all browsers before issuing short-lived initial grants. `tests/fixtures/suite-adapter/prepare_crosshost.py` cleans only explicitly owned remote directories after reading results. External browser engine workarounds live in the test harness (`group-mixed.spec.ts` separate source Chromium for WebAudio limits, `daily-features.spec.ts` `bringToFront()` for Firefox `enumerateDevices`, `video-health.spec.ts` coturn protocol log for Firefox 486 visibility, and `check-suite-pilot.ts` `TURN_LISTEN_IP` hairpinning / `prflx` allowance).
+- **Native Worker & browser isolation**: `tests/audio-level-window.test.ts` paces RTP packets from a dedicated Node `worker_thread` and synchronizes via `worker.dump()` so event-loop blocks do not starve packet transmission. `tests/fixtures/supervisor-process.ts` scans `/proc/self/task/<tid>/children` across worker threads. `tests/integration.test.ts` never force-retires retained owner generations to reuse a fixture; `seamless-renewal.spec.ts` launches all browsers before issuing short-lived initial grants. External browser engine workarounds live in the test harness (`group-mixed.spec.ts` separate source Chromium for WebAudio limits, `daily-features.spec.ts` `bringToFront()` for Firefox `enumerateDevices`, and `video-health.spec.ts` coturn protocol log for Firefox 486 visibility).

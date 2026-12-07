@@ -28,20 +28,3 @@ export function configureOwnedTurn(config, passwordFile, cliPort, lines, cliMaxO
     `cli-max-output-sessions=${cliMaxOutputSessions}`, 'max-allocate-lifetime=300',
   ].join('\n')+'\n');
 }
-
-function splitReceiveTurnProfile(participants, urls, minPort, maxPort) {
-  const userQuota = (2 + 1 + 1) * urls.length;
-  const totalQuota = participants * userQuota;
-  if (totalQuota > maxPort - minPort + 1)
-    throw new Error('Split receive TURN quota exceeds the relay port pool');
-  return Object.freeze({ urls: Object.freeze(urls), minPort, maxPort, userQuota, totalQuota });
-}
-
-const publicHost = process.env.PUBLIC_IP ?? '127.0.0.1';
-export const suitePilotTurn = splitReceiveTurnProfile(25, [
-  `turn:${publicHost}:13479?transport=udp`,
-  `turn:${publicHost}:13479?transport=tcp`,
-], 50650, 50849);
-export const suiteCrosshostTurn = splitReceiveTurnProfile(2, [
-  `turn:${publicHost}:13478?transport=udp`,
-], 50620, 50640);

@@ -27,12 +27,3 @@ test('production Worker ports exclude TURN and the isolated fixture block',async
  assert.throws(()=>workerPortPlan(50089,2),/reserved/);
  assert.throws(()=>workerPortPlan(65535,2),/invalid/);
 });
-
-test('the additional Suite pilot relay ports avoid tracked fixture sockets',async()=>{
- const {suitePilotTurn}=await import('../scripts/turn-config.mjs');
- const hits=[...files('tests'),...files('scripts')]
-  .filter(f=>!f.endsWith('port-plan.test.ts')&&!f.endsWith('turn-config.mjs'))
-  .flatMap(f=>[...readFileSync(f,'utf8').matchAll(/\b(50\d{3})\b/g)]
-   .flatMap(m=>{const p=Number(m[1]);return p>=50800&&p<=suitePilotTurn.maxPort?[`${f}:${p}`]:[];}));
- assert.deepEqual(hits,[]);
-});
