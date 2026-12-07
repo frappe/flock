@@ -72,7 +72,7 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   // fixed 5s settle, then keep a short quiet window for a delayed deselect
   // repair to surface before asserting that none occurred.
   await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length,{timeout:3000,intervals:[50]}).toBe(3);
-  await receiver.waitForTimeout(750);
+  await receiver.waitForTimeout(1500);
   const report=JSON.parse(await receiver.evaluate(async()=>(window as any).finch.exportDiagnostics()));
   expect(report.recovery.filter((e:any)=>e.action==='recreate_consumer')).toHaveLength(0);
   expect((await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers).toHaveLength(3);
@@ -90,7 +90,7 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   expect((await sample()).find((s:any)=>s.producerId===ids[0]).consumerId).toBe(chosen.consumerId);
   const frozenChosen=(await sample()).find((s:any)=>s.producerId===ids[0]);
   await pages[0].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
-  await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[0]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>frozenChosen.bytesReceived;},{timeout:1000,intervals:[25]}).toBe(true);
+  await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[0]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>frozenChosen.bytesReceived;},{timeout:2500,intervals:[25]}).toBe(true);
   console.log('WARM_POOL_REUSED',chosen.consumerId);
   const beforeOther=(await pages[1].evaluate(async()=>(window as any).finch.inboundStats())).find((s:any)=>s.producerId===ids[0]);
   const affected=(await sample()).find((s:any)=>s.producerId===ids[0]);

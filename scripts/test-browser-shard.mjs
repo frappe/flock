@@ -96,40 +96,43 @@ const weightOf = name => weights[name] ?? defaultWeight;
 // `makespan()` replays exactly that order, so the seconds it prints are the
 // timeline CI actually sees. Warm-cache run 47721282600 measured
 // 258.4/257.8/204.6 body seconds and 135/150/109s suites. This plan redistributes
-// the same 720.8s to 244.5/235.2/241.0 and keeps every spec exactly once.
+// the same 720.8s to 248.8/220.7/251.3 and keeps every spec exactly once.
 //
 // 1. video-health ('v') is the only video-heavy suite here. Its eight tests are
 //    parallel, so both workers share the tail instead of one worker blocking for
-//    102s; the other files are light enough to keep the body near 240s. No
+//    102s; the other files are light enough to keep the body near 250s. No
 //    ten-peer group suite runs in this shard, so the 3s
 //    detector windows and the 9s transport-repair budget keep their CPU.
 //    sharded-media lives here, not in shard 2: its four multi-worker mediasoup
 //    tests must never start while seamless-renewal's seven workers are holding
 //    the strict 300ms gap budget. platform-hooks moved the other way to keep
 //    the shard totals where they were.
-// 2. Shard 2 holds no video-* spec, no group-calls-large and no sharded-media.
-//    seamless-renewal ('s') is the last heavy file; only the single-process
-//    small-session and worker-failure sort after it, so they run on the other
-//    worker while the renewal holds CPU and the tail stays under 10s.
-// 3. group-calls-large ('g') finishes by ~50s, while video-demand and
-//    video-receive-health ('v') start after ~84s, so the ten-peer decode never
-//    competes with either receive-health video suite.
+// 2. Shard 2 holds no video-* spec, no group-calls-large, no sharded-media and
+//    nothing that sorts after seamless-renewal ('s'). small-session and
+//    worker-failure moved out (to shards 3 and 1); group-screen and roster moved
+//    in to keep the total near 221s. All ~188s of earlier work is shared by both
+//    workers, the last earlier file drains by ~95s, and nothing dispatches after
+//    seamless-renewal, so it finishes alone at ~125s with no competing
+//    video/server spec on its 300ms ingress gap budget.
+// 3. group-calls-large ('g') gets an early worker and finishes by ~50s, while
+//    video-demand and video-receive-health ('v') start after ~91s, so the
+//    ten-peer decode never competes with either receive-health video suite.
+//    small-session ('s') finishes before video-receive-health gets going.
 const plan = [
   [
     'video-health.spec.ts',
     'health-snapshot.spec.ts',
     'lifecycle.spec.ts',
-    'roster.spec.ts',
     'recovery-crash.spec.ts',
     'lease-fanout.spec.ts',
     'guests-lobby.spec.ts',
     'audio-selection.spec.ts',
     'inventory-faults.spec.ts',
     'layer-continuity.spec.ts',
-    'group-screen.spec.ts',
     'media-health.spec.ts',
     'renewal.spec.ts',
     'sharded-media.spec.ts',
+    'worker-failure.spec.ts',
   ],
   [
     'seamless-renewal.spec.ts',
@@ -148,8 +151,8 @@ const plan = [
     'frameworks.spec.ts',
     'room-collaboration.spec.ts',
     'platform-hooks.spec.ts',
-    'small-session.spec.ts',
-    'worker-failure.spec.ts',
+    'group-screen.spec.ts',
+    'roster.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
@@ -173,6 +176,7 @@ const plan = [
     'repair-authority.spec.ts',
     'video-demand.spec.ts',
     'recovery.spec.ts',
+    'small-session.spec.ts',
     'video-receive-health.spec.ts',
   ],
 ];

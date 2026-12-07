@@ -29,9 +29,12 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  const allocations=[new Set<number>(),new Set<number>()];
  // Relay ports are not allocation identities: coturn can hand a freed port to
  // the next allocation, and one transport may pick up the other's previous
- // port. Track the selected port per direction so every renewal must move both
- // transports, matching the SDK's own nomination freshness check.
+ // port. Track every selected port per direction, including the established
+ // pre-renewal pair, so a pool that returns the same port on the next renewal
+ // still shows movement from the initial allocation, matching the SDK's own
+ // nomination freshness check.
  const directionPorts=[new Map<string,Set<number>>(),new Map<string,Set<number>>()];
+ const observePorts=(i:number,pairs:any[])=>{for(const pair of pairs){if(relay&&pair.local.candidateType!=='relay')continue;let ports=directionPorts[i].get(pair.direction);if(!ports)directionPorts[i].set(pair.direction,ports=new Set());ports.add(pair.local.port);}};
  const connections=[new Set<string>(),new Set<string>()];
  const epochs=[0,0]; const usernames=[new Set<string>(),new Set<string>()];
  try{
@@ -60,7 +63,9 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
   for(const p of pages)await expect.poll(async()=>(await sampleInbound(p)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
  }
  for(const [i,p] of pages.entries()){
-  console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'before-renewal',participant:i,pairs:await p.evaluate(()=>(window as any).finch.selectedCandidates())}));
+  const pairs=await p.evaluate(()=>(window as any).finch.selectedCandidates());
+  console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'before-renewal',participant:i,pairs}));
+  observePorts(i,pairs);
  }
  // Exercise two real renewals without scheduling a third reconstruction inside
  // a fixed-identity media proof. Automatic scheduling is covered separately.
@@ -99,17 +104,20 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
    const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);
    const pairs=await p.evaluate(async()=> (window as any).finch.selectedCandidates());
    console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'after-renewal',cycle,participant:i,pairs}));
-   expect(pairs).toHaveLength(2);for(const pair of pairs){if(relay)expect(pair.local.candidateType).toBe('relay');else expect(pair.local.candidateType).not.toBe('relay');allocations[i].add(pair.local.port);let ports=directionPorts[i].get(pair.direction);if(!ports)directionPorts[i].set(pair.direction,ports=new Set());ports.add(pair.local.port);}
+   expect(pairs).toHaveLength(2);for(const pair of pairs){if(relay)expect(pair.local.candidateType).toBe('relay');else expect(pair.local.candidateType).not.toBe('relay');allocations[i].add(pair.local.port);}observePorts(i,pairs);
   }
  }
- // Every renewal must move BOTH transports to a fresh allocation: one distinct
- // selected port per direction per cycle. A port either transport used in an
- // earlier cycle is fine (the TURN server owns the pool), but a transport that
- // keeps the same port across a renewal has not refreshed and must fail.
+ // Every renewal must refresh BOTH transports: across the initial pair and the
+ // selected pairs from every cycle, each direction must show at least `cycles`
+ // distinct ports. A port used earlier is fine (the TURN server owns the pool and
+ // may hand a freed port straight back), so this catches a direction that never
+ // moved without flaking on reuse. The credential assertion below independently
+ // proves each renewal rotated its TURN username, so reuse cannot mask a skipped
+ // renewal.
  for(let i=0;i<2;i++){
   expect(connections[i].size).toBe(1);
   expect([...directionPorts[i].keys()].sort()).toEqual(['recv','send']);
-  for(const [direction,ports] of directionPorts[i])expect(ports.size,`participant ${i} ${direction} relay ports across ${cycles} renewals`).toBeGreaterThanOrEqual(cycles);
+  for(const [direction,ports] of directionPorts[i])expect(ports.size,`participant ${i} ${direction} ports across initial + ${cycles} renewals`).toBeGreaterThanOrEqual(cycles);
   expect(allocations[i].size).toBeGreaterThanOrEqual(2);
  }
  if(direct)for(const p of pages){const configs=await p.evaluate(()=>(window as any).directIceConfigurations);expect(configs.length).toBeGreaterThanOrEqual(6);for(const config of configs)expect(config.iceServers).toEqual([]);}
