@@ -99,33 +99,44 @@ const weightOf = name => weights[name] ?? defaultWeight;
 // second on worker 1, and each worker takes the next file as it frees up.
 // `makespan()` replays exactly that order, so the seconds it prints are the
 // timeline CI actually sees. Warm-cache run 47726236620 measured 643.9s of
-// test bodies; this plan redistributes them to 217.4/200.7/225.8 body seconds
-// with parallel-file makespans of ~110.5/116.2/114.3s — every shard stays
+// test bodies; this plan redistributes them to 220.9/200.8/222.2 body seconds
+// with parallel-file makespans of ~113.6/116.2/113.3s — every shard stays
 // strictly below the 180s budget, and every spec runs exactly once.
+//
+// Two membership choices exist only to keep alphabetically adjacent heavy
+// specs apart, never for weight:
+//   - camera-publish ('c') buffers audio-selection ('a') in shard 1: it sorts
+//     between audio-selection and guests-lobby, so guests-lobby dispatches one
+//     worker slot later instead of starting while audio-selection's 1s speaker
+//     switch runs. It was briefly in shard 3 and moved back here.
+//   - diagnostics ('d') buffers daily-features ('d', 10-peer room) in shard 3:
+//     it sorts between daily-features and group-calls-large, so the second
+//     ten-peer room dispatches later instead of contending from the start. It
+//     moved back here from shard 2.
 //
 // 1. video-health ('v') is the only video-heavy suite here. Its eight tests are
 //    parallel, so both workers share the tail instead of one worker blocking for
-//    100.5s; the other files are light enough to keep the body near 217.4s. No
+//    100.5s; the other files are light enough to keep the body near 220.9s. No
 //    ten-peer group suite runs in this shard, so the 3s
 //    detector windows and the 9s transport-repair budget keep their CPU.
 //    sharded-media lives here, not in shard 2: its four multi-worker mediasoup
 //    tests must never start while seamless-renewal's seven workers are holding
-//    the strict 300ms gap budget. group-join keeps this shard's early slot
-//    after media-health moved to shard 2; camera-publish moved out to shard 3
-//    and publication to shard 2 so the three totalled at 217.4s.
+//    the strict 300ms gap budget. group-join also keeps this shard's early slot
+//    after media-health moved to shard 2; camera-publish sits ahead of
+//    guests-lobby as the alphabetical buffer described above.
 // 2. Shard 2 holds no video-* spec, no group-calls-large, no sharded-media and
 //    nothing that sorts after seamless-renewal ('s'). All ~83s of earlier work
 //    is shared by both workers, and nothing dispatches after seamless-renewal, so
 //    it finishes alone at ~116.2s with no competing video/server spec on its
-//    300ms ingress gap budget. diagnostics moved here from shard 3, publication
-//    from shard 1.
-// 3. group-calls-large ('g') gets an early worker and finishes by ~35s, while
-//    video-demand and video-receive-health ('v') start after ~78s, so the
-//    ten-peer decode never competes with either receive-health video suite.
-//    video-receive-health's five parallel tests keep the tail at ~114.3s; the
+//    300ms ingress gap budget. moderation moved here from shard 3, alongside
+//    publication from shard 1.
+// 3. group-calls-large ('g') gets an early worker while diagnostics ('d')
+//    buffers daily-features so the second ten-peer room dispatches later;
+//    video-demand and video-receive-health ('v') start after ~78s, so
+//    the ten-peer decode never competes with either receive-health video suite.
+//    video-receive-health's five parallel tests keep the tail at ~113.3s; the
 //    parallel daily-features, metering and repair-authority files also spread
-//    across the workers instead of blocking one. camera-publish moved here from
-//    shard 1 to fill the light early slot.
+//    across the workers instead of blocking one.
 const plan = [
   [
     'video-health.spec.ts',
@@ -141,6 +152,7 @@ const plan = [
     'sharded-media.spec.ts',
     'worker-failure.spec.ts',
     'group-join.spec.ts',
+    'camera-publish.spec.ts',
   ],
   [
     'seamless-renewal.spec.ts',
@@ -161,13 +173,12 @@ const plan = [
     'platform-hooks.spec.ts',
     'group-screen.spec.ts',
     'roster.spec.ts',
-    'diagnostics.spec.ts',
     'publication.spec.ts',
+    'moderation.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
     'lost-join-reply.spec.ts',
-    'moderation.spec.ts',
     'group-speaker.spec.ts',
     'activation.spec.ts',
     'permission-renewal.spec.ts',
@@ -179,13 +190,13 @@ const plan = [
     'group-mixed.spec.ts',
     'simulcast-fallback.spec.ts',
     'metering.spec.ts',
-    'camera-publish.spec.ts',
     'daily-features.spec.ts',
     'repair-authority.spec.ts',
     'video-demand.spec.ts',
     'recovery.spec.ts',
     'small-session.spec.ts',
     'video-receive-health.spec.ts',
+    'diagnostics.spec.ts',
   ],
 ];
 

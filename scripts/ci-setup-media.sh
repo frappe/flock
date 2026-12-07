@@ -48,10 +48,15 @@ media_setup() {
   pids+=("$!")
   names+=(captions)
   # Browser jobs need Chromium in the Playwright cache before the shard runs.
+  # A restored cache normally has it; an unexpectedly empty one still installs.
   if [[ "${CI_SETUP_PLAYWRIGHT:-0}" == 1 ]]; then
-    run_job playwright yarn playwright install chromium &
-    pids+=("$!")
-    names+=(playwright)
+    if [[ "${CI_PLAYWRIGHT_CACHED:-0}" == 1 ]] && compgen -G "${HOME}/.cache/ms-playwright/chromium-*" >/dev/null; then
+      printf 'playwright setup: cached\n'
+    else
+      run_job playwright yarn playwright install chromium &
+      pids+=("$!")
+      names+=(playwright)
+    fi
   fi
   for index in "${!pids[@]}"; do
     if ! wait "${pids[$index]}"; then
