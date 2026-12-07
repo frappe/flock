@@ -1,4 +1,4 @@
-import { AuthorizationError, Call } from "@finch/core";
+import { AuthorizationError, Call, attachTrack } from "@finch/core";
 const params = new URLSearchParams(location.search);
 const requestTimeout = Number(params.get("requestTimeout"));
 const call = new Call({
@@ -24,29 +24,37 @@ const status = (s: string) => {
 const error = (e: Error & { code?: string }) =>
   status(`${e.name}: ${e.code ?? ""} ${e.message}`);
 call.onError = error;
+const detachments = new Map<string, () => void>();
+const clearRemote = () => {
+  for (const detach of detachments.values()) detach();
+  detachments.clear();
+  $("remote").replaceChildren();
+};
 call.onStateChange = (state) => {
   status(state);
   if (state === "closed") {
-    $("remote").replaceChildren();
+    clearRemote();
     ($("local") as HTMLVideoElement).srcObject = null;
   }
 };
 call.onTrack = (track, id) => {
+  detachments.get(id)?.();
+  detachments.delete(id);
   const el = document.createElement(track.kind === "video" ? "video" : "audio");
   el.id = id;
   el.autoplay = true;
   if (el instanceof HTMLVideoElement) el.playsInline = true;
-  el.srcObject = new MediaStream([track]);
   $("remote").append(el);
-  void el.play().catch((error: unknown) => {
-    // Replacement can abort an old pending play after the new call is joined.
-    if ((error as {name?: string})?.name === 'AbortError' &&
-        (!el.isConnected || track.readyState === 'ended' ||
-         !(el.srcObject as MediaStream | null)?.getTracks().includes(track))) return;
-    status("Click the page to enable remote audio");
-  });
+  detachments.set(
+    id,
+    attachTrack(el, track, () => status("Click the page to enable remote audio")),
+  );
 };
-call.onTrackClosed = (id) => document.getElementById(id)?.remove();
+call.onTrackClosed = (id) => {
+  detachments.get(id)?.();
+  detachments.delete(id);
+  document.getElementById(id)?.remove();
+};
 const action = (id: string, fn: () => Promise<unknown>) => {
   $(id).onclick = () => {
     void fn().catch(error);
@@ -78,7 +86,7 @@ action("leave", async () => {
   for (const button of buttons) button.disabled = true;
   try {
     await call.leave();
-    $("remote").replaceChildren();
+    clearRemote();
     ($("local") as HTMLVideoElement).srcObject = null;
   } finally {
     for (const button of buttons) button.disabled = false;

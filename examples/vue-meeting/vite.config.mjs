@@ -7,8 +7,8 @@ export default {
     name: "standalone-demo-backend",
     apply: "build",
     buildStart() {
-      const backend = readFileSync(existsSync(source) ? source : "dist/demo-backend.mjs");
-      this.emitFile({ type: "asset", fileName: "demo-backend.mjs", source: backend });
+      if (!existsSync(source)) return;
+      this.emitFile({ type: "asset", fileName: "demo-backend.mjs", source: readFileSync(source) });
     },
   }],
 };

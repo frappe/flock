@@ -4,7 +4,4 @@ import {defineConfig} from '@playwright/test';
 export default defineConfig({
  ...fault,
  testMatch:/(?:daily-features|central-local|metering)\.spec\.ts/,
- webServer:[
-  ...fault.webServer as {command:string;cwd:string;url:string;reuseExistingServer:boolean}[],
- ].map((server,index)=>({...server,env:{DEMO_PORT:String(7892+index)}})),
 });

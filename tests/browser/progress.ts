@@ -13,15 +13,7 @@ export async function progressUntil(
   throw new Error(`Media did not recover or give up within ${timeout}ms`);
 }
 
-import {test, expect, type BrowserContext} from '@playwright/test';
-import {waitForTurnReplayCapacity} from './turn-replay-capacity';
-
-// Isolated --repeat-each replays use a new worker per case. The beforeAll hook
-// has its own setup clock; the original test and media budgets stay unchanged.
-if(process.env.FLOCK_TURN_REPLAY_CAPACITY==='1')test.beforeAll(async()=>{
-  test.setTimeout(360000);
-  await waitForTurnReplayCapacity();
-});
+import {expect, type BrowserContext} from '@playwright/test';
 
 /** Native receive stats can disappear/reset between an offer and its answer.
  * An epoch ends at the completed answer, rather than halfway through negotiation. */
@@ -90,8 +82,8 @@ export async function sampleInbound(page:import('@playwright/test').Page, requir
       const pending=()=>[...(w.receiveNegotiations??[])].some((pc:any)=>pc.signalingState!=='closed');
       const rows=await w.finch.inboundStats();
       if(!pending() && epoch===(w.receiveEpoch??0)){
-        // Firefox can publish the answer before the first audio RTP report.
-        const warming=Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);
+        const expectsAudio=rows.some((r:any)=>r.kind==='audio')||(w.finch.getPublications?.().some((p:any)=>p.kind==='audio')??false);
+        const warming=expectsAudio && Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);
         if(!warming && requiredProducers.every(id=>rows.some((r:any)=>r.producerId===id))){
           const observation={wall:Date.now(),monotonic:performance.now(),peer:w.progressPeer,
             subject:(document.querySelector('#subject') as HTMLInputElement)?.value};

@@ -34,11 +34,14 @@ else:
     if (base / 'remote-path').exists():
         raise SystemExit('Existing runtime manifest: inspect/clean it before preparing another')
     remote = '/tmp/flock-suite-crosshost-' + uuid.uuid4().hex[:12]
-    # Playwright 1.58.2's pinned Chromium headless runtime, matching this repo.
-    chrome = pathlib.Path.home() / '.cache/ms-playwright/chromium_headless_shell-1208/chrome-headless-shell-linux64'
+    chrome_exe = pathlib.Path(subprocess.check_output(
+        ['node', '-e', "const {registry}=require('playwright-core/lib/server/registry/index');console.log(registry.findExecutable('chromium-headless-shell').executablePath())"],
+        text=True,
+    ).strip())
+    chrome = chrome_exe.parent
     node = pathlib.Path(shutil.which('node'))
     libraries = {}
-    for binary in [chrome / 'chrome-headless-shell', node]:
+    for binary in [chrome_exe, node]:
         output = subprocess.check_output(['ldd', str(binary)], text=True)
         for name, path in re.findall(r'\s+(\S+) => (/\S+)', output):
             if name not in ['libc.so.6', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1']:

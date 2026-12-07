@@ -50,7 +50,7 @@ def assess(health_file):
             and all(isinstance(p, dict) and alive(p) for p in processes)):
         return dict(status='unavailable')
     now = now_ms()
-    if heartbeat > now + 9 or now + MARGIN_MS >= deadline:
+    if heartbeat > now or now + MARGIN_MS >= deadline:
         return dict(status='unavailable')
     return dict(status='ready', generation=generation, remainingMs=deadline - now - MARGIN_MS)
 

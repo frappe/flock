@@ -2,8 +2,8 @@ import { createServer, request as httpRequest } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve, extname } from "node:path";
 
-export function startDemoBackend(defaultPort) {
-  const port = Number(process.env.DEMO_PORT ?? defaultPort);
+export function startDemoBackend(defaultPort, portEnv = "DEMO_PORT") {
+  const port = Number(process.env[portEnv] ?? defaultPort);
   const gateway = `http://127.0.0.1:${process.env.SERVER_PORT ?? 7880}`;
   // Only this trusted, local demo backend reads alpha's credential. Never serve this file or credentials.
   const { secret } = JSON.parse(
