@@ -166,7 +166,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
   await until(()=>lines.includes('replacement'));
   assert.deepEqual(lines,['first','replacement']);
   await firstRoom.close();
-  meter.checkpoint();
+  await meter.checkpoint();
   assert.deepEqual(observations.map(row=>row.cumulative).sort(),['2400','4800']);
   assert.equal(new Set(observations.map(row=>row.source_id)).size,2);
  }finally{

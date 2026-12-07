@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Spool} from '../packages/server/src/metering/spool.js';
+import {ProcessingMeter} from '../packages/server/src/metering/processing.js';
 test('coalesced observations preserve exact octets, contiguous milliseconds and restart custody',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'coalesce-')),path=join(dir,'spool.sqlite');let spool=new Spool(path);
  const base={project:'p',connection:'c',boot_id:'b',execution_generation:'g'};
@@ -76,4 +77,19 @@ test('overlapping native transport observations stay within control liveness bou
   assert.equal(measured.at(-1).cumulative,'20001');
   assert.equal(spool.health().pending,0);
  }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('final processing checkpoint re-observes a row that changes during close',async()=>{
+ const observations:any[]=[],finishes:string[]=[];
+ let mutate=()=>{};
+ const meter=new ProcessingMeter({observeMany:async rows=>{observations.push(...rows);mutate();},finish:async source=>{finishes.push(source);}},'boot');
+ const producer=meter.open(()=>({project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)+60}),'producer');
+ producer.ready();
+ producer.samples(10);
+ mutate=()=>{producer.ready();producer.samples(5);mutate=()=>{};};
+ await meter.checkpoint(true);
+ assert.equal(observations.length,2);
+ assert.equal(observations[0].cumulative,'10');
+ assert.equal(observations[1].cumulative,'15');
+ assert.equal(finishes.length,1);
 });
