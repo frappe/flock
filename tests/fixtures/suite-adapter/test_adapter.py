@@ -62,7 +62,6 @@ class AdapterTest(unittest.TestCase):
         class Remote(self.a.Authority):
             def __init__(self,route):pass
             def call(_,path,payload=None):
-                # No external calls with a held DB row lock.
                 assert not getattr(outer.held,'yes',False),path
                 with outer.mutex:
                     outer.calls.append((path,copy.deepcopy(payload)))

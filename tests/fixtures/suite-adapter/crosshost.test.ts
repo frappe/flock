@@ -112,7 +112,6 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
    const previous=sockets[1].connections,previousFresh=fresh.filter(row=>row.status===200).length,previousFailed=failedFresh;
    await host.context().setOffline(true);sockets[1].disconnect();
    await expect(host.getByRole('status')).toHaveText('Reconnecting');
-   // Hold outage across the first retry, then restore request connectivity.
    await new Promise(r=>setTimeout(r,800));
    expect(failedFresh).toBeGreaterThan(previousFailed);
    await host.context().setOffline(false);
@@ -138,7 +137,6 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
    }
    console.log('RECOVERY_SELECTED_ICE_PATHS',relay?'forced-relay-udp':'direct');
   };
-  // Recovery must acquire desired sources and resume decoded media without a toggle.
   const before=await capture(host);
   await interrupt();
   await expect.poll(async()=>(await capture(host)).calls).toBeGreaterThan(before.calls);
@@ -148,7 +146,6 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
   }
   await checkPaths();
   console.log('RECOVERY_RESTORED_BIDIRECTIONAL_MEDIA',JSON.stringify({failedFresh}));
-  // An explicit mute removes capture intent; recovery must only restore camera.
   await host.getByRole('button',{name:'Mute microphone',exact:true}).click();
   await expect(peer.locator('audio')).toHaveCount(0);
   await interrupt();
@@ -159,7 +156,6 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
   console.log('MUTED_RECOVERY_RECEIVED_AUDIO',JSON.stringify(await checkDecodedAudio(host)));
   await checkPaths();
   console.log('RECOVERY_PRESERVED_MUTED_MICROPHONE',JSON.stringify({failedFresh}));
-  // Hold an actual successful callback response while Leave cancels the activation.
   let held=false,release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   await host.route('**/suite.meet.api.internal_sdk.fresh_grant',async route=>{
@@ -173,7 +169,6 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
   const left=await capture(host),connections=sockets[1].connections;
   expect(left.live).toEqual([]);
   release();
-  // Exceed the complete normal retry schedule; catch late admission or capture.
   await new Promise(r=>setTimeout(r,5000));
   expect(await capture(host)).toEqual(left);expect(sockets[1].connections).toBe(connections);
   await expect(host.getByRole('button',{name:'Join',exact:true})).toBeVisible();

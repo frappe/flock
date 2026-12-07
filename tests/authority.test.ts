@@ -28,7 +28,6 @@ test('action grants, fresh reconnect, live renewal and typed moderation receipts
    assert.equal((await c.request('consume',{})).error.code,'action_denied');
    const fresh=await mint({actions:[]});assert.equal((await c.request('renew',fresh)).result.renewed,true);
    assert.equal((await c.request('renew',fresh)).error.code,'grant_replayed');
-   // Fresh grant replaces the old attachment, including its transports.
    const next=await mint(); const d=client(base.replace('http:','ws:')+'/signal');sockets.push(d.ws);await d.ready;
    const replaced=new Promise<string>(r=>c.ws.once('close',(_,reason)=>r(reason.toString())));
    assert.ok((await d.request('join',{...next,protocol:1})).result);

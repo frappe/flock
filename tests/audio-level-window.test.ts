@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import {Worker} from 'node:worker_threads';
 import * as mediasoup from 'mediasoup';
 
-// The observer's JS callback must not also own the clock feeding native RTP.
-// A blocked callback thread otherwise stops input and falsely blames the SFU.
 const pacedSender=`
  const {parentPort,workerData}=require('node:worker_threads');
  const {createSocket}=require('node:dgram');

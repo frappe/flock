@@ -32,7 +32,6 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
   const cpu=()=>[String(hostPid),...readFileSync(`/proc/${hostPid}/task/${hostPid}/children`,'utf8').trim().split(/\s+/)].filter(Boolean).map(pid=>{const f=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ');return {pid,ticks:Number(f[11])+Number(f[12])};});
   const cpuBefore=cpu(),cpuAt=Date.now();
   const tone=root+'/tone.wav';writeTone(tone);
-  // Dedicated capture source avoids WebAudio device limits in the large generator.
   const sourceBrowser=await browser.browserType().launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--use-file-for-fake-audio-capture='+tone]});
   try{
    for(let i=0;i<realBrowserCount;i++){

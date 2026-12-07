@@ -42,7 +42,6 @@ class Decoder(unittest.TestCase):
                     self.assertIn('silent', result.stdout + result.stderr)
 
     def test_decodes_moving_video_and_rejects_repeated_keyframes(self):
-        # Encode moving frames locally so the test also runs before any scale benchmark.
         ivf = subprocess.check_output([
             ROOT / '.dev/captions/bin/ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
             'testsrc2=size=160x120:rate=30', '-frames:v', '40', '-c:v', 'libvpx',

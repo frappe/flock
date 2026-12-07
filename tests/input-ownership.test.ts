@@ -45,8 +45,6 @@ test('screen publishing favors display detail and caps capture at 1080p',async(t
   frameRate:{ideal:10,max:20},
  }});
 });
-// The real dependency completion seam: queue resolved, Producer not assigned yet.
-// Private setup only supplies authenticated media ownership, without sockets/devices.
 for(const transfer of ['renewal-retained','renewal-published','repair-retained','repair-published','leave','unpublish'])test(`resolved AwaitQueue replacement respects ${transfer} ownership`,async()=>{
  const old=new Track(),candidate=new Track(),p=make(old),c:any=new Call(),q=new AwaitQueue();
  c.state='joined';c.publications.set('mic',p);c.desired.add('mic');c.request=async()=>({});

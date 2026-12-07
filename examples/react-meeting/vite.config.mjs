@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 
-// A built demo can be copied and rebuilt outside the Flock checkout.
 const source = "../two-person/backend.mjs";
 export default {
   plugins: [{

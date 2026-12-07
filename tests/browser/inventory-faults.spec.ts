@@ -23,14 +23,12 @@ test('lost inventory events reconcile exact publications; reset/missing stats an
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const windowProgress=async()=>{const [x,y]=await Promise.all([sample(a),sample(b)]);const advances=(old:any[],next:any[])=>old.every((r:any)=>{const s=next.find((s:any)=>s.producerId===r.producerId);return !!s&&s.consumerId===r.consumerId&&s.bytesReceived>r.bytesReceived&&(r.kind!=='video'||s.framesDecoded>r.framesDecoded);});const [nextA,nextB]=await Promise.all([advancedFrom(x,()=>sample(a),advances,{label:'sender progress'}),advancedFrom(y,()=>sample(b),advances,{label:'receiver progress'})]);for(const [old,next] of [[x,nextA],[y,nextB]] as const){expect(old).toHaveLength(2);for(const r of old){const s=next.find((s:any)=>s.producerId===r.producerId);expect(s.consumerId).toBe(r.consumerId);expect(s.bytesReceived).toBeGreaterThan(r.bytesReceived);if(r.kind==='video')expect(s.framesDecoded).toBeGreaterThan(r.framesDecoded);}}};
   for(let i=0;i<3;i++)await windowProgress();
-  // Actual playback failure, while exact-path RTP and decode continue.
   const videoId=(await sample(b)).find((s:any)=>s.kind==='video').producerId;
   expect(await b.evaluate(async id=>{(window as any).rejectPlay=true;const el=document.getElementById(id) as HTMLVideoElement;el.pause();try{await el.play();return false;}catch{return el.paused;}},videoId)).toBe(true);
   for(let i=0;i<3;i++)await windowProgress();
   const report=JSON.parse(await b.evaluate(async id=> (window as any).finch.exportDiagnostics([{producerId:id,playRejected:true,paused:true}]),videoId));
   expect(report.playback).toEqual([{producerId:videoId,playRejected:true,paused:true}]);expect(report.recovery).toEqual([]);
   await b.evaluate(async id=>{(window as any).rejectPlay=false;await (document.getElementById(id) as HTMLVideoElement).play();},videoId);
-  // Reset and unavailable stats are unknown, never eligibility for repair.
   for(const mode of ['reset','missing']){
    await b.evaluate(mode=>{(window as any).statsMode=mode;},mode);
    const unknownAt=Date.now();

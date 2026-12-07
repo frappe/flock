@@ -71,7 +71,6 @@ export class SimulcastIngress {
         const index = this.encodingLayers.get(stat.ssrc) ?? (stat.rid && this.encodingLayers.get(stat.rid));
         if (typeof index !== 'number') continue;
         const layer = this.layers[index];
-        // The Worker includes repaired RTP in packetCount. Old RTX is not new media.
         const packets = stat.packetCount - stat.packetsRepaired;
         if (packets > layer.packets) {
           if (now - layer.last > liveMs) layer.liveSince = now;

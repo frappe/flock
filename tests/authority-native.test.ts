@@ -108,8 +108,6 @@ test('a short gateway scheduling stall preserves live resources before their dea
   const router=await worker.createRouter();
   const transport=await router.createDirectTransport();
   await deadlines(transport,bootMs()+3000,bootMs()+3000);
-  // Model a scheduling pause longer than the rejected 200 ms heartbeat
-  // budget while the independently scheduled supervisor remains active.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,350);
   await worker.dump();
   assert.equal(transport.closed,false);

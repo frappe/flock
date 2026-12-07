@@ -42,8 +42,6 @@ test('steady camera layer timing', async ({browser}) => {
           },
         });
         if (!useCanvas) return;
-        // Gecko's fake webcam accepts applyConstraints without pacing its
-        // frames. Drive a real canvas capture track at the requested cadence.
         const nativeCapture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
         navigator.mediaDevices.getUserMedia = async constraints => {
           if (!constraints?.video || constraints.audio) return nativeCapture(constraints);
@@ -134,8 +132,6 @@ test('steady camera layer timing', async ({browser}) => {
       }, producer);
     }
 
-    // Allow transport bandwidth estimation and encoder allocation to settle
-    // at the camera's original rate before applying the capture constraint.
     const expectedEncodings = browser.browserType().name() === 'chromium' ? 3 : 2;
     await expect.poll(() => publisher.evaluate(async () => {
       const sender = ((window as any).layerProbePeers as RTCPeerConnection[])
@@ -176,8 +172,6 @@ test('steady camera layer timing', async ({browser}) => {
       await poll();
       return {original, constrained: track.getSettings()};
     }, fps);
-    // Exclude the reconfiguration interval while retaining the last layer event
-    // before observation as each Consumer's starting state.
     await publisher.waitForTimeout(3000);
     const start = Date.now();
     await publisher.waitForTimeout(durationMs + 500);

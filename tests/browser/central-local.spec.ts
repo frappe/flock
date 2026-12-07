@@ -28,7 +28,6 @@ test('local Central receives a sealed real call once through retries', async ({ 
     console.log('CENTRAL_LOCAL_FLOW', run('publish').trim());
   } finally {
     await context.close(); demo.kill();
-    // Keep failed fixture evidence when normal delivery cannot finish.
     await expect.poll(()=>run('cleanup').trim(),{timeout:30_000}).toBe('cleaned');
   }
 });

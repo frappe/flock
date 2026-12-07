@@ -33,8 +33,6 @@ def cleanup(directory, root, parent=False):
     for p in projects:
         project=p['id']
         if not frappe.db.exists('Project',project):
-            # Bootstrap may have died before Project creation. Only remove its
-            # files if there are no orphaned project rows in any owned table.
             for table in tables:
                 quoted='`'+table.replace('`','``')+'`'
                 if frappe.db.sql(f'SELECT 1 FROM {quoted} WHERE project=%s LIMIT 1',project):return 'orphan_rows'

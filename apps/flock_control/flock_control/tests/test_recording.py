@@ -11,8 +11,6 @@ from flock_control.tests.test_processing_runs import session
 def capture_storage(monkeypatch, tmp_path):
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
     monkeypatch.setenv('FLOCK_RECORDING_REALM', uuid4().hex)
-    # The fixtures write small files and can run on a tmpfs. Keep production
-    # reservations and the production free-space floor out of these cases.
     for kind in ('RECORDING', 'TRANSCRIPTION'):
         monkeypatch.setenv(f'FLOCK_{kind}_CAPTURE_BYTES', str(1024**2))
         monkeypatch.setenv(f'FLOCK_{kind}_MIN_FREE_BYTES', '0')
@@ -45,7 +43,6 @@ def test_default_allowance_holds_a_whole_capture_at_the_encoder_peak():
 
     worker = Path(__file__).resolve().parents[4] / 'workers' / 'recording'
     media, renderer = ((worker / name).read_text() for name in ('media.ts', 'renderer.ts'))
-    # The allowance is derived from these encoder settings; changing them needs a new one.
     assert "'-maxrate','650k'" in media and "'-b:a','64k'" in media
     assert 'videoBitsPerSecond:550_000,audioBitsPerSecond:64_000' in renderer
     assert recording.CAPTURE_BYTES * 8 >= recording.PEAK_BITS_PER_SECOND * capture.CAP_MS / 1000

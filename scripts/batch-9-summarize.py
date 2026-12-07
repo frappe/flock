@@ -47,7 +47,6 @@ def summarize(path):
  for a,b in zip(hs,hs[1:]):
   a=a.get('hostMetrics',{});b=b.get('hostMetrics',{});an=net(a.get('network',{}).get('dev',''));bn=net(b.get('network',{}).get('dev',''));dt=(b.get('observedAt',0)-a.get('observedAt',0))/1000
   if an and bn and dt>0:rates.append([(bn[j]-an[j])*8/dt/1e6 for j in range(2)])
- # Host wrapper fields vary with instrumentation revision; keep the raw host metric keys visible.
  control={stage:pct([x['serverTiming'].get(stage,{}).get('elapsedMs') for x in ready.values()]) for stage in ['admit']}
  controlHeaders={stage:{metric:pct([float(m.group(1)) for x in ready.values() if (m:=re.search(metric+r';dur=([0-9.]+)',x['serverTiming'].get(stage,{}).get('serverTiming','')))]) for metric in ['control','project_lock','room_lock']} for stage in ['admit']}
  probes=[x for x in objects if 'probeSupervisorPid'in x];guard=[x for x in objects if 'admissionProbeStop'in x]

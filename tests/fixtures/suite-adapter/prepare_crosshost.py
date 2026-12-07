@@ -22,7 +22,6 @@ marker = 'flock-suite-crosshost-native-v1'
 if args.cleanup:
     remote = (base / 'remote-path').read_text().strip()
     assert re.fullmatch(r'/tmp/flock-suite-crosshost-[a-f0-9]{12}', remote)
-    # Fixed shape plus marker; never scan or remove other remote experiments.
     code = ('import pathlib,shutil;p=pathlib.Path(' + repr(remote) + ');'
             'assert (p/"owner-marker").read_text()==' + repr(marker) + ';shutil.rmtree(p)')
     import shlex

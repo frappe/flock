@@ -18,7 +18,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 NONCE = re.compile(r'[0-9a-f]{32}')
-# /proc/uptime floors to a centisecond; keep the gateway's 10 ms margin.
 MARGIN_MS = 10
 
 
@@ -68,7 +67,6 @@ def handler(secret_file, health_file):
                 self.send_error(404)
                 return
             body = json.dumps(dict(assess(health_file), nonce=nonce), separators=(',', ':')).encode()
-            # Read per request so a rotated secret applies without a restart.
             secret = secret_file.read_text(encoding='utf8').strip().encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')

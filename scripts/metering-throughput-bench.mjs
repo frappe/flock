@@ -6,9 +6,6 @@ import {setTimeout as delay} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import {Spool} from '../packages/server/src/metering/spool.ts';
 import {openStore} from '../packages/server/src/store.ts';
-// Run with: node_modules/.bin/tsx scripts/metering-throughput-bench.mjs [rooms] [participantsPerRoom]
-// Creates isolated authority fixtures and drains its own durable spool normally.
-// Serialize fixture creation, delivery and deletion with operator cleanup.
 if(process.env.FLOCK_BENCH_LOCKED!=='1'){
  const child=spawnSync('flock',[resolve('.dev/throughput-bench.lock'),process.execPath,...process.execArgv,...process.argv.slice(1)],{stdio:'inherit',env:{...process.env,FLOCK_BENCH_LOCKED:'1'}});
  process.exit(child.status??1);
@@ -46,12 +43,10 @@ try{
    if(leg==='duration'&&t===1)continue;
    const source=b.connection+'-t'+t+'-'+leg;sources.add(source);
    const utc=ms=>new Date(ms).toISOString().replace('T',' ').slice(0,-1);
-   // Gateway unions the two native transports into one connection observation per pass.
    rows.push({...b,source_id:source,boot_id:boot,leg_type:leg,cumulative:String(leg==='duration'?observed:tick*100),window_start:utc(leg==='duration'?previous:start),window_end:utc(now)});
   }
   spool.observeMany(rows,false,new Set(tick<=10?fixture.connections.map(b=>b.connection):[]));previous=now;
  }
- // Normal source retirement publishes the durable final partial observations.
  for(const source of sources)spool.finish(source);
  const records=spool.health().pending;let calls=0;const timings=[];
  const send=checkpoints=>{calls++;return store.call('usage-checkpoints',{checkpoints},t=>timings.push(t));};
@@ -66,6 +61,5 @@ try{
  assert.ok(deliveryRate>=generationRate*1.5,`delivery ${deliveryRate.toFixed(1)} lacks 50% headroom over generation ${generationRate}`);
 }finally{
  spool.close();
- // Pending or active evidence retains its fixture, including failed runs.
  execFileSync(resolve('.dev/control-bench/env/bin/python'),['-m','flock_control.benchmark_cleanup','--project',fixture.project],{stdio:'inherit'});
 }

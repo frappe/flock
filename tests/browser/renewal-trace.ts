@@ -1,5 +1,3 @@
-// Opt-in diagnostics. Trace numeric timing and media counters only. ICE
-// descriptions, candidate addresses, and signaling payloads stay in the browser.
 export function installRenewalTrace() {
   const trace: object[] = [];
   const peerIndices = new WeakMap<RTCPeerConnection, number>();
@@ -41,7 +39,6 @@ export function installRenewalTrace() {
     return work;
   };
 
-  // The handlers pass explicit descriptions for their offer/answer exchange.
   for (const method of ['setLocalDescription', 'setRemoteDescription'] as const) {
     const original = proto[method];
     proto[method] = function(this: RTCPeerConnection, ...args: unknown[]) {
@@ -73,8 +70,6 @@ export function startRenewalTrace() {
     element.requestVideoFrameCallback(frame);
   }
 
-  // Chromium's track processor observes decoded frames even when the video
-  // element is outside the viewport or its compositor callback is delayed.
   const Processor = w.MediaStreamTrackProcessor;
   const readers: ReadableStreamDefaultReader<VideoFrame>[] = [];
   if (Processor) {
@@ -95,8 +90,6 @@ export function startRenewalTrace() {
   }
   w.renewalTrace.readers = readers;
 
-  // One stats request per PC and one poll in flight. Sender and ICE observations
-  // run independently of the existing receiver continuity sampler.
   const lastReports = new Map<string, number>();
   let lastDemand: string | undefined;
   const lastParameters = new Map<string, string>();

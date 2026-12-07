@@ -88,8 +88,6 @@ async function fixture(browser:Browser){
   process.env.FLOCK_DATA_DIR=directory;
   writeFileSync(key,'local-caption-fixture',{mode:0o600});
   symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
-  // The standalone fixture can run without TURN. Firefox cannot pair its
-  // host candidates with the loopback-only gateway in that profile.
   if(browser.browserType().name()==='firefox'&&!env.TURN_SECRET_FILE&&!env.RTC_LISTEN_IP&&!env.RTC_ANNOUNCED_IP){
    const address=Object.values(networkInterfaces()).flat().find(row=>row?.family==='IPv4'&&!row.internal)?.address;
    if(address){
@@ -204,8 +202,6 @@ test('capacity and disconnect report status without interrupting media, then pro
   await expect.poll(async()=>Object.values((await state(b)).sources),{intervals:[50]}).toEqual(['unavailable','unavailable']);
   f.standIn.mode('ready');
   await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000,intervals:[50]}).toEqual(['ready','ready']);
-  // Kill the separate process after an upstream partial and before the
-  // utterance is committed. Playback continues to the non-subscriber.
   await Promise.all([play(a),play(b)]);
   await expect.poll(async()=>(await state(a)).items.some(item=>!item.final)).toBe(true);
   const oldIds=new Set((await state(a)).items.map(item=>item.id));
@@ -246,7 +242,6 @@ test('caption access is explicit, demotion clears a subscription and encrypted p
   expect((await state(b)).enabled).toBe(true);
   await a.evaluate(()=>(window as any).finch.moderateParticipant('Bilal','remove_participant'));
   expect((await state(b)).enabled).toBe(false);
-  // Inject legacy claims after admission to exercise the independent caption fence.
   const call=f.store.call.bind(f.store);
   f.store.call=async(method,body,observe)=>{
    const result=await call(method,body,observe);

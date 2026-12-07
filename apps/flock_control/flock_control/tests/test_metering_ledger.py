@@ -92,7 +92,7 @@ def test_evidence_exports_latest_accepted_event_window_per_source():
 
     before=sorted_rows()
     view=ledger.dispatch('usage-evidence',dict(project=b['project'],session=session))
-    assert sorted_rows()==before  # Read the scoped ledger without an InnoDB filesort.
+    assert sorted_rows()==before
     assert view['direct']=='250'
     assert len(view['watermarks'])==1
     mark=view['watermarks'][0]
@@ -124,7 +124,7 @@ def test_retirement_confirms_only_terminal_high_water_and_refuses_reappearance()
     ledger.accept(tail)
     assert receipt('1')==[]
     assert receipt('2')==[dict(identity=identity,sequence='2')]
-    assert ledger.accept(b)['quantity']=='100' # exact original retry, no new write
+    assert ledger.accept(b)['quantity']=='100'
     with pytest.raises(ControlError,match='operation_conflict'):
         ledger.accept({**b,'cumulative':'1'})
     with pytest.raises(ControlError,match='source_closed'):
@@ -158,7 +158,7 @@ def test_caption_samples_rate_separately_and_retire_with_terminal_receipt():
     caption = {**b, 'source_id': 'caption-source', 'leg_type': 'caption', 'cumulative': '36000'}
     assert ledger.accept(b)['quantity'] == '100'
     assert ledger.accept(caption)['quantity'] == '36000'
-    assert ledger.accept(caption)['quantity'] == '36000'  # idempotent retry
+    assert ledger.accept(caption)['quantity'] == '36000'
     assert ledger.accept({**caption, 'sequence': '2', 'cumulative': '48000'})['quantity'] == '12000'
     terminal = {**caption, 'sequence': '3', 'cumulative': '48000', 'waived': True, 'reason': 'unprovable_close_tail'}
     assert ledger.accept(terminal)['quantity'] == '0'

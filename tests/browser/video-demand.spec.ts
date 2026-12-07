@@ -9,14 +9,11 @@ test('hidden camera keeps base upload and a pin restores full demand through the
  let app:Awaited<ReturnType<typeof start>>;
  try{app=await start({port,rtcPort:await freeRtcBase(1),testParticipantLimit:3});}catch(error){restoreTurn();throw error;}
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
- // Keep the 30-fps camera generator local to this quality proof.
  const captureBrowser=browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,args:['--use-fake-device-for-media-stream=fps=30','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']}):browser;
  const context=await captureBrowser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  await context.addInitScript(()=>{const Native=window.RTCPeerConnection;(window as any).testConnections=[];window.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);(window as any).testConnections.push(this);}};});
  const a=await context.newPage(),b=await context.newPage(),c=await context.newPage();
  try{
-  // RTP report ordering is unspecified. Preserve real counters while placing a
-  // non-advancing encoding first, so the test does not depend on random SSRCs.
   const previous=new Map<string,number[]>();
   await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));for(const p of m.result?.producers??[]){if(!p.stats)continue;const old=previous.get(p.id),values=p.stats.map((s:any)=>s.packetsReceived);previous.set(p.id,values);if(old)p.stats=p.stats.map((s:any,i:number)=>({s,delta:values[i]-old[i]})).sort((a:any,b:any)=>a.delta-b.delta).map((v:any)=>v.s);}socket.send(JSON.stringify(m));});});
   const room='video-demand-'+Date.now();
@@ -77,8 +74,6 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   console.log('PIN_DECODE_BEFORE',JSON.stringify(await decoded()));
   await expect.poll(async()=>(await decoded()).some((s:any)=>s.height===720),{timeout:Math.max(1,5000-(Date.now()-pinAt))}).toBe(true);
   const first720Ms=Date.now()-pinAt;
-  // Temporal-layer metadata varies across browser encoders. Native decode,
-  // rather than a claimed T2 label, establishes the full camera frame cadence.
   await expect.poll(async()=>{const before=(await decoded()).find((s:any)=>s.height===720);if(!before)return false;await b.waitForTimeout(1000);const after=(await decoded()).find((s:any)=>s.id===before.id);const fps=after?(after.frames-before.frames)*1000/(after.at-before.at):0;console.log('PIN_CADENCE',JSON.stringify({fps,before,after,source:await sourceStats()}));return after?.height===720&&fps>24;},{timeout:Math.max(1,8000-(Date.now()-pinAt)),intervals:[100]}).toBe(true);
   const fullAt=Date.now();expect(fullAt-pinAt).toBeLessThan(8000);const beforeDecode=(await decoded()).find((s:any)=>s.height===720)!;await b.waitForTimeout(2000);const afterDecode=(await decoded()).find((s:any)=>s.id===beforeDecode.id)!;const fps=(afterDecode.frames-beforeDecode.frames)*1000/(afterDecode.at-beforeDecode.at);console.log('PIN_PROBE',JSON.stringify({fps,before:beforeDecode,after:afterDecode,source:await sourceStats(),inventory:await b.evaluate(async()=>(window as any).finch.mediaInventory())}));expect(afterDecode.height).toBe(720);expect(fps).toBeGreaterThan(24);
   console.log('PIN_DECODE',JSON.stringify({first720Ms,pinToFullMs:fullAt-pinAt,fps,before:beforeDecode,after:afterDecode}));

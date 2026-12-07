@@ -24,15 +24,6 @@ const titles = {
 const modes: (keyof typeof titles)[] = ['scheduled', 'reduction'];
 if (process.env.SEAMLESS_CONTROL_MS) modes.push('control');
 
-// Preserve each authorized track across renewal. A gap overlapping any grant
-// or renewal request through both ICE restarts (connected/completed with a
-// selected pair), plus 500 ms, has a 300 ms budget including reductions.
-// Gaps elsewhere have a 1,000 ms budget. A dev/test native trace additionally
-// fails any >300 ms egress-only gap. Every >150 ms gap is logged with its window
-// and source classification. Outside renewal, a gap fully accounted for by
-// a proven sender encoding stop and native downswitch is recorded separately.
-// Firefox screen gaps with proven capture/encoder divergence use only the
-// delay beyond the matched input interval. SEAMLESS_RAW_GAPS retains the raw gate.
 for (const mode of modes) test(titles[mode], async ({browser}) => {
   const reduced = mode === 'reduction';
   const control = mode === 'control';
@@ -153,8 +144,6 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
         if (fault === 'layer-inside' && monitoring && i === 0 && injectionLayer !== undefined && !injected) {
           injected = stopEnhancement(page, injectionLayer);
           await injected;
-          // Keep the grant request in flight until native inactivity can
-          // trigger a downswitch. Renewal otherwise reapplies sender demand.
           await new Promise(resolve => setTimeout(resolve, 2000));
         }
         const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:control?300:9,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
@@ -214,7 +203,6 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       });
       await page.goto(demo+'?recovery=1'+(process.env.SEAMLESS_ICE==='relay'?'&ice=relay&turn='+relayProtocol:''));
     }
-    // Open all browser processes before any short-lived initial grant is issued.
     for (const [i, page] of pages.entries()) {
       await page.locator('#room').fill(room);await page.locator('#subject').fill('p'+i);await page.locator('#join').click();
       await expect(page.locator('#status')).toHaveText('joined');
@@ -266,8 +254,6 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     let ice: IceRestart[][] = [];
     const windows: {peer: number; since: number; at: number}[] = [];
     if (!control) {
-      // Match restart observations to renewal requests per participant. Include
-      // the trailing 500 ms in the observation while all media is still live.
       await expect.poll(async () => {
         ice = await readIce();
         return renewalStarts.every((requests, peer) => requests.every((since, index) => {
@@ -368,8 +354,6 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     expect(nativeViolations, 'Egress-only native gap exceeded 300 ms').toEqual([]);
     if(reduced){
       expect(after[0].producers.map((p:any)=>p.kind)).toEqual(['audio']);
-      // Remote closure notifications precede the reducing renewal ACK on the
-      // origin; all are emitted only after the SFU has stopped those Producers.
       expect(reductionAcknowledged).toBeDefined();
       for(const rows of removals.slice(1))for(const row of rows)expect(row.at-reductionAcknowledged!).toBeLessThanOrEqual(300);
     }

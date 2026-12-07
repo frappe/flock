@@ -21,7 +21,6 @@ class FakeClock {
       this.timers.delete(run);
       run();
     }
-    // Let each priority transaction finish before the next clock tick.
     await new Promise<void>(resolve => setImmediate(resolve));
   }
 }
@@ -438,7 +437,6 @@ test('a silent Firefox camera layer falls back once for all affected receivers a
   assert.deepEqual(base.layerRequests, []);
   assert.deepEqual(first.requests, []);
 
-  // The native Worker can take a keyframe to finish the switch.
   first.layersChanged(1);
   second.layersChanged(1);
   await feed(2, true);

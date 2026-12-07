@@ -54,8 +54,6 @@ def test_proposed_invoice_gate_service_only_duplicate_seals_and_unknown_payment(
 
 @pytest.mark.parametrize('mode',['Authoritative','Incremental'])
 def test_first_report_keeps_quantity_and_sequence_even_with_negative_sequence(mode):
-    # Local Central 5b656567: first insert accepts sequence -2; comparison only
-    # applies to existing rows. Authoritative retains the FIRST sequence forever.
     fake=FakeCentral(mode); c=Central(fake.request,'test-pilot'); c.enroll('plan',None)
     p=dict(service='octets',quantity='100',cluster=None,sequence=-2,period='2025-01')
     assert c.report(p)['state']=='recorded'

@@ -10,7 +10,6 @@ os.umask(0o077)
 base = pathlib.Path(__file__).resolve().parents[1] / '.dev/suite-pilot'
 file = base / 'private/team-accounts.json'
 accounts = json.loads(file.read_text()) if file.exists() else {f'flock-team-{i:02}@example.invalid': secrets.token_urlsafe(24) for i in range(1, 11)}
-# Save credentials before creating users, so an interrupted run is recoverable.
 file.write_text(json.dumps(accounts, indent=2) + '\n')
 file.chmod(0o600)
 frappe.init(site='suite-flock-pilot.localhost', sites_path='.')

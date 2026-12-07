@@ -3,10 +3,6 @@ import assert from 'node:assert/strict';
 import {WebSocketServer, WebSocket} from 'ws';
 import {Call} from '@finch/core';
 
-// A client joining mid-storm faces a cursor gap behind the recent window.
-// It must track the count promptly with a bounded number of snapshot page
-// walks — not pump pages for as long as summaries flow — and converge fully
-// once the storm subsides.
 test('roster resync stays bounded during a summary storm', async () => {
   let snapshots = 0, deltas = 0;
   let cursor = 0;
@@ -25,7 +21,6 @@ test('roster resync stays bounded during a summary storm', async () => {
       }
       if (m.method === 'rosterSnapshot') {
         snapshots++;
-        // Paged like the gateway: 64 members per walk step.
         const offset = m.data?.next ? Number(m.data.next) : 0;
         const items = members.slice(offset, offset + 64);
         const next = offset + 64 < members.length ? String(offset + 64) : null;
@@ -39,7 +34,6 @@ test('roster resync stays bounded during a summary storm', async () => {
       }
       reply({});
     });
-    // The storm never pauses for the whole test.
     (async () => {
       for (let i = 0; i < 1200; i++) {
         if (ws.readyState !== WebSocket.OPEN) return;
@@ -63,8 +57,6 @@ test('roster resync stays bounded during a summary storm', async () => {
     await call.join({token: 't', project: 'p', room: 'r'});
     const countSoon = call.rosterCount;
     const snapshotsAtJoin = snapshots;
-    // The storm runs ~6 s. A large-room join must not walk pages while it
-    // lasts; convergence happens once summaries go quiet.
     await new Promise((r) => setTimeout(r, 8500));
     console.log('RESYNC_STORM', JSON.stringify({snapshots, deltas, lastSize: last.length, rosterCount: call.rosterCount, countSoon}));
     assert.ok(countSoon >= joinAt, `count tracks the storm tip promptly, got ${countSoon}`);

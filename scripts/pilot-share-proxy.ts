@@ -19,8 +19,6 @@ export function startProxy(room:string,port=18085,upstreamPorts={suite:18082,cal
  const server=http.createServer(async(req,res)=>{
   let path:string;try{path=new URL(req.url!,'http://local').pathname}catch{res.writeHead(400).end();return}
   if(!allowed(path,req.method!)){res.writeHead(403).end('Pilot endpoint unavailable');return}
-  // Frappe dispatches a legacy cmd selector before routing /api paths. Reject
-  // selectors in every encoding so an allowed URL cannot invoke another RPC.
   if(new URL(req.url!,'http://local').searchParams.has('cmd')){res.writeHead(403).end();return}
   let body=Buffer.alloc(0);
   try{
@@ -35,8 +33,6 @@ export function startProxy(room:string,port=18085,upstreamPorts={suite:18082,cal
   }catch{res.writeHead(400).end();return}
 
   if(path==='/api/method/login'){
-   // Trust no arbitrary forwarded header. The tunnel's connecting IP is set by
-   // Cloudflare; direct loopback callers share a conservative local bucket.
    const key=origin.startsWith('https:')?String(req.headers['cf-connecting-ip']??'unknown'):'loopback';
    const now=Date.now();for(const [k,v] of attempts)if(now-v.at>60000)attempts.delete(k);
    const row=attempts.get(key)??{at:now,count:0};attempts.set(key,row);

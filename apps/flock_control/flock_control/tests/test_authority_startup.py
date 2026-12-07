@@ -11,7 +11,6 @@ def test_health_after_framework_bootstrap_reads_starts_a_fresh_request_transacti
     connect=frappe.connect
     def bootstrap_read(*args,**kwargs):
         connect(*args,**kwargs)
-        # Real MariaDB read models cold framework metadata/timezone initialization.
         frappe.db.sql('select resource_version from `tabProject` limit 1')
     monkeypatch.setattr(frappe,'connect',bootstrap_read)
     secret=Path(os.environ['FLOCK_DATA_DIR'],'fleet-secret').read_text().strip()

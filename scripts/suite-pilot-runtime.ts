@@ -1,4 +1,3 @@
-// Local pilot: loopback-only app/control and authenticated public media.
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {resolve} from 'node:path';

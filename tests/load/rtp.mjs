@@ -1,4 +1,3 @@
-// Isolated native data-plane baseline. Plain RTP is NOT WebRTC admission or decode qualification.
 import * as mediasoup from 'mediasoup';
 import {createSocket} from 'node:dgram';
 import {readFileSync} from 'node:fs';
@@ -43,7 +42,6 @@ try{
   for(const s of sources)await t.consume({producerId:s.producer.id,rtpCapabilities:caps});
   joins.push(performance.now()-begin);if(i%100===0)safe();
  }
- // Warmup before measuring resource deltas and receive progress.
  let ticks=0;
  function send(){for(const [j,s]of sources.entries())for(let k=0;k<burst;k++){
   const b=Buffer.alloc(15);b[0]=0x80;b[1]=111;b.writeUInt16BE(s.seq++%65536,2);

@@ -32,8 +32,6 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
   expect(before.observation.native.timestamp).toBeGreaterThan(0);
   expect(before.observation.native.bytesReceived).toBe(before.bytesReceived);
   const expectedVideo=(await sampleInbound(b)).find((r:any)=>r.kind==='video');
-  // A settled SDP alone does not guarantee a complete native stats report.
-  // Omit one real report once, as happens during Firefox speaker negotiation.
   await b.evaluate(()=>{const w=window as any,read=w.finch.inboundStats.bind(w.finch);let first=true;w.finch.inboundStats=async()=>{const rows=await read();if(first){first=false;return rows.filter((r:any)=>r.kind!=='video');}return rows;};});
   const video=(await sampleInbound(b,[expectedVideo.producerId])).find((r:any)=>r.kind==='video');
   expect(video).toBeTruthy();
@@ -43,8 +41,6 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
   await expect.poll(()=>b.evaluate(()=>(window as any).answerHeld),{intervals:[20]}).toBe(true);
   let settled=false;
   const reading=sampleInbound(b).finally(()=>{settled=true;});
-  // Give an ordinary native getStats read time to finish while the real answer
-  // remains held. A sample from the half-applied SDP must not escape.
   await b.waitForTimeout(100);
   const settledDuringAnswer=settled;
   await b.evaluate(()=>{(window as any).releaseAnswer();});

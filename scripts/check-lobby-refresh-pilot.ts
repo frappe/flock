@@ -1,4 +1,3 @@
-// Browser-observed management requests, without creating or resetting guests.
 import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {randomUUID} from 'node:crypto';
@@ -19,8 +18,6 @@ try{
  await page.waitForTimeout(3000);
  console.log('PILOT_IDLE_LOBBY_READS',snapshots-before);
  expect(snapshots-before,'health snapshots must not poll the waiting list').toBeLessThanOrEqual(1);
- // Public control-issued waiters exercise the actual pilot's DOM without
- // consuming fresh Meet guest leases. The guest-link flow is qualified separately.
  const state=JSON.parse(readFileSync('.dev/suite-pilot/state.json','utf8'));
  const config=JSON.parse(readFileSync(`.dev/suite-pilot/bench/sites/${state.site}/site_config.json`,'utf8')).meet_internal_sdk;
  const credential=JSON.parse(readFileSync(config.credential_file,'utf8'));

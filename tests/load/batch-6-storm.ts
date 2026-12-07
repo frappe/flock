@@ -1,4 +1,3 @@
-// Native SDK storm. Presence admission is labelled separately from decoded media.
 import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
 import {WebSocket as NodeSocket} from 'ws';
 const base=process.env.STORM_BASE??'http://103.48.90.155:7898',room=process.env.ROOM!,n=Number(process.env.N??1000),mode=process.env.STORM_MODE??'preissued';
@@ -14,7 +13,6 @@ try{
   const connecting=performance.now();const connections=await Promise.all(grants.map(async()=>{const call=new Call();calls.push(call);try{await call.connect('ws'+base.slice(4)+'/signal');return {call,ok:true}}catch(e:any){return {call,ok:false,code:e.code}}}));connectMs=performance.now()-connecting;
   results=await Promise.all(connections.map(async({call,ok,code},i)=>{const at=performance.now();if(!ok)return {index:i,joined:false,code,joinMs:0,totalMs:performance.now()-start};try{await call.join(grants[i]);return {index:i,joined:true,joinMs:performance.now()-at,totalMs:performance.now()-start}}catch(e:any){return {index:i,joined:false,code:e.code,joinMs:performance.now()-at,totalMs:performance.now()-start}}}));
  }else{
-  // A bounded issuer models backend mint pressure; all 1000 user arrivals start now.
   let next=0;const origin=performance.now();const pending=Array.from({length:n},()=>{let done!:(value:any)=>void;const p=new Promise(r=>done=r);return {p,done}});
   const workers=Array.from({length:4},async()=>{while(next<n){const i=next++,began=performance.now();let call:Call|undefined;try{const g=await mint(i),mintDone=performance.now();call=new Call();calls.push(call);await call.connect('ws'+base.slice(4)+'/signal');const joining=performance.now();await call.join(g);pending[i].done({index:i,joined:true,queueMs:began-origin,grantMs:mintDone-began,joinMs:performance.now()-joining,totalMs:performance.now()-origin});}catch(e:any){pending[i].done({index:i,joined:false,code:e.code,totalMs:performance.now()-origin});}}});
   await Promise.all(workers);results=await Promise.all(pending.map(p=>p.p));

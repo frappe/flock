@@ -176,8 +176,6 @@ try {
   const relayed = await pair('relay');
   console.log(browserName+': recovery refreshed ICE for outage joins and a new forced-relay call received audio and decoded video in both directions');
 
-  // Hide only the readiness result to isolate the SDK behavior while the old
-  // relay allocations are still forwarding media through a brief readiness gap.
   renameSync(healthFile,healthFile+'.held');
   try {
     assert.equal((await health()).status,'unavailable');

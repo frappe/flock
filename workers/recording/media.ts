@@ -33,7 +33,6 @@ export class Segments {
   }
  }
 
- /** Remove uncommitted tail bytes before remuxing a lost attempt. */
  async recover(){
   const index=await readFile(this.index,'utf8').catch(()=> '');
   const rows=index.split('\n').slice(0,-1);

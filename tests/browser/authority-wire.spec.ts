@@ -12,7 +12,6 @@ let wireBundle:Promise<string>|undefined;
 const browserBundle=()=>wireBundle??=build({entryPoints:['tests/fixtures/authority-wire-browser.ts'],bundle:true,write:false,format:'esm'}).then(result=>result.outputFiles[0].text);
 test.describe.configure({mode:'parallel'});
 const rtcp=(b:Buffer)=>b.length>=8&&b[1]>=192&&b[1]<=223;
-// Plain pipe compound RTCP is independently attributable on the UDP seam.
 function reportSources(packet:Buffer){
  const sources=new Set<number>();
  for(let offset=0;offset+4<=packet.length;){
@@ -80,8 +79,6 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   await receiver.evaluate(({config,consumers})=>(window as any).startReceiver(config,consumers),{config:config(ready.endpoint,endpointBridge.port),consumers});
   const count=(ssrc:number)=>endpointBridge.state.rtp.get(ssrc)??0;
   await expect.poll(()=>Math.min(...ssrcs.map((s:any)=>count(s.rtx))),{timeout:10000}).toBeGreaterThan(0);
-  // The delayed-request fault also delays an initial keyframe. Establish the
-  // positive decode control before arming the unchanged native expiry window.
   const decodeAt=Date.now();
   await expect.poll(async()=>{const rows=await receiver.evaluate(()=>(window as any).inbound());return rows.filter((s:any)=>s?.frames>0).length;},{timeout:5000+injectedKeyframeDelay}).toBe(2);
   console.log('PUBLICATION_WIRE_READY',JSON.stringify({kind,injectedKeyframeDelay,decodeWaitMs:Date.now()-decodeAt,frames:await receiver.evaluate(()=>(window as any).inbound())}));

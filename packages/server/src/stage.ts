@@ -1,10 +1,3 @@
-/** Server-chosen ordered stage for large rooms (decision 0012).
- * Size 16: active speakers + moderator spotlight + pins aggregated by stability
- * rules. Screenshares are never stage members; audio stays an independent
- * 3-loudest selection. Retained members keep their slots, entrants fill
- * vacancies, joins never reshuffle. Versioned and epoch-gated: the epoch
- * advances when the desired ranking changes, the version only when the
- * projected slot order changes. */
 export const SHARED_STAGE_SIZE = 16;
 export type SharedStageSnapshot = {
   active: boolean;
@@ -26,10 +19,6 @@ export class SharedStage {
   members(): string[] {
     return this.slots.filter((id): id is string => id !== null);
   }
-  /** Project a ranked desired list through stable slots. The optional lead
-   * (moderator spotlight, else the automatic top speaker) is promoted to the
-   * front, preserving the relative order of everyone else and evicting the
-   * tail on overflow. Returns true when the projected order changed. */
   update(desired: string[], lead?: string | null): boolean {
     const want = [...new Set(desired.filter((id) => typeof id === "string"))].slice(0, this.size);
     if (want.join("\0") !== this.lastDesired.join("\0")) {

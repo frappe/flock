@@ -53,11 +53,11 @@ def test_finalized_retention_archives_only_eligible_detail_and_preserves_retries
     finalization = digest([project, period])
     insert('Usage Finalization', finalization, project=project, period=period,
            effective_finalized_at=now-timedelta(days=100), evidence_reference='finalization-approval', hold=1)
-    assert archive_batch(finalization, limit=10, now=now) == 0  # site default
+    assert archive_batch(finalization, limit=10, now=now) == 0
     monkeypatch.setitem(frappe.conf, 'flock_finalized_usage_retention', True)
-    assert archive_batch(finalization, limit=10, now=now) == 0  # hold
+    assert archive_batch(finalization, limit=10, now=now) == 0
     frappe.db.set_value('Usage Finalization', finalization, dict(hold=0, effective_finalized_at=now-timedelta(days=89)))
-    assert archive_batch(finalization, limit=10, now=now) == 0  # age
+    assert archive_batch(finalization, limit=10, now=now) == 0
     frappe.db.set_value('Usage Finalization', finalization, 'effective_finalized_at', now-timedelta(days=90))
     assert archive_batch(finalization, limit=10, now=now) == 1
     assert not frappe.db.exists('Usage Ledger Entry', first['entry'])

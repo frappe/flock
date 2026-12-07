@@ -26,7 +26,6 @@ export type {
   SharedStageState,
 } from "@finch/core";
 const Context = createContext<MeetingSession | null>(null);
-/** Owns exactly one session for this provider lifetime. Session prop is initial-only. */
 export function MeetingProvider({
   session: initial,
   children,
@@ -53,7 +52,6 @@ export function useMeeting() {
   );
   return { session, snapshot };
 }
-/** Borrowed playback ref; core owns automatic playback and teardown. */
 export function useTrack(track: MediaStreamTrack | undefined) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {

@@ -78,8 +78,6 @@ test('microphone processor gain reaches the receiver and runtime errors restore 
    c.onProcessorError=(event:any)=>{w.processorError=event.code;};
    await c.setProcessor('mic',async(raw:MediaStreamTrack,context:any)=>{
     const audio=new AudioContext(),input=audio.createMediaStreamSource(new MediaStream([raw])),gain=audio.createGain(),tone=audio.createOscillator(),destination=audio.createMediaStreamDestination();
-    // Deterministic test tone supplements the fake microphone so both browser
-    // engines have an independently measurable processor output.
     gain.gain.value=.02;tone.frequency.value=440;input.connect(gain);tone.connect(gain);gain.connect(destination);tone.start();await audio.resume();
     w.gain=gain;w.failProcessor=context.onError;w.output=destination.stream.getAudioTracks()[0];
     return {track:w.output,dispose(){w.disposed=true;tone.stop();input.disconnect();gain.disconnect();void audio.close();}};

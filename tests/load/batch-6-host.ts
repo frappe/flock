@@ -1,4 +1,3 @@
-// Disposable remote qualification host. Only this programmatic flag lifts the cap.
 import {start} from '../../packages/server/src/index.js';
 import {createServer,request} from 'node:http';
 import {readFileSync} from 'node:fs';

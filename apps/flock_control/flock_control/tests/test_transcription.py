@@ -68,12 +68,10 @@ def test_opus_segments_are_stored_compressed_and_served_as_the_pcm_the_worker_ve
             tx.dispatch('append', {**segment, **bad})
     now += 3000
     tx.dispatch('append', {**segment, 'opus': opus.hex(), 'samples': samples})
-    # The allowance counts the bytes held, about a twelfth of the raw audio.
     held = frappe.db.sql('select bytes from jb_capture where id=%s', capture['run'])[0][0]
     assert held == len(opus) < len(tone) / 8
     queued = tx.dispatch('metrics', {})['queued_audio_seconds']
     tx.dispatch('stop', {**capture, 'reason': 'host_stop'})
-    # Queued audio is measured in decoded time, not in bytes held.
     assert tx.dispatch('metrics', {})['queued_audio_seconds'] - queued == 2
     claim = tx.dispatch('claim', {'pool': tx.POOL})
     [source] = claim['work']['sources']
@@ -170,8 +168,6 @@ def test_capture_cap_encryption_and_admission_limits(session, monkeypatch):
     second = sessions.ensure(session['project'], dict(room='second', operation_id='second-room'))
     with pytest.raises(ControlError, match='capture_capacity'):
         tx.dispatch('start', {**session, 'run': uuid4().hex, 'room': 'second', 'session': second['session']})
-    # Hold the gateway lease across the cap so the stop is attributable to
-    # duration rather than gateway interruption.
     now += tx.CAP_MS - 1
     assert tx.dispatch('touch', session)['state'] == 'capturing'
     now += 1

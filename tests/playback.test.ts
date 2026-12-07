@@ -1,7 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {attachTrack} from '../packages/core/src/session.js';
-// Browser event target seam: trusted input is supplied by the browser in acceptance.
 class BrowserEvents {
  listeners=new Map<string,Set<(event:any)=>void>>();
  visibilityState='visible';

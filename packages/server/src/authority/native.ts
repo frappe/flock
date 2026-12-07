@@ -85,10 +85,6 @@ export function streamDeadlines(transport: types.Transport, streamId: string, au
 
 export const pipeStreamDeadlines = streamDeadlines;
 
-// Bound outstanding channel work independently of room size. Sending a window
-// together lets the Worker dispatch it in one read, rather than paying a native
-// scheduling turn for every endpoint/stream. Inspect all results so a stale
-// resource cannot prevent later live resources from receiving their bounds.
 export async function deadlineBatch(updates: Array<()=>Promise<void>>, width=64) {
   const failures:unknown[]=[];
   for(let offset=0;offset<updates.length;offset+=width){

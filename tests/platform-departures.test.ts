@@ -24,8 +24,6 @@ test('lost gateway expiry delivers exactly one durable departure',async()=>{
   socket=new WebSocket(`ws://127.0.0.1:${port}/signal`);await once(socket,'open');
   const joined=new Promise<any>(r=>socket!.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);}));socket.send(JSON.stringify({id:1,method:'join',data:grant}));const reply=await joined;assert.ok(reply.result,JSON.stringify(reply));
   child.kill('SIGKILL');await exited;
-  // A crashed gateway may hold the preceding event's documented 30-second
-  // delivery lease. Allow that lease plus grant expiry and delivery margin.
   const killedAt=Date.now(),deliveryBoundMs=30000+10000+5000;
   while(Date.now()-killedAt<deliveryBoundMs&&!events.some(e=>e.type==='participant_left'))await new Promise(r=>setTimeout(r,250));
   assert.equal(events.filter(e=>e.type==='participant_left').length,1);

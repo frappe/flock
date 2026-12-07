@@ -1,4 +1,3 @@
-// Ordinary-room qualification host: production capacity, one room-affine Worker.
 import {start} from '../../packages/server/src/index.js';
 import {createServer,request} from 'node:http';
 import {readFileSync} from 'node:fs';

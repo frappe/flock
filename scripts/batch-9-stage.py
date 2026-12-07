@@ -6,13 +6,11 @@ root=Path.cwd();work=root/'.dev/scale-batch-9';stage=work/'stage';stage.mkdir(ex
 b=root/'.dev/control-bench';conf=json.loads((b/'sites/control.localhost/site_config.json').read_text());pwd=(b/'root-password').read_text().strip()
 env=dict(os.environ,MYSQL_PWD=pwd)
 cmd=['/home/t3code/projects/exp/fc-bench/vendor/mariadb-11.8.6-linux-systemd-x86_64/bin/mariadb-dump','--no-defaults','--socket='+str(b/'mariadb.sock'),'-u','root','--single-transaction','--skip-lock-tables','--skip-comments',conf['db_name']]
-# Preserve schema/framework metadata and issuer seed, omit historical room/usage truth.
 for p in (root/'apps/flock_control').glob('**/doctype/*/*.json'):
  name=json.loads(p.read_text()).get('name')
  if name and name not in ['Project','Backend Credential']:cmd.insert(-1,'--ignore-table-data='+conf['db_name']+'.tab'+name)
 with (stage/'control.sql').open('w') as out:subprocess.run(cmd,env=env,stdout=out,check=True)
 print('PRIVATE_DB_DUMP_BYTES', (stage/'control.sql').stat().st_size)
-# Runtime absolute paths are preserved by bind mounts, not by writing to host paths.
 python=Path(subprocess.check_output(['readlink','-f',str(b/'env/bin/python')],text=True).strip()).parent.parent
 (stage/'python-path').write_text(str(python))
 with tarfile.open(work/'runtime.tgz','w:gz',compresslevel=1) as out:
@@ -25,5 +23,4 @@ with tarfile.open(work/'runtime.tgz','w:gz',compresslevel=1) as out:
  out.add(stage/'control.sql',arcname='control.sql')
  out.add(stage/'python-path',arcname='python-path')
 print('RUNTIME_ARCHIVE_BYTES',(work/'runtime.tgz').stat().st_size)
-# DB user setup remains private, never written into evidence.
 (stage/'database-user.json').write_text(json.dumps({k:conf[k] for k in ['db_name','db_password','db_user']}));os.chmod(stage/'database-user.json',0o600)

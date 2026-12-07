@@ -154,13 +154,11 @@ def start(body):
     if sum(row.state in LIVE_STATES for row in live) >= CAPACITY:
         raise ControlError('processing_capacity')
     scope = digest([project, session, 'live_speech'])
-    # Serialize registration of this session even across pools.
     selected = frappe.db.sql('select status,e2ee_required from tabSession where name=%s for update', session)
     if not selected or selected[0][0] != 'active' or selected[0][1]:
         raise ControlError('session_ended')
     if frappe.db.sql('select id from jb_processing_run where active_scope=%s and owner_until>%s', (scope, now)):
         raise ControlError('processing_busy')
-    # Reap an expired gateway's scope even if it had used a different pool.
     stale = frappe.db.sql('select * from jb_processing_run where active_scope=%s and owner_until<=%s for update',
                           (scope, now), as_dict=True)
     if stale:

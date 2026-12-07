@@ -12,7 +12,6 @@ def test_cleanup_refuses_unproven_project_and_pending_usage(tmp_path):
         insert('Project',p,status='active',resource_version=0)
         assert cleanup([p],tmp_path)['removed']==[]
         assert frappe.db.exists('Project',p)
-        # Real benchmark authority shape, still protected by retained spool data.
         from flock_control.authority.grants import issue,consume
         from flock_control.authority.enforcement import lease,activate
         c=consume(dict(token=issue(p,dict(room='bench-0',subject='p-0'))['token'],project=p,room='bench-0',protocol=1))

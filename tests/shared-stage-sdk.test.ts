@@ -4,7 +4,6 @@ import {WebSocketServer,WebSocket} from 'ws';
 import {Call} from '../packages/core/src/index.js';
 import {MeetingSession} from '../packages/core/src/session.js';
 
-// SDK shared-stage snapshot: red before batch 8.
 test('Call tracks the versioned epoch-gated shared stage and MeetingSession exposes it',async()=>{
   const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
   const server=new WebSocketServer({port:7841});

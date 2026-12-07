@@ -55,7 +55,6 @@ def archive_batch(finalization, *, limit, now):
         disposition = row.pop('accepted_disposition')
         if quantity is None or row.reason in ('gateway_restart', 'unprovable_close_tail'):
             continue
-        # The held Project lock serializes movement with new checkpoints.
         if row.usage_generation not in high_water:
             high_water[row.usage_generation] = frappe.db.sql("""SELECT MAX(CAST(sequence AS UNSIGNED))
                 FROM `tabUsage Ledger Entry` WHERE usage_generation=%s""", row.usage_generation)[0][0]

@@ -55,9 +55,7 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
     const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices),releases:(()=>void)[]=[];
     let requested=0,secondReady!:()=>void;const secondCaptured=new Promise<void>(r=>secondReady=r);
     navigator.mediaDevices.getUserMedia=async c=>{
-     // Index gates by request, since native captures may complete out of order.
      const request=requested++,held=new Promise<void>(r=>releases[request]=r),stream=await gum(c);
-     // Exercise second-capture-first completion deterministically in both browsers.
      if(request===0)await secondCaptured;else secondReady();
      await held;return stream;
     };
@@ -67,9 +65,7 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
     releases[1]();await second;releases[0]();const rejected=await first;navigator.mediaDevices.getUserMedia=gum;
     return {rejected,live:s.getSnapshot().localTracks.mic.readyState,old:old.readyState};
    })).toEqual({rejected:true,live:'live',old:'ended'});
-   // Reject only this element's next play; a later user gesture retries it.
    await p.evaluate(()=>{const proto=HTMLMediaElement.prototype,play=proto.play;let rejected=false;proto.play=function(){if(!this.muted&&!rejected){rejected=true;this.pause();(window as any).blockedElement=this;(window as any).blockedPlaying=false;this.addEventListener('playing',()=>{(window as any).blockedPlaying=true;},{once:true});return Promise.reject(new DOMException('Injected autoplay rejection','NotAllowedError'));}return play.call(this);};});
-   // New receive attachment invokes play again without touching capture.
    const other=pages[1-i];await other.getByRole('button',{name:'Microphone',exact:true}).click();await other.getByRole('button',{name:'Microphone',exact:true}).click();
    const captureCount=await p.evaluate(()=>(window as any).captureCount);
    const connections=await p.evaluate(()=>(window as any).finch.getSnapshot().participants.map((r:any)=>r.connection).sort());

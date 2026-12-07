@@ -14,7 +14,6 @@ function files(directory, prefix) {
 
 function verifyMediasoupBindings(directory) {
   try {
-    // Hash the same sorted list of relative paths and file digests as sha256sum.
     const paths = [...files(directory, './node/lib'), './package.json'].sort();
     const digest = createHash('sha256');
     for (const path of paths) {

@@ -36,7 +36,7 @@ def test_ban_join_renewal_replay_and_delivery():
         with pytest.raises(ControlError,match='subject_banned'):
             consume(dict(token=fresh['token'],project=p,room='room',protocol=1,renew_connection=renewal))
     rows=[r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p]
-    assert rows==[r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p] # crash before ACK redelivers
+    assert rows==[r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p]
     with pytest.raises(ControlError,match='project/room'): receipt(dict(id=rows[0]['id'],project=p,generation='other'))
     receipt(dict(id=rows[0]['id'],project=p,generation='owner')); receipt(dict(id=rows[0]['id'],project=p,generation='owner'))
     assert frappe.db.get_value('Outbox',rows[0]['id'],'enforcement_receipt')
@@ -46,7 +46,7 @@ def test_end_and_remove():
     p,c=setup()
     moderate(p,dict(kind='remove_participant',room='room',subject='alice',operation_id='remove'))
     assert frappe.db.get_value('Connection Intent',c['connection'],'status')=='revoked'
-    assert issue(p,dict(room='room',subject='alice',endpoint='new')) # remove is not ban
+    assert issue(p,dict(room='room',subject='alice',endpoint='new'))
     moderate(p,dict(kind='end_room',room='room',operation_id='end'))
     with pytest.raises(ControlError,match='room_ended'): issue(p,dict(room='room',subject='bob'))
 
@@ -97,7 +97,7 @@ def test_authority_deadlines_are_utc_on_non_utc_hosts(monkeypatch, zone):
         monkeypatch.setattr(enforcement.time, 'time', lambda: clock[0])
         monkeypatch.setattr(enforcement, 'datetime', Clock)
         monkeypatch.setattr(grants, 'datetime', Clock)
-        p,c=setup()  # Activation must accept the freshly stored UTC deadlines.
+        p,c=setup()
         owner=dict(project=p,session=c['session'],generation='owner',node_id='node',worker_id='worker')
         clock[0]+=30
         assert lease(owner)['expires_at']==clock[0]+60
@@ -125,7 +125,6 @@ def test_authority_deadlines_are_utc_on_non_utc_hosts(monkeypatch, zone):
 def test_moderation_waits_for_every_assignment_barrier():
     from flock_control.authority.enforcement import retire
     p,c=setup()
-    # A retired execution may still need an explicit native enforcement receipt.
     retire(dict(project=p,session=c['session'],generation='owner'))
     fresh=issue(p,dict(room='room',subject='bob'))
     second=consume(dict(token=fresh['token'],project=p,room='room',protocol=1))
@@ -154,8 +153,6 @@ def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
     moderate(p,dict(kind='end_room',room='room',operation_id='end'))
     row=next(r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p)
     frappe.db.commit()
-    # Hold the real transaction seam until both receipt callers are waiting.
-    # Receipts serialize on the Outbox row lock (no project-wide wait).
     frappe.db.sql('select name from `tabOutbox` where name=%s for update',row['id'])
     ids=[]
     def acknowledge(generation):
@@ -185,7 +182,6 @@ def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
         assert not any(r['id']==row['id'] for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])))
     finally:
         frappe.db.rollback()
-        # Retire only this synthetic command even when the regression is reproduced.
         for g in ('owner','next'):receipt(dict(id=row['id'],project=p,generation=g))
         frappe.db.commit()
 

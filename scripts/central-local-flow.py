@@ -42,9 +42,6 @@ try:
         hashed=hashlib.sha256(credential['secret'].encode()).hexdigest()
         assert frappe.db.get_value('Backend Credential',hashed,'project')==project
         assert not frappe.db.exists('Site Project',dict(project=project))
-        # This fixture issues credentials only for the live local gateway.
-        # Check both live gateway data directories, without opening spools
-        # retained from unrelated browser fixtures.
         gateway_data = Path(os.environ.get('FLOCK_DATA_DIR', ROOT / '.dev/data'))
         pilot_data = ROOT / '.dev/suite-pilot/data'
         if any(project in pending_projects(path) for path in (gateway_data, pilot_data)):
@@ -71,8 +68,6 @@ try:
             assert quantity>0
             service = 'Flock ' + family
             payload = dict(service=service, quantity=str(quantity), cluster=None, sequence=7, period=period)
-            # Dedicated Project's seal is a delta for Incremental. For Authoritative
-            # use this local service's running period total across repeated flow runs.
             frappe.init(site='central.flock.localhost'); frappe.connect()
             subject = config['subscriptions'][family]['service_subject']
             def total():
@@ -90,8 +85,6 @@ try:
             assert abs(used()-expected_first)<=Decimal('0.000000001')
             assert adapter.report(payload)['state'] == 'recorded'
             assert abs(used()-expected_first)<=Decimal('0.000000001')
-            # Send a NEW report, consume the real committed response, then lose it
-            # at the transport boundary. Retry the identical payload.
             lost = {**payload, 'sequence':payload['sequence']+1}
             if mode == 'Authoritative': lost['quantity'] = str(Decimal(payload['quantity']) + quantity)
             def lose_response(*args):

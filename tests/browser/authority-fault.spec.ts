@@ -8,7 +8,7 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
   const demo=`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
   const ttl=Number(process.env.FAULT_AUTHORITY_TTL ?? 10);
   const observe=Number(process.env.FAULT_OBSERVE_MS ?? 12000);
-  const bound=1000; // At most one second from the last gateway heartbeat.
+  const bound=1000;
   test.setTimeout(observe+18000);
   const pid=Number(readFileSync(resolve(repoRoot,'.dev/server.pid'),'utf8'));
   expect(readFileSync(`/proc/${pid}/cmdline`,'utf8')).toContain('packages/server/dist/index.js');
@@ -38,7 +38,6 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
       },{grant,server});
     }
     const bytes=async()=>Promise.all(pages.map(page=>page.evaluate(async()=> (await (window as any).finch.inboundStats()).reduce((n:number,s:any)=>n+s.bytesReceived,0))));
-    // SDK camera method names are verified by the ordinary browser suite.
     await expect.poll(async()=>Math.min(...await bytes())).toBeGreaterThan(0);
     const initial=await bytes();
     await expect.poll(async()=>(await bytes()).every((n,i)=>n>initial[i])).toBe(true);
@@ -52,7 +51,6 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
     const last=samples.at(-1)!;
     const lastIncrease=samples.filter((v,i)=>i>0 && v.bytes.some((n,j)=>n>samples[i-1].bytes[j])).at(-1);
     expect(Math.min(...last.bytes)).toBeGreaterThan(0);
-    // Allow one 250 ms sampling interval for the browser to report its counters.
     const settled=samples.filter(s=>s.ms>bound+250);
     expect(settled.length).toBeGreaterThan(1);
     for(const sample of settled)expect(sample.bytes).toEqual(last.bytes);

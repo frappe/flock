@@ -59,7 +59,6 @@ test('a lost signaling socket preserves transports and replays the roster withou
     return reply;
   };
   try {
-    // Empty actions let the SDK exercise real signaling without a browser.
     const response = await fetch(base + '/v1/grants', {
       method: 'POST',
       headers: {authorization: 'Bearer ' + fixture.alpha.secret},

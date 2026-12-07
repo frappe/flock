@@ -107,8 +107,6 @@ def wire():
 
 
 def load(count):
-    # One wave expires on an exact UTC second, with fresh allocations already
-    # in service. Check that cancellation leaves each fresh allocation live.
     old_end = int(time.time()) + 5
     new_end = old_end + 8
     old, fresh = [], []
@@ -123,7 +121,6 @@ def load(count):
             wave(pool, old_end, 'old', old)
             assert all(pool.map(Allocation.round_trip, old)), 'old allocations must relay before expiry'
             wave(pool, new_end, 'fresh', fresh)
-            # This checks both sides of the UTC second boundary.
             time.sleep(max(0, old_end - time.time() - .7))
             assert all(pool.map(Allocation.round_trip, old)), 'valid allocation ended before its UTC deadline'
             assert all(pool.map(Allocation.round_trip, fresh)), 'fresh allocation did not relay'

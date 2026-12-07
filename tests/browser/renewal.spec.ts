@@ -11,7 +11,6 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  test.setTimeout(Math.max(65000,cycles*10000));
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  if(direct)await directIce(context);
- // Serve an isolated consumer build without changing the running demo or SDK.
  if(process.env.RENEWAL_CONSUMER_DIR)await context.route('http://127.0.0.1:7881/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path!=='/'&&!/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))return route.fallback();
@@ -50,11 +49,7 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'before-renewal',participant:i,pairs}));
   observePorts(i,pairs);
  }
- // Exercise two real renewals without scheduling a third reconstruction inside
- // a fixed-identity media proof. Automatic scheduling is covered separately.
  for(let cycle=1;cycle<=cycles;cycle++){
-  // Hold the browser's native replacement completion across renewal. The
-  // source fixture separately exercises the narrower resolved-AwaitQueue window.
   if(cycle===2)for(const p of pages){
    await p.evaluate(()=>{
     const w=window as any,call=w.finch,old=call.localTracks().mic;

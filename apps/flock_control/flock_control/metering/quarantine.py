@@ -18,7 +18,6 @@ def authenticate(authorization):
     scheme, _, token=authorization.partition(' ')
     if scheme!='Bearer' or not token.startswith('jbop_'): raise ControlError('invalid_operator_credentials')
     hashed=hashlib.sha256(token.encode()).hexdigest()
-    # Explicitly reject the fleet credential even if misprovisioned in this file.
     fleet=Path(os.environ['FLOCK_DATA_DIR'],'fleet-secret').read_text().strip()
     if hmac.compare_digest(token,fleet): raise ControlError('invalid_operator_credentials')
     for identity, saved in credentials.items():
@@ -39,8 +38,6 @@ def quarantine(request,operator):
     version = lock(b['project'])
     prior = receipts.replay(b, identity, receipts.load((identity,)).get(identity))
     if prior is None:
-        # Validate the rejection against real control, then discard all attempted
-        # policy writes. This callback runs under the same Project lock.
         frappe.db.savepoint('quarantine_validation')
         try:
             ledger.accept(b)
@@ -50,8 +47,6 @@ def quarantine(request,operator):
             raise ControlError('checkpoint_is_valid')
         finally:
             frappe.db.rollback(save_point='quarantine_validation')
-        # Do not waive spoofed attribution or malformed identity. The operator
-        # can reconcile event windows, never assign somebody else's usage.
         if rejected == 'counter_reset_requires_generation':
             previous=frappe.db.sql("SELECT sequence,cumulative,window_end FROM `tabUsage Ledger Entry` WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1",(gid,),as_dict=True)
             high=dict(sequence=previous[0].sequence,cumulative=previous[0].cumulative,window_end=str(previous[0].window_end)) if previous else None

@@ -15,7 +15,6 @@ test('decoded-media gates reject silent audio and frozen video',async()=>{
    const audio=document.querySelector('audio')!;audio.srcObject=output.stream;await audio.play();
    const canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;
    const painter=canvas.getContext('2d')!;painter.fillStyle='white';painter.fillRect(0,0,160,240);
-   // Repeated frame requests contain identical pixels (browser may deduplicate).
    const stream=canvas.captureStream(0), track=stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
    setInterval(()=>track.requestFrame(),50);
    const video=document.querySelector('video')!;video.srcObject=stream;await video.play();

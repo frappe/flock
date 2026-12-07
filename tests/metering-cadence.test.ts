@@ -11,7 +11,6 @@ test('connected duration observations continue while checkpoint acceptance is he
  const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  let release!:()=>void;const held=new Promise<void>(r=>release=r);const rows:any[]=[];
  let entered!:()=>void;const sending=new Promise<void>(r=>entered=r);
- // Native transport adapter and control acceptance are the module boundaries.
  const transport=Object.assign(new EventEmitter(),{id:'cadence',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
  const meter=await metering({call:async(method,body)=>{assert.equal(method,'usage-checkpoints');entered();await held;rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'cadence');
  try{

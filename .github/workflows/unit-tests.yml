@@ -40,6 +40,7 @@ jobs:
           "$RUNNER_TEMP/lint-env/bin/python" -m pip install ruff==0.14.10
           echo "$RUNNER_TEMP/lint-env/bin" >> "$GITHUB_PATH"
       - run: yarn lint
+      - run: yarn test:comments
       - run: yarn build
       - run: yarn test:unit
 

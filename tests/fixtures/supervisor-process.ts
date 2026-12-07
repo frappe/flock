@@ -1,6 +1,5 @@
 import {readdirSync,readFileSync} from 'node:fs';
 
-// A Node worker thread can own a subprocess in the gateway's thread group.
 export function supervisorPids(){
  const pids=new Set<number>();
  for(const tid of readdirSync('/proc/self/task')){

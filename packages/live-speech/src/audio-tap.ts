@@ -9,9 +9,6 @@ const pdeathsigExec = (() => {
 })();
 export type PcmFrame={pcm:Buffer;sample:number;rate:24000};
 type Sink={write:(frame:PcmFrame)=>Promise<void>|void;failed:()=>void;queue:PcmFrame[];bytes:number;busy:boolean;active:boolean};
-/** One decode per Producer. Each subscriber owns a bounded queue; a slow sink
- * detaches visibly without blocking decode or other sinks. Sample positions are
- * relative to this tap, independent of recognition-response arrival time. */
 export class AudioTap {
  private static active=0;
  readonly startedAt=performance.timeOrigin+performance.now();
@@ -41,8 +38,6 @@ export class AudioTap {
    check();
    const sdp=`v=0\no=- 0 0 IN IP4 127.0.0.1\ns=audio\nc=IN IP4 127.0.0.1\nt=0 0\nm=audio ${tap.port} RTP/AVP ${payloadType}\na=rtpmap:${payloadType} opus/48000/2\n`;
    check();
-   // Linux terminates the decoder if the worker dies, including SIGKILL.
-   // Check the parent after installing the signal to cover a crash during spawn.
    const child=tap.decoder=spawn(pdeathsigExec,[String(process.pid),options?.ffmpeg??process.env.FFMPEG_PATH??'ffmpeg',
     '-nostdin','-loglevel','error','-protocol_whitelist','pipe,udp,rtp','-listen_timeout','-1',
     ...(options?.lowLatency?['-probesize','32','-analyzeduration','0']:[]),

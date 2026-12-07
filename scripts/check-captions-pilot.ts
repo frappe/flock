@@ -1,4 +1,3 @@
-// Real pilot qualification only. Account secrets stay in the login form.
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {chromium,expect} from '@playwright/test';
@@ -42,7 +41,6 @@ try{
  await talker.getByRole('button',{name:'Enable microphone',exact:true}).click();
  const panel=listener.getByRole('region',{name:'Live captions'});
  await expect(panel.locator('[data-final="true"]').first()).toBeVisible({timeout:30000});
- // The recording has a pause between sentences and trailing silence.
  await expect.poll(async()=>words((await panel.locator('[data-final="true"] .caption-text').allTextContents()).join(' ')).length,{timeout:8000}).toBeGreaterThanOrEqual(Math.floor(words(reference).length*.8)).catch(()=>{});
  const finals=panel.locator('[data-final="true"]');
  const text=(await finals.locator('.caption-text').allTextContents()).map(s=>s.trim()).join(' ');

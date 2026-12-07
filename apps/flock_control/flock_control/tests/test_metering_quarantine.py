@@ -86,7 +86,6 @@ def test_rollback_cannot_allow_delivery_and_quarantine_is_visible_after_sealing(
     assert later['quarantine_appendix']['receipts'][0]['receipt']==receipt['receipt']
     session=frappe.db.get_value('Connection Intent',b['connection'],'session')
     assert ledger.evidence(dict(project=b['project'],session=session))['quarantine_receipts']==later['quarantine_appendix']['receipts']
-    # This waived cumulative must never become a later charged baseline.
     with pytest.raises(ControlError):ledger.accept({**b,'cumulative':'101'})
 
 def test_quarantined_cumulative_is_never_reconstructed_as_later_usage():

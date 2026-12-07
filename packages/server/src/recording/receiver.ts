@@ -20,7 +20,6 @@ export type Projection={
 type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number};
 type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities};
 
-/** A recorder socket owns receive transports only. It never enters participant signaling. */
 export function acceptRecorder(
  ws:WebSocket,
  authorize:(action:'attach'|'verify')=>Promise<Grant>,

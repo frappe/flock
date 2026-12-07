@@ -2,9 +2,6 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {AuthorizationError, Call, FinchError} from '../packages/core/src/index.js';
 
-// The gateway can close a fresh consumer before the receiver resumes it: a
-// concurrent consume evicts a warm audio slot, or speaker selection moves on.
-// That loss is transient and must not exclude the producer until renewal.
 function joinedCall(t: import('node:test').TestContext, resume: (attempt: number) => unknown) {
   const call = new Call();
   const requests: string[] = [];
@@ -60,9 +57,6 @@ test('genuine scope_mismatch during resume stays terminal', async t => {
   assert.equal(f.errors.length, 1);
 });
 
-// A rejected receive offer leaves mediasoup-client's remote SDP ahead of the
-// RTCPeerConnection, so every later consume on that transport fails too. Seen
-// once in a 50-person run: "Failed to set up audio demuxing for mid='286'".
 test('a receive transport that rejects its remote offer is replaced instead of exhausting producers', async t => {
   const f = joinedCall(t, () => ({}));
   const lifecycle = Reflect.get(f.call, 'transports');

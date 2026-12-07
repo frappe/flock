@@ -12,8 +12,6 @@ from flock_control.metering import finalized_retention, receipts
 
 
 def _outbox_batch(topic, limit, cutoff, *, after='', project=None, delivered=False):
-    # InnoDB appends the primary key to the delivery index. Within one topic
-    # and null delivery time this also makes a name continuation inexpensive.
     operator = 'IS NOT NULL' if delivered else 'IS NULL'
     index = 'project_index' if project else 'delivered_at_topic_index'
     project_filter = ' AND project=%s' if project else ''

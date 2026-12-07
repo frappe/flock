@@ -19,12 +19,10 @@ class InvoiceGate:
         if period in self.invoices: return deepcopy(self.invoices[period])
         if any((period,s) not in self.seals for s in self.required): raise ValueError('awaiting_usage')
         receipts=[self.seals[period,s] for s in sorted(self.required)]
-        # Arbitrary test-only octet rate. No monetary currency and no production plan.
         amount=sum(Decimal(r['quantity'])*Decimal('0.000000003') for r in receipts)
         invoice=dict(period=period,receipts=deepcopy(receipts),synthetic_amount=format(amount,'f'))
         self.invoices[period]=invoice
         return deepcopy(invoice)
 
     def reconcile_payment(self,outcome):
-        # No payment initiation/retry method: uncertainty cannot create a second charge.
         return 'settled' if outcome=='succeeded' else 'held'

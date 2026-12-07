@@ -96,7 +96,6 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
    const previous=sockets[0].connections,previousFresh=fresh.filter(row=>row.status===200).length,previousFailed=failedFresh;
    await host.context().setOffline(true);sockets[0].disconnect(true);
    await expect(host.getByRole('status')).toHaveText('Reconnecting');
-   // Hold outage across the first retry, then restore request connectivity.
    await expect.poll(()=>failedFresh,{timeout:3000}).toBeGreaterThan(previousFailed);
    await host.context().setOffline(false);
    await expect.poll(()=>sockets[0].connections,{timeout:15000}).toBeGreaterThan(previous);
@@ -135,7 +134,6 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
    }
    console.log('RECOVERY_SELECTED_ICE_PATHS',relay?'relay-'+turnTransport:'direct');
   };
-  // Impair the second user's actual ICE path in both directions.
   if(!network)throw Error('Missing peer UDP bridge');
   for(const page of pages){await checkDecodedAudio(page);await settledVideo(page);}
   const link=network.state;
@@ -144,13 +142,11 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
   await expect.poll(()=>Math.min(link.droppedUp,link.droppedDown)).toBeGreaterThan(0);
   for(const page of pages){
    await checkDecodedAudio(page);
-   // Allow the encoder to adapt after the abrupt change in path quality.
    await settledVideo(page);
   }
   console.log('IMPAIRED_MEDIA_DECODED',JSON.stringify(link));
   link.dropEvery=0;
   link.delayMs=0;
-  // A short signaling outage keeps the original capture and media transports.
   const originalCapture=await capture(host),previousConnections=sockets[0].connections;
   sockets[0].refuse=2;
   sockets[0].disconnect();
@@ -161,7 +157,6 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
   expect(await capture(host)).toEqual(originalCapture);
   expect(fresh).toHaveLength(0);
   await checkPaths();
-  // Recovery must acquire desired sources and resume decoded media without a toggle.
   const before=await capture(host);
   await interrupt();
   await expect.poll(async()=>(await capture(host)).calls).toBeGreaterThan(before.calls);
@@ -171,7 +166,6 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
   }
   await checkPaths();
   console.log('RECOVERY_RESTORED_BIDIRECTIONAL_MEDIA',JSON.stringify({failedFresh}));
-  // An explicit mute removes capture intent; recovery must only restore camera.
   await host.getByRole('button',{name:'Mute microphone',exact:true}).click();
   await expectRemoteAudio(peer, 0);
   await interrupt();
@@ -182,7 +176,6 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
   console.log('MUTED_RECOVERY_RECEIVED_AUDIO',JSON.stringify(await checkDecodedAudio(host)));
   await checkPaths();
   console.log('RECOVERY_PRESERVED_MUTED_MICROPHONE',JSON.stringify({failedFresh}));
-  // Hold an actual successful callback response while Leave cancels the activation.
   let held=false,release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   await host.route('**/suite.meet.api.internal_sdk.fresh_grant',async route=>{
@@ -196,7 +189,6 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
   const left=await capture(host),connections=sockets[0].connections;
   expect(left.live).toEqual([]);
   release();
-  // Exceed the complete normal retry schedule; catch late admission or capture.
   await new Promise(r=>setTimeout(r,5000));
   expect(await capture(host)).toEqual(left);expect(sockets[0].connections).toBe(connections);
   await expect(host.getByRole('button',{name:'Join',exact:true})).toBeVisible();

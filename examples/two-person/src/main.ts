@@ -93,5 +93,4 @@ action("leave", async () => {
   }
 });
 window.addEventListener("pagehide", () => void call.leave());
-// Expose the same SDK instance for the local synthetic-media acceptance test.
 Object.assign(window, { finch: call });

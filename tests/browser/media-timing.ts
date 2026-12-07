@@ -1,6 +1,5 @@
 import type {BrowserContext, Page} from '@playwright/test';
 
-/** Opt-in evidence at browser APIs; never stores SDP, ICE credentials or tokens. */
 export async function observeMediaTiming(context: BrowserContext) {
  await context.addInitScript(() => {
   const w=window as any;w.mediaTiming=[];w.mediaPeers=[];

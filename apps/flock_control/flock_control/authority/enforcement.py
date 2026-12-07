@@ -24,8 +24,6 @@ def moderate(project, b):
     if kind == 'close_endpoint' and b.get('session') is None: raise ControlError('session_required')
     def apply():
         rid = digest([project,room])
-        # Order against concurrent activations of this room; unrelated rooms
-        # share no project lock unless explicit version comparison was requested.
         if lock_room(project, room) is None: raise ControlError('not_found')
         selected = sessions.current(project, room)
         session = selected['session'] if selected else None
@@ -51,8 +49,6 @@ def moderate(project, b):
             targets = [endpoint] if endpoint else frappe.get_all('Grant', filters=dict(project=project, session=session, subject=subject), pluck='endpoint', limit_page_length=0)
             for target in set(targets): endpoints.close(project, session, subject, target)
         if kind == 'remove_participant':
-            # Removal revokes retained restricted-room admission as well as the
-            # old endpoints, so a policy projection cannot silently readmit it.
             from . import lobby
             admission = lobby.load(project, room)
             admission['approved'] = [s for s in admission['approved'] if s != subject]
@@ -86,8 +82,6 @@ def lease(b):
     if protocol not in (1,2) or (protocol==1 and b.get('shard_id')): raise ControlError('unsupported_execution_protocol')
     shard=name(b.get('shard_id')) if protocol==2 else ''
     cohort=name(b.get('cohort_id')) if protocol==2 else ''
-    # Per-session serialization (decision 0007): concurrent leases for
-    # different rooms proceed together; takeover of one session stays atomic.
     session_room = frappe.db.get_value('Session', session, 'room')
     room_id = frappe.db.get_value('Room', session_room, 'room_id') if session_room else None
     sessions.room_lock(project, room_id)
@@ -110,7 +104,6 @@ def lease(b):
         for a in foreign: frappe.db.set_value('Execution Assignment',a.name,'status','retired')
         assignments=[a for a in assignments if (a.cohort_id or '')==cohort and (a.shard_id or '')==shard]
     if any(a.name != identity for a in assignments):
-        # The project lock serializes retirement and replacement in this transaction.
         if any(a.name == identity or get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+skew_seconds > now for a in assignments):
             raise ControlError('replacement_unavailable')
         for a in assignments:
@@ -126,8 +119,6 @@ def lease(b):
     return dict(expires_at=now+lease_seconds,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
 
 def activate(b):
-    # Room/Session first, then Intent, matching lifecycle and moderation.
-    # No project-wide wait.
     identity = frappe.db.get_value('Connection Intent', b['connection'], ['session','project'], as_dict=True)
     if not identity or identity.project != b['project']: raise ControlError('scope_mismatch')
     rid = frappe.db.get_value('Session', identity.session, 'room')
@@ -149,7 +140,6 @@ RECONCILE_BATCH_LIMIT = 200
 
 
 def pending(b):
-    # Reads do not mark delivered: a lost response/crash redelivers the same row.
     if 'sessions' in b:
         selected = b['sessions']
         if not isinstance(selected, list) or len(selected)>1024: raise ControlError('invalid_request')
@@ -220,16 +210,12 @@ def _scoped_reconcile_sql(now, unique_scopes, limit):
 
 
 def reconcile(b):
-    # An expired intent cannot allocate or renew. Keep undelivered moderation rows
-    # pending when a crashed worker's actual enforcement was not observed.
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     selected = b.get('sessions')
     if selected is not None and (not isinstance(selected,list) or len(selected)>1024): raise ControlError('invalid_request')
     scopes=[dict(project=name(r.get('project')),session=name(r.get('session'))) for r in selected] if selected is not None else [{}]
     rows=[]
     if b.get('webhooks'):
-        # Start from configured projects and use the project index, rather than
-        # scanning every historical Intent once per gateway delivery tick.
         Intent = frappe.qb.DocType('Connection Intent')
         Webhook = frappe.qb.DocType('Webhook Subscription')
         rows=(
@@ -269,8 +255,6 @@ def reconcile(b):
     return dict(reconciled=True)
 
 def retire(b):
-    # Trusted fleet only; gateway sends this after native router-close barrier.
-    # Per-session serialization matches lease(); nothing else contends here.
     if frappe.db.exists('Session',b['session']):
         lock_session(b['session'])
     identity = digest([b['project'],b['session'],b['generation']])

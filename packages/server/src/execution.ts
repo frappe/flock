@@ -111,9 +111,6 @@ function isTransientRetireError(error:unknown){
   ||(error instanceof AuthError&&error.code==='control_unavailable');
 }
 
-/** Owns reservation load, native allocations and durable execution generations.
- * A reservation is released once on failure or participant departure. Router and
- * lease details stay at this internal gateway seam, never in client requests. */
 export class ExecutionPool{
  private slots:Slot[]=[];
  private slotEpochs:number[]=[];
@@ -216,9 +213,6 @@ export class ExecutionPool{
   });
  }
  private async proveStopped(pid:number,started:string){
-  // The native exit is an independent stop proof. An error notification alone
-  // cannot authorize retirement: verify the owned PID/start-time is gone or a
-  // zombie first, killing only that exact child if it is unexpectedly still live.
   for(let attempt=0;;attempt++){
    if(!this.deps.isProcessAlive(pid,started))return;
    if(attempt===0)try{this.deps.killProcess(pid,'SIGKILL');}catch{}
@@ -234,8 +228,6 @@ export class ExecutionPool{
     this.unretired.delete(entry.shard.generation);
     return;
    }catch(error){
-    // Retirement is idempotent after stop proof. A lost reply must not
-    // permanently disable the slot or let a new generation bypass fencing.
     if(!isTransientRetireError(error)){
      this.unretired.delete(entry.shard.generation);
      console.error('Shard retirement non-transient error',entry.shard.generation,String(error));
@@ -438,7 +430,6 @@ export class ExecutionPool{
  private updatePlacementCpu(cpu:PlacementCpu,percent:number){
   const threshold=this.options.busyCpuPercent;
   cpu.smoothed=cpu.smoothed===undefined?percent:(cpu.smoothed+percent)/2;
-  // A busy Worker must recover below the lower threshold before taking joins again.
   cpu.busy=cpu.busy?cpu.smoothed>=threshold*0.9:cpu.smoothed>threshold;
  }
  private async samplePlacementCpu(index:number,slot:Slot){
@@ -452,7 +443,6 @@ export class ExecutionPool{
    cpu.previous={at,total};
    if(previous&&at>previous.at)this.updatePlacementCpu(cpu,100*(total-previous.total)/(at-previous.at));
   }catch(error){
-   // Keep the last completed sample if a Worker cannot answer this interval.
    if(error instanceof ChannelTimeoutError)void this.verifyChannelOrEvict(index,slot,error);
   }finally{cpu.reading=false;}
  }
@@ -485,8 +475,6 @@ export class ExecutionPool{
   const hasRouter=({index}:typeof least)=>this.shards.has(JSON.stringify([project,session,index]));
   const existing=candidates.filter(hasRouter);
   const nonBusyHomes=nonBusy.filter(hasRouter);
-  // Preserve the primary eligible home until it is busy. During a spill, reuse
-  // another Router before opening one. Reservations count toward affinity and capacity.
   const primary=home??existing[0];
   let selected=home??least;
   if(!loads.size&&!existing.length)selected=candidates.reduce(byVideo);

@@ -165,8 +165,6 @@ async function work(job:Job){
    console.log('Recording outcome: failed (no committed media)');
    return;
   }
-  // Unpublished output from an expired attempt is expendable. The committed
-  // source remains available for every valid finalization retry.
   for(const file of [job.attempt+'.mp4.tmp',job.attempt+'.mp4']){
    await rm(join(directory,file),{force:true});
   }

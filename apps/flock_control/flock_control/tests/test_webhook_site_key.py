@@ -34,7 +34,6 @@ def test_workers_share_webhook_key_after_site_setup(tmp_path, phase):
         frappe.local.conf = second_worker
         second = encrypt("second webhook secret")
 
-        # Another setup process may have loaded its config before the first ran.
         frappe.local.conf = stale_setup
         setup()
         load_site()

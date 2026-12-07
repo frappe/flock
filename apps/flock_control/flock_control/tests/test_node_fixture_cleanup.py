@@ -24,7 +24,6 @@ def test_node_cleanup_proves_credential_and_preserves_pending_and_live(tmp_path)
             db.execute('create table records(body text,ack int)')
             db.execute('insert into records values (?,0)',(json.dumps(dict(project=projects[0]['id'])),))
         assert cleanup(directory,tmp_path)=='pending'
-        # Only this synthetic spool is discarded; real spools deliver normally.
         (directory/'spool.sqlite').unlink()
         bad=projects.copy();bad[0]={**bad[0], 'secret':'wrong'}
         (directory/'credentials.json').write_text(json.dumps(dict(projects=bad)))
@@ -33,7 +32,6 @@ def test_node_cleanup_proves_credential_and_preserves_pending_and_live(tmp_path)
         assert cleanup(directory,tmp_path)=='removed'
         assert not directory.exists()
         assert all(not frappe.db.exists('Project',p['id']) for p in projects)
-        # A bootstrap crash can leave files before either Project exists.
         directory.mkdir();(directory/'credentials.json').write_text(json.dumps(dict(projects=projects)))
         (directory/'owner.pid').write_text('2147483647')
         assert cleanup(directory,tmp_path)=='removed'
