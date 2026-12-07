@@ -31,6 +31,7 @@ exec tsx --test --test-reporter=tap \
   tests/port-plan.test.ts \
   tests/problem-report.test.ts \
   tests/recording-capture.test.ts \
+  tests/recording-finalize.test.ts \
   tests/recording-receiver.test.ts \
   tests/relay-outage-sdk.test.ts \
   tests/renewal-continuity.test.ts \

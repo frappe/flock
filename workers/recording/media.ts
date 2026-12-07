@@ -52,16 +52,31 @@ export class Segments {
 export async function finalize(source:string,target:string,tools:{ffmpeg:string;ffprobe:string},allowance:number,signal?:AbortSignal){
  const temporary=target+'.tmp';
  try{
-  await execute(tools.ffmpeg,['-hide_banner','-v','error','-nostdin','-y','-threads','2',
-   '-i',source,'-map','0:v:0','-map','0:a:0','-c:v','libx264','-preset','ultrafast','-b:v','550k',
-   '-maxrate','650k','-bufsize','1300k','-pix_fmt','yuv420p','-threads','2','-c:a','aac','-b:a','64k',
-   '-r','30','-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary],{timeout:3_600_000,signal});
+  const {stdout:inputProbeOut}=await execute(tools.ffprobe,['-v','error','-show_streams','-of','json',source],{timeout:15000,signal});
+  const inputStreams=(JSON.parse(inputProbeOut).streams??[]) as {codec_type?:string}[];
+  const hasAudio=inputStreams.some(s=>s.codec_type==='audio');
+  const args=['-hide_banner','-v','error','-nostdin','-y','-threads','2','-i',source];
+  if(!hasAudio)args.push('-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=48000');
+  args.push(
+   '-map','0:v:0',
+   '-map',hasAudio?'0:a:0':'1:a:0',
+   '-vf',"scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+   '-c:v','libx264','-preset','ultrafast','-b:v','550k',
+   '-maxrate','650k','-bufsize','1300k','-pix_fmt','yuv420p','-threads','2',
+   '-c:a','aac','-b:a','64k',
+   ...(hasAudio?[]:['-shortest']),
+   '-r','30','-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,
+  );
+  await execute(tools.ffmpeg,args,{timeout:3_600_000,signal});
   const {stdout}=await execute(tools.ffprobe,['-v','error','-show_streams','-show_format','-of','json',temporary],{timeout:15000,signal});
   const probe=JSON.parse(stdout);
   const video=probe.streams.find((s:{codec_name:string})=>s.codec_name==='h264');
   const sound=probe.streams.find((s:{codec_name:string})=>s.codec_name==='aac');
   const duration=Math.round(Number(probe.format.duration)*1000);
-  if(!video||video.width!==1280||video.height!==720||video.r_frame_rate!=='30/1'||!sound||!Number.isSafeInteger(duration)||duration<=0)
+  if(!video||!Number.isSafeInteger(video.width)||!Number.isSafeInteger(video.height)
+   ||video.width<2||video.width>1280||video.height<2||video.height>720
+   ||video.width%2!==0||video.height%2!==0||video.r_frame_rate!=='30/1'
+   ||!sound||!Number.isSafeInteger(duration)||duration<=0)
    throw Error('invalid_composition');
   const file=await open(temporary,'r+');
   try{await file.datasync();}finally{await file.close();}

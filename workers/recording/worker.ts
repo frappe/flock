@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {access,mkdir,readFile,readdir,rm} from 'node:fs/promises';
+import {access,mkdir,readFile,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
@@ -32,7 +32,7 @@ process.once('SIGINT',shutdown);
 async function call(action:string,payload:Record<string,unknown>={}){
  const response=await fetch(new URL('/internal/v1/recording-'+action,control),{
   method:'POST',headers:{authorization:'Bearer '+key,'x-flock-protocol':'1','content-type':'application/json'},
-  body:JSON.stringify({...payload,pool:'recording',worker}),signal:AbortSignal.timeout(1800),
+  body:JSON.stringify({...payload,pool:'recording',worker}),signal:AbortSignal.timeout(4000),
  });
  if(!response.ok)throw Error('recording_control_'+response.status);
  return response.json();
@@ -164,7 +164,9 @@ async function work(job:Job){
   }
   // Unpublished output from an expired attempt is expendable. The committed
   // source remains available for every valid finalization retry.
-  for(const file of await readdir(directory))if(/^[0-9a-f]{32}\.mp4(?:\.tmp)?$/.test(file))await rm(join(directory,file),{force:true});
+  for(const file of [job.attempt+'.mp4.tmp',job.attempt+'.mp4']){
+   await rm(join(directory,file),{force:true});
+  }
   const duration=await finalize(segments.source,join(directory,job.attempt+'.mp4'),tools,job.allowance,abort.signal);
   partial||=status.stop_reason==='service_restart'||status.stop_reason==='source_interrupted';
   const relativeEnd=Math.min(14_400_000,Math.max(0,(status.ended_ms??Date.now())-job.started_ms));
