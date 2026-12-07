@@ -699,6 +699,12 @@ export async function start(
         res.end(JSON.stringify(result));
         return;
       }
+      const provisioning=url.pathname.match(/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke)$/);
+      if(req.method==='POST' && provisioning){
+        let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)throw new AuthError('invalid_request','Body too large');}
+        res.setHeader('Cache-Control','no-store');
+        res.end(JSON.stringify(await store.call('provisioning-'+provisioning[1],{provisioner_authorization:req.headers.authorization,request:JSON.parse(body)})));return;
+      }
       if(req.method==='POST' && ['/v1/webhooks','/v1/rooms/ensure'].includes(url.pathname)){
         let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw new AuthError('invalid_request','Body too large');}
         res.end(JSON.stringify(await store.call(url.pathname==='/v1/webhooks'?'webhook-configure':'ensure-room',{backend_authorization:req.headers.authorization,request:JSON.parse(body)})));return;
