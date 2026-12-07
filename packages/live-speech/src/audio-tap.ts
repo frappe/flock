@@ -1,5 +1,12 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {createSocket} from 'node:dgram';
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+
+const pdeathsigExec = (() => {
+  const built = fileURLToPath(new URL('./pdeathsig-exec', import.meta.url));
+  return existsSync(built) ? built : fileURLToPath(new URL('../dist/pdeathsig-exec', import.meta.url));
+})();
 export type PcmFrame={pcm:Buffer;sample:number;rate:24000};
 type Sink={write:(frame:PcmFrame)=>Promise<void>|void;failed:()=>void;queue:PcmFrame[];bytes:number;busy:boolean;active:boolean};
 /** One decode per Producer. Each subscriber owns a bounded queue; a slow sink
@@ -36,8 +43,7 @@ export class AudioTap {
    check();
    // Linux terminates the decoder if the worker dies, including SIGKILL.
    // Check the parent after installing the signal to cover a crash during spawn.
-   const watchParent='import ctypes,os,signal,sys; assert ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0)==0; os.getppid()==int(sys.argv[1]) or sys.exit(1); os.execvp(sys.argv[2],sys.argv[2:])';
-   const child=tap.decoder=spawn('python3',['-c',watchParent,String(process.pid),options?.ffmpeg??process.env.FFMPEG_PATH??'ffmpeg',
+   const child=tap.decoder=spawn(pdeathsigExec,[String(process.pid),options?.ffmpeg??process.env.FFMPEG_PATH??'ffmpeg',
     '-nostdin','-loglevel','error','-protocol_whitelist','pipe,udp,rtp','-listen_timeout','-1',
     ...(options?.lowLatency?['-probesize','32','-analyzeduration','0']:[]),
     '-f','sdp','-i','pipe:0',...(options?.lowLatency?['-flush_packets','1']:[]),'-f','s16le','-ar','24000','-ac','1','pipe:1'],{stdio:['pipe','pipe','ignore']});

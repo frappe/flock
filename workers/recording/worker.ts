@@ -142,8 +142,11 @@ async function work(job:Job){
    while(status.live&&!stopping&&!abort.signal.aborted){
     const failure=await capture.failure();
     if(failure){
-     // The gateway may observe host stop before our next status poll.
-     await delay(500);
+     try{
+      const began=performance.now();
+      status=await call('heartbeat',fence);
+      lastLease=began+status.remaining_ms;
+     }catch{}
      partial=status.live;
      if(partial)console.log('Recording collection interrupted ('+failure+')');
      break;

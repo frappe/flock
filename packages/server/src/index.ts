@@ -91,9 +91,9 @@ export async function start(
   // count summary per window instead of one message per change per member.
   // Small rooms keep immediate per-member deltas; 0 restores legacy fan-out.
   const rosterCoalesceMs = options.rosterCoalesceMs ?? Number(process.env.FLOCK_ROSTER_COALESCE_MS ?? 200);
-  if (!Number.isSafeInteger(rosterCoalesceMs) || rosterCoalesceMs < 0 || rosterCoalesceMs > 1000)
-    throw new Error("rosterCoalesceMs must be an integer from 0 to 1000");
-  if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
+  if (!Number.isSafeInteger(rosterCoalesceMs) || rosterCoalesceMs < 1 || rosterCoalesceMs > 1000)
+    throw new Error("rosterCoalesceMs must be an integer from 1 to 1000");
+  if(options.testNativeLeaseMs!==undefined&&((!options.testFaults && options.rtcPort===undefined)||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires 1000–60000 ms');
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
@@ -227,8 +227,7 @@ export async function start(
       for (const other of room.peers)
         sendFrame(other.ws, other.signaling?.record(message) ?? encoded);
     };
-    if (room.peers.size<=sharedStageThreshold||rosterCoalesceMs<=0) {
-      // Small rooms keep immediate per-member deltas; legacy escape hatch.
+    if (room.peers.size<=sharedStageThreshold) {
       broadcast({event:"rosterDelta",data});
       return;
     }
@@ -324,15 +323,15 @@ export async function start(
       // Every open microphone fits: readiness must not wait for a level report.
       const next=all.length<=3?all:room.audio.select(peer.grant.connection,candidates,performance.now());
       room.audioSlots.set(peer.grant.connection,[...next]);
-      for(const id of previous)if(!next.includes(id)){
-        // Expectation changes before native closure and before any readiness continuation.
-        for(const c of peer.consumers.values())if(c.producerId===id){if(c.appData.remote){c.close();peer.consumers.delete(c.id);send(peer.ws,{event:'receiverEvicted',data:{producerId:id}});}else void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});}
-        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
-      }
       for(const id of next)if(!previous.includes(id)){
         const owner=owners.get(id);
         for(const c of peer.consumers.values())if(c.producerId===id&&c.appData.ready&&!c.appData.testPaused)void c.resume().catch(()=>{});
         send(peer.ws,{event:'receiverPolicy',data:{producerId:id,connection:owner?.grant.connection,selected:true}});
+      }
+      for(const id of previous)if(!next.includes(id)){
+        // Expectation changes before native closure and before any readiness continuation.
+        for(const c of peer.consumers.values())if(c.producerId===id){if(c.appData.remote){c.close();peer.consumers.delete(c.id);send(peer.ws,{event:'receiverEvicted',data:{producerId:id}});}else void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});}
+        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
       }
     }
   }
@@ -423,8 +422,9 @@ export async function start(
         try{await streamDeadlines(t.transport,c.id,origin.authority,origin.shard.lease,receiver.shard.lease);}catch(error){
           if(c.closed||t.transport.closed||!room.peers.has(origin)||!room.peers.has(receiver))return;
           if(String(error).includes('flock_deadline_expired')){
-            c.close();send(receiver.ws,{event:'receiverEvicted',data:{producerId:c.producerId}});
-            if(selected(room,receiver,c.producerId,c.kind))send(receiver.ws,{event:'receiverPolicy',data:{producerId:c.producerId,connection:origin.grant.connection,selected:true}});
+            const replacing=selected(room,receiver,c.producerId,c.kind);
+            c.close();send(receiver.ws,{event:'receiverEvicted',data:{producerId:c.producerId,...(replacing?{replacing:true}:{})}});
+            if(replacing)send(receiver.ws,{event:'receiverPolicy',data:{producerId:c.producerId,connection:origin.grant.connection,selected:true}});
             return;
           }
           throw error;
@@ -793,12 +793,16 @@ export async function start(
     }
   });
   const wss = new WebSocketServer({
-    server,
-    path: "/signal",
+    noServer: true,
     maxPayload: 65536,
   });
-  // HTTP startup errors are rejected by start(), including the forwarded ws error.
-  wss.on("error",()=>{});
+  server.on("upgrade", (req, socket, head) => {
+    if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
+  });
   // Bounded per-room admission lanes: up to admissionConcurrency joins run their
   // consume/placement/activation concurrently per room instead of one at a time.
   // The reservation cap still bounds the backlog, overload stays a typed
@@ -1581,16 +1585,15 @@ export async function start(
                   };
                   break;
                 }
-                // Only an explicitly constructed, isolated test instance exposes this fixture.
                 case "testHangRequest": {
-                  if(!options.testFaults || options.port===undefined)throw new Error("Unknown method");
+                  if(!options.testFaults)throw new Error("Unknown method");
                   const ms=Math.max(50,Math.min(10000,Number(b.durationMs??2500)||2500));
                   await new Promise(resolve=>setTimeout(resolve,ms));
                   result={waitedMs:ms};
                   break;
                 }
                 case "testPauseConsumer": {
-                  if(!options.testFaults || options.port===undefined)throw new Error("Unknown method");
+                  if(!options.testFaults)throw new Error("Unknown method");
                   const c=peer.consumers.get(b.consumerId);
                   if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
                   c.appData.testPaused=true;
@@ -1647,14 +1650,17 @@ export async function start(
                 case "resume": {
                   requireAction("subscribe");
                   const c = peer.consumers.get(b.consumerId);
-                  if (!c)
-                    throw new AuthError("scope_mismatch", "Unknown consumer");
+                  if (!c) {
+                    if ([...room.peers].some(p => p !== peer && p.consumers.has(b.consumerId)))
+                      throw new AuthError("scope_mismatch", "Consumer not owned by connection");
+                    throw new AuthError("consumer_closed", "Consumer closed before readiness");
+                  }
                   if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
                   const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
                   if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
                   meter.mediaActive(peer.grant.connection);
                   c.appData.ready=true;
-                  if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
+                  if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
                   peer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
                   break;
                 }
@@ -1779,7 +1785,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.FLOCK_WORKERS??1),...(process.env.FLOCK_TEST_NATIVE_LEASE_MS?{testFaults:true,testNativeLeaseMs:Number(process.env.FLOCK_TEST_NATIVE_LEASE_MS)}:{})}:{});
+  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.FLOCK_WORKERS??1),...(process.env.FLOCK_TEST_NATIVE_LEASE_MS?{testNativeLeaseMs:Number(process.env.FLOCK_TEST_NATIVE_LEASE_MS)}:{})}:{});
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => void app.close().then(() => process.exit(0)));
 }

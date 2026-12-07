@@ -13,6 +13,6 @@
     }
   },
   "dependencies": {
-    "mediasoup-client": "3.18.8"
+    "mediasoup-client": "3.26.0"
   }
 }

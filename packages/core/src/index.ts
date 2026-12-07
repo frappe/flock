@@ -798,7 +798,7 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c,Boolean(m.data.replacing));else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
         // can reset unrelated Firefox receive reports and delay speaker reuse.
@@ -1375,21 +1375,7 @@ export class Call {
   }
   private async createMediaDevice():Promise<Device>{
     const {Device}=await import('mediasoup-client');
-    const device=new Device();
-    if(device.handlerName!=='Firefox120')return device;
-    const {Firefox120}=await import('mediasoup-client/handlers/Firefox120');
-    const factory=Firefox120.createFactory();
-    return new Device({handlerFactory:{...factory,factory:options=>{
-      const handler=factory.factory(options);
-      // mediasoup-client 3.18.8's Firefox120 handler unconditionally rejects
-      // this method even on Firefox versions implementing setConfiguration.
-      // Keep this pinned dependency adapter at the handler factory boundary.
-      handler.updateIceServers=async iceServers=>{
-        const pc=(handler as unknown as {_pc:RTCPeerConnection})._pc;
-        pc.setConfiguration({...pc.getConfiguration(),iceServers});
-      };
-      return handler;
-    }}});
+    return new Device();
   }
   private renewalIceServers(servers:RTCIceServer[]):RTCIceServer[]{
     return servers.map(server=>({...server,urls:(Array.isArray(server.urls)?server.urls:[server.urls]).filter(url=>{
@@ -1433,29 +1419,24 @@ export class Call {
     }
     return result;
   }
-  private retiredAudio=new Map<string,{producerId:string;consumer:types.Consumer;timer:ReturnType<typeof setTimeout>}>();
+  private retiredAudio=new Map<string,{producerId:string;consumer:types.Consumer;waitFor?:string;finish:()=>void;timer?:ReturnType<typeof setTimeout>}>();
   private closeRetiredAudio(producerId?:string){
     for(const [id,entry] of this.retiredAudio)if(producerId===undefined||entry.producerId===producerId){clearTimeout(entry.timer);entry.consumer.close();this.retiredAudio.delete(id);}
   }
-  private retireAudio(producerId:string,consumer:types.Consumer){
-    // Native RTP is already fenced by the SFU. Detach the disabled old track
-    // immediately, then finish the replacement before another receive SDP.
+  private retireAudio(producerId:string,consumer:types.Consumer,replacing=false){
     consumer.track.enabled=false;
-    const deadline=Date.now()+1500;
+    const pending=[...this.pendingSubscriptions.entries()].filter(([id])=>this.announced.get(id)?.kind==='audio').map(([,work])=>work);
+    if(!pending.length&&!replacing){consumer.close();return;}
     const finish=()=>{
       if(this.retiredAudio.get(consumer.id)!==entry)return;
       clearTimeout(entry.timer);
-      // Eviction can precede the replacement's policy frame. Give it the same
-      // bounded grace as an already pending consume, and do not queue a stop
-      // ahead of its receive SDP while that replacement is still progressing.
-      if(Date.now()<deadline && [...this.pendingSubscriptions.keys()].some(id=>this.announced.get(id)?.kind==='audio')){
-        entry.timer=setTimeout(finish,Math.min(25,deadline-Date.now()));return;
-      }
       consumer.close();this.retiredAudio.delete(consumer.id);
     };
-    const entry={producerId,consumer,timer:setTimeout(finish,1500)};
+    const entry:{producerId:string;consumer:types.Consumer;waitFor?:string;finish:()=>void;timer?:ReturnType<typeof setTimeout>}={
+      producerId,consumer,waitFor:replacing?producerId:undefined,finish,timer:setTimeout(finish,1500),
+    };
     this.retiredAudio.set(consumer.id,entry);
-    void this.subscriptions.then(()=>{if(this.retiredAudio.get(consumer.id)===entry){clearTimeout(entry.timer);entry.timer=setTimeout(finish,Math.min(250,Math.max(0,deadline-Date.now())));}},finish);
+    if(pending.length)void Promise.allSettled(pending).then(()=>{if(entry.waitFor===undefined)finish();});
   }
   private pendingSubscriptions=new Map<string,Promise<void>>();
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
@@ -1470,7 +1451,6 @@ export class Call {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
         let offered: RejectedOffer | undefined;
-        let resuming = false;
         try {
           const options = await this.request("consume", {
             transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
@@ -1482,7 +1462,6 @@ export class Call {
           consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
           this.receivingConsumers.add(consumer);
           if (!current()) return;
-          resuming = true;
           await this.request("resume", {consumerId: consumer.id});
           if (!current()) return;
           this.consumers.set(id, consumer);
@@ -1502,10 +1481,7 @@ export class Call {
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
             return;
           }
-          // The gateway may close a fresh consumer before resume (a concurrent
-          // consume evicted its warm slot, or selection moved on). Retry rather
-          // than excluding the producer until the next renewal.
-          const terminal = e instanceof AuthorizationError && !(resuming && e.code === 'scope_mismatch');
+          const terminal = e instanceof AuthorizationError;
           if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
         } finally {
           if (offered) this.offersInFlight.delete(offered);
@@ -1536,6 +1512,10 @@ export class Call {
     })();
     this.pendingSubscriptions.set(id,work);
     void work.finally(()=>{if(this.pendingSubscriptions.get(id)===work)this.pendingSubscriptions.delete(id);}).catch(()=>{});
+    if(kind==='audio')for(const entry of this.retiredAudio.values())if(entry.waitFor===id){
+      entry.waitFor=undefined;
+      void work.finally(entry.finish);
+    }
     // mediasoup-client coalesces concurrent consume calls into receive SDP
     // batches. Preserve the public join barrier without serial negotiations.
     this.subscriptions=Promise.all([this.subscriptions,work]).then(()=>{});
@@ -1680,7 +1660,12 @@ export class Call {
       if(raw)track=await this.processInput(source,raw,current);candidate=this.processing.get(source);
       if(!current())throw new FinchError('obsolete_capture','Input replacement superseded');
       if(!track||track.readyState!=='live')throw new FinchError('invalid_capture','Replacement input is unavailable');
-      await producer.replaceTrack({track});
+      try {
+        await producer.replaceTrack({track});
+      } catch (replaceError) {
+        if (!current()) throw new FinchError('obsolete_capture', 'Input replacement superseded');
+        throw replaceError;
+      }
       if(!current()){
         if(generation===this.generation && this.publications.get(source)===producer && old?.readyState==='live'){
           try {await producer.replaceTrack({track:old});}

@@ -181,6 +181,46 @@
   dependencies:
     "@lukeed/csprng" "^1.1.0"
 
+"@oxlint/darwin-arm64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/darwin-arm64/-/darwin-arm64-1.40.0.tgz#de2cad3447b1f69cb0795bbfdca31d3790f35591"
+  integrity sha512-oHw/djictdkQmHoGNIOs7z+KX/D6KGiA6kp0di/10ZqZXRrQ78wMJvH1qvCcJOUB5Emofx/Jt3VvQvqMUVqmkA==
+
+"@oxlint/darwin-x64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/darwin-x64/-/darwin-x64-1.40.0.tgz#5068ddbb5179fb68e92221da4763902f556a0acf"
+  integrity sha512-ZQJFAt55ljXstyZyaUjunPcy1iXYqCVLdfKsa/ODk6+CZSziItkaGA8ysGIP21gUlJ29+zRpFpXi/KR2BUk/og==
+
+"@oxlint/linux-arm64-gnu@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-arm64-gnu/-/linux-arm64-gnu-1.40.0.tgz#f0de1d8f538640b7d025a4d5a386ce21d5addfca"
+  integrity sha512-56Q5kCv68HZh34obIIdQ5ahnAq4r12yuC+GgebnN5AG1UiXOZPj9oIdYNEBhT/1Yw3bqP6LvTqmwlDtIrTGMKA==
+
+"@oxlint/linux-arm64-musl@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-arm64-musl/-/linux-arm64-musl-1.40.0.tgz#a974900fd41e637d6727e1c02d73723dba7286dd"
+  integrity sha512-nMFYyMK1np/QjrBiBxAQtjinc8zfae7iLeXD1ldArBqRZXENju1HB2zEiBai2dFembf0qBFwLsnxNNjUKisJFA==
+
+"@oxlint/linux-x64-gnu@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-x64-gnu/-/linux-x64-gnu-1.40.0.tgz#ff5bf88ba3f174127236eb1c6415386c68172b80"
+  integrity sha512-R59DnCC6vgLvP/ClZKTM0E+3fXb+eryvCmhuUvLz+PLnjBBr9kxbqN9df60MLX5tLFWqH1eai1rSCFunGw1xgA==
+
+"@oxlint/linux-x64-musl@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-x64-musl/-/linux-x64-musl-1.40.0.tgz#b0413f263184d847d4e9015af0fc1983eb87c44f"
+  integrity sha512-XhFyEAoi6YIWIdgjNzn0Z9XaeY3iye7xoT7/INTSdfyIKyxMDxLbtmH1YQC8OYPpZHMgx/bMdSlrJHKfxPJLFw==
+
+"@oxlint/win32-arm64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/win32-arm64/-/win32-arm64-1.40.0.tgz#3b23ae9d95aff26d02a43bbe8170db9aaeed57c2"
+  integrity sha512-ZYGXO7zYSzVqv64GWaF8PlkYhRmXvUzLXZ6T+n+l9i8X/lPvjtwEh4x+7c5vOWHvE5kIbIGcSfd2JAm1V5MuoA==
+
+"@oxlint/win32-x64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/win32-x64/-/win32-x64-1.40.0.tgz#357ef90141b8303376862830cdadbe429a39871e"
+  integrity sha512-Y1jjbl1b7u+Q0mQ2Fn9b7PCZtqvEDXtQ4KmVCBcbJVs/Cm76wALAGK3E7tLlOki+1f7TSB0+yJMrZHx14aX/kg==
+
 "@playwright/test@1.58.2":
   version "1.58.2"
   resolved "https://registry.yarnpkg.com/@playwright/test/-/test-1.58.2.tgz#b0ad585d2e950d690ef52424967a42f40c6d2cbd"
@@ -324,7 +364,7 @@ adm-zip@^0.6.0:
   resolved "https://registry.yarnpkg.com/adm-zip/-/adm-zip-0.6.1.tgz#5b95da4a6e7af0663b71457c06e1517fa6ac8d5f"
   integrity sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==
 
-awaitqueue@^3.3.0:
+awaitqueue@^3.3.1:
   version "3.3.1"
   resolved "https://registry.yarnpkg.com/awaitqueue/-/awaitqueue-3.3.1.tgz#3efed961ee080483b4657ef1953cb246fd306c9b"
   integrity sha512-kzMN6Bdfalok/JWZvwDfI704cIyCvHDi6Ez/bApGzNPjGHQhwJ07DzGd3DDzeXH2fjr9P5g8paESFUvYnbs7rA==
@@ -500,7 +540,7 @@ gopd@^1.0.1:
   resolved "https://registry.yarnpkg.com/gopd/-/gopd-1.2.0.tgz#89f56b8217bdbc8802bd299df6d7f1081d7e51a1"
   integrity sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg==
 
-h264-profile-level-id@^2.3.2, h264-profile-level-id@^2.3.3:
+h264-profile-level-id@^2.3.3:
   version "2.3.3"
   resolved "https://registry.yarnpkg.com/h264-profile-level-id/-/h264-profile-level-id-2.3.3.tgz#1206e6c1a536a49e8b14b51ab147255a1e44695c"
   integrity sha512-rPd5gpyWuIfEbBiHC/f9I4wdeCpAhg0aWdYgjMRdVTqhJT22C6VrWTi4hpAAgJad1Vv8BJDEvrzAQTW7CxzmJw==
@@ -528,20 +568,20 @@ matcher@^4.0.0:
   dependencies:
     escape-string-regexp "^4.0.0"
 
-mediasoup-client@3.18.8:
-  version "3.18.8"
-  resolved "https://registry.yarnpkg.com/mediasoup-client/-/mediasoup-client-3.18.8.tgz#3c3ed2a2bb01350c0ac4ea54f79af81390171d32"
-  integrity sha512-ur8ck0HkyCLdOkZNoxO2ZkA3JEPqLxKw2QD0kMQWHgz3TwvIUEjoNarvcTQLCZHOdSdsz9H6IfKuQ/8V8kKK9g==
+mediasoup-client@3.26.0:
+  version "3.26.0"
+  resolved "https://registry.yarnpkg.com/mediasoup-client/-/mediasoup-client-3.26.0.tgz#739e2d22a48d90870135d7d40992c4f1dabbe105"
+  integrity sha512-XrbXA6yhBW6/MVqYSWHtZ+OiTvu3AIdXdpW6bAy7jkuhQtxQXUGv8BCssLYEt4hJC8GNwNAlTYcv/NhwSBD8tA==
   dependencies:
     "@types/debug" "^4.1.13"
     "@types/events-alias" "npm:@types/events@^3.0.3"
-    awaitqueue "^3.3.0"
+    awaitqueue "^3.3.1"
     debug "^4.4.3"
     events-alias "npm:events@^3.3.0"
     fake-mediastreamtrack "^2.2.1"
-    h264-profile-level-id "^2.3.2"
+    h264-profile-level-id "^2.3.3"
     sdp-transform "^3.0.0"
-    supports-color "^10.2.2"
+    supports-color "^11.0.0"
 
 mediasoup@3.32.1:
   version "3.32.1"
@@ -609,6 +649,20 @@ onnxruntime-node@1.30.0:
     adm-zip "^0.6.0"
     global-agent "^4.1.3"
     onnxruntime-common "1.30.0"
+
+oxlint@1.40.0:
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/oxlint/-/oxlint-1.40.0.tgz#85175c83100c80b780b942f5431f5698697cc929"
+  integrity sha512-f4xo1z/RpJWuCQVKlXq0SSSXhRYxs+GLY9w2oOMsiYlyN0YUsMpNHA+756GbnJwepG6etvYasf8yDZUTN9ZtPw==
+  optionalDependencies:
+    "@oxlint/darwin-arm64" "1.40.0"
+    "@oxlint/darwin-x64" "1.40.0"
+    "@oxlint/linux-arm64-gnu" "1.40.0"
+    "@oxlint/linux-arm64-musl" "1.40.0"
+    "@oxlint/linux-x64-gnu" "1.40.0"
+    "@oxlint/linux-x64-musl" "1.40.0"
+    "@oxlint/win32-arm64" "1.40.0"
+    "@oxlint/win32-x64" "1.40.0"
 
 picocolors@^1.1.1:
   version "1.1.1"
@@ -695,11 +749,6 @@ source-map-js@^1.2.2:
   resolved "https://registry.yarnpkg.com/source-map-js/-/source-map-js-1.2.2.tgz#79fb88d97535a21cb27162cb05d211b67acea4ab"
   integrity sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==
 
-supports-color@^10.2.2:
-  version "10.2.2"
-  resolved "https://registry.yarnpkg.com/supports-color/-/supports-color-10.2.2.tgz#466c2978cc5cd0052d542a0b576461c2b802ebb4"
-  integrity sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==
-
 supports-color@^11.0.0:
   version "11.0.0"
   resolved "https://registry.yarnpkg.com/supports-color/-/supports-color-11.0.0.tgz#54f4096e9cac614c6f273dc764e697e3c2c3941d"
@@ -771,57 +820,3 @@ yallist@^5.0.0:
   version "5.0.0"
   resolved "https://registry.yarnpkg.com/yallist/-/yallist-5.0.0.tgz#00e2de443639ed0d78fd87de0d27469fbcffb533"
   integrity sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==
-
-"@oxlint/darwin-arm64@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/darwin-arm64/-/darwin-arm64-1.40.0.tgz#de2cad3447b1f69cb0795bbfdca31d3790f35591"
-  integrity sha512-oHw/djictdkQmHoGNIOs7z+KX/D6KGiA6kp0di/10ZqZXRrQ78wMJvH1qvCcJOUB5Emofx/Jt3VvQvqMUVqmkA==
-
-"@oxlint/darwin-x64@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/darwin-x64/-/darwin-x64-1.40.0.tgz#5068ddbb5179fb68e92221da4763902f556a0acf"
-  integrity sha512-ZQJFAt55ljXstyZyaUjunPcy1iXYqCVLdfKsa/ODk6+CZSziItkaGA8ysGIP21gUlJ29+zRpFpXi/KR2BUk/og==
-
-"@oxlint/linux-arm64-gnu@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/linux-arm64-gnu/-/linux-arm64-gnu-1.40.0.tgz#f0de1d8f538640b7d025a4d5a386ce21d5addfca"
-  integrity sha512-56Q5kCv68HZh34obIIdQ5ahnAq4r12yuC+GgebnN5AG1UiXOZPj9oIdYNEBhT/1Yw3bqP6LvTqmwlDtIrTGMKA==
-
-"@oxlint/linux-arm64-musl@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/linux-arm64-musl/-/linux-arm64-musl-1.40.0.tgz#a974900fd41e637d6727e1c02d73723dba7286dd"
-  integrity sha512-nMFYyMK1np/QjrBiBxAQtjinc8zfae7iLeXD1ldArBqRZXENju1HB2zEiBai2dFembf0qBFwLsnxNNjUKisJFA==
-
-"@oxlint/linux-x64-gnu@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/linux-x64-gnu/-/linux-x64-gnu-1.40.0.tgz#ff5bf88ba3f174127236eb1c6415386c68172b80"
-  integrity sha512-R59DnCC6vgLvP/ClZKTM0E+3fXb+eryvCmhuUvLz+PLnjBBr9kxbqN9df60MLX5tLFWqH1eai1rSCFunGw1xgA==
-
-"@oxlint/linux-x64-musl@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/linux-x64-musl/-/linux-x64-musl-1.40.0.tgz#b0413f263184d847d4e9015af0fc1983eb87c44f"
-  integrity sha512-XhFyEAoi6YIWIdgjNzn0Z9XaeY3iye7xoT7/INTSdfyIKyxMDxLbtmH1YQC8OYPpZHMgx/bMdSlrJHKfxPJLFw==
-
-"@oxlint/win32-arm64@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/win32-arm64/-/win32-arm64-1.40.0.tgz#3b23ae9d95aff26d02a43bbe8170db9aaeed57c2"
-  integrity sha512-ZYGXO7zYSzVqv64GWaF8PlkYhRmXvUzLXZ6T+n+l9i8X/lPvjtwEh4x+7c5vOWHvE5kIbIGcSfd2JAm1V5MuoA==
-
-"@oxlint/win32-x64@1.40.0":
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/@oxlint/win32-x64/-/win32-x64-1.40.0.tgz#357ef90141b8303376862830cdadbe429a39871e"
-  integrity sha512-Y1jjbl1b7u+Q0mQ2Fn9b7PCZtqvEDXtQ4KmVCBcbJVs/Cm76wALAGK3E7tLlOki+1f7TSB0+yJMrZHx14aX/kg==
-
-oxlint@1.40.0:
-  version "1.40.0"
-  resolved "https://registry.yarnpkg.com/oxlint/-/oxlint-1.40.0.tgz#85175c83100c80b780b942f5431f5698697cc929"
-  integrity sha512-f4xo1z/RpJWuCQVKlXq0SSSXhRYxs+GLY9w2oOMsiYlyN0YUsMpNHA+756GbnJwepG6etvYasf8yDZUTN9ZtPw==
-  optionalDependencies:
-    "@oxlint/darwin-arm64" "1.40.0"
-    "@oxlint/darwin-x64" "1.40.0"
-    "@oxlint/linux-arm64-gnu" "1.40.0"
-    "@oxlint/linux-arm64-musl" "1.40.0"
-    "@oxlint/linux-x64-gnu" "1.40.0"
-    "@oxlint/linux-x64-musl" "1.40.0"
-    "@oxlint/win32-arm64" "1.40.0"
-    "@oxlint/win32-x64" "1.40.0"
