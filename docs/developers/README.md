@@ -39,7 +39,7 @@ Vocabulary (Project, Room, Media Session, Subject, Grant, Participant Connection
 | `@finch/vue` | `createMeetingPlugin`, `provideMeeting`, `useMeeting`, `useTrack` (Vue 3.5) |
 | `@finch/react-ui`, `@finch/vue-ui` | Ready-made meeting components and `style.css` |
 
-All packages are version `0.1.0` and licensed AGPL-3.0-or-later. They are ES modules for browsers. `@finch/core` depends on `mediasoup-client` 3.18.8.
+All packages are version `0.1.0` and licensed MIT. They are ES modules for browsers. `@finch/core` depends on `mediasoup-client` 3.18.8.
 
 Build and pack them from the repository root (Node 24.21.0, Yarn 1.22.22):
 

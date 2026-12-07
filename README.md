@@ -69,7 +69,7 @@ For browser tests, configuration and TURN setup, see [Development](docs/developm
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE)
+The Flock server, control app and workers are [AGPL-3.0-or-later](LICENSE). The browser SDK packages (`@finch/core`, `@finch/react`, `@finch/vue`, `@finch/react-ui`, `@finch/vue-ui`) and the `examples/` apps are MIT, as each one's `LICENSE` file says, so apps can ship them under any licence.
 
 <br>
 <br>
