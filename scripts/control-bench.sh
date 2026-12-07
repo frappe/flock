@@ -107,10 +107,20 @@ services() {
   for i in {1..100}; do "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
   "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null
   if ! alive redis; then
-    (cd "$BENCH"; exec setsid nohup redis-server --bind 127.0.0.1 --port "$CONTROL_REDIS_PORT" --save '' --appendonly no --pidfile "$BENCH/redis.pid") >"$BENCH/logs/redis.log" 2>&1 < /dev/null & echo $! > "$BENCH/redis.pid"
+    # Let Redis own its pidfile instead of racing the shell's `$!`: setsid may
+    # fork, and whichever writer landed last would decide liveness.
+    rm -f "$BENCH/redis.pid"
+    (cd "$BENCH"; exec setsid nohup redis-server --bind 127.0.0.1 --port "$CONTROL_REDIS_PORT" --save '' --appendonly no --pidfile "$BENCH/redis.pid") >"$BENCH/logs/redis.log" 2>&1 < /dev/null &
   fi
-  for i in {1..50}; do alive redis && break; sleep .1; done
-  alive redis || { echo 'Own Redis failed; see control-bench/logs/redis.log'; return 1; }
+  for i in {1..50}; do
+    if alive redis && redis-cli -p "$CONTROL_REDIS_PORT" ping >/dev/null 2>&1; then break; fi
+    sleep .1
+  done
+  if ! alive redis || ! redis-cli -p "$CONTROL_REDIS_PORT" ping >/dev/null 2>&1; then
+    echo 'Own Redis failed; see control-bench/logs/redis.log' >&2
+    tail -n 20 "$BENCH/logs/redis.log" >&2 || true
+    return 1
+  fi
 }
 refresh() {
   # Migrate before reloading: old workers keep serving until the schema is ready.
