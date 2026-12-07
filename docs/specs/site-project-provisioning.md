@@ -115,12 +115,23 @@ Suite Cloud calls the gateway with its provisioner token. Each route is
 | `/v1/provisioning/rotate` | as bootstrap, plus `expected_credential` | as bootstrap |
 | `/v1/provisioning/describe` | `site_uuid`, `environment` | public mapping metadata |
 | `/v1/provisioning/revoke` | `site_uuid`, `environment` | `status: credentials_revoked` |
+| `/v1/provisioning/suspend` | `site_uuid`, `environment` | `project`, `status: suspended` |
+| `/v1/provisioning/resume` | `site_uuid`, `environment` | `project`, `status: active` |
+| `/v1/provisioning/archive` | `site_uuid`, `environment` | `project`, `status: archived` |
+| `/v1/provisioning/ping` | none | `provisioner` |
 
 ```sh
 curl -X POST https://flock.example/v1/provisioning/bootstrap \
   -H "Authorization: Bearer $FLOCK_PROVISIONER_TOKEN" \
   -d '{"site_uuid":"<uuid>","environment":"production","operation_id":"initial","identity_confirmed":true}'
 ```
+
+Suspending a project keeps its credential valid but refuses every backend call with
+`project_suspended`, so the site can tell a suspension from a bad key. Calls in progress
+end when their authority expires, within 5 minutes, because renewals are refused too.
+Resume makes it active again. Archive is terminal: it revokes the credentials, and resume,
+suspend and rotate are refused afterwards. Repeating an action is a no-op. A suspended
+project can still be rotated.
 
 The secret appears in exactly one response, the one that created it. Repeat and
 recovery follow the CLI rules above: a retried `operation_id` answers

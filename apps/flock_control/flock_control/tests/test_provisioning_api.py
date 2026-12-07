@@ -180,3 +180,47 @@ def test_issued_provisioner_token_is_kept_only_as_a_hash(tmp_path, monkeypatch):
     from flock_control.authority.operations import ControlError
     with pytest.raises(ControlError, match='invalid_provisioner_credentials'):
         p.authenticate('Bearer ' + token)
+
+
+def test_ping_names_the_provisioner(api):
+    call, _ = api
+    assert call('ping', {}) == (200, dict(provisioner='suite-cloud'))
+    status, result = call('ping', dict(site_uuid='x'))
+    assert (status, result['code']) == (403, 'invalid_request')
+
+
+def test_suspend_resume_and_archive_a_project(api):
+    call, site = api
+    from flock_control.authority.operations import ControlError
+    _, first = call('bootstrap', dict(site, operation_id='initial', identity_confirmed=True))
+    secret = first['credential']['secret']
+    for _ in range(2):
+        assert call('suspend', site) == (200, dict(project=first['project'], status='suspended'))
+    with pytest.raises(ControlError, match='project_suspended'):
+        backend_project(secret)
+    assert call('describe', site)[1]['status'] == 'suspended'
+    status, rotated = call('rotate', dict(site, operation_id='rotate-1', identity_confirmed=True,
+                                          expected_credential=first['credential_hash']))
+    assert status == 200
+    secret = rotated['credential']['secret']
+    with pytest.raises(ControlError, match='project_suspended'):
+        backend_project(secret)
+    assert call('resume', site) == (200, dict(project=first['project'], status='active'))
+    assert backend_project(secret) == first['project']
+    assert call('archive', site) == (200, dict(project=first['project'], status='archived'))
+    with pytest.raises(ControlError, match='invalid_credentials'):
+        backend_project(secret)
+    for action in ('resume', 'suspend'):
+        status, result = call(action, site)
+        assert (status, result['code']) == (403, 'project_archived')
+    assert call('archive', site)[0] == 200
+    status, result = call('rotate', dict(site, operation_id='rotate-2', identity_confirmed=True,
+                                         expected_credential=rotated['credential_hash']))
+    assert (status, result['code']) == (403, 'project_inactive')
+
+
+def test_status_actions_need_a_known_site(api):
+    call, site = api
+    for action in ('suspend', 'resume', 'archive'):
+        status, result = call(action, site)
+        assert (status, result['code']) == (403, 'mapping_not_found')

@@ -39,6 +39,13 @@ test('Suite Cloud provisions a site project over the gateway and the site uses i
    const foreign=await post('/v1/grants',credential.secret,{project:credentials[1-i].id,room:'room',subject:'alice',session:session.body.session});
    assert.equal(foreign.status,403);
   }
+  const ping=await post('/v1/provisioning/ping',provisioner,{});
+  assert.deepEqual([ping.status,ping.body],[200,{provisioner:'suite-cloud'}]);
+  assert.equal((await post('/v1/provisioning/suspend',provisioner,{site_uuid:sites[1],environment:'production'})).status,200);
+  const suspended=await post('/v1/sessions/ensure',credentials[1].secret,{room:'room',operation_id:'suspended'});
+  assert.deepEqual([suspended.status,suspended.body.code],[403,'project_suspended']);
+  assert.equal((await post('/v1/provisioning/resume',provisioner,{site_uuid:sites[1],environment:'production'})).status,200);
+  assert.equal((await post('/v1/sessions/ensure',credentials[1].secret,{room:'room',operation_id:'resumed'})).status,200);
   const described=await post('/v1/provisioning/describe',provisioner,{site_uuid:sites[0],environment:'production'});
   const rotated=await post('/v1/provisioning/rotate',provisioner,{site_uuid:sites[0],environment:'production',operation_id:'rotate-1',identity_confirmed:true,expected_credential:described.body.credential_hash});
   assert.equal(rotated.status,200);

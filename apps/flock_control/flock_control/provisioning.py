@@ -34,6 +34,9 @@ def _identity(site_uuid, environment):
     return digest([site_uuid, environment])
 
 
+_LIVE_STATUSES = ('active', 'suspended')
+
+
 @contextmanager
 def _serialized(identity, timeout=10):
     # Connection-scoped: remains held through DB commit and file publication.
@@ -167,7 +170,7 @@ def _provision(site_uuid, environment, operation_id, hostname, label, identity_c
         row = frappe.db.get_value('Site Project', identity, ['project', 'credential_hash'], as_dict=True)
         if row:
             lock(row.project)
-            if frappe.db.sql('select status from `tabProject` where name=%s for update', row.project)[0][0] != 'active':
+            if frappe.db.sql('select status from `tabProject` where name=%s for update', row.project)[0][0] not in _LIVE_STATUSES:
                 raise ControlError('project_inactive')
         prior = frappe.db.get_value('Provisioning Receipt', receipt, ['request_digest', 'credential_hash'], as_dict=True)
         if prior and prior.request_digest != request_digest:
@@ -216,13 +219,41 @@ def revoke(site_uuid, environment, lock_timeout=10):
         return dict(project=row['project'], status='credentials_revoked')
 
 
+_TRANSITIONS = dict(suspend='suspended', resume='active', archive='archived')
+
+
+def set_status(site_uuid, environment, action, lock_timeout=10):
+    """Suspend or resume a site's project, or archive it for good. Repeating an action is a no-op.
+
+    A suspended project's backend credential still authenticates, so its calls are refused with
+    ``project_suspended`` instead of looking like a bad key. Archiving also revokes its credentials.
+    """
+    identity = _identity(site_uuid, environment)
+    target = _TRANSITIONS[action]
+    with _serialized(identity, lock_timeout):
+        row = describe(site_uuid, environment)
+        lock(row['project'])
+        current = frappe.db.sql('select status from `tabProject` where name=%s for update', row['project'])[0][0]
+        if current == 'archived' and target != 'archived':
+            raise ControlError('project_archived')
+        if current not in _LIVE_STATUSES + ('archived',):
+            raise ControlError('project_inactive')
+        if current != target:
+            frappe.db.set_value('Project', row['project'], 'status', target)
+        if target == 'archived':
+            frappe.db.sql("update `tabBackend Credential` set status='revoked', revoked_at=%s where project=%s and status in ('active','rotating')", (now_datetime(), row['project']))
+        frappe.db.commit()
+        return dict(project=row['project'], status=target)
+
+
 PROVISIONER_PREFIX = 'flpv_'
 # Below the gateway's default 5 s control timeout, so contention answers provisioning_busy.
 API_LOCK_TIMEOUT = 3
 _SITE_FIELDS = {'site_uuid', 'environment'}
 _ISSUE_FIELDS = _SITE_FIELDS | {'operation_id', 'hostname', 'label', 'identity_confirmed'}
 _API_FIELDS = dict(bootstrap=_ISSUE_FIELDS, rotate=_ISSUE_FIELDS | {'expected_credential'},
-                   describe=_SITE_FIELDS, revoke=_SITE_FIELDS)
+                   describe=_SITE_FIELDS, revoke=_SITE_FIELDS, suspend=_SITE_FIELDS, resume=_SITE_FIELDS,
+                   archive=_SITE_FIELDS, ping=set())
 _PROVISIONER = r'[a-z][a-z0-9-]{0,47}'
 
 
@@ -246,11 +277,15 @@ def authenticate(authorization):
 
 
 def dispatch(action, b):
-    authenticate(b.get('provisioner_authorization'))
+    provisioner = authenticate(b.get('provisioner_authorization'))
     request = b.get('request')
     if action not in _API_FIELDS or not isinstance(request, dict) or set(request) - _API_FIELDS[action]:
         raise ControlError('invalid_request')
+    if action == 'ping':
+        return dict(provisioner=provisioner)
     identity = dict(site_uuid=request.get('site_uuid'), environment=request.get('environment'))
+    if action in _TRANSITIONS:
+        return set_status(**identity, action=action, lock_timeout=API_LOCK_TIMEOUT)
     if action == 'describe':
         return describe(**identity)
     if action == 'revoke':

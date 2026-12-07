@@ -699,7 +699,7 @@ export async function start(
         res.end(JSON.stringify(result));
         return;
       }
-      const provisioning=url.pathname.match(/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke)$/);
+      const provisioning=url.pathname.match(/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|ping)$/);
       if(req.method==='POST' && provisioning){
         res.setHeader('Cache-Control','no-store');
         let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)throw new AuthError('invalid_request','Body too large');}
