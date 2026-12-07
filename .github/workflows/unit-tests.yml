@@ -3,7 +3,7 @@ name: Pull request CI
 on:
   pull_request:
   push:
-    branches: [main, chore/ci-job-time-under-3min]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
