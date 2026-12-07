@@ -26,8 +26,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
-      - name: Install dependencies and linters
-        parallel:
+      - parallel:
           - name: Install dependencies
             env:
               # Use the mediasoup bindings and bundled CPU runtime without extra native downloads.
@@ -43,8 +42,7 @@ jobs:
               if ! command -v shellcheck >/dev/null 2>&1; then "$RUNNER_TEMP/lint-env/bin/python" -m pip install shellcheck-py; fi
               echo "$RUNNER_TEMP/lint-env/bin" >> "$GITHUB_PATH"
       - run: yarn build
-      - name: Lint, typecheck, knip and unit tests
-        parallel:
+      - parallel:
           - run: yarn lint
           - run: yarn typecheck
           - run: yarn knip
@@ -71,8 +69,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Setup Node and restore caches
-        parallel:
+      - parallel:
           - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
             with:
               node-version-file: .node-version
@@ -116,15 +113,15 @@ jobs:
           enable-cache: false
       - run: corepack enable
       # The Python ledger suite starts a TypeScript spool fixture through Node.
-      - name: Install workspace dependencies and control service in parallel
-        if: matrix.suite == 'Python'
-        parallel:
+      - parallel:
           - name: Install workspace dependencies
+            if: matrix.suite == 'Python'
             env:
               MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
               ONNXRUNTIME_NODE_INSTALL: skip
             run: yarn install --frozen-lockfile --non-interactive
           - name: Setup control service
+            if: matrix.suite == 'Python'
             env:
               CI_CONTROL_STOP_AFTER_INIT: ${{ steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
               CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
