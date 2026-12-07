@@ -15,73 +15,77 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
-// Measured test-body seconds from warm-cache run 47721282600 (all 7 CI jobs
+// Measured test-body seconds from warm-cache run 47726236620 (all 7 CI jobs
 // green). Every value is the sum of that file's Playwright test durations in
 // that run; opt-in process-fault specs that were skipped weigh 0. New files
 // default to 8s so they are always covered and never unbalance a shard
 // silently.
 const weights = {
-  'activation.spec.ts': 2.3,
+  'activation.spec.ts': 2.6,
   'audio-selection.spec.ts': 14.2,
-  'audio-startup.spec.ts': 3.8,
+  'audio-startup.spec.ts': 3.2,
   'authority-fault.spec.ts': 0,
-  'authority-wire.spec.ts': 38.1,
-  'camera-publish.spec.ts': 7.8,
+  'authority-wire.spec.ts': 30.5,
+  'camera-publish.spec.ts': 3.5,
   'central-local.spec.ts': 0,
-  'daily-features.spec.ts': 25.1,
-  'decode-stall.spec.ts': 10.9,
-  'diagnostics.spec.ts': 8.1,
-  'frameworks.spec.ts': 4.5,
-  'group-calls.spec.ts': 39.1,
-  'group-calls-large.spec.ts': 29.4,
-  'group-join.spec.ts': 11.5,
+  'daily-features.spec.ts': 18.9,
+  'decode-stall.spec.ts': 9.9,
+  'diagnostics.spec.ts': 6.1,
+  'frameworks.spec.ts': 4.7,
+  'group-calls.spec.ts': 28.9,
+  'group-calls-large.spec.ts': 31.1,
+  'group-join.spec.ts': 9.2,
   'group-mixed.spec.ts': 0,
-  'group-screen.spec.ts': 3.3,
-  'group-speaker.spec.ts': 4.0,
-  'guests-lobby.spec.ts': 34.3,
-  'health-signaling.spec.ts': 4.7,
-  'health-snapshot.spec.ts': 6.2,
-  'inventory-faults.spec.ts': 22.2,
-  'inventory-race.spec.ts': 8.2,
-  'layer-continuity.spec.ts': 4.7,
-  'lease-fanout.spec.ts': 21.3,
-  'lifecycle.spec.ts': 3.3,
-  'live-captions.spec.ts': 22.9,
-  'lost-join-reply.spec.ts': 10.1,
+  'group-screen.spec.ts': 3.9,
+  'group-speaker.spec.ts': 3.7,
+  'guests-lobby.spec.ts': 25.2,
+  'health-signaling.spec.ts': 2.9,
+  'health-snapshot.spec.ts': 3.0,
+  'inventory-faults.spec.ts': 17.5,
+  'inventory-race.spec.ts': 7.5,
+  'layer-continuity.spec.ts': 5.5,
+  'lease-fanout.spec.ts': 16.0,
+  'lifecycle.spec.ts': 3.0,
+  'live-captions.spec.ts': 23.3,
+  'lost-join-reply.spec.ts': 9.6,
   'low-fps-layers.spec.ts': 0,
-  'media-health.spec.ts': 12.2,
-  'media.spec.ts': 2.12,
-  'metering.spec.ts': 23.8,
-  'moderation.spec.ts': 5.6,
-  'permission-renewal.spec.ts': 5.7,
-  'platform-hooks.spec.ts': 8.174,
-  'playback-lifecycle.spec.ts': 0.21,
-  'publication.spec.ts': 2.878,
-  'readiness.spec.ts': 13.5,
-  'receive-health.spec.ts': 7.5,
-  'receive-stats.spec.ts': 1.9,
+  'media-health.spec.ts': 10.9,
+  'media.spec.ts': 2.2,
+  'metering.spec.ts': 23.4,
+  'moderation.spec.ts': 6.2,
+  'permission-renewal.spec.ts': 3.9,
+  'platform-hooks.spec.ts': 5.9,
+  'playback-lifecycle.spec.ts': 0.1,
+  'publication.spec.ts': 2.8,
+  'readiness.spec.ts': 11.2,
+  'receive-health.spec.ts': 6.0,
+  'receive-stats.spec.ts': 2.1,
   'recovery-crash.spec.ts': 0,
-  'recovery-storm.spec.ts': 5.2,
-  'recovery.spec.ts': 14.4,
-  'renewal.spec.ts': 5.8,
-  'repair-authority.spec.ts': 24.8,
-  'room-collaboration.spec.ts': 6.831,
-  'roster.spec.ts': 2.739,
-  'seamless-renewal.spec.ts': 32.6,
-  'sharded-media.spec.ts': 12.2,
-  'simulcast-fallback.spec.ts': 4.2,
-  'small-session.spec.ts': 10.3,
-  'video-demand.spec.ts': 16.7,
-  'video-health.spec.ts': 102.1,
-  'video-receive-health.spec.ts': 49.0,
-  'worker-failure.spec.ts': 10.3,
+  'recovery-storm.spec.ts': 5.0,
+  'recovery.spec.ts': 13.3,
+  'renewal.spec.ts': 4.2,
+  'repair-authority.spec.ts': 23.5,
+  'room-collaboration.spec.ts': 6.7,
+  'roster.spec.ts': 1.2,
+  'seamless-renewal.spec.ts': 32.8,
+  'sharded-media.spec.ts': 12.7,
+  'simulcast-fallback.spec.ts': 3.6,
+  'small-session.spec.ts': 9.5,
+  'video-demand.spec.ts': 16.0,
+  'video-health.spec.ts': 100.5,
+  'video-receive-health.spec.ts': 49.9,
+  'worker-failure.spec.ts': 6.4,
 };
 // Tests per file for the parallel-mode specs that dominate the tail. Playwright
-// hands each test to the next free worker, so video-health, video-receive-health
-// and sharded-media finish in roughly weight/workers instead of occupying one
-// worker for the whole weight. The printed "parallel-file makespan" uses this
-// map; the alphabetical timeline keeps files atomic so both views are visible.
+// hands each test to the next free worker, so video-health, video-receive-health,
+// sharded-media, daily-features, metering and repair-authority finish in roughly
+// weight/workers instead of occupying one worker for the whole weight. The
+// printed "parallel-file makespan" uses this map; the alphabetical timeline keeps
+// files atomic so both views are visible.
 const parallelTests = {
+  'daily-features.spec.ts': 4,
+  'metering.spec.ts': 2,
+  'repair-authority.spec.ts': 2,
   'sharded-media.spec.ts': 4,
   'video-health.spec.ts': 8,
   'video-receive-health.spec.ts': 5,
@@ -94,33 +98,32 @@ const weightOf = name => weights[name] ?? defaultWeight;
 // follows alphabetical file order — the first file starts on worker 0, the
 // second on worker 1, and each worker takes the next file as it frees up.
 // `makespan()` replays exactly that order, so the seconds it prints are the
-// timeline CI actually sees. Warm-cache run 47721282600 measured
-// 258.4/257.8/204.6 body seconds and 135/150/109s suites. This plan redistributes
-// the same 720.8s to 255.9/221.4/243.5 and keeps every spec exactly once.
+// timeline CI actually sees. Warm-cache run 47726236620 measured 643.9s of
+// test bodies; this plan redistributes them to 223.7/197.9/222.3 body seconds
+// with parallel-file makespans of ~113.7/113.4/111.9s — every shard stays
+// strictly below the 180s budget, and every spec runs exactly once.
 //
 // 1. video-health ('v') is the only video-heavy suite here. Its eight tests are
 //    parallel, so both workers share the tail instead of one worker blocking for
-//    102s; the other files are light enough to keep the body near 256s. No
+//    100.5s; the other files are light enough to keep the body near 223.7s. No
 //    ten-peer group suite runs in this shard, so the 3s
 //    detector windows and the 9s transport-repair budget keep their CPU.
 //    sharded-media lives here, not in shard 2: its four multi-worker mediasoup
 //    tests must never start while seamless-renewal's seven workers are holding
-//    the strict 300ms gap budget. platform-hooks moved the other way to keep
-//    the shard totals where they were. group-join moved here (away from
-//    group-calls) and camera-publish moved here from shard 3 while media-health
-//    moved to shard 2 so all three shards stay balanced below the 180s budget.
+//    the strict 300ms gap budget. group-join and camera-publish moved here while
+//    media-health moved to shard 2; publication moved here from shard 3 so the
+//    three totalled at 223.7s.
 // 2. Shard 2 holds no video-* spec, no group-calls-large, no sharded-media and
-//    nothing that sorts after seamless-renewal ('s'). small-session,
-//    worker-failure and group-join moved out (to shards 3 and 1); group-screen,
-//    media-health and roster moved in to keep the total near 221s. All ~189s of
-//    earlier work is shared by both workers, the last earlier file drains by
-//    ~94s, and nothing dispatches after seamless-renewal, so it finishes alone
-//    at ~126s with no competing video/server spec on its 300ms ingress gap
-//    budget.
-// 3. group-calls-large ('g') gets an early worker and finishes by ~40s, while
-//    video-demand and video-receive-health ('v') start after ~88s, so the
+//    nothing that sorts after seamless-renewal ('s'). All ~81s of earlier work
+//    is shared by both workers, and nothing dispatches after seamless-renewal, so
+//    it finishes alone at ~113.4s with no competing video/server spec on its
+//    300ms ingress gap budget. diagnostics moved here from shard 3.
+// 3. group-calls-large ('g') gets an early worker and finishes by ~34s, while
+//    video-demand and video-receive-health ('v') start after ~77s, so the
 //    ten-peer decode never competes with either receive-health video suite.
-//    small-session ('s') finishes as video-receive-health gets going.
+//    video-receive-health's five parallel tests keep the tail at ~111.9s; the
+//    parallel daily-features, metering and repair-authority files also spread
+//    across the workers instead of blocking one.
 const plan = [
   [
     'video-health.spec.ts',
@@ -137,6 +140,7 @@ const plan = [
     'worker-failure.spec.ts',
     'group-join.spec.ts',
     'camera-publish.spec.ts',
+    'publication.spec.ts',
   ],
   [
     'seamless-renewal.spec.ts',
@@ -157,6 +161,7 @@ const plan = [
     'platform-hooks.spec.ts',
     'group-screen.spec.ts',
     'roster.spec.ts',
+    'diagnostics.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
@@ -166,7 +171,6 @@ const plan = [
     'activation.spec.ts',
     'permission-renewal.spec.ts',
     'recovery-storm.spec.ts',
-    'publication.spec.ts',
     'authority-fault.spec.ts',
     'receive-stats.spec.ts',
     'central-local.spec.ts',
@@ -174,7 +178,6 @@ const plan = [
     'group-mixed.spec.ts',
     'simulcast-fallback.spec.ts',
     'metering.spec.ts',
-    'diagnostics.spec.ts',
     'daily-features.spec.ts',
     'repair-authority.spec.ts',
     'video-demand.spec.ts',
@@ -254,7 +257,7 @@ function timeline(order) {
 }
 
 // The atomic timeline above overstates files that run their tests in parallel:
-// video-health occupies one worker for 102s there, but in reality each of its
+// video-health occupies one worker for 100.5s there, but in reality each of its
 // eight tests goes to whichever worker frees first. Expand those files into
 // test-sized blocks so the shared tail is visible.
 function parallelTimeline(order) {
