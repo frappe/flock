@@ -5,10 +5,8 @@ cd "$(dirname "$0")/.."
 # Some metering and stack reporter fixtures create temporary directories here.
 mkdir -p .dev
 
-# Integration files are every tests/*.test.ts that the unit manifest does not
-# own. Deriving the list from scripts/test-unit.sh keeps the two suites a
-# partition of the same set: a new test file joins integration automatically,
-# and moving one to unit-tests only requires listing it there.
+# Integration files are every tests/*.test.ts that scripts/test-unit.sh does not
+# list, so the two suites stay a partition of the same set.
 mapfile -t unit < <(grep -oE 'tests/[A-Za-z0-9._-]+\.test\.ts' scripts/test-unit.sh | sort -u)
 declare -A is_unit=()
 for file in "${unit[@]}"; do

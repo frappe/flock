@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-import {describe,test} from 'node:test';
+import {test} from 'node:test';
 import * as mediasoup from 'mediasoup';
 
 const scenarios = [
@@ -11,7 +11,6 @@ const scenarios = [
   {name: 'simulcast fallback can resume on an unsolicited keyframe after its scheduled retry is lost', drops: 2, budget: 4250},
 ];
 
-describe('simulcast fallback',{concurrency:3},()=>{
 for (const {name, drops, budget} of scenarios) test(name, async () => {
   const worker = await mediasoup.createWorker();
   let timer: NodeJS.Timeout | undefined;
@@ -128,5 +127,4 @@ for (const {name, drops, budget} of scenarios) test(name, async () => {
     clearInterval(timer);
     worker.close();
   }
-});
 });

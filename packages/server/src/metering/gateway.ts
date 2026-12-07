@@ -11,9 +11,7 @@ type Binding={project:string;connection:string;execution_generation:string;jti:s
 type Tracked={t:types.WebRtcTransport;b:Binding;c:EgressCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
-export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string,options:{sampleIntervalMs?:number}={}) {
- const sampleIntervalMs=options.sampleIntervalMs??500;
- if(!Number.isSafeInteger(sampleIntervalMs)||sampleIntervalMs<1||sampleIntervalMs>60000)throw Error('sampleIntervalMs must be an integer from 1 to 60000');
+export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
  const dir=process.env.FLOCK_DATA_DIR??resolve(repoRoot,'.dev/data');
  const maxCursors=Number(process.env.FLOCK_METERING_MAX_CURSORS??100000);
  if(!Number.isSafeInteger(maxCursors)||maxCursors<1||maxCursors>10000000)throw Error('Invalid FLOCK_METERING_MAX_CURSORS');
@@ -110,7 +108,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
   try{spool.checkpoint();void deliver();}catch(error){console.error('Metering pending:',(error as Error).message);}
  }
  // Upload latency must never hold the native observation cadence hostage.
- const timer=setInterval(()=>{void tick();void deliver();},sampleIntervalMs);
+ const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
   checkpoint,
   processing,

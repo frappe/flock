@@ -6,7 +6,7 @@ import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 
 test('initial receiver demand is committed with admission without a full-layer upload pulse',async()=>{
- const app=await start({port:7830,rtcPort:50145,testParticipantLimit:4,testDemandDownshiftMs:200}),sockets:WebSocket[]=[];
+ const app=await start({port:7830,rtcPort:50145,testParticipantLimit:4}),sockets:WebSocket[]=[];
  const room='initial-demand-'+crypto.randomUUID();
  async function client(subject:string,actions:string[],initialReceiverDemand?:unknown){
   const grant=await(await fetch('http://127.0.0.1:7830/v1/grants',{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify({room,subject,actions})})).json();
@@ -20,7 +20,7 @@ test('initial receiver demand is committed with admission without a full-layer u
   const publisher=await client('publisher',['publish_video','publish_screen']);assert.ok(publisher.joined.result);
   const transport=(await publisher.request('createTransport',{direction:'send'})).result;
   const video=(await publisher.request('produce',{transportId:transport.id,kind:'video',source:'camera',rtpParameters:{codecs:[{mimeType:'video/VP8',payloadType:96,clockRate:90000}],encodings:[{ssrc:345100,scalabilityMode:'L1T3'},{ssrc:345101,scalabilityMode:'L1T3'},{ssrc:345102,scalabilityMode:'L1T3'}],rtcp:{cname:'initial-demand'}}})).result;
-  assert.ok(video?.id);await new Promise(r=>setTimeout(r,500));
+  assert.ok(video?.id);await new Promise(r=>setTimeout(r,3300));
   publisher.events.length=0;
   const receiver=await client('receiver',['subscribe'],{revision:1,visible:[],pins:[]});
   assert.equal(receiver.joined.result.producers.find((p:any)=>p.id===video.id).expected,false,'Hidden-at-admission camera must never become default expected media');

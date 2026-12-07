@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { gatewayOrigin, reactDemoOrigin, vueDemoOrigin } from "./stack-urls";
+import { gatewayOrigin } from "./stack-urls";
 test("packed React and Vue clients exchange RTP, toggle media and show moderation removal", async ({
   browser,
 }) => {
@@ -12,7 +12,7 @@ test("packed React and Vue clients exchange RTP, toggle media and show moderatio
     const pages = [await context.newPage(), await context.newPage()];
     const room = "framework-" + randomUUID();
     for (const [i, page] of pages.entries()) {
-      await page.goto([reactDemoOrigin, vueDemoOrigin][i]);
+      await page.goto("http://127.0.0.1:" + (7892 + i));
       await page.locator("#room").fill(room);
       await page.locator("#subject").fill(i ? "vue" : "react");
       await page.locator("#join").click();

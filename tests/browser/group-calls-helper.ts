@@ -1,7 +1,6 @@
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {groupNetwork,observeGroupTiming,cameraPixels,armSpeakerWaveform,speakerWaveformTime} from './group-network';
 import {test,expect,type Browser,type Page} from '@playwright/test';
-import {reactDemoOrigin} from './stack-urls';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 async function toggleMicrophone(page:Page){
@@ -64,7 +63,7 @@ export function groupCallBody(count:number){
      w.groupAudio=owner.groupToneFactory(index);await w.groupAudio.context.resume();return w.groupAudio.stream;
     };
    },i);
-   await p.goto(reactDemoOrigin);
+   await p.goto('http://127.0.0.1:7892');
    await p.evaluate(()=>{const w=window as any,join=w.finch.join.bind(w.finch);w.finch.join=async(...args:any[])=>{w.groupJoinResult=undefined;try{await join(...args);w.groupJoinResult={ok:true,at:Date.now()};}catch(error:any){w.groupJoinResult={ok:false,code:error.code};throw error;}};w.groupErrors=[];let last:unknown;w.finch.subscribe(()=>{const error=w.finch.getSnapshot().error;if(error&&error!==last){last=error;w.groupErrors.push({name:error.name,code:error.code,message:error.message});}});});
    await p.locator('#room').fill(room);await p.locator('#subject').fill('group-'+i);
    const began=Date.now();await p.locator('#join').click();await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(p.getByLabel('Connection state')).toHaveText('joined');joins.push((await p.evaluate(()=>(window as any).groupJoinResult.at))-began);expect(joins.at(-1)).toBeLessThan(3000);

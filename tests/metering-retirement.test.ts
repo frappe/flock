@@ -6,16 +6,16 @@ import { join } from 'node:path';
 import { Spool } from '../packages/server/src/metering/spool.js';
 const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
 const accepted=async(rows:any[])=>({results:rows.map(()=>({accepted:true}))});
-test('1000 sequential closed sources reconcile without exhausting a 50-source budget',async t=>{
+test('5000 sequential closed sources reconcile without exhausting a 50-source budget',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'retirement-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const spool=new Spool(join(dir,'spool.sqlite'),100,{maxCursors:50});t.after(()=>spool.close());
  let total=0n;
- for(let i=0;i<1000;i++){
+ for(let i=0;i<5000;i++){
   spool.append({...sample,source_id:String(i)});spool.finish(String(i));
   await spool.flushBatch(async rows=>{for(const row of rows)if(!row.waived)total+=BigInt(row.cumulative);return accepted(rows);});
   await spool.retire(async(rows:any[])=>({retired:rows}));
  }
- assert.equal(total,100000n);assert.equal(spool.health().pending,0);assert.equal(spool.health().cursors.used,0);
+ assert.equal(total,500000n);assert.equal(spool.health().pending,0);assert.equal(spool.health().cursors.used,0);
 });
 
 function fixture(t:any,maxPending=100,maxCursors=50){

@@ -20,17 +20,16 @@ test('lost gateway expiry delivers exactly one durable departure',async()=>{
  try{
   await post('/v1/webhooks',{url:`http://127.0.0.1:${(receiver.address() as any).port}`,secret:randomUUID()+randomUUID()});
   const port=await new Promise<number>((resolve,reject)=>{let out='';const t=setTimeout(()=>reject(Error('gateway startup timeout')),10000);child.stdout.on('data',c=>{out+=c;const m=out.match(/FAULT_PORT (\d+)/);if(m){clearTimeout(t);resolve(Number(m[1]));}});});
-  const room='lost-'+randomUUID(),grant=await post('/v1/grants',{room,subject:'lost',ttl:2});
+  const room='lost-'+randomUUID(),grant=await post('/v1/grants',{room,subject:'lost',ttl:10});
   socket=new WebSocket(`ws://127.0.0.1:${port}/signal`);await once(socket,'open');
   const joined=new Promise<any>(r=>socket!.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);}));socket.send(JSON.stringify({id:1,method:'join',data:grant}));const reply=await joined;assert.ok(reply.result,JSON.stringify(reply));
   child.kill('SIGKILL');await exited;
   // A crashed gateway may hold the preceding event's documented 30-second
   // delivery lease. Allow that lease plus grant expiry and delivery margin.
-  const killedAt=Date.now(),deliveryBoundMs=30000+2000+5000;
-  while(Date.now()-killedAt<deliveryBoundMs&&!events.some(e=>e.type==='participant_left'))await new Promise(r=>setTimeout(r,50));
+  const killedAt=Date.now(),deliveryBoundMs=30000+10000+5000;
+  while(Date.now()-killedAt<deliveryBoundMs&&!events.some(e=>e.type==='participant_left'))await new Promise(r=>setTimeout(r,250));
   assert.equal(events.filter(e=>e.type==='participant_left').length,1);
-  // One delivery tick is enough to prove the departure is not redelivered.
-  await new Promise(r=>setTimeout(r,250));assert.equal(events.filter(e=>e.type==='participant_left').length,1);
+  await new Promise(r=>setTimeout(r,1500));assert.equal(events.filter(e=>e.type==='participant_left').length,1);
   console.log('GATEWAY_EXPIRY_PROOF',JSON.stringify({deliveryBoundMs,observedMs:Date.now()-killedAt,departures:1}));
  }finally{socket?.terminate();if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}await post('/v1/webhooks',{url:null});await app.close();receiver.closeAllConnections();await new Promise<void>(r=>receiver.close(()=>r()));}
 });
@@ -53,7 +52,7 @@ test('all departure paths preserve current attendance role and deduplicate compe
     assert.equal((await member.rpc('enterLobby',mg)).status,'waiting');
     if(path==='lobby_leave'||path==='lobby_reentry')member.ws.close();
     if(path==='lobby_reentry'){
-     for(let i=0;i<120&&!events.some(e=>e.room===room&&e.type==='lobby_left');i++)await new Promise(r=>setTimeout(r,50));
+     for(let i=0;i<60&&!events.some(e=>e.room===room&&e.type==='lobby_left');i++)await new Promise(r=>setTimeout(r,100));
      const again=await socket();assert.equal((await again.rpc('enterLobby',mg)).status,'waiting');again.ws.close();
     }
    }else{
@@ -68,14 +67,14 @@ test('all departure paths preserve current attendance role and deduplicate compe
     }else await post('/v1/moderation',{room,session:hg.session,subject:'member',kind:path,operation_id:randomUUID()});
    }
    const kind=path.startsWith('lobby_')?'lobby_left':'participant_left';
-   for(let i=0;i<120&&events.filter(e=>e.room===room&&e.subject==='member'&&e.type===kind).length<(path==='lobby_reentry'?2:1);i++)await new Promise(r=>setTimeout(r,50));
+   for(let i=0;i<60&&events.filter(e=>e.room===room&&e.subject==='member'&&e.type===kind).length<(path==='lobby_reentry'?2:1);i++)await new Promise(r=>setTimeout(r,100));
    const departures=events.filter(e=>e.room===room&&e.subject==='member'&&e.type===kind);
    assert.equal(departures.length,path==='lobby_reentry'?2:1,path);
    assert.equal(departures[0].role,path==='promote'?'cohost':'member',path);
    console.log('DEPARTURE_PROOF',JSON.stringify({path,type:kind,role:departures[0].role,count:departures.length}));
    host.ws.close();
   }
-  await new Promise(r=>setTimeout(r,250));
+  await new Promise(r=>setTimeout(r,1000));
   const departures=events.filter(e=>e.subject==='member'&&['participant_left','lobby_left'].includes(e.type));
   assert.equal(departures.length,11);assert.equal(new Set(departures.map(e=>e.id)).size,11);
  }finally{for(const s of sockets)s.terminate();await post('/v1/webhooks',{url:null});await app.close();receiver.closeAllConnections();await new Promise<void>(r=>receiver.close(()=>r()));}

@@ -1,12 +1,10 @@
 import {createServer} from 'node:net';
 import {createSocket} from 'node:dgram';
 
-// Every Playwright worker owns a disjoint range so concurrent files (or
-// intra-file parallel tests) can never allocate the same port. The ranges stay
-// below 20000 because the execution pool rejects worker bases in
-// 20000-32000 (and 50090-50478), and they avoid the ephemeral range. FIRST
-// starts above the whole 6000-6063 X11 range, which Chromium's restricted-port
-// list can refuse to connect to.
+// Each Playwright worker owns a disjoint range so concurrent files (or
+// intra-file parallel tests) never share a port. Ranges stay below 20000 because
+// the execution pool rejects worker bases in 20000-32000 and 50090-50478, and
+// FIRST starts above the 6000-6063 X11 range Chromium can refuse to connect to.
 const BLOCK = 1200;
 const BLOCKS = 11;
 const FIRST = 6100;
@@ -20,41 +18,25 @@ const limit = cursor + BLOCK;
 async function tcpFree(port: number) {
   const server = createServer();
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen({port, host: '0.0.0.0', exclusive: true}, () => resolve());
-    });
+    await new Promise<void>((ok, fail) => server.once('error', fail).listen({port, host: '0.0.0.0', exclusive: true}, () => ok()));
     return true;
-  } catch {
-    return false;
-  } finally {
-    await new Promise<void>(resolve => server.close(() => resolve())).catch(() => {});
-  }
+  } catch { return false; } finally { await new Promise<void>(ok => server.close(() => ok())).catch(() => {}); }
 }
 
 async function udpFree(port: number) {
   const socket = createSocket('udp4');
   try {
-    await new Promise<void>((resolve, reject) => {
-      socket.once('error', reject);
-      socket.bind({port, address: '0.0.0.0', exclusive: true}, () => resolve());
-    });
+    await new Promise<void>((ok, fail) => socket.once('error', fail).bind({port, address: '0.0.0.0', exclusive: true}, () => ok()));
     return true;
-  } catch {
-    return false;
-  } finally {
-    socket.close();
-  }
+  } catch { return false; } finally { socket.close(); }
 }
 
-// WHATWG fetch refuses to connect to these "bad ports", so a fixture that later
-// fetches its own origin must never be handed one. FIRST sits above the X11
-// 6000-6063 range, so only the higher entries can ever appear in our blocks.
+// WHATWG fetch refuses these "bad ports"; FIRST sits above 6000-6063, so only the
+// higher entries can ever appear in our blocks.
 const badFetchPorts = new Set([6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
 
 async function available(port: number) {
-  // Shared dev-stack listeners and the execution pool's reserved ranges must
-  // never be handed out to an isolated fixture.
+  // Never hand a fixture a shared dev-stack listener or a pool-reserved range.
   if (port >= 20000 && port <= 32000) return false;
   if (port >= 50090 && port <= 50478) return false;
   if (badFetchPorts.has(port)) return false;
@@ -62,8 +44,8 @@ async function available(port: number) {
   return (await tcpFree(port)) && (await udpFree(port));
 }
 
-// Allocation is serialized inside the worker process. Tests in one worker run
-// one at a time, but keeping the mutex makes Promise.all setup safe too.
+// Allocation is serialized per worker process, which also makes Promise.all
+// setup safe.
 let chain: Promise<unknown> = Promise.resolve();
 function serialize<T>(work: () => Promise<T>): Promise<T> {
   const next = chain.then(work, work);
@@ -77,25 +59,18 @@ async function take(count: number) {
       throw new Error(`Wire-port block exhausted for Playwright worker ${index}; widen tests/browser/free-ports.ts`);
     const candidate = cursor;
     cursor += count;
-    let free = true;
-    for (let port = candidate; port < candidate + count; port++) {
-      if (!(await available(port))) {
-        free = false;
-        break;
-      }
-    }
-    if (free) return candidate;
+    let port = candidate;
+    while (port < candidate + count && (await available(port))) port++;
+    if (port === candidate + count) return candidate;
   }
 }
 
 /** One TCP port that is also free for UDP, for isolated gateway listeners. */
-export function freePort() {
-  return serialize(() => take(1));
-}
+export const freePort = () => serialize(() => take(1));
 
 /** A contiguous base for mediasoup fixture Workers (one UDP port per Worker). */
-export function freeRtcBase(count = 1) {
+export const freeRtcBase = (count = 1) => {
   if (!Number.isSafeInteger(count) || count < 1 || count > 32)
     throw new Error('RTC port count must be an integer from 1 to 32');
   return serialize(() => take(count));
-}
+};

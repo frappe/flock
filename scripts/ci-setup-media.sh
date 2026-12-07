@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Cold/warm CI media setup. Runs the independent setup jobs concurrently so the
-# slowest one (native TURN build) overlaps the control bench and Node stack.
-# GITHUB_ENV/GITHUB_PATH written by ci-control-setup.sh only apply to later
-# workflow steps, so the caller starts the stack in its own step.
+# Cold/warm CI media setup: independent jobs run concurrently so the native TURN
+# build overlaps the control bench and Node stack. GITHUB_ENV/GITHUB_PATH from
+# ci-control-setup.sh only apply to later steps, so the caller starts the stack.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,9 +24,8 @@ run_job() { # name command...
 }
 
 media_setup() {
-  # Mirrors scripts/install.sh through the verified mediasoup worker, then runs
-  # the remaining independent setup jobs concurrently. A warm dependency cache
-  # already has the installed tree and built worker, so skip both slow steps.
+  # Mirrors scripts/install.sh through the verified mediasoup worker; a warm
+  # dependency cache already has the installed tree and built worker.
   export MEDIASOUP_WORKER_BIN="$PWD/node_modules/mediasoup/worker/out/Release/mediasoup-worker"
   if [[ "${CI_NODE_DEPS_CACHED:-0}" == 1 && -x "$MEDIASOUP_WORKER_BIN" && -d node_modules/.bin ]]; then
     printf 'node deps: cached\n'
@@ -37,10 +35,6 @@ media_setup() {
   fi
 
   node_setup() {
-    # Build workspace packages once, then pack all five SDK tarballs and build
-    # two-person, react-meeting, and vue-meeting concurrently (all three Browser
-    # shards navigate to reactDemoOrigin, so skipping framework examples breaks
-    # shards 1 and 2).
     yarn build
     node scripts/framework-examples.mjs
   }
@@ -52,8 +46,7 @@ media_setup() {
   run_job captions python3 scripts/install-caption-decoder.py &
   pids+=("$!")
   names+=(captions)
-  # Browser jobs need Chromium in the Playwright cache before the shard runs.
-  # A restored cache normally has it; an unexpectedly empty one still installs.
+  # A restored cache normally has Chromium; an unexpectedly empty one installs.
   if [[ "${CI_SETUP_PLAYWRIGHT:-0}" == 1 ]]; then
     if [[ "${CI_PLAYWRIGHT_CACHED:-0}" == 1 ]] && compgen -G "${HOME}/.cache/ms-playwright/chromium-*" >/dev/null; then
       printf 'playwright setup: cached\n'

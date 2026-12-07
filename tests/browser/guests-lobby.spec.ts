@@ -1,4 +1,4 @@
-import {gatewayOrigin,reactDemoOrigin,signalUrl} from './stack-urls';
+import {gatewayOrigin,signalUrl} from './stack-urls';
 import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 // This file's six-person timing test is already CPU-heavy; keep its three
@@ -11,7 +11,7 @@ test('host, three members and two guests: fenced lobby, admission, denial and li
  async function join(subject:string,role:string){
   const response=await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,display_name:subject,...role==='host'?{meeting_type:'restricted'}:{}})});
   const grant=await response.json();expect(response.ok,grant.code).toBe(true);
-  const p=await context.newPage();pages.push(p);await p.goto(reactDemoOrigin);
+  const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(([grant,signal])=>{const w=window as any;w.joinError=undefined;w.joining=w.finch.join(signal,grant).catch((e:any)=>{w.joinError=e.code});},[grant,signalUrl] as const);
   await expect.poll(async()=>(await snap(p)).admission?.status,{intervals:[20]}).toBe(role==='host'?'admitted':'waiting');return p;
  }
@@ -46,7 +46,7 @@ test('waiting survives absent host and host departure; live cohost can admit',as
  const snap=(p:Page)=>p.evaluate(()=>(window as any).finch.getSnapshot());
  async function join(subject:string,role:string){
   const grant=await(await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,...role==='host'?{meeting_type:'restricted'}:{}})})).json();
-  const p=await context.newPage();pages.push(p);await p.goto(reactDemoOrigin);
+  const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(([g,signal])=>{const w=window as any;w.joining=w.finch.join(signal,g).catch((e:any)=>w.joinError=e.code)},[grant,signalUrl] as const);
   return p;
  }
@@ -80,7 +80,7 @@ test('ten six-person admissions deliver decoded video and rotating-speaker audio
  const snap=(p:Page)=>p.evaluate(()=>(window as any).finch.getSnapshot());
  async function prepare(subject:string,role:string){
   const grant=await(await fetch(gatewayOrigin+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,...role==='host'?{meeting_type:'restricted'}:{}})})).json();
-  const p=await context.newPage();pages.push(p);await p.goto(reactDemoOrigin);
+  const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(()=>{
    const w=window as any,native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices),ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=0;osc.connect(gain).connect(dest);osc.start();w.lobbyTone={ctx,gain};
    navigator.mediaDevices.getUserMedia=async constraints=>{if(constraints.audio){await ctx.resume();return dest.stream.clone()}return native(constraints)};

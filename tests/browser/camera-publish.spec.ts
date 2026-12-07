@@ -1,5 +1,4 @@
 import {test,expect} from '@playwright/test';
-import {reactDemoOrigin} from './stack-urls';
 import {randomUUID} from 'node:crypto';
 import {observeGroupTiming} from './group-network';
 
@@ -13,7 +12,7 @@ test('camera-only senders publish and decode without opening a microphone',async
  });
  try{
   for(let i=0;i<3;i++){
-   const p=await context.newPage();pages.push(p);await p.goto(reactDemoOrigin);
+   const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
    await p.locator('#room').fill(room);await p.locator('#subject').fill('camera-only-'+i);
    await p.locator('#join').click();await expect(p.getByLabel('Connection state')).toHaveText('joined');
    const at=Date.now();await p.getByRole('button',{name:'Camera',exact:true}).click();

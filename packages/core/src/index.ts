@@ -164,10 +164,6 @@ export class Call {
     deviceStorage?: DeviceStorage;
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
-    /** Roster summary quiescence window in milliseconds. Defaults to 1000. */
-    rosterQuiescenceMs?: number;
-    /** Room admission and preparation join budget in milliseconds. Defaults to 3000. */
-    joinBudgetMs?: number;
     /** Unanswered signaling request timeout in milliseconds. Defaults to 10000. */
     requestTimeoutMs?: number;
     recovery?: {
@@ -183,10 +179,6 @@ export class Call {
     const budget = options.recovery?.reconnectBudgetMs;
     if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 1 || budget > 2147483647))
       throw new RangeError("reconnectBudgetMs must be a positive timer duration");
-    if (options.rosterQuiescenceMs !== undefined && (!Number.isSafeInteger(options.rosterQuiescenceMs) || options.rosterQuiescenceMs < 1 || options.rosterQuiescenceMs > 60000))
-      throw new RangeError("rosterQuiescenceMs must be a positive timer duration");
-    if (options.joinBudgetMs !== undefined && (!Number.isSafeInteger(options.joinBudgetMs) || options.joinBudgetMs < 1 || options.joinBudgetMs > 2147483647))
-      throw new RangeError("joinBudgetMs must be a positive timer duration");
     if (options.requestTimeoutMs !== undefined && (!Number.isSafeInteger(options.requestTimeoutMs) || options.requestTimeoutMs < 1 || options.requestTimeoutMs > 2147483647))
       throw new RangeError("requestTimeoutMs must be a positive timer duration");
   }
@@ -378,7 +370,7 @@ export class Call {
   private kickRosterSync(){
     if(this.rosterSync){this.rosterDirty=true;return;}
     if(this.rosterSummaryTimer)clearTimeout(this.rosterSummaryTimer);
-    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.reportError(e));},this.options.rosterQuiescenceMs??1000);
+    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.reportError(e));},1000);
   }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
@@ -995,7 +987,7 @@ export class Call {
         if(this.admission?.status==='admitted')break;
         await new Promise(resolve=>setTimeout(resolve,250));
       }
-      const deadline=performance.now()+(this.options.joinBudgetMs??3000);
+      const deadline=performance.now()+3000;
       let joined:any,attempt=0;
       for(;;){
         check();

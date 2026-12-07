@@ -1,6 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {once} from 'node:events';
 import {WebSocketServer, WebSocket} from 'ws';
 import {Call} from '@finch/core';
 
@@ -14,15 +13,12 @@ test('roster resync stays bounded during a summary storm', async () => {
   const members: any[] = [{connection: 'self', subject: 'self'}];
   const joinAt = 150;
   const stormReady = Promise.withResolvers<void>();
-  const stormDone = Promise.withResolvers<void>();
-  const wss = new WebSocketServer({port: 0});
-  await once(wss, 'listening');
-  const serverPort = (wss.address() as {port: number}).port;
+  const wss = new WebSocketServer({port: 7961});
   const recent: any[] = [];
   wss.on('connection', (ws: WebSocket) => {
     ws.on('message', (raw: Buffer) => {
       const m = JSON.parse(String(raw));
-      const reply = (result: any) => setTimeout(() => ws.send(JSON.stringify({id: m.id, result})), 20);
+      const reply = (result: any) => setTimeout(() => ws.send(JSON.stringify({id: m.id, result})), 50);
       if (m.method === 'join') {
         reply({participants: [{connection: 'self', subject: 'self', local: true}], rosterProtocol: 1, receiverDemandProtocol: 1, receiverDemandRevision: 1, maxVisibleCameras: 16, memberCount: members.length, actions: [], producers: [], expires_at: Math.floor(Date.now() / 1000) + 300, connection: 'self', protocol: 1});
         return;
@@ -46,7 +42,7 @@ test('roster resync stays bounded during a summary storm', async () => {
     // The storm never pauses for the whole test.
     (async () => {
       for (let i = 0; i < 1200; i++) {
-        if (ws.readyState !== WebSocket.OPEN) { stormDone.resolve(); return; }
+        if (ws.readyState !== WebSocket.OPEN) return;
         cursor++;
         const member = {connection: 'c' + i, subject: 'm-' + i};
         members.push(member);
@@ -54,24 +50,22 @@ test('roster resync stays bounded during a summary storm', async () => {
         if (recent.length > 32) recent.shift();
         ws.send(JSON.stringify({event: 'rosterSummary', data: {cursor, count: members.length, recent: [...recent]}}));
         if (members.length === joinAt) stormReady.resolve();
-        await new Promise((r) => setTimeout(r, 1));
+        await new Promise((r) => setTimeout(r, 5));
       }
-      stormDone.resolve();
     })();
   });
-  const call = new Call({rosterQuiescenceMs: 100}) as any;
+  const call = new Call() as any;
   let last: any[] = [];
   call.onParticipants = (p: any[]) => { last = p; };
   try {
-    await call.connect(`ws://127.0.0.1:${serverPort}/signal`);
+    await call.connect('ws://127.0.0.1:7961/signal');
     await stormReady.promise;
     await call.join({token: 't', project: 'p', room: 'r'});
     const countSoon = call.rosterCount;
     const snapshotsAtJoin = snapshots;
-    // The storm ends quickly; the bounded catch-up walk starts only after the
-    // configured 100 ms quiet window, then walks the paged snapshot once.
-    await stormDone.promise;
-    await new Promise((r) => setTimeout(r, 900));
+    // The storm runs ~6 s. A large-room join must not walk pages while it
+    // lasts; convergence happens once summaries go quiet.
+    await new Promise((r) => setTimeout(r, 8500));
     console.log('RESYNC_STORM', JSON.stringify({snapshots, deltas, lastSize: last.length, rosterCount: call.rosterCount, countSoon}));
     assert.ok(countSoon >= joinAt, `count tracks the storm tip promptly, got ${countSoon}`);
     assert.equal(snapshotsAtJoin, 0, `no page walk inside the join, got ${snapshotsAtJoin}`);
