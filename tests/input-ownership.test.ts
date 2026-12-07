@@ -8,7 +8,7 @@ class Track extends EventTarget {
  kind='audio';readyState='live';enabled=true;stops=0;
  stop(){this.stops++;this.readyState='ended';}
 }
-const make=(track:any,id='p')=>new Producer({id,localId:'0',track,rtpParameters:{} as any,stopTracks:false});
+const make=(track:any,id='p')=>new Producer({id,localId:'0',track,rtpParameters:{} as any,stopTracks:false,disableTrackOnPause:false,zeroRtpOnPause:false});
 async function scriptSend(c:any,id:string,action='publish_audio'){
  const send=Object.assign(new EventEmitter(),{
   id:'send',direction:'send',observer:new EventEmitter(),
@@ -30,7 +30,7 @@ test('screen publishing favors display detail and caps capture at 1080p',async(t
   },
  }}});
  const call=new Call();
- t.mock.method(call,'request',async()=>({}));
+ t.mock.method(call as never,'request' as never,(async()=>({})) as never);
  t.after(async()=>{
   Object.defineProperty(globalThis,'navigator',navigator);
   await call.leave();

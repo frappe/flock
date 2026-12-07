@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import hashlib
 import json
 import re
@@ -6,7 +6,7 @@ import secrets
 import time
 import uuid
 import frappe
-from frappe.utils import now_datetime, get_datetime
+from frappe.utils import get_datetime
 from flock_control.authority import sessions, endpoints
 from flock_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock_room, lock_session
 
@@ -80,7 +80,7 @@ def issue(project, b):
         if 'caption_title' in b:
             claims['caption_title'] = sessions.caption_title(b['caption_title'])
         insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
-               session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None),
+               session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], UTC).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
         return dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
@@ -118,13 +118,13 @@ def consume(b):
             raise ControlError('grant_expired')
         if grant.consumed_at:
             raise ControlError('grant_replayed')
-        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
+        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(UTC).replace(tzinfo=None))
         previous = b.get('renew_connection')
         if previous:
             old = frappe.get_doc('Connection Intent', previous, for_update=True)
             if (old.project, old.session, old.subject, old.endpoint) != (grant.project, grant.session, grant.subject, grant.endpoint):
                 raise ControlError('scope_mismatch')
-            if old.status != 'active' or get_datetime(old.expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None):
+            if old.status != 'active' or get_datetime(old.expires_at) <= datetime.now(UTC).replace(tzinfo=None):
                 raise ControlError('authority_expired')
             frappe.db.set_value('Connection Intent', previous, dict(expires_at=grant.expires_at, grant=gid))
             claims['connection'] = previous
@@ -183,9 +183,9 @@ def admit(b):
             raise ControlError('grant_replayed')
         assignment = frappe.db.get_value('Execution Assignment',
             digest([grant.project, grant.session, generation]), ['lease_expires_at','status'], as_dict=True)
-        if (not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None)):
+        if (not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at) <= datetime.now(UTC).replace(tzinfo=None)):
             raise ControlError('authority_expired')
-        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
+        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(UTC).replace(tzinfo=None))
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='active', generation=generation,

@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import type {Grant} from '../packages/server/src/auth.js';
 import {renewParticipantConnection} from '../packages/server/src/renewal.js';
 import {renewMedia} from '../packages/core/src/renewal.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 function gate<T>() {
   let resolve!: (value: T) => void;
@@ -54,7 +55,7 @@ function gateway() {
       assert.equal(demoted, true);
       events.push('caption authority');
     },
-    producerClosed: (_receiver: object, id: string) => {events.push('producer closed ' + id);},
+    producerClosed: (_receiver: unknown, id: string) => {events.push('producer closed ' + id);},
     receiverEvicted: (id: string) => {events.push('receiver evicted ' + id);},
     barrier: () => {events.push('barrier'); closing.resolve(); return barrier.done;},
     reconcile: () => {events.push('reconcile');},
@@ -214,14 +215,14 @@ test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const reply = {actions: [], connection: 'peer', expires_at: 0};
+  const reply = {actions: [], connection: 'peer', session: 's', incarnation: 1, expires_at: 0};
   server.on('connection', socket => socket.on('message', raw => {
-    const {id, method} = JSON.parse(String(raw));
+    const {id, method} = JSON.parse(decodeRawData(raw));
     const result = method === 'renew' ? {...reply, iceServers: [{urls: 'turn:next'}]} : reply;
     socket.send(JSON.stringify({id, result}));
   }));
 
-  const grant = {token: 'fixture', project: 'project', room: 'room'};
+  const grant = {token: 'fixture', project: 'project', room: 'room', session: 's', incarnation: 1};
   const grantRequests: string[] = [];
   const call = new Call({recovery: {freshGrant: async reason => {
     grantRequests.push(reason);
@@ -252,10 +253,12 @@ test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
     async restartIce() {offset = 1;},
     close() {this.closed = true;},
   };
-  const lifecycle = Reflect.get(call, 'transports');
+  type CallTransportsHolder = {transports: {all: () => Array<typeof transport | undefined>}};
+  const holder: CallTransportsHolder = call as never;
+  const lifecycle = holder.transports;
   t.mock.method(lifecycle, 'all', () => [undefined, transport, undefined]);
 
-  const states: string[] = [];
+  const states: Array<string | undefined> = [];
   const recovered = gate<void>();
   call.onRecoveryChange = state => {
     states.push(state);

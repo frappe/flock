@@ -56,7 +56,7 @@ def test_closed_intended_connection_cannot_activate_or_renew():
     claims=grants.consume(dict(token=grant['token'],project=p,room='room',protocol=1))
     enforcement.lease(dict(project=p,session=s['session'],generation='owner',node_id='node',worker_id='worker'))
     enforcement.moderate(p,command(s))
-    with pytest.raises(ControlError,match='authority_expired|endpoint_closed'):
+    with pytest.raises(ControlError, match=r'authority_expired|endpoint_closed'):
         enforcement.activate(dict(project=p,connection=claims['connection'],generation='owner'))
     assert frappe.db.get_value('Connection Intent',claims['connection'],'status')=='revoked'
 
@@ -103,7 +103,7 @@ def test_real_database_race_between_issue_and_endpoint_closure():
 def test_gateway_reconciliation_is_scoped_to_its_observed_sessions():
     p,s=setup(); first=issue(p)
     c=grants.consume(dict(token=first['token'],project=p,room='room',protocol=1))
-    q,t=setup(); second=issue(q)
+    q, _t = setup(); second = issue(q)
     d=grants.consume(dict(token=second['token'],project=q,room='room',protocol=1))
     for connection in [c,d]:frappe.db.set_value('Connection Intent',connection['connection'],'expires_at','2000-01-01 00:00:00')
     enforcement.reconcile(dict(sessions=[dict(project=p,session=s['session'])]))

@@ -61,7 +61,8 @@ def delete_project_rows(project,tables=None):
 
 
 def run():
-    import argparse,os
+    import argparse
+    import os
     parser=argparse.ArgumentParser();parser.add_argument('--optimize',action='store_true');parser.add_argument('--project');args=parser.parse_args()
     root=Path(__file__).resolve().parents[3];os.chdir(root/'.dev/control-bench/sites')
     frappe.init(site='control.localhost');frappe.connect()

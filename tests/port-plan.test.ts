@@ -8,7 +8,7 @@ const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap
 test('test fixture ports stay outside the TURN relay range',()=>{
  const literalPort=/(?:\b(?:\w*Port|port|\w*_PORT)\s*[:=]\s*['"]?|\.(?:bind|listen)\(\s*|(?:localhost|127\.0\.0\.1):)(\d{5})\b/g;
  const hits=files('tests').flatMap(f=>[...readFileSync(f,'utf8').matchAll(literalPort)]
-  .map(m=>Number(m[1])).filter(p=>p>=turnMin&&p<=turnMax).map(p=>`${f}:${p}`));
+  .flatMap(m=>{const p=Number(m[1]);return p>=turnMin&&p<=turnMax?[`${f}:${p}`]:[];}));
  assert.deepEqual(hits,[]);
 });
 
@@ -26,13 +26,4 @@ test('production Worker ports exclude TURN and the isolated fixture block',async
  assert.deepEqual(workerPortPlan(32001,1),[32001]);
  assert.throws(()=>workerPortPlan(50089,2),/reserved/);
  assert.throws(()=>workerPortPlan(65535,2),/invalid/);
-});
-
-test('the additional Suite pilot relay ports avoid tracked fixture sockets',async()=>{
- const {suitePilotTurn}=await import('../scripts/turn-config.mjs');
- const hits=[...files('tests'),...files('scripts')]
-  .filter(f=>!f.endsWith('port-plan.test.ts')&&!f.endsWith('turn-config.mjs'))
-  .flatMap(f=>[...readFileSync(f,'utf8').matchAll(/\b(50\d{3})\b/g)]
-   .map(m=>Number(m[1])).filter(p=>p>=50800&&p<=suitePilotTurn.maxPort).map(p=>`${f}:${p}`));
- assert.deepEqual(hits,[]);
 });

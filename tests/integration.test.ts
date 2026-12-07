@@ -5,12 +5,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
 import { start } from "../packages/server/src/index.js";
+import { decodeRawData } from "../packages/server/src/ws-data.js";
 function client(url: string) {
   const ws = new WebSocket(url);
   let id = 0;
   const waits = new Map<number, (m: any) => void>();
   ws.on("message", (raw) => {
-    const m = JSON.parse(raw.toString());
+    const m = JSON.parse(decodeRawData(raw));
     waits.get(m.id)?.(m);
     waits.delete(m.id);
   });

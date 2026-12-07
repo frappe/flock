@@ -83,6 +83,7 @@ test('final processing checkpoint re-observes a row that changes during close',a
  let mutate=()=>{};
  const meter=new ProcessingMeter({observeMany:async rows=>{observations.push(...rows);mutate();},finish:async source=>{finishes.push(source);}},'boot');
  const producer=meter.open(()=>({project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)+60}),'producer');
+ assert.ok(producer);
  producer.ready();
  producer.samples(10);
  mutate=()=>{producer.ready();producer.samples(5);mutate=()=>{};};

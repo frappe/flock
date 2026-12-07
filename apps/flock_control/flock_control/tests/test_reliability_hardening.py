@@ -3,7 +3,7 @@ import json
 import os
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 import frappe
@@ -238,7 +238,7 @@ def test_ledger_evidence_keyset_paginates_without_filesort(database, monkeypatch
     grant = issue(project, dict(room='ev-room', subject='alice'))
     claims = consume(dict(token=grant['token'], project=project, room='ev-room', protocol=1))
     session = claims['session']
-    now_str = datetime.now(timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S')
+    now_str = datetime.now(UTC).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S')
     rows = []
     for i in range(1, 2501):
         gen = f'gen-{i % 5}'
@@ -278,7 +278,7 @@ def test_ledger_evidence_keyset_paginates_without_filesort(database, monkeypatch
 
 def test_reconcile_fair_share_prevents_noisy_room_starvation_and_caps_batch_at_200(database):
     project = _project()
-    expired_at = (datetime.now(timezone.utc) - timedelta(seconds=30)).replace(tzinfo=None)
+    expired_at = (datetime.now(UTC) - timedelta(seconds=30)).replace(tzinfo=None)
     sessions = []
     for room, count in (('noisy-room', 230), ('quiet-room', 10)):
         session = None
@@ -309,7 +309,7 @@ def test_ledger_revision_uses_exact_decimal_sum_for_negative_and_64bit_quantitie
     grant = issue(project, dict(room='signed-room', subject='alice'))
     claims = consume(dict(token=grant['token'], project=project, room='signed-room', protocol=1))
     session = claims['session']
-    now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+    now_dt = datetime.now(UTC).replace(tzinfo=None)
     now_str = now_dt.strftime('%Y-%m-%d %H:%M:%S')
     period = now_dt.strftime('%Y-%m')
     big = 2**63 + 100
@@ -338,7 +338,7 @@ def test_ledger_revision_rejects_non_numeric_quantity_loudly(database):
         grant = issue(project, dict(room='corrupt-room', subject='alice'))
         claims = consume(dict(token=grant['token'], project=project, room='corrupt-room', protocol=1))
         session = claims['session']
-        now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+        now_dt = datetime.now(UTC).replace(tzinfo=None)
         now_str = now_dt.strftime('%Y-%m-%d %H:%M:%S')
         period = now_dt.strftime('%Y-%m')
         frappe.db.bulk_insert(
@@ -500,7 +500,7 @@ def test_recording_maintain_reraises_frappe_deadlock_and_timeout_without_quarant
         wrapped = exc_cls(pymysql.err.OperationalError(errno, 'simulated contention'))
         assert is_retryable_db_error(wrapped) is True
 
-        def fail_update(query, values=None, *args, **kwargs):
+        def fail_update(query, values=None, *args, wrapped=wrapped, real_sql=real_sql, **kwargs):
             if isinstance(query, str) and query.lstrip().upper().startswith('UPDATE') and 'attempt_gc' in query:
                 raise wrapped
             return real_sql(query, values, *args, **kwargs)
@@ -523,7 +523,7 @@ def test_reconcile_query_uses_connection_intent_index(database):
     assert index_rows, 'Expected project_session_status_expires_at_index on tabConnection Intent'
     ordered = sorted(index_rows, key=lambda row: row.Seq_in_index)
     assert [row.Column_name for row in ordered] == ['project', 'session', 'status', 'expires_at']
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(UTC).replace(tzinfo=None)
     sql, params = enforcement._scoped_reconcile_sql(now, [(project, f'sess-{project}')], enforcement.RECONCILE_BATCH_LIMIT)
     plan = frappe.db.sql('EXPLAIN ' + sql, params, as_dict=True)
     intent_rows = [row for row in plan if row.get('table') == 'tabConnection Intent']

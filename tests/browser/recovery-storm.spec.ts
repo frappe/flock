@@ -23,8 +23,8 @@ test('25 participants recover decoded audio after six seconds without fresh gran
         const server = socket.connectToServer();
         disconnect = () => {
           const close = {code: 4008, reason: 'rebuild'};
-          server.close(close);
-          socket.close(close);
+          void server.close(close);
+          void socket.close(close);
         };
       });
       await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}?recovery=1`);
@@ -71,8 +71,8 @@ test('going online wakes one pending retry and an expired login ends recovery', 
     const server = socket.connectToServer();
     disconnect = () => {
       const close = {code:4008, reason:'rebuild'};
-      server.close(close);
-      socket.close(close);
+      void server.close(close);
+      void socket.close(close);
     };
   });
   await page.route('**/join-token', async route => {

@@ -8,7 +8,7 @@ const fixture=await nodeControl(import.meta.url);
 test('authenticated signaling enforces data grant, host restriction, demotion, reconnect cursor and removal',async()=>{
  const app=await start({port:0,rtcPort:50611});const base='http://127.0.0.1:'+(app.server.address() as any).port,room='data-'+randomUUID(),sockets:WebSocket[]=[];
  const post=async(path:string,b:any)=>{const response=await fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify(b)});const result=await response.json();assert.ok(response.ok,JSON.stringify(result));return result;};
- const issue=(subject:string,role:string,actions=['read_data','send_data',...['host','cohost'].includes(role)?['manage_data']:[]])=>post('/v1/grants',{room,subject,role,actions,...role==='host'?{meeting_type:'open'}:{}});
+ const issue=(subject:string,role:string,actions=['host','cohost'].includes(role)?['read_data','send_data','manage_data']:['read_data','send_data'])=>post('/v1/grants',role==='host'?{room,subject,role,actions,meeting_type:'open'}:{room,subject,role,actions});
  async function join(subject:string,role:string){const grant=await issue(subject,role),ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));let id=0;
  const rpc=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const key=++id,t=setTimeout(()=>reject(Error(method+' timeout')),10000);const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===key){clearTimeout(t);ws.off('message',on);resolve(m);}};ws.on('message',on);ws.send(JSON.stringify({id:key,method,data}));});
  assert.ok((await rpc('join',grant)).result);return{rpc,ws};}

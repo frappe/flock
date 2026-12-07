@@ -1,7 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {createServer,type IncomingMessage} from 'node:http';
 import type {Duplex} from 'node:stream';
-import type {AddressInfo} from 'node:net';
 import type {types} from 'mediasoup';
 import {WebSocketServer,WebSocket,type RawData} from 'ws';
 import {
@@ -12,6 +11,7 @@ import type {openStore} from '../store.js';
 import type {ProcessingMeter} from '../metering/processing.js';
 import type {CaptionEvents} from './room.js';
 import {RtpTap} from './rtp-tap.js';
+import {decodeRawData} from '../ws-data.js';
 
 type Store=Pick<ReturnType<typeof openStore>,'call'>;
 type Scope={project:string;room:string;session:string};
@@ -50,7 +50,9 @@ export class ProcessingGateway {
     hub.http.once('error',reject);
     hub.http.listen(port??0,'127.0.0.1',resolve);
    });
-   hub.url=advertised?.href??'ws://127.0.0.1:'+(hub.http.address() as AddressInfo).port+TRACK_PATH;
+   const address=hub.http.address();
+   if(!address||typeof address==='string')throw Error('Invalid processing endpoint address');
+   hub.url=advertised?.href??'ws://127.0.0.1:'+address.port+TRACK_PATH;
    return hub;
   }catch(error){await hub.close();throw error;}
  }
@@ -90,8 +92,8 @@ class LiveSpeechRun {
  constructor(private scope:Scope,private store:Store,private pool:string,private gateway:string,
              private url:string,private rooms:Map<string,LiveSpeechRun>){}
 
- setDemand(enabled:boolean){
-  if(!enabled)return this.stop();
+ setDemand(enabled:boolean):void{
+  if(!enabled){void this.stop();return;}
   if(this.active)return;
   const active=this.active={run:id(),registered:false,status:'connecting'};
   this.rooms.set(active.run,this);
@@ -136,13 +138,14 @@ class LiveSpeechRun {
     }
     if(result.state==='cancelled'){
      this.status('unavailable');
-     this.stop();
+     void this.stop();
      this.setDemand(true);
     }
    }catch(error){
     if(this.active!==active)return;
     if(this.channel)this.detach(this.channel);
-    this.status((error as {code?:string}).code==='processing_capacity'?'capacity':'unavailable');
+    const code=typeof error==='object'&&error!==null&&'code' in error?error.code:undefined;
+    this.status(code==='processing_capacity'?'capacity':'unavailable');
    }finally{
     if(this.active===active)active.timer=setTimeout(()=>this.poll(),500).unref();
    }
@@ -230,7 +233,7 @@ class LiveSpeechRun {
   if(now-channel.eventAt>=1000){channel.eventAt=now;channel.events=0;}
   if(++channel.events>4000){this.detach(channel,'overloaded');return;}
   let event:WorkerEvent;
-  try{event=JSON.parse(raw.toString());}catch{this.detach(channel);return;}
+  try{event=JSON.parse(decodeRawData(raw));}catch{this.detach(channel);return;}
   if(binary||!event||!Number.isSafeInteger(event.stream)){this.detach(channel);return;}
   const stream=channel.byId.get(event.stream);
   if(!stream||!stream.track.authorized())return;

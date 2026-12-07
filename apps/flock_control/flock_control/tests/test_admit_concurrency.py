@@ -33,10 +33,10 @@ def run_concurrent(ops):
             barrier.wait(timeout=30)
             results[i] = ('ok', ops[i]())
             frappe.db.commit()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             try:
                 frappe.db.rollback()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             results[i] = ('error', e)
         finally:
@@ -77,7 +77,7 @@ def admit_call(token, project, room, generation, operation_id=None):
 def test_concurrent_admits_keep_single_use_and_idempotency(admit_room):
     project, room = admit_room
     connect()
-    issued = [issue(project, {'room': room, 'subject': 's%d' % i}) for i in range(8)]
+    issued = [issue(project, {'room': room, 'subject': f's{i}'}) for i in range(8)]
     session = frappe.db.get_value('Session', {'project': project}, 'name')
     lease(dict(project=project, session=session, generation='owner',
                node_id='node', worker_id='worker'))
@@ -136,7 +136,7 @@ def test_concurrent_same_grant_admits_exactly_once(admit_room):
 def test_admit_then_ban_still_fences(admit_room):
     project, room = admit_room
     connect()
-    issued = [issue(project, {'room': room, 'subject': 'a%d' % i}) for i in range(4)]
+    issued = [issue(project, {'room': room, 'subject': f'a{i}'}) for i in range(4)]
     session = frappe.db.get_value('Session', {'project': project}, 'name')
     lease(dict(project=project, session=session, generation='owner',
                node_id='node', worker_id='worker'))

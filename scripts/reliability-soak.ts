@@ -160,7 +160,13 @@ const mediaTrackers: BrowserMediaTracker[] = [];
 async function sampleBrowserMediaProgress() {
   for (let i = 0; i < pages.length; i++) {
     const tracker = mediaTrackers[i];
-    const stats: any[] = await pages[i].evaluate(() => (window as any).finch.inboundStats()).catch(() => []);
+    type InboundRow = {consumerId?: unknown; statsId?: unknown; producerId?: unknown; kind?: unknown; framesDecoded?: unknown; packetsReceived?: unknown; totalAudioEnergy?: unknown; active?: unknown};
+    const stats: InboundRow[] = await pages[i].evaluate(async () => {
+      const client = 'finch' in window ? window.finch : undefined;
+      if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
+      const rows: unknown = await client.inboundStats();
+      return Array.isArray(rows) ? rows : [];
+    }).catch(() => []);
     let videoDelta = 0;
     let audioPacketsDelta = 0;
     let audioEnergyDelta = 0;
@@ -354,8 +360,13 @@ try {
     while (Date.now() < decodeWarmupDeadline) {
       let ready = 0;
       for (const p of pages) {
-        const stats = await p.evaluate(() => (window as any).finch.inboundStats()).catch(() => []);
-        if (stats.some((s: any) => s.kind === 'video' && s.framesDecoded > 0)) ready++;
+        const stats = await p.evaluate(async () => {
+          const client = 'finch' in window ? window.finch : undefined;
+          if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
+          const rows: unknown = await client.inboundStats();
+          return Array.isArray(rows) ? rows : [];
+        }).catch(() => []);
+        if (stats.some((s) => typeof s === 'object' && s !== null && 'kind' in s && 'framesDecoded' in s && s.kind === 'video' && typeof s.framesDecoded === 'number' && s.framesDecoded > 0)) ready++;
       }
       if (ready === pages.length) break;
       await new Promise(r => setTimeout(r, 250));
@@ -490,7 +501,14 @@ try {
       leaves++;
     }),
   );
-  for (const p of pages) await p.evaluate(() => (window as any).finch?.leave?.()).catch(() => {});
+  for (const p of pages) {
+    await p.evaluate(async () => {
+      const client = 'finch' in window ? window.finch : undefined;
+      if (typeof client === 'object' && client !== null && 'leave' in client && typeof client.leave === 'function') {
+        await client.leave();
+      }
+    }).catch(() => {});
+  }
   if (context) await context.close();
   if (browser) await browser.close();
   proxy?.server.close();

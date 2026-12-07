@@ -25,13 +25,16 @@ export type InflightLookup =
   | {conflict: true}
   | undefined;
 
+export type ContinuityMessage = {event: string; data?: unknown};
+
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return '[' + value.map(item => canonicalJson(item)).join(',') + ']';
-  const keys = Object.keys(value as Record<string, unknown>).sort();
-  return '{' + keys
-    .filter(key => (value as Record<string, unknown>)[key] !== undefined)
-    .map(key => JSON.stringify(key) + ':' + canonicalJson((value as Record<string, unknown>)[key]))
+  const entries = Object.entries(value)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right));
+  return '{' + entries
+    .map(([key, entryValue]) => JSON.stringify(key) + ':' + canonicalJson(entryValue))
     .join(',') + '}';
 }
 
@@ -50,7 +53,7 @@ export class SignalingContinuity {
   timer?: ReturnType<typeof setTimeout>;
   rebinding = false;
 
-  record(message: object): string {
+  record(message: ContinuityMessage): string {
     const seq = ++this.cursor;
     const frame = JSON.stringify({...message, seq});
     const bytes = Buffer.byteLength(frame);
@@ -122,7 +125,13 @@ export class SignalingContinuity {
   invalidateResultId(method: string, id: string): void {
     const prefix = method + ':';
     for (const [opId, entry] of this.replies) {
-      if (entry.fingerprint.startsWith(prefix) && (entry.result as {id?: unknown} | null)?.id === id) {
+      if (
+        entry.fingerprint.startsWith(prefix) &&
+        typeof entry.result === 'object' &&
+        entry.result !== null &&
+        'id' in entry.result &&
+        entry.result.id === id
+      ) {
         this.replies.delete(opId);
         this.replyBytes -= entry.bytes;
       }

@@ -51,7 +51,7 @@ test('TURN REST credentials bind verified grant expiry and identity', ({mock}) =
     const read = fs.readFileSync;
     const secretRead = mock.method(fs,'readFileSync',(...args: Parameters<typeof read>) => {
       if (args[0] === process.env.TURN_SECRET_FILE) heartbeat('two',bootMs(),false);
-      return Reflect.apply(read,fs,args);
+      return read(...args);
     });
     syncBuiltinESMExports();
     try {

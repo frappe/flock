@@ -88,26 +88,25 @@ export function observeRenewalIce() {
 
   RTCPeerConnection.prototype.setConfiguration = function (config) {
     native.call(this, config);
-    const pc = this;
-    const previous = fragment(pc.currentRemoteDescription);
+    const previous = fragment(this.currentRemoteDescription);
     if (!previous) return;
-    const restart: IceRestart = {started: Date.now(), pc: w.peers.indexOf(pc)};
+    const restart: IceRestart = {started: Date.now(), pc: w.peers.indexOf(this)};
     restarts.push(restart);
     const check = async () => {
-      if (pc.signalingState === 'closed' || Date.now() - restart.started > 7000) return;
-      const remote = fragment(pc.currentRemoteDescription);
-      if (remote && remote !== previous && pc.signalingState === 'stable' && connected(pc)) {
-        const local = fragment(pc.currentLocalDescription);
+      if (this.signalingState === 'closed' || Date.now() - restart.started > 7000) return;
+      const remote = fragment(this.currentRemoteDescription);
+      if (remote && remote !== previous && this.signalingState === 'stable' && connected(this)) {
+        const local = fragment(this.currentLocalDescription);
         try {
-          const stats = await pc.getStats();
+          const stats = await this.getStats();
           const rows = [...stats.values()];
           const transport = rows.find(row => row.type === 'transport' && row.selectedCandidatePairId);
           const pair = transport ? stats.get(transport.selectedCandidatePairId) :
             rows.find(row => row.type === 'candidate-pair' && row.selected) ??
             rows.find(row => row.type === 'candidate-pair' && row.nominated && row.state === 'succeeded');
           const candidate = pair && stats.get(pair.localCandidateId);
-          if (pair?.state === 'succeeded' && candidate && connected(pc) &&
-              fragment(pc.currentRemoteDescription) === remote &&
+          if (pair?.state === 'succeeded' && candidate && connected(this) &&
+              fragment(this.currentRemoteDescription) === remote &&
               (!candidate.usernameFragment || candidate.usernameFragment === local)) {
             restart.completed = Date.now();
             return;
@@ -403,7 +402,6 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
     },
     nativeGaps: [...outbound, ...(markerGaps === outbound ? [] : markerGaps)]
       .filter(gap => elapsed(gap) > 300 && classify(gap) === 'egress-only')
-      .filter((gap, i, gaps) => !gaps.slice(0, i).some(prior => overlap(prior, gap) >= 0.9 * elapsed(gap)))
-      .map(gap => ({...gap, layerStop: senderLayerStop(gap)})),
+      .flatMap((gap, i, gaps) => !gaps.slice(0, i).some(prior => overlap(prior, gap) >= 0.9 * elapsed(gap)) ? [{...gap, layerStop: senderLayerStop(gap)}] : []),
   };
 }

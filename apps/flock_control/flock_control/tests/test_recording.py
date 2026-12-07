@@ -4,7 +4,6 @@ import pytest
 
 from flock_control.authority.operations import ControlError
 from flock_control.processing import runs, transcription as capture
-from flock_control.tests.test_processing_runs import session
 
 
 @pytest.fixture

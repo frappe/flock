@@ -1,9 +1,10 @@
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {observeReceiveEpochs,sampleInbound,expectMediaProgress} from './progress';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
+import {decodeRawData} from '../../packages/server/src/ws-data.js';
 
 test('bounded lease renewal preserves exact media past its native horizon under Worker scheduling gaps',async({browser})=>{
  test.setTimeout(90000);
@@ -20,7 +21,7 @@ test('bounded lease renewal preserves exact media past its native horizon under 
  const grant=async(subject:string,actions:string[])=>await(await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject,actions})})).json();
  const signal=(kind:NodeJS.Signals)=>{if(pid&&readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19]===startTime)process.kill(pid,kind);};
  try{
-  const pages=[];
+  const pages:Page[]=[];
   for(let i=0;i<2;i++){
    const p=await context.newPage();pages.push(p);
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
@@ -34,7 +35,7 @@ test('bounded lease renewal preserves exact media past its native horizon under 
   const connect=async(subject:string,actions:string[])=>{
    const g=await grant(subject,actions),ws=new WebSocket(`ws://127.0.0.1:${port}/signal`);sockets.push(ws);await new Promise(r=>ws.once('open',r));
    let id=0;const pending=new Map<number,{resolve:(v:any)=>void;reject:(e:any)=>void}>();
-   ws.on('message',raw=>{const m=JSON.parse(String(raw)),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}});
+   ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw)),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}});
    const request=(method:string,data:any)=>new Promise<any>((resolve,reject)=>{const key=++id;pending.set(key,{resolve,reject});ws.send(JSON.stringify({id:key,method,data}));});
    const joined=await request('join',{...g,protocol:1,receiverDemandProtocol:1});return {request,joined};
   };

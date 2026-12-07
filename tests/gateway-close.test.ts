@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 import {nodeControl,closeHttp} from './fixtures/node-control.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 const fixture=await nodeControl(import.meta.url);
 
 test('gateway close waits for its owned connection-release acknowledgement',{timeout:10000},async(t)=>{
@@ -25,7 +26,7 @@ test('gateway close waits for its owned connection-release acknowledgement',{tim
  app=await start({port:7836,rtcPort:50196});
  const grant=await(await fetch('http://127.0.0.1:7836/v1/grants',{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room:'close-'+randomUUID(),subject:'close'})})).json();
  ws=new WebSocket('ws://127.0.0.1:7836/signal');await once(ws,'open');
- const reply=new Promise<any>(r=>{ws!.on('message',raw=>{const message=JSON.parse(String(raw));if(message.id===1)r(message);});});ws.send(JSON.stringify({id:1,method:'join',data:grant}));
+ const reply=new Promise<any>(r=>{ws!.on('message',raw=>{const message=JSON.parse(decodeRawData(raw));if(message.id===1)r(message);});});ws.send(JSON.stringify({id:1,method:'join',data:grant}));
  const joined=await reply;assert.ok(joined.result,JSON.stringify(joined.error));
  let returned=false;closing=app.close().then(()=>{returned=true;});
  await blocked;

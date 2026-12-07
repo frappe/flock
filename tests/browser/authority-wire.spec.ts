@@ -64,7 +64,7 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
  try{
   await new Promise<void>(r=>a.bind(0,'127.0.0.1',r));await new Promise<void>(r=>b.bind(0,'127.0.0.1',r));
   a.on('message',packet=>{record(packet);b.send(packet,ready.pipePorts[1],'127.0.0.1');});b.on('message',packet=>{record(packet);a.send(packet,ready.pipePorts[0],'127.0.0.1');});
-  const sourceBridges=[];for(const source of ready.sources){const bridge=await proxy(source.iceCandidates[0].port);sourceBridges.push(bridge);bridges.push(bridge);}
+  const sourceBridges:Awaited<ReturnType<typeof proxy>>[]=[];for(const source of ready.sources){const bridge=await proxy(source.iceCandidates[0].port);sourceBridges.push(bridge);bridges.push(bridge);}
   const endpointBridge=await proxy(ready.endpoint.iceCandidates[0].port);bridges.push(endpointBridge);
   const config=(value:any,port:number)=>({...value,iceCandidates:value.iceCandidates.map((candidate:any)=>({...candidate,address:bridgeIp,ip:bridgeIp,port}))});
   const bundle=await browserBundle();

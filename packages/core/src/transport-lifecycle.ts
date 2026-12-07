@@ -16,7 +16,7 @@ type Adapters = {
   createDevice(): Promise<Device>;
   isCurrent(generation: number): boolean;
   obsoleteSetup(): Error;
-  request(method: string, data: unknown): Promise<any>;
+  request(method: string, data: unknown): Promise<unknown>;
   recordPhase(id: string, phase: string, at: number, generation: number): void;
   now?: () => number;
   maxReplacementsPerWindow?: number;
@@ -204,7 +204,9 @@ export class TransportLifecycle {
     const data = direction === 'recv' && this.splitReceive
       ? {direction, receiveKind: slot === 'recv-audio' ? 'audio' : 'video'}
       : {direction};
-    const options = await this.adapters.request('createTransport', data);
+    const rawOptions = await this.adapters.request('createTransport', data);
+    // SAFETY: Server createTransport RPC returns mediasoup TransportOptions.
+    const options = rawOptions as types.TransportOptions;
     if (operation === 'join') this.checkSetup(generation);
     else if (!this.adapters.isCurrent(generation)) {
       await this.adapters.request('closeTransport', {transportId: options.id});
@@ -241,15 +243,17 @@ export class TransportLifecycle {
           for (let attempt = 0; ; attempt++) {
             try {
               const reply = await request('produce', payload);
-              ok(reply);
+              // SAFETY: Server produce RPC returns the created producer id object.
+              ok(reply as {id: string});
               return;
-            } catch (error: any) {
+            } catch (error) {
               const remaining = deadline - this.now();
+              const errorCode = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
               if (
                 remaining > 50 &&
                 !transport.closed &&
                 isCurrent(generation) &&
-                error?.code === 'metering_unavailable'
+                errorCode === 'metering_unavailable'
               ) {
                 const rawDelay = Math.min(1000, retryBaseMs * 2 ** attempt);
                 const jittered = Math.round(rawDelay * (0.8 + Math.random() * 0.4));
@@ -261,7 +265,7 @@ export class TransportLifecycle {
                 }
                 continue;
               }
-              fail(error);
+              fail(error instanceof Error ? error : Error(String(error)));
               return;
             }
           }

@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {createServer} from 'node:http';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('roster pages are bounded and cursor deltas recover missed joins and leaves',async()=>{
  const app=await start({port:7896,rtcPort:18236,testParticipantLimit:4,testRtcTcp:true});
@@ -16,9 +17,9 @@ test('roster pages are bounded and cursor deltas recover missed joins and leaves
   const grant=await(await fetch('http://127.0.0.1:7896/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
   const ws=new WebSocket('ws://127.0.0.1:7896/signal');sockets.push(ws);
   const events:any[]=[];let id=0;const pending=new Map<number,(m:any)=>void>();
-  ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.event)events.push(m);else {pending.get(m.id)?.(m);pending.delete(m.id);}});
+  ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.event)events.push(m);else {pending.get(m.id)?.(m);pending.delete(m.id);}});
   await new Promise(r=>ws.once('open',r));
-  const request=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const n=++id;const t=setTimeout(()=>reject(Error(method+' timeout')),5000);pending.set(n,m=>{clearTimeout(t);m.error?reject(Error(m.error.code)):resolve(m.result);});ws.send(JSON.stringify({id:n,method,data}));});
+  const request=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const n=++id;const t=setTimeout(()=>reject(Error(method+' timeout')),5000);pending.set(n,m=>{clearTimeout(t);if(m.error)reject(Error(m.error.code));else resolve(m.result);});ws.send(JSON.stringify({id:n,method,data}));});
   const joined=await request('join',{...grant,protocol:1});return {ws,request,joined,events};
  }
  try {
@@ -55,7 +56,7 @@ test('a full room spans Workers and rejects the next participant',async()=>{
  };
  const join=async(g:any)=>{
   const ws=new WebSocket('ws://127.0.0.1:7868/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
-  return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
+  return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
  };
  try {
   const results:any[]=[];

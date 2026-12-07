@@ -61,7 +61,8 @@ for(const size of [3,10])test(`polls and pinned chat ${size}: roles, changing vo
  const room='polls-'+crypto.randomUUID(),context=await browser.newContext(),pages:Page[]=[];
  async function join(index:number){
   const role=index===0?'host':index===1?'cohost':'guest';
-  const response=await fetch(`http://127.0.0.1:${process.env.SERVER_PORT??7880}/v1/grants`,{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject:'poll-'+index,role,...index===0?{meeting_type:'open'}:{}})});
+  const grantBody=index===0?{room,subject:'poll-'+index,role,meeting_type:'open'}:{room,subject:'poll-'+index,role};
+  const response=await fetch(`http://127.0.0.1:${process.env.SERVER_PORT??7880}/v1/grants`,{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify(grantBody)});
   const grant=await response.json();expect(response.ok).toBe(true);
   const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7892');
   await page.evaluate(({grant,url})=>(window as any).finch.join(url,grant),{grant,url:`ws://127.0.0.1:${process.env.SERVER_PORT??7880}/signal`});return page;

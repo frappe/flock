@@ -1,10 +1,11 @@
 """Trusted cumulative checkpoints, serialized with authority operations.
 No commit or external I/O in callbacks. Quantities retain exact integer octets or eligible connected milliseconds.
 """
-import re
-from datetime import datetime, timedelta
-from decimal import Decimal
 import json
+import re
+from datetime import timedelta
+from decimal import Decimal
+from itertools import pairwise
 import frappe
 from frappe.utils import get_datetime
 from flock_control.authority.operations import ControlError, canonical, digest, execute, insert, lock as lock_project
@@ -49,8 +50,8 @@ def _duration_observations(b, start, end):
     if not isinstance(observations,list) or not 2<=len(observations)<=32 or end-start>timedelta(seconds=10):
         raise ControlError('unbounded_liveness')
     try: points=[get_datetime(p) for p in observations]
-    except (TypeError,ValueError): raise ControlError('unbounded_liveness')
-    if points[0]!=start or points[-1]!=end or any(not timedelta(0)<hi-lo<=timedelta(seconds=1) for lo,hi in zip(points,points[1:])):
+    except (TypeError, ValueError) as exc: raise ControlError('unbounded_liveness') from exc
+    if points[0]!=start or points[-1]!=end or any(not timedelta(0)<hi-lo<=timedelta(seconds=1) for lo,hi in pairwise(points)):
         raise ControlError('unbounded_liveness')
 
 
@@ -80,7 +81,7 @@ def _prefetch(checkpoints, cache):
         try: gid,_,_=_checkpoint_values(b)
         except (ControlError,KeyError,TypeError,ValueError): continue
         candidates.append(b); gids.append(gid)
-    identities = tuple(dict.fromkeys(digest([gid, b['sequence']]) for gid, b in zip(gids, candidates)))
+    identities = tuple(dict.fromkeys(digest([gid, b['sequence']]) for gid, b in zip(gids, candidates, strict=True)))
     cache['receipts'] = receipts.load(identities)
     gids=list(dict.fromkeys(gids)); names=list({b['connection'] for b in candidates})
     def rows(kind, names, fields):
@@ -406,8 +407,8 @@ def retirement(b):
             identity=json.loads(row['identity'])
             if not isinstance(identity,list) or len(identity)!=5 or any(not isinstance(v,str) or not 1<=len(v)<=140 for v in identity): raise ValueError()
             uint(row['sequence'])
-        except (KeyError,TypeError,ValueError):
-            raise ControlError('invalid_request')
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ControlError('invalid_request') from exc
         gid=digest(identity)
         latest=frappe.db.sql("SELECT sequence,disposition,reason FROM `tabUsage Ledger Entry` WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1",(gid,),as_dict=True)
         if not latest or latest[0].sequence!=row['sequence'] or latest[0].disposition!='waived' or latest[0].reason not in ('gateway_restart','unprovable_close_tail'): continue

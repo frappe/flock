@@ -26,6 +26,7 @@ function fixture(handlerName: string) {
   let generation = 1;
   let nextId = 0;
   let nextAllocation: Promise<{id: string}> | undefined;
+  let nextAllocationStart: (() => void) | undefined;
   const wire: [string, unknown][] = [];
   const native: ScriptedTransport[] = [];
   const phases: string[] = [];
@@ -34,13 +35,13 @@ function fixture(handlerName: string) {
     native.push(transport);
     return transport;
   };
-  const device = {
+  const device: Device = {
     handlerName,
     rtpCapabilities: profile.rtpCapabilities,
     load: async () => {},
     createSendTransport: (options: {id: string}) => create('send', options),
     createRecvTransport: (options: {id: string}) => create('recv', options),
-  } as unknown as Device;
+  } as never;
   const lifecycle = new TransportLifecycle({
     createDevice: async () => device,
     isCurrent: candidate => candidate === generation,
@@ -50,15 +51,24 @@ function fixture(handlerName: string) {
       wire.push([method, data]);
       if (method === 'createTransport') {
         const allocation = nextAllocation;
+        const onStart = nextAllocationStart;
         nextAllocation = undefined;
-        return allocation ?? {id: String(++nextId)};
+        nextAllocationStart = undefined;
+        if (allocation) {
+          onStart?.();
+          return allocation;
+        }
+        return {id: String(++nextId)};
       }
       if (method === 'produce') return {id: 'producer'};
     },
   });
   return {lifecycle, wire, native, phases,
     supersede: () => { generation++; lifecycle.dispose(); },
-    holdAllocation: (allocation: Promise<{id: string}>) => { nextAllocation = allocation; },
+    holdAllocation: (allocation: Promise<{id: string}>, onStart?: () => void) => {
+      nextAllocation = allocation;
+      nextAllocationStart = onStart;
+    },
   };
 }
 
@@ -150,9 +160,7 @@ test('superseded join does not instantiate a late transport', async () => {
   let requested!: () => void;
   const started = new Promise<void>(resolve => { requested = resolve; });
   let finish!: (allocation: {id: string}) => void;
-  holdAllocation({
-    then(resolve: (allocation: {id: string}) => void) { finish = resolve; requested(); },
-  } as Promise<{id: string}>);
+  holdAllocation(new Promise<{id: string}>(resolve => { finish = resolve; }), requested);
   const joining = lifecycle.prepare(profile, actions, ice, 1);
   await started;
   supersede();

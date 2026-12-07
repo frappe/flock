@@ -13,6 +13,10 @@ from flock_control.authority.operations import ControlError, digest, is_retryabl
 from flock_control.metering import ledger
 
 
+def _call_app(fn, action, b):
+    return fn(action, grants.backend(b.get('backend_authorization')), b['request'])
+
+
 def _backend_call(fn):
     def call(b):
         return fn(grants.backend(b.get('backend_authorization')), b['request'])
@@ -138,27 +142,27 @@ def application(environ, start_response):
         retryable = False
         if path == '/operator/v1/usage-quarantine':
             from flock_control.metering.quarantine import quarantine
-            call = lambda: quarantine(b, operator)
+            call = partial(quarantine, b, operator)
         elif recording_action in recording.APPLICATION_ACTIONS:
-            call = lambda: recording.application(recording_action, grants.backend(b.get('backend_authorization')), b['request'])
+            call = partial(_call_app, recording.application, recording_action, b)
         elif recording_action is not None:
-            call = lambda: recording.dispatch(recording_action, b)
+            call = partial(recording.dispatch, recording_action, b)
         elif capture_action in ('artifact', 'ack'):
-            call = lambda: transcription.application(capture_action, grants.backend(b.get('backend_authorization')), b['request'])
+            call = partial(_call_app, transcription.application, capture_action, b)
         elif capture_action is not None:
             source = {**b, 'source': source_id} if source_id else b
-            call = lambda: transcription.dispatch(capture_action, source)
+            call = partial(transcription.dispatch, capture_action, source)
         elif processing_action is not None:
-            call = lambda: runs.dispatch(processing_action, b)
+            call = partial(runs.dispatch, processing_action, b)
         elif provisioning_action is not None:
             from flock_control import provisioning
-            call = lambda: provisioning.dispatch(provisioning_action, b)
+            call = partial(provisioning.dispatch, provisioning_action, b)
         else:
             prefix = '/internal/v1/'
             handler = _INTERNAL_ROUTES.get(path.removeprefix(prefix)) if path.startswith(prefix) else None
             if handler is None:
                 raise ControlError('not_found')
-            call = lambda: handler(b)
+            call = partial(handler, b)
             retryable = True
         max_attempts = 3 if retryable else 1
         for attempt in range(max_attempts):

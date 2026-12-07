@@ -5,6 +5,7 @@ import {join, resolve} from 'node:path';
 import {test} from 'node:test';
 import {AsyncSpool} from '../packages/server/src/metering/async-spool.js';
 import {metering} from '../packages/server/src/metering/gateway.js';
+import type {MeteringCheckpoint, RetirementCursor} from '../packages/server/src/metering/types.js';
 
 test('AsyncSpool retries a worker that fails during startup and respawns cleanly', async () => {
   const dir = await mkdtemp(join(process.cwd(), '.dev/spool-respawn-fail-'));
@@ -152,11 +153,12 @@ test('a transport closed while the spool is dead finishes after respawn instead 
   try {
     const rows: any[] = [];
     meter = await metering({
-      call: async (method, body) => {
-        if (method === 'usage-retirement') return {retired: body.sources};
-        rows.push(...body.checkpoints);
-        return {results: body.checkpoints.map(() => ({accepted: true}))};
-      },
+      call: (async (method: 'usage-checkpoints' | 'usage-retirement', body: {checkpoints?: MeteringCheckpoint[]; sources?: RetirementCursor[]}) => {
+        if (method === 'usage-retirement') return {retired: body.sources ?? []};
+        const checkpoints = body.checkpoints ?? [];
+        rows.push(...checkpoints);
+        return {results: checkpoints.map(() => ({accepted: true}))};
+      }) as Parameters<typeof metering>[0]['call'],
     }, 'recovery');
     const transport = Object.assign(new EventEmitter(), {
       id: 'recovered',

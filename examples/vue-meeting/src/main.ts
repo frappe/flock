@@ -45,8 +45,9 @@ const app = createApp({
           h("input", {
             id: "room",
             value: room.value,
-            onInput: (e: Event) =>
-              (room.value = (e.target as HTMLInputElement).value),
+            onInput: (e: Event) => {
+              if (e.target instanceof HTMLInputElement) room.value = e.target.value;
+            },
           }),
         ]),
         h("label", [
@@ -54,8 +55,9 @@ const app = createApp({
           h("input", {
             id: "subject",
             value: subject.value,
-            onInput: (e: Event) =>
-              (subject.value = (e.target as HTMLInputElement).value),
+            onInput: (e: Event) => {
+              if (e.target instanceof HTMLInputElement) subject.value = e.target.value;
+            },
           }),
         ]),
         h(

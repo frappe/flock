@@ -27,8 +27,9 @@ export FLOCK_PROFILE="${FLOCK_PROFILE:-loopback}"
 if [[ "${2:-}" == --public ]]; then export FLOCK_PROFILE=public; fi
 export TURN_PORT="${TURN_PORT:-3478}" TURN_TLS_PORT="${TURN_TLS_PORT:-5349}" TURN_CLI_PORT="${TURN_CLI_PORT:-5766}"
 if [[ "$FLOCK_PROFILE" == public ]]; then
-  export PUBLIC_IP="${PUBLIC_IP:-103.48.90.246}"
-  export RTC_LISTEN_IP="${RTC_LISTEN_IP:-172.16.0.2}" RTC_ANNOUNCED_IP="${RTC_ANNOUNCED_IP:-$PUBLIC_IP}"
+  : "${PUBLIC_IP:?PUBLIC_IP is required for --public}"
+  export PUBLIC_IP
+  export RTC_LISTEN_IP="${RTC_LISTEN_IP:-0.0.0.0}" RTC_ANNOUNCED_IP="${RTC_ANNOUNCED_IP:-$PUBLIC_IP}"
 fi
 export SERVER_PORT="${SERVER_PORT:-7880}" DEMO_PORT="${DEMO_PORT:-7881}" RTC_PORT="${RTC_PORT:-50000}"
 export FLOCK_DATA_DIR="${FLOCK_DATA_DIR:-$ROOT/.dev/data}"
@@ -57,11 +58,11 @@ stop() {
       pid=$(cat ".dev/$name.pid")
       kill "$pid"
       # Metering drains durable checkpoints before closing native Workers.
-      for i in {1..450}; do running "$name" || break; sleep .1; done
+      for _ in {1..450}; do running "$name" || break; sleep .1; done
       if running "$name"; then
         echo "$name exceeded 45s graceful shutdown; escalating owned process $pid"
         kill -KILL "$pid"
-        for i in {1..50}; do running "$name" || break; sleep .1; done
+        for _ in {1..50}; do running "$name" || break; sleep .1; done
       fi
       if running "$name"; then echo "$name still alive; retaining PID file"; return 1; fi
     fi
@@ -77,7 +78,7 @@ case "${1:-status}" in
     [[ -n "${TURN_HEALTH_URL:-}" || ! -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]] || export CHECK_TURN=1
     node scripts/check-ports.mjs
     control_ready || ./scripts/control-bench.sh start
-    for i in {1..100}; do [[ -f "$FLOCK_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
+    for _ in {1..100}; do [[ -f "$FLOCK_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
     trap 'stop' ERR
     if [[ -n "${TURN_HEALTH_URL:-}" ]]; then
       # A separate TURN host (scripts/turn-host.sh) shares this secret and publishes its health.
@@ -105,7 +106,7 @@ case "${1:-status}" in
       fi
       [[ -x "$CLOUD" ]] || { echo 'Set CLOUDFLARED_BIN to a cloudflared executable'; stop; exit 1; }
       setsid nohup "$CLOUD" tunnel --url "http://127.0.0.1:$DEMO_PORT" --no-autoupdate --metrics "127.0.0.1:${TUNNEL_METRICS_PORT:-7890}" >.dev/tunnel.log 2>&1 < /dev/null & echo $! >.dev/tunnel.pid
-      for i in {1..200}; do
+      for _ in {1..200}; do
         PUBLIC_ORIGIN=$(sed -n 's/.*\(https:\/\/[a-z0-9-]*\.trycloudflare\.com\).*/\1/p' .dev/tunnel.log | head -1)
         [[ -z "$PUBLIC_ORIGIN" ]] || break
         sleep .1
@@ -116,13 +117,13 @@ case "${1:-status}" in
     else rm -f .dev/public-url; fi
     setsid nohup node packages/server/dist/index.js >.dev/server.log 2>&1 < /dev/null & echo $! >.dev/server.pid
     trap 'stop' ERR
-    for i in {1..100}; do
+    for _ in {1..100}; do
       if curl -fsS "http://127.0.0.1:$SERVER_PORT/health" >/dev/null 2>&1; then break; fi
       sleep .1
     done
     curl -fsS "http://127.0.0.1:$SERVER_PORT/health" >/dev/null
     (cd examples/two-person; exec setsid nohup node backend.mjs) >.dev/demo.log 2>&1 < /dev/null & echo $! >.dev/demo.pid
-    for i in {1..50}; do if curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null 2>&1; then break; fi; sleep .1; done
+    for _ in {1..50}; do if curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null 2>&1; then break; fi; sleep .1; done
     curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null
     [[ ! -f .dev/public-url ]] || cat .dev/public-url
     echo "Flock ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"

@@ -10,7 +10,7 @@ const specDir = resolve(root, 'tests/browser');
 const plan = [
   ['video-health.spec.ts', 'health-snapshot.spec.ts', 'recovery-crash.spec.ts', 'lease-fanout.spec.ts', 'guests-lobby.spec.ts', 'audio-selection.spec.ts', 'inventory-faults.spec.ts', 'renewal.spec.ts', 'sharded-media.spec.ts', 'worker-failure.spec.ts', 'group-join.spec.ts', 'camera-publish.spec.ts', 'decode-stall.spec.ts', 'lifecycle.spec.ts'],
   ['seamless-renewal.spec.ts', 'readiness.spec.ts', 'health-signaling.spec.ts', 'audio-startup.spec.ts', 'media-health.spec.ts', 'media.spec.ts', 'playback-lifecycle.spec.ts', 'live-captions.spec.ts', 'authority-wire.spec.ts', 'group-calls.spec.ts', 'receive-health.spec.ts', 'inventory-race.spec.ts', 'frameworks.spec.ts', 'room-collaboration.spec.ts', 'platform-hooks.spec.ts', 'group-screen.spec.ts', 'roster.spec.ts', 'publication.spec.ts', 'layer-continuity.spec.ts', 'moderation.spec.ts', 'permission-renewal.spec.ts', 'recovery-storm.spec.ts'],
-  ['group-calls-large.spec.ts', 'lost-join-reply.spec.ts', 'group-speaker.spec.ts', 'activation.spec.ts', 'authority-fault.spec.ts', 'receive-stats.spec.ts', 'central-local.spec.ts', 'low-fps-layers.spec.ts', 'group-mixed.spec.ts', 'simulcast-fallback.spec.ts', 'metering.spec.ts', 'daily-features.spec.ts', 'repair-authority.spec.ts', 'video-demand.spec.ts', 'recovery.spec.ts', 'small-session.spec.ts', 'video-receive-health.spec.ts', 'diagnostics.spec.ts'],
+  ['group-calls-large.spec.ts', 'lost-join-reply.spec.ts', 'group-speaker.spec.ts', 'activation.spec.ts', 'authority-fault.spec.ts', 'receive-stats.spec.ts', 'group-mixed.spec.ts', 'simulcast-fallback.spec.ts', 'metering.spec.ts', 'daily-features.spec.ts', 'repair-authority.spec.ts', 'video-demand.spec.ts', 'recovery.spec.ts', 'small-session.spec.ts', 'video-receive-health.spec.ts', 'diagnostics.spec.ts'],
 ];
 const argv = process.argv.slice(2);
 const print = argv.includes('--print');
@@ -29,7 +29,7 @@ if (!Number.isInteger(index) || !Number.isInteger(total) || index < 1 || index >
 const extra = argv.filter(arg => arg !== '--print' && arg !== shardArg);
 
 const files = readdirSync(specDir).filter(name => name.endsWith('.spec.ts')).sort();
-const shards = Array.from({length: total}, () => []);
+const shards = Array.from({length: total}, () => files.slice(0, 0));
 
 if (total === 3) {
   const planned = new Set();

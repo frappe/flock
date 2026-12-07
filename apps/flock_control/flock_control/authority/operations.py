@@ -101,9 +101,9 @@ def execute_fast(project, operation_id, request, apply, fence=None):
         frappe.db.rollback(save_point='fast_operation')
         rows = frappe.db.sql('select request_digest, result from `tabOperation` where name=%s', identity, as_dict=True)
         if not rows:
-            raise ControlError('operation_conflict')
+            raise ControlError('operation_conflict') from None
         if rows[0].request_digest != request_digest:
-            raise ControlError('operation_conflict')
+            raise ControlError('operation_conflict') from None
         return json.loads(rows[0].result)
     return result
 

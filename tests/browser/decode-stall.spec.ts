@@ -23,14 +23,14 @@ test('encoded-frame loss stops decode while RTP advances; owned keyframe restore
      worker.postMessage({seq,drop});return ack;
     }));
    };
-   const remote=RTCPeerConnection.prototype.setRemoteDescription;
-   RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
-    await remote.apply(this,args);
+   const remote:(description:RTCSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setRemoteDescription;
+   RTCPeerConnection.prototype.setRemoteDescription=async function(this:RTCPeerConnection,description:RTCSessionDescriptionInit){
+    await remote.call(this,description);
     for(const r of this.getReceivers())if(r.track.kind==='video'&&!attached.has(r)){
      const worker=new Worker(url);worker.onmessage=e=>{w.decodeFaultTrace.push(e.data);if(w.decodeFaultTrace.length>100)w.decodeFaultTrace.shift();if(e.data.event==='state'){acks.get(e.data.seq)?.();acks.delete(e.data.seq);}};
      r.transform=new w.RTCRtpScriptTransform(worker);w.decoders.push(worker);attached.add(r);
     }
-   };
+   } as typeof RTCPeerConnection.prototype.setRemoteDescription;
   },{releaseDelay:Number(process.env.DECODE_FAULT_APPLY_DELAY_MS??0)});
   await b.routeWebSocket('**/signal',socket=>{
    const server=socket.connectToServer();
@@ -66,5 +66,5 @@ test('encoded-frame loss stops decode while RTP advances; owned keyframe restore
   await progressUntil(15000,unaffected,async()=> (await sample(b)).find((s:any)=>s.producerId===video.producerId).framesDecoded>stopped.framesDecoded);
   expect(keyframes).toBe(1);console.log('decode stall keyframe recovery ms',Date.now()-start);console.log('DECODE_FAULT_PROOF',JSON.stringify(await b.evaluate(()=>(window as any).decodeFaultTrace)));
   for(let i=0;i<3;i++){const x=(await sample(b)).find((s:any)=>s.producerId===video.producerId);await unaffected();const y=(await sample(b)).find((s:any)=>s.producerId===video.producerId);expect(y.consumerId).toBe(video.consumerId);expect(y.framesDecoded).toBeGreaterThan(x.framesDecoded);}
- }catch(error){console.log('DECODE_FAULT_FAILURE',JSON.stringify(await b.evaluate(()=>(window as any).decodeFaultTrace).catch(()=>[])));throw error;}finally{closing=true;releaseKeyframe();await Promise.all([...releases]);await context.close();}
+ }catch(error){console.log('DECODE_FAULT_FAILURE',JSON.stringify(await b.evaluate(()=>(window as any).decodeFaultTrace).catch(()=>[])));throw error;}finally{closing=true;releaseKeyframe();await Promise.all(releases);await context.close();}
 });

@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.typecheck.json",
+  "include": [
+    "**/*.d.ts",
+    "**/*.ts",
+    "**/*.mts",
+    "**/*.js",
+    "**/*.mjs",
+    "**/*.cjs"
+  ]
+}

@@ -58,7 +58,7 @@ export async function startGrantProxy(gateway: string, secret: string): Promise<
       socket.write(
         'HTTP/1.1 101 Switching Protocols\r\n' +
           Object.entries(response.headers)
-            .map(([k, v]) => `${k}: ${v}\r\n`)
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : (v ?? '')}\r\n`)
             .join('') +
           '\r\n',
       );
@@ -99,7 +99,12 @@ export async function connectSignaling(signalUrl: string, timeoutMs = 10_000): P
   const waiters = new Map<number, (m: any) => void>();
   let seq = 0;
   ws.on('message', raw => {
-    const m = JSON.parse(raw.toString());
+    const text = Buffer.isBuffer(raw)
+      ? raw.toString('utf8')
+      : Array.isArray(raw)
+        ? Buffer.concat(raw).toString('utf8')
+        : Buffer.from(raw).toString('utf8');
+    const m = JSON.parse(text);
     if (m.id !== undefined && waiters.has(m.id)) {
       const done = waiters.get(m.id)!;
       waiters.delete(m.id);

@@ -4,6 +4,7 @@ import {resolve} from 'node:path';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
+import {decodeRawData} from '../../packages/server/src/ws-data.js';
 import {freePort,freeRtcBase} from './free-ports';
 
 export async function cleanupControl(){
@@ -30,7 +31,7 @@ export async function cleanupControl(){
    const failed=outcomes.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
   finally{
-   try{await new Promise<void>((ready,reject)=>{proxy.close(error=>error&&error.code!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready());proxy.closeIdleConnections();});}
+   try{await new Promise<void>((ready,reject)=>{proxy.close(error=>error&&('code' in error?error.code:undefined)!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready());proxy.closeIdleConnections();});}
    finally{
    if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;
    if(originalData===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=originalData;
@@ -55,7 +56,7 @@ export async function cleanupControl(){
   for(let i=0;i<48;i++){
    const token=JSON.parse((await grant(sourcePort,{room,subject:'peer-'+i})).body);
    const socket=new WebSocket(`ws://127.0.0.1:${sourcePort}/signal`);sockets.push(socket);await once(socket,'open');
-   const joined=new Promise<any>(ready=>socket.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)ready(m);}));
+   const joined=new Promise<any>(ready=>socket.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)ready(m);}));
    socket.send(JSON.stringify({id:1,method:'join',data:token}));
    if(!(await joined).result)throw Error('Cleanup source admission failed');
   }

@@ -6,7 +6,6 @@ import pytest
 
 from flock_control.authority.operations import ControlError
 from flock_control.processing import runs, transcription as tx
-from flock_control.tests.test_processing_runs import session
 
 
 def test_capture_restart_preserves_audio_and_fences_publication(session, monkeypatch):

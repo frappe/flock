@@ -3,15 +3,21 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { types } from 'mediasoup';
 import { AsyncSpool } from './async-spool.js';
+import type { FlushBatchResult, MeteringCheckpoint, MeteringSample, RetirementCursor } from './types.js';
 import { ConnectionDuration } from './duration.js';
 import { ProcessingMeter } from './processing.js';
 import { EgressCounter } from './counters.js';
 
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
 type Tracked={t:types.WebRtcTransport;b:Binding;c:EgressCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
+type MeteringStore={
+ call(method:'usage-checkpoints',body:{checkpoints:MeteringCheckpoint[]},observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void):Promise<FlushBatchResult>;
+ call(method:'usage-retirement',body:{sources:RetirementCursor[]},observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void):Promise<{retired:RetirementCursor[]}>;
+};
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
-export async function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
+const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
+export async function metering(store:MeteringStore,instance:string) {
  const dir=process.env.FLOCK_DATA_DIR??resolve(repoRoot,'.dev/data');
  const maxCursors=Number(process.env.FLOCK_METERING_MAX_CURSORS??100000);
  if(!Number.isSafeInteger(maxCursors)||maxCursors<1||maxCursors>10000000)throw Error('Invalid FLOCK_METERING_MAX_CURSORS');
@@ -37,7 +43,7 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
   return true;
  }
  let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
- const send=(checkpoints:any[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
+ const send=(checkpoints:MeteringCheckpoint[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined;
  const processing=new ProcessingMeter(spool,boot);
  async function readTransportStats(t:types.WebRtcTransport){
@@ -60,7 +66,7 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
   try {
    if(!(await drainPendingFinishes()))return;
    const flushNow=force||stateDirty;
-   const samples:Record<string,unknown>[]=[],live:[string,Tracked][]=[];
+   const samples:MeteringSample[]=[],live:[string,Tracked][]=[];
    const rollovers:[string,Tracked][]=[],closed:string[]=[],liveConnections=new Set<string>();
    for(const [,r] of tracked)if(!r.t.closed)liveConnections.add(r.b.connection+'-'+r.period);
    for(const [id,r] of tracked) {
@@ -142,23 +148,23 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
    for(const [connection,until] of promptUntil)if(until<Date.now())promptUntil.delete(connection);
    if(!(await drainPendingFinishes()))return;
    if(flushNow){await spool.checkpoint();if(stateVersion===version)stateDirty=false;}
-   try{await processing.checkpoint(force||closing);}catch(error){console.error('Caption metering pending:',(error as Error).message);}
+   try{await processing.checkpoint(force||closing);}catch(error){console.error('Caption metering pending:',errorText(error));}
    await spool.observeMany(checkpoints,closing||force||flushNow,new Set(promptUntil.keys()));
-  } catch(e) {console.error('Metering pending:',(e as Error).message);}
+  } catch(e) {console.error('Metering pending:',errorText(e));}
 
  }
  function deliver() {
   if(delivery)return delivery;
   delivery=spool.flushBatch(send,128,()=>!closing)
    .then(()=>spool.retire(sources=>store.call('usage-retirement',{sources})))
-   .catch(e=>{console.error('Metering delivery pending:',(e as Error).message);})
+   .catch(e=>{console.error('Metering delivery pending:',errorText(e));})
    .finally(()=>{delivery=undefined;});
   return delivery;
  }
  async function checkpoint(){
   if(closing)return;
   const version=stateVersion;
-  try{await spool.checkpoint();if(stateVersion===version)stateDirty=false;void deliver();}catch(error){console.error('Metering pending:',(error as Error).message);}
+  try{await spool.checkpoint();if(stateVersion===version)stateDirty=false;void deliver();}catch(error){console.error('Metering pending:',errorText(error));}
  }
  function markStateChanged(){
   if(closing)return;
@@ -169,14 +175,14 @@ export async function metering(store:{call:(method:string,body:any,observe?:(tim
   checkpoint,
   tick:()=>tick(),
   processing,
-  completeProcessing:(sample:Record<string,unknown>)=>spool.complete(sample),
+  completeProcessing:(sample:MeteringSample)=>spool.complete(sample),
   mediaActive(connection:string){promptUntil.set(connection,Date.now()+5000);},
   spoolAlive:()=>spool.health().spoolAlive,
   health:()=>({...spool.health(),controlTiming}),
   testKillSpoolWorker:()=>spool.testTerminateWorker(),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
-   const row={t,b,c:new EgressCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
+   const row:Tracked={t,b,c:new EgressCounter(),epoch:0,start:utc(),period:utc().slice(0,7),milliseconds:0n};tracked.set(t.id,row);
    t.on('iceselectedtuplechange',markStateChanged);
    const connectivityChanged=()=>{
     if(t.dtlsState!=='connected'||!['connected','completed'].includes(t.iceState))row.epoch++;

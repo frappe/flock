@@ -6,11 +6,19 @@ type Snapshot={version:1;revision:number;observedMs:number;members:Member[];stag
  spotlight:string|null;activeSpeaker:string|null;publications:Publication[]};
 type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
 
+type Feed={consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement};
+type RecorderRequest={
+ (method:'transport',data:{publication:string}):Promise<types.TransportOptions&{routerRtpCapabilities:types.RtpCapabilities}>;
+ (method:'connect',data:{transport:string;dtlsParameters:types.DtlsParameters}):Promise<void>;
+ (method:'consume',data:{transport:string;publication:string;rtpCapabilities:types.RtpCapabilities}):Promise<types.ConsumerOptions>;
+ (method:'resume'|'release',data:{consumer:string}):Promise<void>;
+ (method:'snapshot'):Promise<Snapshot>;
+};
 type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
 declare global {
  interface Window {
   flockRenderer?:Renderer;
-  recorderRequest:(method:string,data?:unknown)=>Promise<any>;
+  recorderRequest:RecorderRequest;
   recorderSegment:(segment:string)=>Promise<void>;
   flockCapture:{start:()=>Promise<void>;stop:()=>Promise<void>;failure:()=>string|undefined};
  }
@@ -24,7 +32,7 @@ const audio=new AudioContext({sampleRate:48000});
 const mix=audio.createDynamicsCompressor();
 const destination=audio.createMediaStreamDestination();
 mix.connect(destination);
-const feeds=new Map<string,{consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement}>();
+const feeds=new Map<string,Feed>();
 const transports=new Map<string,{transport:types.Transport;device:Device}>();
 let snapshot:Snapshot|undefined;
 let recorder:MediaRecorder|undefined;
@@ -107,7 +115,7 @@ async function attach(publication:Publication){
  const options=await window.recorderRequest('consume',{transport:transport.id,publication:publication.id,rtpCapabilities:device.recvRtpCapabilities});
  const consumer=await transport.consume(options);
  const stream=new MediaStream([consumer.track]);
- const feed:{consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement}={consumer};
+ const feed:Feed={consumer};
  if(publication.kind==='audio'){
   const player=document.createElement('audio');
   player.volume=0;

@@ -1,5 +1,23 @@
-import {WebSocket} from 'ws';
+import {WebSocket,type RawData} from 'ws';
 import type {CaptionText, CaptionStatus, SpeechHints} from '@flock/processing-protocol';
+type RealtimeEvent={
+ type?:unknown;
+ session?:{expires_at?:unknown};
+ error?:{code?:unknown;message?:unknown};
+ item_id?:unknown;
+ transcript?:unknown;
+ delta?:unknown;
+};
+function rawText(raw:RawData){
+ if(Buffer.isBuffer(raw))return raw.toString('utf8');
+ if(Array.isArray(raw))return Buffer.concat(raw).toString('utf8');
+ return Buffer.from(raw).toString('utf8');
+}
+function parseRealtimeEvent(raw:RawData):RealtimeEvent|undefined{
+ const value:unknown=JSON.parse(rawText(raw));
+ if(!value||typeof value!=='object'||Array.isArray(value))return undefined;
+ return value;
+}
 export type ProcessorOptions={url:string;key:string;language?:string;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;pingMs?:number;timeoutMs?:number;maxBufferedBytes?:number};
 export class CaptionProcessor {
  private socket?:WebSocket;
@@ -32,9 +50,11 @@ export class CaptionProcessor {
    ws.on('close',(code)=>{if(!this.closed)this.fail(code===1013?'capacity':code===1000?'expired':'unavailable');});
    ws.on('message',raw=>{
     if(this.closed)return;
-    let e:any;try{e=JSON.parse(String(raw));}catch{this.fail('unavailable');return;}
+    let e:RealtimeEvent|undefined;try{e=parseRealtimeEvent(raw);}catch{this.fail('unavailable');return;}
+    if(!e){this.fail('unavailable');return;}
     if(e.type==='session.created'){
-     if(Number.isFinite(e.session?.expires_at))this.sessionExpiry=Math.max(1,Math.min(3590000,e.session.expires_at*1000-Date.now()));
+     const expiresAt=e.session?.expires_at;
+     if(typeof expiresAt==='number'&&Number.isFinite(expiresAt))this.sessionExpiry=Math.max(1,Math.min(3590000,expiresAt*1000-Date.now()));
      this.updateHints();
     }
     else if(e.type==='session.updated'){
@@ -48,8 +68,10 @@ export class CaptionProcessor {
      if(e.type==='conversation.item.input_audio_transcription.failed'){this.fail('unavailable');return;}
      const final=e.type==='conversation.item.input_audio_transcription.completed';
      if(!final&&e.type!=='conversation.item.input_audio_transcription.delta')return;
-     const text=final?e.transcript??this.text.get(e.item_id)??'':(this.text.get(e.item_id)??'')+(e.delta??'');
-     if(typeof text!=='string'||text.length>8192||(!this.text.has(e.item_id)&&this.text.size>=8)){this.fail('overloaded');return;}
+     const transcript=typeof e.transcript==='string'?e.transcript:undefined;
+     const delta=typeof e.delta==='string'?e.delta:'';
+     const text=final?transcript??this.text.get(e.item_id)??'':(this.text.get(e.item_id)??'')+delta;
+     if(text.length>8192||(!this.text.has(e.item_id)&&this.text.size>=8)){this.fail('overloaded');return;}
      if(final)this.text.delete(e.item_id);else this.text.set(e.item_id,text);
      this.options.onTranscript({id:e.item_id,text,final});
     }

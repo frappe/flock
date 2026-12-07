@@ -1,25 +1,10 @@
-import os
 from uuid import uuid4
 
-import frappe
 import pytest
 
 from flock_control.authority import sessions
-from flock_control.authority.operations import ControlError, insert
+from flock_control.authority.operations import ControlError
 from flock_control.processing import runs
-
-
-@pytest.fixture
-def session():
-    frappe.init(site='control.localhost', sites_path=os.getcwd())
-    frappe.connect()
-    project = uuid4().hex
-    insert('Project', project, status='active', resource_version=0)
-    selected = sessions.ensure(project, dict(room='room', operation_id='ensure'))
-    yield dict(project=project, session=selected['session'], room='room',
-               pool=project, gateway=uuid4().hex, url='ws://127.0.0.1:8300/processing', run=uuid4().hex)
-    frappe.db.rollback()
-    frappe.destroy()
 
 
 def test_lease_renewal_replacement_and_cancellation(session, monkeypatch):

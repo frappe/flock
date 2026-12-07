@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {resolve} from 'node:path';
-import {WebSocket} from 'ws';
+import {WebSocket,type RawData} from 'ws';
 import {
  MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,privateUrl,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
@@ -31,7 +31,7 @@ function options(){
    body:JSON.stringify(body),signal:AbortSignal.timeout(1500),redirect:'error',
   });
   if(!result.ok){await result.body?.cancel();throw Error('Processing control refused request');}
-  return result.json() as Promise<T>;
+  return result.json();
  }
  const control:Control={
   claim:()=>call('claim',{pool}),
@@ -85,9 +85,9 @@ async function handle(claim:Claim,control:Control,server:{url:string;key:string;
  fence();
  ws.on('error',stop);
  ws.on('open',()=>void heartbeat());
- ws.on('message',(raw,binary)=>{
+ ws.on('message',(raw:RawData,binary)=>{
   if(!live())return;
-  const bytes=raw as Buffer;
+  const bytes=Buffer.isBuffer(raw)?raw:Array.isArray(raw)?Buffer.concat(raw):Buffer.from(raw);
   if(binary){
    if(bytes.length<16||bytes.length>MAX_PACKET_BYTES+4){stop();return;}
    tracks.get(bytes.readUInt32BE(0))?.packet(bytes.subarray(4));

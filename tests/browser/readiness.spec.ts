@@ -91,7 +91,7 @@ test('native receiver setup rejection rolls back server allocation before retry'
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});await observeJoins(context);const a=await context.newPage(),b=await context.newPage();
  try{
   const room='local-readiness-'+crypto.randomUUID();await join(a,room,'a');await join(b,room,'b');
-  await b.evaluate(()=>{const original=RTCPeerConnection.prototype.setRemoteDescription;let first=true;(window as any).rejected=false;RTCPeerConnection.prototype.setRemoteDescription=async function(description){if(first){first=false;(window as any).rejected=true;throw new Error('Injected native setup failure');}return original.call(this,description);};});
+  await b.evaluate(()=>{const original:(description:RTCSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setRemoteDescription;let first=true;(window as any).rejected=false;RTCPeerConnection.prototype.setRemoteDescription=async function(this:RTCPeerConnection,description:RTCSessionDescriptionInit){if(first){first=false;(window as any).rejected=true;throw new Error('Injected native setup failure');}return original.call(this,description);} as typeof RTCPeerConnection.prototype.setRemoteDescription;});
   await a.locator('#mic').click();await a.locator('#camera').click();await expect.poll(()=>b.evaluate(()=>(window as any).rejected)).toBe(true);
   await flowing(b);expect((await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers).toHaveLength(2);await expect(b.locator('#status')).toHaveText('joined');
  }finally{await context.close();}

@@ -1,5 +1,6 @@
-import {type WebSocket} from 'ws';
+import {type WebSocket,type RawData} from 'ws';
 import type {types} from 'mediasoup';
+import {decodeRawData} from '../ws-data.js';
 import {AuthError} from '../auth.js';
 import {bootMs, deadlines, streamDeadlines} from '../authority/native.js';
 import type {ExecutionShard} from '../execution.js';
@@ -136,12 +137,12 @@ export function acceptRecorder(
  }
 
  let queue:Promise<void>=Promise.resolve(), pending=0;
- ws.on('message',raw=>{
+ ws.on('message',(raw:RawData)=>{
   if(++pending>16){close();return;}
   queue=queue.then(async()=>{
    let id:number|undefined;
    try{
-    const message=JSON.parse(raw.toString());
+    const message=JSON.parse(decodeRawData(raw));
     id=message.id;
     await admission;
     const result=await request(message.method,message.data??{});

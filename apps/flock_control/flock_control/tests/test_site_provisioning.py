@@ -4,6 +4,7 @@ import os
 import uuid
 import pytest
 import frappe
+from flock_control.authority.operations import ControlError
 from .test_join_concurrency import connect, run_concurrent
 
 @pytest.fixture
@@ -43,7 +44,6 @@ def test_lost_output_rotation_and_revoked_replay(operator):
                           rotate=True, expected_credential=first['credential_hash'], identity_confirmed=True)
     assert rotated['project'] == first['project']
     assert rotated['credential_hash'] != first['credential_hash']
-    from flock_control.authority.operations import ControlError
     with pytest.raises(ControlError, match='credential_inactive'):
         call()
     p.revoke(**identity)
@@ -57,7 +57,7 @@ def test_lost_output_rotation_and_revoked_replay(operator):
 
 
 def test_concurrent_bootstrap_converges(operator, tmp_path):
-    p, identity, call = operator
+    p, identity, _call = operator
     frappe.destroy()
     results = run_concurrent([lambda: p.provision(**identity, operation_id='initial',
         output_dir=str(tmp_path/'private'), identity_confirmed=True) for _ in range(4)])
@@ -80,7 +80,7 @@ def test_unsafe_output_rolls_back_without_mapping(operator, tmp_path, bad):
     elif bad == 'occupied':
         directory.mkdir(mode=0o700)
         (directory/'backend.json').symlink_to(tmp_path/'absent')
-    with pytest.raises(Exception):
+    with pytest.raises((ControlError, OSError)):
         call(identity_confirmed=True, **({'output_name': bad} if bad == '../escape' else {}))
     assert not frappe.db.exists('Site Project', p._identity(**identity))
 
@@ -187,7 +187,7 @@ def test_clone_identity_attestation_and_occupied_output(operator, tmp_path):
 
 
 def test_ancestor_symlink_rejected(operator, tmp_path):
-    p, identity, call = operator
+    p, identity, _call = operator
     alias=tmp_path/'alias'; alias.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(OSError):
         p.provision(**identity, operation_id='initial', output_dir=str(alias/'nested'), identity_confirmed=True)

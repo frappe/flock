@@ -92,7 +92,6 @@ def require_admitted(claims):
     claims['role'] = role(claims, state)
 
 def enter(b):
-    from .grants import allowed
     sessions.inspect_grant(b)
     token_hash = hashlib.sha256(b['token'].encode()).hexdigest()
     grant = frappe.db.get_value('Grant', {'token_hash': token_hash}, ['claims', 'consumed_at'], as_dict=True)
@@ -238,7 +237,7 @@ def finish_waiters(project,room,subject=None,session=None,expired=False,endpoint
     row=frappe.db.sql('select admission from `tabRoom` where name=%s for update',digest([project,room]),as_dict=True)[0]
     state=json.loads(row.admission or '{}')
     entries=state.get('entries',{})
-    for key,entry in list(entries.items()):
+    for _key, entry in list(entries.items()):
         if entry['status']!='waiting': continue
         if subject is not None and entry['subject']!=subject: continue
         if session is not None and entry['session']!=session: continue

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {Spool} from './spool.js';
+import type {MeteringSample} from './types.js';
 
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
 type Observation=Binding&{
@@ -7,7 +7,7 @@ type Observation=Binding&{
 };
 
 type SpoolSink = {
- observeMany(samples:Record<string,unknown>[],force?:boolean):void|Promise<void>;
+ observeMany(samples:MeteringSample[],force?:boolean):void|Promise<void>;
  finish(source:string):void|Promise<void>;
 };
 
@@ -52,11 +52,11 @@ export class ProcessingMeter {
  }
 
  async checkpoint(force=false){
-  const pending=[...this.rows].filter(([,row])=>row.dirty).map(([,row])=>({row,observation:row.observation!}));
+  const pending=Array.from(this.rows.values()).flatMap(row=>row.dirty&&row.observation?[{row,observation:row.observation}]:[]);
   if(pending.length)await this.spool.observeMany(pending.map(entry=>entry.observation),force);
   for(const {row,observation} of pending)if(row.observation===observation)row.dirty=false;
   if(force){
-   const retry=[...this.rows].filter(([,row])=>row.dirty).map(([,row])=>({row,observation:row.observation!}));
+   const retry=Array.from(this.rows.values()).flatMap(row=>row.dirty&&row.observation?[{row,observation:row.observation}]:[]);
    if(retry.length){
     await this.spool.observeMany(retry.map(entry=>entry.observation),true);
     for(const {row,observation} of retry)if(row.observation===observation)row.dirty=false;

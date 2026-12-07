@@ -10,7 +10,7 @@ test('default TURN capacity covers 1,000 participants and overlapping send ICE r
  try{
   const data=join(root,'data');mkdirSync(data);mkdirSync(join(root,'.dev'));
   for(const name of ['turn-cert.pem','turn-key.pem'])writeFileSync(join(data,name),'fixture');
-  const env={...process.env,FLOCK_DATA_DIR:data};
+  const env:NodeJS.ProcessEnv={...process.env,FLOCK_DATA_DIR:data};
   delete env.TURN_MIN_PORT;delete env.TURN_MAX_PORT;
   execFileSync(process.execPath,[resolve('scripts/configure-turn.mjs')],{cwd:root,env});
   const config=readFileSync(join(root,'.dev/turnserver.conf'),'utf8');
@@ -28,25 +28,4 @@ test('default TURN capacity covers 1,000 participants and overlapping send ICE r
   assert.ok(aggregateQuota<=value('max-port')-value('min-port')+1,'aggregate quota must fit the UDP relay pool');
   assert.ok(aggregateQuota<=value('cli-max-output-sessions'),'the supervisor must be able to list all allocations');
  }finally{rmSync(root,{recursive:true,force:true});}
-});
-
-test('Suite pilot and cross-host relay pools cover the full split and send-restart budget',async()=>{
- const {suitePilotTurn:pilot,suiteCrosshostTurn:crosshost}=await import('../scripts/turn-config.mjs');
- for(const [profile,participants,protocols] of [
-  [pilot,25,['udp','tcp']],
-  [crosshost,2,['udp']],
- ] as const){
-  assert.deepEqual(profile.urls.map((url:string)=>url.split('?transport=')[1]),protocols);
-  assert.ok(profile.urls.every((url:string)=>url.startsWith('turn:')));
-  assert.equal(profile.userQuota,4*protocols.length);
-  assert.equal(profile.totalQuota,participants*profile.userQuota);
-  assert.ok(profile.totalQuota<=profile.maxPort-profile.minPort+1);
- }
- assert.ok(crosshost.maxPort<pilot.minPort);
-});
-
-test('Batch 6 private binding probe has zero relay capacity',()=>{
- const script=readFileSync('scripts/batch-6-turn-start.sh','utf8');
- assert.match(script,/'stun-only'/);
- assert.doesNotMatch(script,/TURN_URLS|turns?:\/|(?:user|total)-quota=|relay-ip=|min-port=|max-port=/);
 });

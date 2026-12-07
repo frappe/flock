@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ test('5000 sequential closed sources reconcile without exhausting a 50-source bu
  let total=0n;
  for(let i=0;i<5000;i++){
   spool.append({...sample,source_id:String(i)});spool.finish(String(i));
-  await spool.flushBatch(async rows=>{for(const row of rows)if(!row.waived)total+=BigInt(row.cumulative);return accepted(rows);});
+  await spool.flushBatch(async rows=>{for(const row of rows)if(!row.waived)total+=BigInt(row.cumulative??'0');return accepted(rows);});
   await spool.retire(async(rows:any[])=>({retired:rows}));
  }
  assert.equal(total,500000n);assert.equal(spool.health().pending,0);assert.equal(spool.health().cursors.used,0);
@@ -81,7 +82,7 @@ test('invalid retirement receipt rolls back deletion and fences atomically',asyn
 });
 
 for(const boundary of ['receipt','commit'])test(`SIGKILL at retirement ${boundary} preserves either cursor or durable fence`,async t=>{
- const {spawn}=await import('node:child_process');const {once}=await import('node:events');
+ const {spawn}=await import('node:child_process');
  const dir=mkdtempSync(join(tmpdir(),'retirement-crash-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'spool.sqlite');
  const module=new URL('../packages/server/src/metering/spool.ts',import.meta.url).href;
  const child=spawn(process.execPath,['--import','tsx','--input-type','module','-e',`import {Spool} from ${JSON.stringify(module)};const spool=new Spool(${JSON.stringify(path)});spool.append(${JSON.stringify(sample)});spool.finish('s');await spool.flushBatch(async rows=>({results:rows.map(()=>({accepted:true}))}));await spool.retire(async rows=>{${boundary==='receipt'?"console.log('boundary');await new Promise(()=>{});":''}return {retired:rows};});console.log('boundary');setInterval(()=>{},1000);`],{stdio:['ignore','pipe','pipe']});

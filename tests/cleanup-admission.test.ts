@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 import {nodeControl,closeHttp} from './fixtures/node-control.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 const fixture=await nodeControl(import.meta.url);
 
 test('bulk connection cleanup leaves an independent admission inside its three-second budget',{timeout:25000},async(t)=>{
@@ -36,7 +37,7 @@ test('bulk connection cleanup leaves an independent admission inside its three-s
  const connect=async(port:number)=>{const socket=new WebSocket(`ws://127.0.0.1:${port}/signal`);sockets.push(socket);await once(socket,'open');return socket;};
  const admit=(socket:WebSocket,token:any,budget=5000)=>new Promise<any>(ready=>{
   const timer=setTimeout(()=>ready({timedOut:true}),budget);
-  socket.on('message',raw=>{const message=JSON.parse(String(raw));if(message.id===1){clearTimeout(timer);ready(message);}});
+  socket.on('message',raw=>{const message=JSON.parse(decodeRawData(raw));if(message.id===1){clearTimeout(timer);ready(message);}});
   socket.send(JSON.stringify({id:1,method:'join',data:token}));
  });
  for(let i=0;i<48;i++)assert.ok((await admit(await connect(7826),await grant(7826,room,'peer-'+i))).result);

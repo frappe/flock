@@ -18,15 +18,18 @@ test('a lost signaling socket preserves transports and replays the roster withou
   let callSocket: WebSocket | undefined;
   let block = false;
   const callSockets: WebSocket[] = [];
+  const trackSocket = (socket: WebSocket) => {
+    callSocket = socket;
+    callSockets.push(socket);
+  };
   globalThis.WebSocket = class extends WebSocket {
     constructor(url: string) {
       super(url);
-      callSocket = this;
-      callSockets.push(this);
+      trackSocket(this);
       if (block) this.once('open', () => this.terminate());
       this.on('error', () => {});
     }
-  } as unknown as typeof globalThis.WebSocket;
+  } as never;
 
   const mint = async (subject: string): Promise<JoinGrant> => {
     const response = await fetch(base + '/v1/grants', {

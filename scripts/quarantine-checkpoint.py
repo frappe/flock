@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Explicit operator request. Never edits a spool or prints credentials."""
-import argparse,json,urllib.request
+import argparse
+import json
+import urllib.request
 from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--checkpoint',required=True,type=Path)

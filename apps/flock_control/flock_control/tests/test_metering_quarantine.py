@@ -96,7 +96,9 @@ def test_quarantined_cumulative_is_never_reconstructed_as_later_usage():
     assert ledger.accept(good)['quantity']=='1'
 
 def test_full_spool_recovery_uses_real_committed_control_receipt(tmp_path,monkeypatch):
-    import hashlib,subprocess,threading
+    import hashlib
+    import subprocess
+    import threading
     from wsgiref.simple_server import make_server
     from flock_control.api import application
     token='jbop_full-spool-test'

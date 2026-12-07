@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('public session ensure and grant issuance reject unsupported E2EE', {timeout:20000}, async(t)=>{
  const app=await start({port:0,rtcPort:50137});
  t.after(()=>app.close());
  const base=`http://127.0.0.1:${(app.server.address() as {port:number}).port}`;
- const post=async(path:string,body:object)=>{
+ const post=async(path:string,body:Record<string,unknown>)=>{
   const response=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify(body)});
   return {status:response.status,body:await response.json()};
  };
@@ -86,7 +87,7 @@ test('successor rejected during retired-owner drain does not prevent old room te
  const join=async(grant:any)=>{
   const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);
   await new Promise<void>(r=>ws.once('open',r));
-  const result=new Promise<any>(r=>ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);}));
+  const result=new Promise<any>(r=>ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);}));
   ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));return {ws,response:await result};
  };
  const original=app.store.call.bind(app.store);

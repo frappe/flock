@@ -7,7 +7,7 @@ import * as mediasoup from 'mediasoup';
 import {bootMs,createAuthorityWorker} from './authority/native.js';
 import {AuthoritySupervisor} from './authority/supervisor.js';
 import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
-type Store={call<T=any>(method:string,body:unknown):Promise<T>};
+type Store={call<T=unknown>(method:string,body:unknown):Promise<T>};
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:mediasoup.types.AudioLevelObserver;lease:number;index:number;participants:number};
 type SlotState='spawning'|'live'|'evicting'|'dead';
 class ChannelTimeoutError extends Error{}
@@ -93,11 +93,12 @@ type UnretiredEntry={shard:ExecutionShard;pid:number;started:string};
 
 const defaultDeps:PoolDeps={
  startSupervisor:onFailure=>AuthoritySupervisor.start(onFailure),
+ // SAFETY: Default createWorker only receives supervisors produced by AuthoritySupervisor.start.
  createWorker:(settings,supervisor)=>createAuthorityWorker(settings,supervisor as AuthoritySupervisor|undefined),
  readProcessStart:pid=>readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19],
  isProcessAlive:(pid,started)=>{
   let stat:string|undefined;
-  try{stat=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1];}catch(error:any){if(error.code==='ENOENT')return false;throw error;}
+  try{stat=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1];}catch(error){const code=typeof error==='object'&&error!==null&&'code' in error?error.code:undefined;if(code==='ENOENT')return false;throw error;}
   return !!stat&&stat.split(' ')[19]===started&&!stat.startsWith('Z');
  },
  killProcess:(pid,signal)=>{process.kill(pid,signal);},
@@ -154,7 +155,7 @@ export class ExecutionPool{
   const pool=new ExecutionPool(store,{...options,roomWorkerParticipantLimit:limit,busyCpuPercent,udpPolicy});
   const count=options.count??Math.max(1,availableParallelism()-1);
   const ports=workerPortPlan(options.base,count,!options.fixture);
-  const health=await store.call<any>('health',{});
+  const health=await store.call<{execution_protocols?:number[];execution_cohorts?:boolean}>('health',{});
   if(!health.execution_protocols?.includes(2)||!health.execution_cohorts)throw Error('Control must support execution protocol 2 before Worker placement');
   try{
    pool.supervisor=await pool.deps.startSupervisor(()=>pool.handleSupervisorFailure());
@@ -412,7 +413,7 @@ export class ExecutionPool{
  private async recover(index:number,slot:Slot,expectedEpoch:number,expectedSupervisorEpoch:number){
   await this.proveStopped(slot.worker.pid,slot.started);
   const affected:ExecutionShard[]=[];
-  for(const [key,pending]of [...this.shards]){
+  for(const [key,pending]of Array.from(this.shards)){
    const shard=await pending.catch(()=>undefined);
    if(shard?.worker===slot.worker){this.stopped.add(shard.generation);this.inventory.delete(shard);this.shards.delete(key);affected.push(shard);}
   }
@@ -550,7 +551,7 @@ export class ExecutionPool{
   const udp=await this.udp(index);
   const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,state:s.state,available:s.state==='live'&&!s.worker.closed,udp};
   try{
-   const [usage,dumps]=await withChannelTimeout(Promise.all([s.worker.getResourceUsage(),Promise.all([...this.inventory].filter(shard=>shard.worker===s.worker&&!shard.router.closed).map(shard=>shard.router.dump()))]),this.channelTimeoutMs,'worker.snapshot',this.pauseGraceMs);
+   const [usage,dumps]=await withChannelTimeout(Promise.all([s.worker.getResourceUsage(),Promise.all(Array.from(this.inventory).flatMap(shard=>shard.worker===s.worker&&!shard.router.closed?[shard.router.dump()]:[]))]),this.channelTimeoutMs,'worker.snapshot',this.pauseGraceMs);
    s.consecutiveChannelTimeouts=0;
    const at=performance.now(),total=usage.ru_utime+usage.ru_stime,previous=this.cpu.get(s.worker.pid);this.cpu.set(s.worker.pid,{at,total});
    return {...base,cpu:{percent:previous&&at>previous.at?100*(total-previous.total)/(at-previous.at):null,userMs:usage.ru_utime,systemMs:usage.ru_stime},maxRssKiB:usage.ru_maxrss,transports:dumps.reduce((n,d)=>n+d.transportIds.length,0),consumers:dumps.reduce((n,d)=>n+d.mapConsumerIdProducerId.length,0),producers:dumps.reduce((n,d)=>n+d.mapProducerIdConsumerIds.length,0)};
@@ -574,7 +575,7 @@ export class ExecutionPool{
   clearInterval(this.placementTimer);
   clearInterval(this.unretiredTimer);
   clearTimeout(this.supervisorRestartTimer);
-  for(const wake of [...this.wakeWaiters])wake();
+  for(const wake of Array.from(this.wakeWaiters))wake();
   await this.supervisorRecovery;
   await Promise.all(this.failures);
   await Promise.all(this.slots.map(s=>this.closeWorker(s.worker)));

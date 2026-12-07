@@ -4,7 +4,7 @@ import hmac
 import json
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from urllib.parse import urlparse
 import frappe
 from frappe.utils.password import encrypt, decrypt
@@ -54,7 +54,7 @@ def emit(project,room,kind,data,event_id=None,*,stream_key=None):
     frappe.db.set_value('Webhook Stream',stream,'sequence',sequence)
     event_id=event_id or uuid.uuid4().hex
     payload=dict(id=event_id,type=kind,project=project,room=room,sequence=sequence,
-                 timestamp=datetime.now(timezone.utc).isoformat(),**data)
+                 timestamp=datetime.now(UTC).isoformat(),**data)
     insert('Webhook Event',event_id,project=project,room=stream,sequence=sequence,
            payload=json.dumps(payload,separators=(',',':')),attempts=0,next_at=0,lease_until=0,delivered=0)
 

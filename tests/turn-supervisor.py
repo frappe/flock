@@ -112,7 +112,7 @@ else:
                         if fault in ('owner-delay', 'scanner-delay', 'queued-stall'):
                             scanner = state['supervisorPid']
                             delayed = scanner if fault == 'scanner-delay' else owner.pid
-                            self.wait_for(lambda: json.loads(health.read_text())['heartbeat'] > state['heartbeat'])
+                            self.wait_for(lambda health=health, state=state: json.loads(health.read_text())['heartbeat'] > state['heartbeat'])
                             os.kill(delayed, signal.SIGSTOP)
                             began = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
                             (directory / 'expired').touch()
@@ -122,7 +122,7 @@ else:
                                 last_scan = (directory / 'scans').read_text()
                                 time.sleep(1.1)
                                 os.kill(scanner, signal.SIGCONT)
-                                self.wait_for(lambda: (directory / 'scans').read_text() != last_scan)
+                                self.wait_for(lambda directory=directory, last_scan=last_scan: (directory / 'scans').read_text() != last_scan)
                             else:
                                 time.sleep(1.1 if fault == 'owner-delay' else .7)
                                 if fault == 'owner-delay':
@@ -137,7 +137,7 @@ else:
                             except ProcessLookupError:
                                 pass
                             if fault != 'queued-stall':
-                                self.wait_for(lambda: health.exists() and
+                                self.wait_for(lambda health=health, resumed=resumed: health.exists() and
                                               json.loads(health.read_text())['heartbeat'] > resumed)
                                 caught_up = json.loads(health.read_text())
                                 if fault == 'owner-delay':
@@ -162,12 +162,12 @@ else:
                     if fault != 'owner-killed':
                         self.assertFalse(health.exists())
                     relay_pid = int((directory / 'relay.pid').read_text())
-                    self.wait_for(lambda: not self.running(relay_pid))
+                    self.wait_for(lambda relay_pid=relay_pid: not self.running(relay_pid))
                     if fault == 'owner-killed':
-                        self.wait_for(lambda: not self.running(state['supervisorPid']))
+                        self.wait_for(lambda state=state: not self.running(state['supervisorPid']))
                     if fault in ('killed', 'paused', 'relay-killed', 'owner-killed'):
                         owner = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        def recovered():
+                        def recovered(health=health, state=state):
                             if not health.exists():
                                 return False
                             try:
@@ -196,7 +196,7 @@ else:
                     for role in ('ownerPid', 'supervisorPid', 'coturnPid'):
                         os.kill(previous[role], signal.SIGKILL)
 
-                        def recovered():
+                        def recovered(previous=previous):
                             try:
                                 return json.loads(health.read_text())['generation'] != previous['generation']
                             except FileNotFoundError:

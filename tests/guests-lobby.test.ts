@@ -3,8 +3,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
-import {Call} from '../examples/two-person/node_modules/@finch/core/dist/index.js';
+import {Call} from '@finch/core';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 const fixture=await nodeControl(import.meta.url);
 test('restricted lobby fences media, denies stale decisions and permits live cohost admission',async()=>{
  const app=await start({port:0,rtcPort:50651});
@@ -16,7 +17,7 @@ test('restricted lobby fences media, denies stale decisions and permits live coh
   const host=await socket(),hg=await issue('host',{role:'host',meeting_type:'restricted'});
   assert.ok((await host.rpc('join',hg)).result);
   const guest=await socket(),gg=await issue('guest',{role:'guest',display_name:'Visitor'});
-  const pushed=new Promise<any>(resolve=>host.ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.event==='lobbyChanged')resolve(m);}));
+  const pushed=new Promise<any>(resolve=>host.ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.event==='lobbyChanged')resolve(m);}));
   const waiting=await guest.rpc('enterLobby',gg);assert.equal(waiting.result?.status,'waiting');
   for(const method of ['join','createTransport','consume','rosterSnapshot','dailySnapshot','sendChat']){
    const reply=await guest.rpc(method,method==='join'?gg:{});assert.ok(reply.error,method+' must reject');
@@ -41,7 +42,8 @@ test('restricted lobby fences media, denies stale decisions and permits live coh
   await host.rpc('setRole',{subject:'member',role:'member',operation_id:randomUUID()});
   assert.equal((await policy()).roles.member,'member');
   assert.equal((await manage('member','snapshot')).status,403);
-  for(const [method,data] of [['lobbySnapshot',{}],['decideLobby',{decision:'admit',entries:[],operation_id:randomUUID()}],['moderateParticipant',{subject:'other',kind:'ban_subject',operation_id:randomUUID()}]])assert.equal((await member.rpc(String(method),data)).error.code,'action_denied');
+  const denied:[string,unknown][]=[['lobbySnapshot',{}],['decideLobby',{decision:'admit',entries:[],operation_id:randomUUID()}],['moderateParticipant',{subject:'other',kind:'ban_subject',operation_id:randomUUID()}]];
+  for(const [method,data] of denied)assert.equal((await member.rpc(method,data)).error.code,'action_denied');
   await host.rpc('setRole',{subject:'member',role:'cohost',operation_id:randomUUID()});
   const other=await socket(),og=await issue('other',{role:'guest'});await other.rpc('enterLobby',og);
   assert.ok((await member.rpc('decideLobby',{decision:'admit',entries:(await member.rpc('lobbySnapshot')).result.waiting,operation_id:randomUUID()})).result);

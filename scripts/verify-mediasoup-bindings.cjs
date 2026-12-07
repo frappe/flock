@@ -14,7 +14,7 @@ function files(directory, prefix) {
 
 function verifyMediasoupBindings(directory) {
   try {
-    const paths = [...files(directory, './node/lib'), './package.json'].sort();
+    const paths = [...files(directory, './node/lib'), './package.json'].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const digest = createHash('sha256');
     for (const path of paths) {
       const content = createHash('sha256').update(readFileSync(resolve(directory, path))).digest('hex');

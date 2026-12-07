@@ -13,8 +13,8 @@ from flock_control.metering import receipts
 def authenticate(authorization):
     try:
         credentials=json.loads(Path(os.environ['FLOCK_DATA_DIR'],'metering-operators.json').read_text())
-    except FileNotFoundError:
-        raise ControlError('invalid_operator_credentials')
+    except FileNotFoundError as exc:
+        raise ControlError('invalid_operator_credentials') from exc
     scheme, _, token=authorization.partition(' ')
     if scheme!='Bearer' or not token.startswith('jbop_'): raise ControlError('invalid_operator_credentials')
     hashed=hashlib.sha256(token.encode()).hexdigest()

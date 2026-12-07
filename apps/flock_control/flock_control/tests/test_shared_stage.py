@@ -4,7 +4,7 @@ import frappe
 import pytest
 from flock_control.authority.operations import insert, digest, ControlError
 from flock_control.authority.grants import issue, consume
-from flock_control.authority.enforcement import moderate, lease, activate, pending, receipt
+from flock_control.authority.enforcement import moderate, lease, activate, pending
 
 @pytest.fixture(autouse=True)
 def database():

@@ -32,17 +32,17 @@ class Allocation:
             realm, nonce = challenge[20], challenge[21]
             self.key = hashlib.md5(username + b':' + realm + b':' + password).digest()
             self.auth = [attr(6, username), attr(20, realm), attr(21, nonce)]
-            t, a = self.request(3, [ALLOCATE_UDP] + self.auth, self.key)
+            t, a = self.request(3, [ALLOCATE_UDP, *self.auth], self.key)
             assert t == 0x103, (protocol, 'allocation rejected', p['code'](a))
             lifetime = struct.unpack('!I', a[13])[0]
             assert lifetime == STOCK_LIFETIME, (protocol, 'advertised lifetime', lifetime)
-            addr = bytes(x ^ y for x, y in zip(a[22][4:8], COOKIE.to_bytes(4, 'big')))
+            addr = bytes(x ^ y for x, y in zip(a[22][4:8], COOKIE.to_bytes(4, 'big'), strict=True))
             port = struct.unpack('!H', a[22][2:4])[0] ^ (COOKIE >> 16)
             self.relay = socket.inet_ntoa(addr), port
             self.peer.bind(('127.0.0.1', 0))
             encoded = struct.pack('!BBH', 0, 1, self.peer.getsockname()[1] ^ (COOKIE >> 16))
-            encoded += bytes(x ^ y for x, y in zip(socket.inet_aton('127.0.0.1'), COOKIE.to_bytes(4, 'big')))
-            t, a = self.request(8, [attr(18, encoded)] + self.auth, self.key)
+            encoded += bytes(x ^ y for x, y in zip(socket.inet_aton('127.0.0.1'), COOKIE.to_bytes(4, 'big'), strict=True))
+            t, a = self.request(8, [attr(18, encoded), *self.auth], self.key)
             assert t == 0x108, (protocol, 'permission rejected', p['code'](a))
             self.client.settimeout(.035)
             self.closed = False

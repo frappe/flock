@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {AuthError} from '../auth.js';
 
 export type CaptureOutputs={video:boolean;transcription:boolean};
+export type CaptureRecordingOptions={recording_url:string;connection:string;generation:string};
 export type CaptureState={
  outputs?:CaptureOutputs;
  transcription_interrupted?:boolean;
@@ -13,6 +14,26 @@ export type CaptureState={
  reason?:string;
 };
 type Speaker={subject:string;displayName:string;connection?:string;generation?:string};
+type CaptureBinding={connection:string;generation?:string;observed?:number};
+type CaptureBody={
+ run?:string;
+ title?:string;
+ names?:string[];
+ outputs?:CaptureOutputs;
+ reason?:string;
+ start_ms?:number;
+ end_ms?:number;
+ binding?:CaptureBinding|'';
+ source?:string;
+ speaker_id?:string;
+ speaker_name?:string;
+ opus?:string;
+ samples?:number;
+ pcm?:string;
+ recording_url?:string;
+ connection?:string;
+ generation?:string;
+};
 type Track={
  id:string;
  speaker:()=>Speaker|undefined;
@@ -20,7 +41,7 @@ type Track={
   gap:(start:number,end:number)=>void)=>Promise<()=>void>;
 };
 type Options={
- call:(action:string,body:Record<string,unknown>)=>Promise<CaptureState>;
+ call:(action:string,body:CaptureBody)=>Promise<CaptureState>;
  changed:(state:CaptureState)=>void;
  videoReady?:(run:string)=>Promise<boolean>;
  names:()=>string[];
@@ -62,7 +83,7 @@ export class TranscriptionCapture {
 
  constructor(private options:Options){}
 
- async toggle(enabled:boolean,actor:{role?:string;encrypted?:boolean;title:string;authorized?:()=>boolean;recording?:Record<string,unknown>},outputs?:CaptureOutputs){
+ async toggle(enabled:boolean,actor:{role?:string;encrypted?:boolean;title:string;authorized?:()=>boolean;recording?:CaptureRecordingOptions},outputs?:CaptureOutputs){
   if(!['host','cohost'].includes(actor.role??'')||actor.authorized?.()===false)
    throw new AuthError('action_denied','Only hosts and cohosts can control capture');
   if(!enabled){
@@ -213,7 +234,7 @@ export class TranscriptionCapture {
   }).catch(()=>{}).finally(()=>{run.touching=false;});
  }
 
- private call(run:Active,action:string,body:Record<string,unknown>={}){
+ private call(run:Active,action:string,body:CaptureBody={}){
   return this.options.call(action,{...body,run:run.id});
  }
 
@@ -247,7 +268,7 @@ export class TranscriptionCapture {
   void task.then(()=>run.flushes.delete(task));
  }
 
- private async audio(run:Active,pcm:Buffer):Promise<Record<string,unknown>>{
+ private async audio(run:Active,pcm:Buffer):Promise<{opus:string;samples:number}|{pcm:string}>{
   if(run.opus){
    try{return {opus:(await this.options.encode!(pcm)).toString('hex'),samples:pcm.length/2};}
    catch{}

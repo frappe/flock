@@ -233,7 +233,7 @@ def set_status(site_uuid, environment, action, lock_timeout=10):
         current = frappe.db.sql('select status from `tabProject` where name=%s for update', row['project'])[0][0]
         if current == 'archived' and target != 'archived':
             raise ControlError('project_archived')
-        if current not in _LIVE_STATUSES + ('archived',):
+        if current not in (*_LIVE_STATUSES, 'archived'):
             raise ControlError('project_inactive')
         if current != target:
             frappe.db.set_value('Project', row['project'], 'status', target)

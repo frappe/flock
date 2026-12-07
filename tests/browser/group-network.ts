@@ -7,7 +7,7 @@ export async function groupNetwork(page:Page,address=Object.values(networkInterf
  const state={drop:false,dropEvery:0,delayMs:0,droppedUp:0,droppedDown:0,forwardedUp:0,forwardedDown:0};
  await page.routeWebSocket('**/signal',socket=>{
   const server=socket.connectToServer();let closed=false;
-  socket.onClose(()=>{closed=true;server.close();});
+  socket.onClose(()=>{closed=true;void server.close();});
   server.onMessage(async raw=>{
    const message=JSON.parse(String(raw));
    if(message.result?.iceCandidates){
@@ -39,7 +39,7 @@ export async function groupNetwork(page:Page,address=Object.values(networkInterf
    if(!closed)socket.send(JSON.stringify(message));
   });
  });
- return {state,clientPorts:()=>bridges.map(bridge=>bridge.clientPort()).filter((port):port is number=>port!==undefined),close(){for(const bridge of bridges)bridge.close();}};
+ return {state,clientPorts:()=>bridges.flatMap(bridge=>{const port=bridge.clientPort();return port!==undefined?[port]:[];}),close(){for(const bridge of bridges)bridge.close();}};
 }
 
 export async function observeGroupTiming(context:import('@playwright/test').BrowserContext){
@@ -62,7 +62,7 @@ export async function cameraPixels(page:Page,expected:number){
  for(;;){
   const rows=await page.evaluate(async()=>{
    const sdk=(window as any).finch;
-   const remote=sdk.getSnapshot?sdk.getSnapshot().remoteTracks.filter((t:any)=>t.track.kind==='video'):[...document.querySelectorAll('#remote video')].filter(v=>v.id&&(v.srcObject as MediaStream|null)?.getVideoTracks().length).map(v=>({id:v.id,track:(v.srcObject as MediaStream).getVideoTracks()[0]}));
+   const remote=sdk.getSnapshot?sdk.getSnapshot().remoteTracks.filter((t:any)=>t.track.kind==='video'):[...document.querySelectorAll<HTMLVideoElement>('#remote video')].flatMap(v=>v.id&&(v.srcObject as MediaStream|null)?.getVideoTracks().length?[{id:v.id,track:(v.srcObject as MediaStream).getVideoTracks()[0]}]:[]);
    return Promise.all(remote.map(async(t:any)=>{
     const element=[...document.querySelectorAll('video')].find(v=>(v.srcObject as MediaStream|null)?.getVideoTracks()[0]===t.track);
     if(!element)return {producerId:t.id,stable:false};

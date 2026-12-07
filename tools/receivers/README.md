@@ -20,15 +20,7 @@ The CLI is the external seam:
 .dev/scale-batch-2/receivers -url http://127.0.0.1:7898 -room ROOM -n 100 -burst 20 -hold 10s
 ```
 
-The isolated test host provides `/grant` and proxies `/signal`; credentials never
-leave the devbox. Only loopback, the devbox private NAT address, and the named
-remote generator may use it. `native-host.ts` enables only the existing programmatic
-test participant override; it does not change the production two-participant cap.
-The source fixture sends synthetic audio and a moving 720p30 three-layer VP8 camera.
-Use `PUBLISHERS=3 REMOTE_PUBLISHERS=1` for two local publishers and one
-remote browser publisher. The remote source uses a digest-pinned, owned Playwright
-container and loopback HTTP/WS proxy; its media still travels directly over UDP.
-Sources renew authority through fresh grants every 120 seconds.
+The isolated test host provides `/grant` and proxies `/signal`; credentials stay on the host. Only configured local or remote fixture addresses may use it. The source fixture sends synthetic audio and a moving 720p30 three-layer VP8 camera. Sources renew authority through fresh grants every 120 seconds.
 
 Each receiver uses the actual protocol-1 join/createTransport/connectTransport/
 consume/resume exchange. SDP adapts mediasoup's ORTC parameters to Pion. ICE is
@@ -55,21 +47,6 @@ Feedback counts are per PeerConnection and repeated on path records; deduplicate
 by receiver. Emission does not prove arrival at the SFU. A successful exit proves the encoded
 progress checks only; the caller must evaluate reported hold fps/dimensions and
 loss against the workload. It must not treat exit zero as a capacity qualification.
-
-`scale-native-row.sh` rejects competing Meet/Playwright processes and CPU PSI over
-5 before starting. Run it through the existing pressure-aware supervisor. The
-remote runner records host pressure/process counters, NIC and UDP counters and
-aborts its owned client at CPU PSI over 50 or memory PSI over 0.1. It creates one
-owned `/tmp/flock-batch2.*` directory, runs the locally built binary, removes it
-in its exit trap and prints sysctl/container/image/tmp inventories. It makes no
-remote sysctl changes, host package installs or service changes. The optional
-remote publisher uses an owned image/container, removed by the exit trap.
-
-The collector now separates remote receiver JSON and stderr from resource output,
-and serializes complete child lines against local supervisor samples. For older
-raw captures, `scripts/scale_records.py` recovers only exact complete JSON objects
-and records hashes/spans; final observations require counts to match the client
-summary. Raw captures remain unchanged.
 
 Batch 6's receiver declares explicit empty initial demand with its admission,
 then replaces revision 2 with the selected source inventory. This requires the

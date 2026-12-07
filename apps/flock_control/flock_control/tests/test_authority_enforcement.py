@@ -1,12 +1,12 @@
 import time
 import uuid
-import json
 import os
 import frappe
 import pytest
 from flock_control.authority.operations import insert, ControlError, digest
 from flock_control.authority.grants import issue, consume
 from flock_control.authority.enforcement import moderate, pending, receipt, reconcile, lease, activate
+from datetime import UTC
 
 @pytest.fixture(autouse=True)
 def database():
@@ -83,7 +83,7 @@ def test_expired_owner_takeover_waits_for_clock_skew_margin(monkeypatch):
 
 @pytest.mark.parametrize('zone', ['America/Los_Angeles', 'Asia/Kolkata'])
 def test_authority_deadlines_are_utc_on_non_utc_hosts(monkeypatch, zone):
-    from datetime import datetime, timezone
+    from datetime import datetime
     from flock_control.authority import enforcement, grants
     prior = os.environ.get('TZ')
     clock = [time.time()]
@@ -212,7 +212,7 @@ def test_independent_shard_leases_exclude_competing_owners_only_on_the_same_shar
 
 def test_new_coordinator_cannot_bypass_takeover_by_choosing_an_unused_shard(monkeypatch):
     from flock_control.authority import enforcement
-    from datetime import datetime, timezone
+    from datetime import datetime
     p='cohort-'+uuid.uuid4().hex
     insert('Project',p,status='active',resource_version=0)
     g=issue(p,dict(room='room',subject='alice'))
@@ -225,7 +225,7 @@ def test_new_coordinator_cannot_bypass_takeover_by_choosing_an_unused_shard(monk
     with pytest.raises(ControlError,match='replacement_unavailable'):lease(new)
     now=time.time()
     for generation,expiry in [('old-one',now-10),('old-two',now+10)]:
-        frappe.db.set_value('Execution Assignment',digest([p,c['session'],generation]),'lease_expires_at',datetime.fromtimestamp(expiry,timezone.utc).replace(tzinfo=None))
+        frappe.db.set_value('Execution Assignment',digest([p,c['session'],generation]),'lease_expires_at',datetime.fromtimestamp(expiry,UTC).replace(tzinfo=None))
     monkeypatch.setattr(enforcement.time,'time',lambda:now+14.9)
     with pytest.raises(ControlError,match='replacement_unavailable'):lease(new)
     monkeypatch.setattr(enforcement.time,'time',lambda:now+15.1)

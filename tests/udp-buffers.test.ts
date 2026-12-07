@@ -1,5 +1,5 @@
 import {nodeControl} from './fixtures/node-control.js';
-const fixture=await nodeControl(import.meta.url);
+await nodeControl(import.meta.url);
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';

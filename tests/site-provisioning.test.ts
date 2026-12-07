@@ -9,6 +9,7 @@ import {readFileSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 const python=resolve('.dev/control-bench/env/bin/python'),cwd=resolve('.dev/control-bench/sites');
 const execute=promisify(execFile);
@@ -51,7 +52,7 @@ test('operator-generated site credentials isolate public sessions, grants and ga
    const join=async(data:any)=>{
     const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);
     await new Promise<void>(r=>ws.once('open',r));
-    const result=new Promise<any>(r=>ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);}));
+    const result=new Promise<any>(r=>ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);}));
     ws.send(JSON.stringify({id:1,method:'join',data:{...data,protocol:1}}));return result;
    };
    const bad=await join({...grant.body,project:credentials[1-i].id});

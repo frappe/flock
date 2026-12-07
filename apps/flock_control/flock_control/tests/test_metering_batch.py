@@ -44,7 +44,8 @@ def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quaranti
     assert request('usage-checkpoints', batch) == first
     assert not frappe.db.count('Operation', {'project': b['project'], 'operation_id': ['like', 'usage-%']})
     assert not frappe.db.count('Outbox', {'project': b['project'], 'topic': 'usage_checkpoint'})
-    view = lambda: request('usage-evidence', dict(project=b['project'], session=session))
+    def view():
+        return request('usage-evidence', dict(project=b['project'], session=session))
     assert view()['direct'] == '100' and view()['watermarks'][0]['sequence'] == '1'
     receipt_request = dict(checkpoint=json.dumps(bad), reason='Unprovable historical window')
     quarantine(receipt_request, 'batch-test-operator')
@@ -74,7 +75,7 @@ def test_larger_batch_keeps_exact_retry_and_stops_at_first_rejection():
     assert accept_batch(dict(checkpoints=changed)) == dict(results=[], error=dict(code='operation_conflict'))
     from flock_control.authority.operations import ControlError
     with pytest.raises(ControlError, match='invalid_request'):
-        accept_batch(dict(checkpoints=rows+[rows[-1]]))
+        accept_batch(dict(checkpoints=[*rows, rows[-1]]))
 
 
 def test_batch_projection_handles_reordering_and_counter_reset_without_losing_prefix():

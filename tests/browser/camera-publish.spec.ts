@@ -8,7 +8,7 @@ test('camera-only senders publish and decode without opening a microphone',async
  const pages=[],room='camera-only-'+randomUUID();
  await context.addInitScript(()=>{
   const capture=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-  navigator.mediaDevices.getUserMedia=constraints=>capture(constraints.video?{audio:false,video:{width:{exact:160},height:{exact:120},frameRate:{exact:10}}}:constraints);
+  navigator.mediaDevices.getUserMedia=constraints=>capture(constraints?.video?{audio:false,video:{width:{exact:160},height:{exact:120},frameRate:{exact:10}}}:constraints);
  });
  try{
   for(let i=0;i<3;i++){

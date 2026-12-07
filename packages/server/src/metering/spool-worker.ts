@@ -1,9 +1,10 @@
 import {parentPort, workerData} from 'node:worker_threads';
 import {Spool} from './spool.js';
-import type {SpoolLimits} from './async-spool.js';
+import type {SpoolLimits, SpoolWorkerCall} from './async-spool.js';
 
 if (!parentPort) throw new Error('spool-worker must run as a worker_thread');
 
+// SAFETY: AsyncSpool.spawnWorker supplies validated WorkerInitData in workerData.
 const {path, maxPending, limits, recover} = workerData as {
   path: string;
   maxPending: number;
@@ -28,17 +29,13 @@ try {
   process.exit(1);
 }
 
-parentPort.on('message', (msg: {id: number; op: string; args: unknown[]}) => {
+parentPort.on('message', (msg: SpoolWorkerCall) => {
   try {
     let result: unknown;
     switch (msg.op) {
       case 'observeMany': {
-        const samples = msg.args[0] as Record<string, unknown>[];
-        spool.observeMany(
-          samples,
-          Boolean(msg.args[1]),
-          new Set((msg.args[2] as string[] | undefined) ?? []),
-        );
+        const [samples, force, promptConnections] = msg.args;
+        spool.observeMany(samples, Boolean(force), new Set(promptConnections ?? []));
         if (samples.length) lastWriteAt = Date.now();
         break;
       }
@@ -52,21 +49,15 @@ parentPort.on('message', (msg: {id: number; op: string; args: unknown[]}) => {
         lastWriteAt = Date.now();
         break;
       case 'complete':
-        spool.complete(msg.args[0] as Record<string, unknown>);
+        spool.complete(msg.args[0]);
         lastWriteAt = Date.now();
         break;
       case 'nextBatch':
-        result = spool.nextBatch(msg.args[0] as number | undefined);
+        result = spool.nextBatch(msg.args[0]);
         break;
       case 'ackBatch': {
-        const acceptedCount = msg.args[1] as number;
-        const errorCode = msg.args[3] as string | undefined;
-        spool.ackBatch(
-          msg.args[0] as number[],
-          acceptedCount,
-          msg.args[2] as number,
-          errorCode,
-        );
+        const [ids, acceptedCount, requestMs, errorCode] = msg.args;
+        spool.ackBatch(ids, acceptedCount, requestMs, errorCode);
         if (acceptedCount > 0 || errorCode !== undefined) lastWriteAt = Date.now();
         break;
       }
@@ -74,11 +65,8 @@ parentPort.on('message', (msg: {id: number; op: string; args: unknown[]}) => {
         result = spool.retirementCandidates();
         break;
       case 'commitRetirement': {
-        const retired = msg.args[1] as {identity: string; sequence: string}[];
-        spool.commitRetirement(
-          msg.args[0] as {identity: string; sequence: string}[],
-          retired,
-        );
+        const [candidates, retired] = msg.args;
+        spool.commitRetirement(candidates, retired);
         if (retired.length) lastWriteAt = Date.now();
         break;
       }
@@ -88,7 +76,7 @@ parentPort.on('message', (msg: {id: number; op: string; args: unknown[]}) => {
         process.exit(0);
         return;
       default:
-        throw new Error(`Unknown spool op: ${msg.op}`);
+        throw new Error('Unknown spool op');
     }
     parentPort!.postMessage({id: msg.id, result, health: spool.health(), lastWriteAt});
   } catch (error) {

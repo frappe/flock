@@ -46,6 +46,7 @@ export function openStallTrace(env = process.env) {
       const seen = new Set<string>();
       const onTrace = (trace: TraceEvent) => {
         if (trace.type !== 'rtp') return;
+        // SAFETY: Mediasoup rtp trace events populate rtpPacket and isRtx on trace.info.
         const {rtpPacket, isRtx} = trace.info as {
           rtpPacket?: {ssrc: number; timestamp: number; sequenceNumber: number; marker: boolean; payloadSize: bigint};
           isRtx: boolean;

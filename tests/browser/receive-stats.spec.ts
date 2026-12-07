@@ -7,15 +7,15 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
  const a=await context.newPage(),b=await context.newPage();
  try{
   await b.addInitScript(()=>{
-   const w=window as any,local=RTCPeerConnection.prototype.setLocalDescription;
-   RTCPeerConnection.prototype.setLocalDescription=async function(...args){
+   const w=window as any,local:(description?:RTCLocalSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setLocalDescription;
+   RTCPeerConnection.prototype.setLocalDescription=async function(this:RTCPeerConnection,description?:RTCLocalSessionDescriptionInit){
     if(w.holdAnswer && this.remoteDescription?.type==='offer'){
      w.answerHeld=true;
      await new Promise<void>(resolve=>{w.releaseAnswer=resolve;});
      w.holdAnswer=false;
     }
-    return local.apply(this,args);
-   };
+    return local.call(this,description);
+   } as typeof RTCPeerConnection.prototype.setLocalDescription;
   });
   const room='receive-stats-'+Date.now();
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){

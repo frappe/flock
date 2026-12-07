@@ -52,7 +52,7 @@ process.on('message',(message:any)=>{void (async()=>{
    await Promise.all(workers.map(w=>w.dump()));result={deadline};break;
   }
   case 'targetPipeClosedAt':result=targetPipeClosedAt;break;
-  case 'close':await close();if(process.send)process.send({id:message.id,result:{ok:true}},()=>process.exit(0));else process.exit(0);return;
+  case 'close':await close();if(process.send)process.send({id:message.id,result:{ok:true}},undefined,undefined,()=>process.exit(0));else process.exit(0);return;
   default:throw Error('Unknown fixture command');
  }
  process.send?.({id:message.id,result});

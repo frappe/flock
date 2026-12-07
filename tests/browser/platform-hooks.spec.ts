@@ -23,7 +23,7 @@ test('processor output is decoded remotely and detach restores the live raw came
   const a=await context.newPage(),b=await context.newPage(),room='processor-'+Date.now();
   let disconnect=()=>{},grants=0;
   await a.route('**/join-token',route=>{grants++;return route.continue();});
-  await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{server.close({code:4008,reason:'Owned processor recovery test'});socket.close({code:4008,reason:'Owned processor recovery test'});};});
+  await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{void server.close({code:4008,reason:'Owned processor recovery test'});void socket.close({code:4008,reason:'Owned processor recovery test'});};});
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881?recovery=1');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
   await a.bringToFront();
   await a.evaluate(async()=>{const w=window as any,c=w.finch;w.raw=await c.preview('camera');await c.setProcessor('camera',async(raw:MediaStreamTrack)=>{
@@ -53,10 +53,10 @@ test('preview device replacement remembers app choices, falls back from missing 
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  try{const page=await context.newPage();await page.goto('http://127.0.0.1:7881');
   expect(await page.evaluate(async()=>{
-   const Base=(window as any).finch.constructor;const saved:Record<string,string>={camera:'missing-device'};
-   const call=new Base({deviceStorage:{get:(s:string)=>saved[s],set:(s:string,id:string)=>{saved[s]=id;}}});
+   const Base=(window as any).finch.constructor;const saved=new Map([['camera','missing-device']]);
+   const call=new Base({deviceStorage:{get:(s:string)=>saved.get(s),set:(s:string,id:string)=>{saved.set(s,id);}}});
    const first=await call.preview('camera'),device=first.getSettings().deviceId;
-   const second=await call.preview('camera',device);const remembered=saved.camera===device;
+   const second=await call.preview('camera',device);const remembered=saved.get('camera')===device;
    call.releasePreview();
    const third=await call.preview('camera');await call.leave();
    const media=navigator.mediaDevices,original=media.getUserMedia.bind(media);let release!:()=>void,started!:()=>void;const capturing=new Promise<void>(r=>started=r),barrier=new Promise<void>(r=>release=r);let late:MediaStreamTrack[]=[];

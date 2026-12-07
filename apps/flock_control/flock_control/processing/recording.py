@@ -6,7 +6,7 @@ import json
 import os
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -63,8 +63,8 @@ def admit(row, source, body, now):
                 or url.path != '/signal' or url.username or url.password or url.query or url.fragment
                 or not url.port):
             raise ValueError()
-    except (TypeError, ValueError, AttributeError):
-        raise ControlError('invalid_recording_gateway')
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ControlError('invalid_recording_gateway') from exc
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]
     active, reserved = frappe.db.sql("""select coalesce(sum(outcome is null),0),
         coalesce(sum(if(outcome is null,2*allowance,retained+source_bytes)),0) from jb_recording where realm=%s""", _realm())[0]
@@ -107,7 +107,7 @@ def _outcome(run, output, row, now, state, artifact=None):
         gaps=artifact['gaps'] if artifact else []), event_id=digest([row.id, 'recording_completed']),
                   stream_key='recording')
     if artifact and output.connection:
-        at = datetime.fromtimestamp(row.started / 1000, timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+        at = datetime.fromtimestamp(row.started / 1000, UTC).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
         payload = dict(project=row.project, connection=output.connection, execution_generation=output.generation,
                        source_id='recording-' + run.id, boot_id=row.id, leg_type='recording',
                        cumulative=str(artifact['duration_ms']), window_start=at, window_end=at)

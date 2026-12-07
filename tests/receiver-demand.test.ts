@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 test('receiver demand removes hidden video and ignores obsolete revisions',async()=>{
  const app=await start({port:7865,rtcPort:50125});const sockets:WebSocket[]=[];
  const secret=fixture.alpha.secret,room='cleanup-'+randomUUID();
  async function client(subject:string){
   const grant=await (await fetch('http://127.0.0.1:7865/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
-  const ws=new WebSocket('ws://127.0.0.1:7865/signal');sockets.push(ws);await new Promise<void>(r=>ws.once('open',r));const events:any[]=[];ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.event)events.push(m)});let sequence=0;
+  const ws=new WebSocket('ws://127.0.0.1:7865/signal');sockets.push(ws);await new Promise<void>(r=>ws.once('open',r));const events:any[]=[];ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.event)events.push(m)});let sequence=0;
   const request=(method:string,data:unknown={})=>new Promise<any>((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{ws.off('message',receive);reject(new Error(method+' timed out'));},5000);function receive(raw:Buffer){const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(timer);ws.off('message',receive);resolve(m);}}ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
   const joined=await request('join',{...grant,protocol:1});assert.ok(joined.result);return {request,joined:joined.result,events};
  }

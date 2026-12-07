@@ -1,5 +1,5 @@
 import {demoOrigin,turnUdpUrl} from './stack-urls';
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import {spawn,execFileSync,type ChildProcess} from 'node:child_process';
 import {readFileSync,mkdtempSync,mkdirSync,symlinkSync,existsSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {groupNetwork,observeGroupTiming,speakerEnergy,cameraPixels} from './group-network';
-import {writeTone} from '../../tests/fixtures/suite-adapter/decoded-media';
+import {writeTone} from '../fixtures/tone';
 
 for(const nativePublisherCount of [0,14])test(`25 participants decode media with ${nativePublisherCount?4:3} browsers, ${nativePublisherCount} native publishers and ${nativePublisherCount?7:22} native receivers`,async({browser})=>{
  test.setTimeout(300000);
@@ -25,11 +25,11 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
   exits.set(c,once(c,'close'));return c;
  }
  const host=child('node_modules/.bin/tsx',['tests/load/group-host.ts'],{...process.env,FLOCK_DATA_DIR:data,TURN_SECRET_FILE:resolve('.dev/data/turn-secret'),TURN_URLS:turnUdpUrl});
- const contexts=[];const pages=[];const room='ordinary-'+randomUUID();const joins:number[]=[];
+ const contexts=[];const pages:Page[]=[];const room='ordinary-'+randomUUID();const joins:number[]=[];
  try{
   await expect.poll(()=>outputs.get(host),{timeout:15000}).toContain('GROUP_HOST_READY');
   const hostPid=JSON.parse(outputs.get(host)!.split('GROUP_HOST_READY ')[1].split('\n')[0]).pid;
-  const cpu=()=>[String(hostPid),...readFileSync(`/proc/${hostPid}/task/${hostPid}/children`,'utf8').trim().split(/\s+/)].filter(Boolean).map(pid=>{const f=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ');return {pid,ticks:Number(f[11])+Number(f[12])};});
+  const cpu=()=>[String(hostPid),...readFileSync(`/proc/${hostPid}/task/${hostPid}/children`,'utf8').trim().split(/\s+/)].flatMap(pid=>{if(!pid)return [];const f=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ');return [{pid,ticks:Number(f[11])+Number(f[12])}];});
   const cpuBefore=cpu(),cpuAt=Date.now();
   const tone=root+'/tone.wav';writeTone(tone);
   const sourceBrowser=await browser.browserType().launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--use-file-for-fake-audio-capture='+tone]});
@@ -41,7 +41,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
     await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7898/grant',{method:'POST',body:r.request().postData()});const grant=await response.json();await r.fulfill({status:response.status,json:{...grant,initialReceiverDemand:{revision:1,visible:[],pins:[]}}});});
     await p.addInitScript(()=>{
      const native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-     navigator.mediaDevices.getUserMedia=c=>native(c.video?{video:{width:640,height:360,frameRate:15}}:c);
+     navigator.mediaDevices.getUserMedia=c=>native(c?.video?{video:{width:640,height:360,frameRate:15}}:c);
      navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d')!;let frame=0;const timer=setInterval(()=>{x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,640,360);x.fillStyle='#fff';x.fillRect(frame%500,100,100,100);},100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
     });
     await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill('browser-'+i);
@@ -110,9 +110,9 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
     const decoded=JSON.parse(execFileSync('.dev/control-bench/env/bin/python',['scripts/verify-group-captures.py','--directory',captures+'/'+i,'--expected-audio',nativePublisherCount?'4':'3','--expected-video',String(nativePublisherCount?17:4),...(retiredId?['--retired-audio',retiredId]:[])],{encoding:'utf8'}));
     const events=outputs.get(c)!.split('\n').flatMap(line=>{try{return [JSON.parse(line)]}catch{return []}});
     const admission=events.find(e=>e.timings)?.timings;expect(admission.admittedMs).toBeLessThan(3000);
-    expect(decoded.audio.filter((a:any)=>!a.retired).map((v:any)=>v.file.slice(6,-7)).sort()).toEqual([...expectedAudio].sort());
+    expect(decoded.audio.flatMap((a:any)=>a.retired?[]:[a.file.slice(6,-7)]).sort((a:any,b:any)=>String(a).localeCompare(String(b)))).toEqual([...expectedAudio].sort((a,b)=>String(a).localeCompare(String(b))));
     const demanded=events.find(e=>e.requestedDemand).requestedDemand;
-    expect(decoded.video.map((v:any)=>v.file.slice(6,-7)).sort()).toEqual([...demanded.visible,...demanded.pins].map((v:any)=>v.producerId).sort());
+    expect(decoded.video.map((v:any)=>v.file.slice(6,-7)).sort((a:any,b:any)=>String(a).localeCompare(String(b)))).toEqual([...demanded.visible,...demanded.pins].map((v:any)=>v.producerId).sort((a:any,b:any)=>String(a).localeCompare(String(b))));
     const media=events.filter(e=>e.kind&&e.holdBytes!==undefined),video=media.find(e=>e.holdFps>0),seconds=video.holdFrames/video.holdFps;
     if(promotedId){const first=media.find(e=>e.producer===promotedId);expect(first.firstAt).toBeGreaterThanOrEqual(switchAt);expect(first.firstAt-switchAt).toBeLessThan(1000);console.log('GROUP_NATIVE_SWITCH',JSON.stringify({receiver:i,ms:first.firstAt-switchAt}));}
     nativeRows.push({receiver:i,admission,switchMs:promotedId?media.find(e=>e.producer===promotedId).firstAt-switchAt:undefined,bitrate:media.reduce((n:number,m:any)=>n+m.holdBytes*8/seconds,0),decoded});
@@ -123,6 +123,6 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
   }finally{await sourceBrowser.close();network?.close();}
  }finally{
   for(const c of [...children].reverse())if(c.exitCode===null&&c.signalCode===null){c.kill('SIGTERM');const timer=setTimeout(()=>c.kill('SIGKILL'),10000);await exits.get(c);clearTimeout(timer);}
-  for(const c of children)console.log('GROUP_CHILD_EXIT',JSON.stringify({code:c.exitCode,signal:c.signalCode,...(!printed.has(c)?{output:outputs.get(c)}:{})}));
+  for(const c of children)console.log('GROUP_CHILD_EXIT',JSON.stringify(printed.has(c)?{code:c.exitCode,signal:c.signalCode}:{code:c.exitCode,signal:c.signalCode,output:outputs.get(c)}));
  }
 });

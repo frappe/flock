@@ -38,9 +38,11 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/lint-env"
           "$RUNNER_TEMP/lint-env/bin/python" -m pip install ruff==0.14.10
+          if ! command -v shellcheck >/dev/null 2>&1; then "$RUNNER_TEMP/lint-env/bin/python" -m pip install shellcheck-py; fi
           echo "$RUNNER_TEMP/lint-env/bin" >> "$GITHUB_PATH"
-      - run: yarn lint
       - run: yarn build
+      - run: yarn lint
+      - run: yarn typecheck
       - run: yarn knip
       - run: yarn test:unit
 
@@ -233,8 +235,16 @@ jobs:
         with:
           go-version-file: tools/receivers/go.mod
           cache-dependency-path: tools/*/go.sum
-      - name: Test each Go module
+      - name: Check Go formatting
+        run: |
+          unformatted=$(gofmt -l tools/)
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted" >&2
+            exit 1
+          fi
+      - name: Vet and test each Go module
         run: |
           for module in tools/*/go.mod; do
+            go -C "$(dirname "$module")" vet -mod=readonly ./...
             go -C "$(dirname "$module")" test -mod=readonly ./...
           done

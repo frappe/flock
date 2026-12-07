@@ -16,7 +16,7 @@ test('every known-intermittent entry names an existing browser test',()=>{
   encoding:'utf8',maxBuffer:64*1024*1024,env:{...process.env,PLAYWRIGHT_HOST_PLATFORM_OVERRIDE:'ubuntu24.04-x64'},
  })) as {suites:Suite[]};
  const byFile=new Map(listing.suites.map(suite=>[suite.file,new Set(titles(suite))]));
- const missing=entries.filter(entry=>!byFile.get(entry.file)?.has(entry.case)).map(entry=>`${entry.browser} ${entry.file}: ${entry.case}`);
+ const missing=entries.flatMap(entry=>byFile.get(entry.file)?.has(entry.case)?[]:[`${entry.browser} ${entry.file}: ${entry.case}`]);
  assert.deepEqual(missing,[]);
 });
 

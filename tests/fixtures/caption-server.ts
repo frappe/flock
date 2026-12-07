@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
 import {WebSocketServer} from 'ws';
+import {decodeRawData} from '../../packages/server/src/ws-data.js';
 
 export async function captionStandIn(){
  const audio={samples:0,commits:0};
@@ -24,10 +25,11 @@ export async function captionStandIn(){
  });
  sockets.on('connection',socket=>{
   let item='item-'+(++counter),started=false;
-  const send=(event:object)=>socket.send(JSON.stringify(event));
+  type CaptionServerEvent={type:string;item_id?:string;delta?:string;transcript?:string};
+  const send=(event:CaptionServerEvent)=>socket.send(JSON.stringify(event));
   send({type:'session.created'});
   socket.on('message',raw=>{
-   const event=JSON.parse(raw.toString());
+   const event=JSON.parse(decodeRawData(raw));
    if(event.type==='session.update'){
     hints.push(event.session.audio.input.transcription);
     send({type:'session.updated'});

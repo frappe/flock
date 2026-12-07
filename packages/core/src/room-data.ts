@@ -11,20 +11,40 @@ export class RoomDataClient {
  private dirty=false;
  private generation=0;
  private initialized=false;
- constructor(private request:(method:string,data?:unknown)=>Promise<any>){}
+ constructor(private request:(method:string,data?:unknown)=>Promise<unknown>){}
  reset(){this.generation++;this.initialized=false;this.pending=undefined;this.state={sequence:0,channels:[]};this.onChange?.(this.state);}
- async configure(channel:string,policy:DataPolicy){const result=await this.request('roomDataConfigure',{channel,policy});await this.sync();return result as DataDelta;}
- async write(write:DataWrite){const result=await this.request('roomDataWrite',write);await this.sync();return result as DataEntry;}
+ async configure(channel:string,policy:DataPolicy){
+  const result=await this.request('roomDataConfigure',{channel,policy});
+  await this.sync();
+  // SAFETY: Server roomDataConfigure RPC returns a DataDelta payload.
+  return result as DataDelta;
+ }
+ async write(write:DataWrite){
+  const result=await this.request('roomDataWrite',write);
+  await this.sync();
+  // SAFETY: Server roomDataWrite RPC returns a DataEntry payload.
+  return result as DataEntry;
+ }
  sync():Promise<void>{
   this.dirty=true;if(this.pending)return this.pending;
   const generation=this.generation;
   const run=async()=>{do{
    this.dirty=false;
-   if(!this.initialized){const snapshot=await this.request('roomDataSnapshot');if(generation!==this.generation)return;this.state=snapshot;this.initialized=true;}
+   if(!this.initialized){
+    const snapshot=await this.request('roomDataSnapshot');
+    if(generation!==this.generation)return;
+    // SAFETY: Server roomDataSnapshot RPC returns a RoomDataState snapshot.
+    this.state=snapshot as RoomDataState;
+    this.initialized=true;
+   }
    try{
-    let more=true;while(more){const page=await this.request('roomDataReplay',{sequence:this.state.sequence});if(generation!==this.generation)return;
+    let more=true;while(more){
+     const rawPage=await this.request('roomDataReplay',{sequence:this.state.sequence});
+     if(generation!==this.generation)return;
+     // SAFETY: Server roomDataReplay RPC returns deltas and pagination cursor.
+     const page=rawPage as {deltas:DataDelta[];more:boolean};
      const state=structuredClone(this.state);
-     for(const delta of page.deltas as DataDelta[]){
+     for(const delta of page.deltas){
       if(delta.sequence<=state.sequence)continue;
       if(delta.sequence!==state.sequence+1)throw Object.assign(Error('Room data cursor gap'),{code:'data_reset'});
       if(delta.policy){const old=state.channels.find(c=>c.channel===delta.policy!.channel);if(old){old.policy=delta.policy.value;old.entries=old.entries.slice(-(old.policy.history??200));}else state.channels.push({channel:delta.policy.channel,policy:delta.policy.value,entries:[]});}
@@ -34,7 +54,11 @@ export class RoomDataClient {
      }
      this.state=state;more=page.more;
     }
-   }catch(error){if((error as any).code!=='data_reset')throw error;this.initialized=false;this.dirty=true;continue;}
+   }catch(error){
+    const code=typeof error==='object'&&error!==null&&'code' in error?error.code:undefined;
+    if(code!=='data_reset')throw error;
+    this.initialized=false;this.dirty=true;continue;
+   }
    this.onChange?.(structuredClone(this.state));
   }while(this.dirty&&generation===this.generation);};
   const promise=run();this.pending=promise;void promise.finally(()=>{if(this.pending===promise)this.pending=undefined;}).catch(()=>{});return promise;

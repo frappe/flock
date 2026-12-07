@@ -6,6 +6,7 @@ import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('a stalled room admission does not stall an independent Room',async(t)=>{
  const port=Number(process.env.TEST_ADMISSION_PORT??7869),rtcPort=Number(process.env.TEST_ADMISSION_RTC_PORT??50119);
@@ -27,7 +28,7 @@ test('a stalled room admission does not stall an independent Room',async(t)=>{
  const join=async(room:string)=>{
   const g=await(await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject:'alice'})})).json();
   const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
-  return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
+  return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
  };
  try{
   const first=join(slow);await enteredPromise;

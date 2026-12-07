@@ -7,7 +7,7 @@ export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
 import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
 import {renewMedia, type MediaRenewalReply} from "./renewal.js";
-import {MediaHealth, sourceCounters, type SenderRepair, type ReceiverRepair, type ProducerEvidence} from "./media-health.js";
+import {MediaHealth, sourceCounters, type Evidence, type SenderRepair, type ReceiverRepair, type ProducerEvidence, type StatsRow} from "./media-health.js";
 export class AuthorizationError extends Error {
   constructor(
     public readonly code: string,
@@ -33,12 +33,30 @@ export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;}
 export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
-const closureCodes: Record<string,string> = {
-  remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended', end_session: 'session_ended',
-  grant_expired: 'authority_expired', lease_expired: 'authority_expired',
-  authority_expired: 'authority_expired', attachment_replaced: 'attachment_replaced',
-  replacement_unavailable: 'replacement_unavailable',
-};
+const closureCodes = new Map<string, string>([
+  ['remove_participant', 'removed'],
+  ['ban_subject', 'banned'],
+  ['end_room', 'room_ended'],
+  ['end_session', 'session_ended'],
+  ['grant_expired', 'authority_expired'],
+  ['lease_expired', 'authority_expired'],
+  ['authority_expired', 'authority_expired'],
+  ['attachment_replaced', 'attachment_replaced'],
+  ['replacement_unavailable', 'replacement_unavailable'],
+]);
+function toError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+function errorCode(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : undefined;
+}
+function errorName(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string'
+    ? error.name
+    : undefined;
+}
 const authCodes = new Set([
   "invalid_grant",
   "invalid_credentials",
@@ -97,6 +115,108 @@ function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+type JoinedProducer = {id: string; kind?: unknown; source?: unknown; connection?: string; expected?: boolean};
+type JoinedPayload = {
+  actions?: string[];
+  expires_at: number;
+  relayUnavailable?: boolean;
+  iceServers?: RTCIceServer[];
+  rtpCapabilities: types.RtpCapabilities;
+  separateReceiveKinds?: boolean;
+  producers?: JoinedProducer[];
+  memberCount?: number;
+  rosterProtocol?: unknown;
+  participants?: import("./session.js").Participant[];
+  sharedStage?: unknown;
+  maxVisibleCameras?: number;
+  connection: string;
+  transcription?: TranscriptionState;
+  daily?: Partial<DailyState>;
+  session?: string;
+  incarnation?: number;
+  receiverDemandRevision?: number;
+  signalingResumeKey?: unknown;
+};
+type RetiredAudioEntry = {
+  producerId: string;
+  consumer: types.Consumer;
+  waitFor?: string;
+  finish: () => void;
+  timer?: ReturnType<typeof setTimeout>;
+};
+type QueuedConsumer = {
+  options: types.ConsumerOptions;
+  resolve: (consumer: types.Consumer) => void;
+  reject: (error: Error) => void;
+};
+type DiagnosticMediaEntry = {
+  direction: "send" | "recv";
+  source?: Source;
+  producerId: string;
+  consumerId?: string;
+  kind: types.MediaKind;
+  track: MediaStreamTrack | null;
+  media: types.Producer | types.Consumer;
+};
+type SignalEnvelope =
+  | {seq?: unknown; id: number; error?: {code: string; message: string}; result?: unknown}
+  | {seq?: unknown; id?: undefined; event: "authorityClosed"; data?: {reason?: string}}
+  | {seq?: unknown; id?: undefined; event: "producerDemand"; data: {producerId: string; revision: number; spatialLayer: number}}
+  | {seq?: unknown; id?: undefined; event: "receiverEvicted"; data: {producerId: string; replacing?: boolean}}
+  | {seq?: unknown; id?: undefined; event: "receiverPolicy"; data: {producerId: string; selected: boolean; connection?: string}}
+  | {seq?: unknown; id?: undefined; event: "producer"; data: JoinedProducer}
+  | {seq?: unknown; id?: undefined; event: "lobbyChanged" | "lobbyWake" | "roomDataChanged"}
+  | {seq?: unknown; id?: undefined; event: "roleChanged"; data: {role: ParticipantRole}}
+  | {seq?: unknown; id?: undefined; event: "chat"; data: ChatMessage}
+  | {seq?: unknown; id?: undefined; event: "transcription"; data: TranscriptionState | undefined}
+  | {seq?: unknown; id?: undefined; event: "caption"; data: CaptionEvent}
+  | {seq?: unknown; id?: undefined; event: "dailyActivity"; data: Partial<DailyState>}
+  | {seq?: unknown; id?: undefined; event: "hands"; data: readonly RaisedHand[]}
+  | {seq?: unknown; id?: undefined; event: "reaction"; data: Reaction}
+  | {seq?: unknown; id?: undefined; event: "sharedStage"; data: unknown}
+  | {seq?: unknown; id?: undefined; event: "rosterDelta"; data: unknown}
+  | {seq?: unknown; id?: undefined; event: "rosterSummary"; data?: {count?: unknown; recent?: unknown; cursor?: unknown}}
+  | {seq?: unknown; id?: undefined; event: "participants"; data: import("./session.js").Participant[]}
+  | {seq?: unknown; id?: undefined; event: "consumerLayers"; data: {consumerId: string; producerId: string; layers: {spatialLayer: number; temporalLayer?: number} | null; revision: number}}
+  | {seq?: unknown; id?: undefined; event: "producerClosed"; data: {id: string}};
+type InboundRtpStat = {
+  type?: unknown;
+  id: string;
+  kind: string;
+  packetsReceived: number;
+  framesDecoded?: number;
+  totalAudioEnergy?: number;
+  bytesReceived: number;
+};
+type RosterSnapshotPage = {
+  items: import("./session.js").Participant[];
+  next: string | null;
+  cursor: number;
+};
+type MediaInventory = {
+  producers: {id: string}[];
+  consumers: {id: string; producerId: string}[];
+  transports?: {id: string}[];
+};
+type JoinRequestPayload = JoinGrant & {
+  initialReceiverDemand?: {revision: number; visible: LayerDemand[]; pins?: LayerDemand[]};
+  protocol: 1;
+  receiverDemandProtocol: 1;
+  signalingContinuity?: 1;
+};
+function isParticipant(value: unknown): value is import('./session.js').Participant {
+  return typeof value === 'object' && value !== null &&
+    'connection' in value && typeof value.connection === 'string' &&
+    'subject' in value && typeof value.subject === 'string';
+}
+function isInboundRtpStat(value: unknown): value is InboundRtpStat {
+  if (typeof value !== 'object' || value === null) return false;
+  return 'type' in value && value.type === 'inbound-rtp' &&
+    'id' in value && typeof value.id === 'string' &&
+    'kind' in value && typeof value.kind === 'string' &&
+    'packetsReceived' in value && typeof value.packetsReceived === 'number' &&
+    'bytesReceived' in value && typeof value.bytesReceived === 'number';
+}
 type RejectedOffer={kind?:string;mid?:string;ssrcs:number[]};
 class SendTransportReplaced extends Error {
   constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
@@ -105,10 +225,10 @@ export class Call {
   transcription?:TranscriptionState;
   onTranscription?: (state:TranscriptionState|undefined)=>void;
   toggleTranscription(enabled:boolean):Promise<TranscriptionState|undefined>{
-    return this.request('toggleTranscription',{enabled});
+    return this.request<TranscriptionState|undefined>('toggleTranscription',{enabled});
   }
   toggleCapture(enabled:boolean,outputs?:CaptureOutputs):Promise<TranscriptionState|undefined>{
-    return this.request('toggleCapture',{enabled,outputs},15000);
+    return this.request<TranscriptionState|undefined>('toggleCapture',{enabled,outputs},15000);
   }
   private receiveTranscription(state:TranscriptionState|undefined){
     this.transcription=state;
@@ -117,7 +237,7 @@ export class Call {
   captions:CaptionsState=CAPTIONS_OFF;
   onCaption?: (event:CaptionEvent)=>void;
   onCaptions?: (state:CaptionsState)=>void;
-  toggleCaptions(enabled:boolean):Promise<{enabled:boolean}>{return this.request('toggleCaptions',{enabled});}
+  toggleCaptions(enabled:boolean):Promise<{enabled:boolean}>{return this.request<{enabled:boolean}>('toggleCaptions',{enabled});}
   private receiveCaption(event:CaptionEvent){
     const state=applyCaptionEvent(this.captions,event);
     if(state===this.captions)return;
@@ -130,7 +250,7 @@ export class Call {
   admission?:AdmissionState;
   onAdmission?:(state:AdmissionState)=>void;
   private updateAdmission(state:AdmissionState){this.admission=Object.freeze({...state});this.onAdmission?.(this.admission);}
-  async lobbySnapshot():Promise<LobbyState>{const state=await this.request('lobbySnapshot');return Object.freeze({...state,waiting:Object.freeze(state.waiting.map((e:LobbyEntry)=>Object.freeze({...e})))});}
+  async lobbySnapshot():Promise<LobbyState>{const state=await this.request<LobbyState>('lobbySnapshot');return Object.freeze({...state,waiting:Object.freeze(state.waiting.map(e=>Object.freeze({...e})))});}
   decideLobby(decision:'admit'|'deny',entries:readonly LobbyEntry[]){return this.request('decideLobby',{decision,entries:entries.map(e=>({id:e.id,revision:e.revision})),operation_id:crypto.randomUUID()});}
   moderateParticipant(subject:string,kind:'remove_participant'|'ban_subject'){return this.request('moderateParticipant',{subject,kind,operation_id:crypto.randomUUID()});}
   async admitAll(){return this.decideLobby('admit',(await this.lobbySnapshot()).waiting);}
@@ -140,16 +260,24 @@ export class Call {
   onDaily?: (state:DailyState)=>void;
   private reactionTimer?:ReturnType<typeof setTimeout>;
   private updateDaily(patch:Partial<DailyState>){
-    this.daily=Object.freeze({...this.daily,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,Array.isArray(v)?Object.freeze(v.map((row:any)=>Object.freeze({...row,...row.options?{options:Object.freeze([...row.options]),tallies:Object.freeze([...row.tallies])}:{}}))):v?Object.freeze({...v}):v]))});
+    this.daily=Object.freeze({
+      polls:patch.polls!==undefined?Object.freeze(patch.polls.map(poll=>Object.freeze({...poll,options:Object.freeze([...poll.options]),tallies:Object.freeze([...poll.tallies])}))):this.daily.polls,
+      pinned:patch.pinned!==undefined?(patch.pinned?Object.freeze({...patch.pinned}):null):this.daily.pinned,
+      messages:patch.messages!==undefined?Object.freeze(patch.messages.map(row=>Object.freeze({...row}))):this.daily.messages,
+      hands:patch.hands!==undefined?Object.freeze(patch.hands.map(row=>Object.freeze({...row}))):this.daily.hands,
+      reactions:patch.reactions!==undefined?Object.freeze(patch.reactions.map(row=>Object.freeze({...row}))):this.daily.reactions,
+    });
     this.onDaily?.(this.daily);
   }
-  createPoll(question:string,options:readonly string[]):Promise<Poll>{return this.request('createPoll',{question,options});}
-  votePoll(poll:string,option:number):Promise<Poll>{return this.request('votePoll',{poll,option});}
-  closePoll(poll:string):Promise<Poll>{return this.request('closePoll',{poll});}
-  pinChat(message:string|null):Promise<ChatMessage|null>{return this.request('pinChat',{message});}
-  sendChat(text:string):Promise<ChatMessage>{return this.request('sendChat',{text});}
-  setHand(raised:boolean,connection?:string):Promise<readonly RaisedHand[]>{return this.request('setHand',{raised,...connection?{connection}:{}});}
-  react(emoji:ReactionEmoji):Promise<Reaction>{return this.request('react',{emoji});}
+  createPoll(question:string,options:readonly string[]):Promise<Poll>{return this.request<Poll>('createPoll',{question,options});}
+  votePoll(poll:string,option:number):Promise<Poll>{return this.request<Poll>('votePoll',{poll,option});}
+  closePoll(poll:string):Promise<Poll>{return this.request<Poll>('closePoll',{poll});}
+  pinChat(message:string|null):Promise<ChatMessage|null>{return this.request<ChatMessage|null>('pinChat',{message});}
+  sendChat(text:string):Promise<ChatMessage>{return this.request<ChatMessage>('sendChat',{text});}
+  setHand(raised:boolean,connection?:string):Promise<readonly RaisedHand[]>{
+    return this.request<readonly RaisedHand[]>('setHand',connection?{raised,connection}:{raised});
+  }
+  react(emoji:ReactionEmoji):Promise<Reaction>{return this.request<Reaction>('react',{emoji});}
   private receiveReaction(reaction:Reaction){
     clearTimeout(this.reactionTimer);
     this.updateDaily({reactions:[...this.daily.reactions.filter(r=>r.connection!==reaction.connection&&r.expiresAt>Date.now()),reaction]});
@@ -181,7 +309,7 @@ export class Call {
   }
   onLocalTracks?: (tracks:Readonly<Partial<Record<Source,MediaStreamTrack>>>)=>void;
   localTracks():Readonly<Partial<Record<Source,MediaStreamTrack>>> {
-    return Object.freeze({...Object.fromEntries(this.previews),...Object.fromEntries([...this.publications].filter(([,p])=>p.track?.readyState==='live').map(([source,p])=>[source,p.track!]))});
+    return Object.freeze({...Object.fromEntries(this.previews),...Object.fromEntries([...this.publications].flatMap(([source,p])=>p.track?.readyState==='live'?[[source,p.track]]:[]))});
   }
   onProcessorError?: (event:ProcessorError)=>void;
   private processors=new Map<LocalInput,MediaProcessor>();
@@ -294,14 +422,22 @@ export class Call {
   onParticipantDelta?: (change:{cursor:number;participant?:import("./session.js").Participant;removed?:string;reset?:boolean})=>void;
   sharedStage?: SharedStageState;
   onSharedStage?: (stage:SharedStageState|undefined)=>void;
-  applySharedStage(data:any):void{
-    if(!data||typeof data.version!=='number'||typeof data.epoch!=='number')return;
+  applySharedStage(data:unknown):void{
+    if(!data||typeof data!=='object')return;
+    const version='version'in data?data.version:undefined;
+    const epoch='epoch'in data?data.epoch:undefined;
+    if(typeof version!=='number'||typeof epoch!=='number')return;
     const cur=this.sharedStage;
-    if(cur&&(data.epoch<cur.epoch||(data.epoch===cur.epoch&&data.version<=cur.version)))return;
-    this.sharedStage=Object.freeze({active:!!data.active,version:data.version,epoch:data.epoch,members:Object.freeze([...(data.members??[])]),spotlight:data.spotlight??null});
+    if(cur&&(epoch<cur.epoch||(epoch===cur.epoch&&version<=cur.version)))return;
+    const rawMembers='members'in data?data.members:undefined;
+    const members=Array.isArray(rawMembers)?rawMembers.filter((m):m is string=>typeof m==='string'):[];
+    const rawSpotlight='spotlight'in data?data.spotlight:undefined;
+    const spotlight=typeof rawSpotlight==='string'?rawSpotlight:null;
+    const active='active'in data&&!!data.active;
+    this.sharedStage=Object.freeze({active,version,epoch,members:Object.freeze(members),spotlight});
     this.onSharedStage?.(this.sharedStage);
   }
-  private trackRosterSize(joined:any):Promise<void>|void{
+  private trackRosterSize(joined:JoinedPayload):Promise<void>|void{
     const count=joined.memberCount;
     if(typeof count==='number'&&Number.isSafeInteger(count)&&count>=0)this.rosterCount=count;
     if(joined.rosterProtocol&&(typeof count!=='number'||count<=64))return this.syncRoster();
@@ -325,20 +461,25 @@ export class Call {
       this.onParticipants?.([...this.rosterMembers.values()]);
     },100);
   }
-  private applyRosterDelta(d:any):boolean{
-    if(!d||typeof d.cursor!=='number')return true;
-    if(d.cursor<=this.rosterCursor)return true;
-    if(d.cursor!==this.rosterCursor+1)return false;
-    if(d.removed)this.rosterMembers.delete(d.removed);
-    else if(d.participant)this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
-    this.rosterCursor=d.cursor;this.emitParticipants();
-    this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
+  private applyRosterDelta(d:unknown):boolean{
+    if(!d||typeof d!=='object')return true;
+    const cursor='cursor'in d?d.cursor:undefined;
+    if(typeof cursor!=='number')return true;
+    if(cursor<=this.rosterCursor)return true;
+    if(cursor!==this.rosterCursor+1)return false;
+    const removed='removed'in d?d.removed:undefined;
+    const rawParticipant='participant'in d?d.participant:undefined;
+    const participant=isParticipant(rawParticipant)?rawParticipant:undefined;
+    if(typeof removed==='string')this.rosterMembers.delete(removed);
+    else if(participant)this.rosterMembers.set(participant.connection,{...participant,local:participant.connection===this.localConnection});
+    this.rosterCursor=cursor;this.emitParticipants();
+    this.onParticipantDelta?.({cursor,removed:typeof removed==='string'?removed:undefined,participant:participant?this.rosterMembers.get(participant.connection):undefined});
     return true;
   }
   private kickRosterSync(){
     if(this.rosterSync){this.rosterDirty=true;return;}
     if(this.rosterSummaryTimer)clearTimeout(this.rosterSummaryTimer);
-    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.reportError(e));},1000);
+    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.reportError(toError(e)));},1000);
   }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
@@ -355,7 +496,7 @@ export class Call {
             members=new Map<string,import("./session.js").Participant>();
             let next:string|null=null;
             do {
-              const page:any=await this.request("rosterSnapshot",next?{next}:{});
+              const page:RosterSnapshotPage=await this.request<RosterSnapshotPage>("rosterSnapshot",next?{next}:{});
               for(const p of page.items)members.set(p.connection,p);
               next=page.next;cursor=page.cursor;
             }while(next);
@@ -363,12 +504,12 @@ export class Call {
           }
           let more:boolean,guard=0;
           do {
-            const page:any=await this.request("rosterDeltas",{cursor});
-            for(const d of page.items)if(d.removed)members.delete(d.removed);else members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
+            const page=await this.request<{items:{removed?:string;participant?:import("./session.js").Participant}[];cursor:number;more:boolean}>("rosterDeltas",{cursor});
+            for(const d of page.items)if(d.removed)members.delete(d.removed);else if(d.participant)members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
             cursor=page.cursor;more=page.more;guard++;
           }while(more&&guard<8);
         }catch(e){
-          if((e as any)?.code==='roster_reset'){cursor=0;snapshotted=false;continue;}
+          if(errorCode(e)==='roster_reset'){cursor=0;snapshotted=false;continue;}
           throw e;
         }
         if(generation!==this.generation)return;
@@ -388,7 +529,7 @@ export class Call {
     isCurrent:generation=>generation===this.generation,
     isJoined:()=>this.state==='joined',
     hidden:()=>typeof document!=="undefined" && document.visibilityState==="hidden",
-    evidence:()=>this.request("mediaEvidence",{detail:'health'}),
+    evidence:()=>this.request<Evidence>("mediaEvidence",{detail:'health'}),
     publications:()=>this.publications,
     consumers:()=>this.consumers,
     receiveTransports:()=>{const [,recv,audio]=this.transports.all();return [recv,audio];},
@@ -476,10 +617,13 @@ export class Call {
     this.healthEvents.push({at:Date.now(),activation:this.generation,id,action});
     if(this.healthEvents.length>60)this.healthEvents.shift();
   }
-  private recordNativeStats(rows:any[]) {
-    for(const r of rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
+  private recordNativeStats(rows:StatsRow[]) {
+    for(const r of rows.filter(r=>r.type!==undefined&&['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
       const values:Record<string,number>={};
-      for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
+      for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'] as const){
+        const value=r[key];
+        if(typeof value==='number'&&Number.isFinite(value))values[key]=value;
+      }
       this.reportMedia.push({at:Date.now(),kind:r.kind==='audio'?'audio':'video',values});
     }
     this.reportMedia=this.reportMedia.slice(-64);
@@ -544,7 +688,7 @@ export class Call {
       return;
     }
     if(action==='restart_send_ice' && this.transports.send){
-      const send=this.transports.send,iceParameters=await this.request("restartIce",{transportId:send.id});
+      const send=this.transports.send,iceParameters=await this.request<types.IceParameters>("restartIce",{transportId:send.id});
       if(generation===this.generation && this.transports.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
       return;
     }
@@ -620,7 +764,7 @@ export class Call {
   private pending = new Map<
     number,
     {
-      resolve: (v: any) => void;
+      resolve: (v: unknown) => void;
       reject: (e: Error) => void;
       timer: ReturnType<typeof setTimeout>;
       method: string;
@@ -635,18 +779,18 @@ export class Call {
     data: unknown;
     timeoutMs: number;
     opId: string;
-    resolve: (v: any) => void;
+    resolve: (v: unknown) => void;
     reject: (e: Error) => void;
   }> = [];
   private deferredPhantomReconcile = false;
   private sourceTails = new Map<Source, Promise<void>>();
   private announced=new Map<string,RemotePublication>();
   getPublications():readonly RemotePublication[]{return Object.freeze([...this.announced.values()]);}
-  private registerPublications(rows:any[]){
+  private registerPublications(rows:JoinedProducer[]){
     let changed=false;
     for(const p of rows){
       if(typeof p?.id!=='string'||this.tombstones.has(p.id)||(p.kind!=='audio'&&p.kind!=='video'))continue;
-      const source:Source|undefined=['mic','camera','screen'].includes(p.source)?p.source:undefined;
+      const source:Source|undefined=p.source==='mic'||p.source==='camera'||p.source==='screen'?p.source:undefined;
       const connection=typeof p.connection==='string'?p.connection:undefined,old=this.announced.get(p.id);
       if(old&&old.kind===p.kind&&old.source===source&&old.connection===connection)continue;
       this.announced.set(p.id,Object.freeze({id:p.id,kind:p.kind,source,connection}));changed=true;
@@ -716,10 +860,12 @@ export class Call {
   }
   private bindSignalMessages(socket: WebSocket) {
     socket.onmessage = (e) => {
-      if (this.socket !== socket) return;
-      let m: any;
-      try { m = JSON.parse(e.data); } catch { return; }
-      if (!m || typeof m !== "object") return;
+      if (this.socket !== socket || typeof e.data !== "string") return;
+      let parsed: unknown;
+      try { parsed = JSON.parse(e.data); } catch { return; }
+      if (!parsed || typeof parsed !== "object") return;
+      // SAFETY: WebSocket JSON messages follow the server SignalEnvelope contract.
+      const m = parsed as SignalEnvelope;
       if (typeof m.seq === "number") {
         if (m.seq <= this.signalCursor) return;
         this.signalCursor = m.seq;
@@ -737,7 +883,7 @@ export class Call {
           );
         else p.resolve(m.result);
       } else if (m.event === "authorityClosed") {
-        const reason = closureCodes[m.data?.reason] ?? "authority_closed";
+        const reason = (m.data?.reason ? closureCodes.get(m.data.reason) : undefined) ?? "authority_closed";
         if (reason !== "replacement_unavailable") this.failAuthority(new AuthorizationError(reason, "Participant Connection closed"));
       } else if(m.event==='producerDemand'){
         const d=m.data,old=this.senderDemand.get(d.producerId);
@@ -772,7 +918,7 @@ export class Call {
         if(!this.daily.messages.some(row=>row.id===m.data.id))this.updateDaily({messages:[...this.daily.messages,m.data].slice(-100)});
       } else if (m.event === "transcription") {this.receiveTranscription(m.data);
       } else if (m.event === "caption") {this.receiveCaption(m.data);
-      } else if (m.event === "roomDataChanged") {void this.roomData.sync().catch(e=>this.reportError(e));
+      } else if (m.event === "roomDataChanged") {void this.roomData.sync().catch(e=>this.reportError(toError(e)));
       } else if (m.event === "dailyActivity") {this.updateDaily(m.data);
       } else if (m.event === "hands") {this.updateDaily({hands:m.data});
       } else if (m.event === "reaction") {this.receiveReaction(m.data);
@@ -823,9 +969,9 @@ export class Call {
   }
   private signalClosed(socket: WebSocket, event: CloseEvent) {
     if (this.socket !== socket || this.resumingSignal) return;
-    this.lastCloseReason = closureCodes[event.reason] ?? "socket_closed";
+    this.lastCloseReason = closureCodes.get(event.reason) ?? "socket_closed";
     const authorityError = event.code === 4003
-      ? new AuthorizationError(closureCodes[event.reason] ?? "authority_closed", "Participant Connection closed")
+      ? new AuthorizationError(closureCodes.get(event.reason) ?? "authority_closed", "Participant Connection closed")
       : undefined;
     if (authorityError && authorityError.code !== "replacement_unavailable") {
       this.failAuthority(authorityError);
@@ -882,9 +1028,10 @@ export class Call {
           const replayed = this.deferredIdempotent.splice(0);
           if (replayed.length) {
             const settled = replayed.map(item => this.resendDeferredRequest(item, Math.min(item.timeoutMs, Math.max(1000, remaining()))).then(res => {
-              if (item.method === "produce" && typeof res?.id === "string") protectedProducers.add(res.id);
-              if (item.method === "consume" && typeof res?.id === "string") protectedConsumers.add(res.id);
-              if (item.method === "createTransport" && typeof res?.id === "string") protectedTransports.add(res.id);
+              const resId = typeof res === "object" && res !== null && "id" in res && typeof res.id === "string" ? res.id : undefined;
+              if (item.method === "produce" && resId !== undefined) protectedProducers.add(resId);
+              if (item.method === "consume" && resId !== undefined) protectedConsumers.add(resId);
+              if (item.method === "createTransport" && resId !== undefined) protectedTransports.add(resId);
             }).catch(() => {}));
             await Promise.allSettled(settled);
             if (epoch !== this.recoveryEpoch || socket.readyState !== WebSocket.OPEN) continue;
@@ -926,13 +1073,13 @@ export class Call {
       ]);
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch || this.socket?.readyState !== WebSocket.OPEN) return;
     }
-    const inventory = await this.sendSignalRequest("mediaInventory", {}, timeoutMs);
+    const inventory = await this.sendSignalRequest<MediaInventory>("mediaInventory", {}, timeoutMs);
     if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
     const ownedProducers = new Set([
       ...[...this.publications.values()].map(p => p.id),
       ...protectedProducers,
     ]);
-    const liveProducers = new Set<string>(inventory.producers.map((p: {id: string}) => p.id));
+    const liveProducers = new Set<string>(inventory.producers.map(p => p.id));
     for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers])) {
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
       if (!ownedProducers.has(producerId) && liveProducers.has(producerId)) {
@@ -952,7 +1099,7 @@ export class Call {
       ...protectedConsumers,
     ]);
     const liveConsumers = new Map<string, string>(
-      inventory.consumers.map((c: {id: string; producerId: string}) => [c.id, c.producerId]),
+      inventory.consumers.map(c => [c.id, c.producerId]),
     );
     for (const consumerId of new Set([...this.pendingConsumerCloses, ...liveConsumers.keys()])) {
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
@@ -970,7 +1117,7 @@ export class Call {
         ...this.transports.all().filter((t): t is types.Transport => !!t).map(t => t.id),
         ...protectedTransports,
       ]);
-      for (const tx of inventory.transports as {id: string}[]) {
+      for (const tx of inventory.transports) {
         if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
         if (!ownedTransports.has(tx.id)) {
           await this.sendSignalRequest("closeTransport", {transportId: tx.id}, timeoutMs).catch(() => {});
@@ -978,10 +1125,13 @@ export class Call {
       }
     }
   }
+  private get currentState(): State {
+    return this.state;
+  }
   private resendDeferredRequest(
     item: Call["deferredIdempotent"][number],
     timeoutMs: number,
-  ): Promise<any> {
+  ): Promise<unknown> {
     if (this.socket?.readyState !== WebSocket.OPEN) {
       this.deferredIdempotent.push(item);
       return Promise.resolve(undefined);
@@ -1012,21 +1162,21 @@ export class Call {
       this.socket!.send(JSON.stringify({ id, method: item.method, opId: item.opId, data: item.data }));
     });
   }
-  private request(method: string, data: unknown = {},timeoutMs?:number): Promise<any> {
+  private request<T = unknown>(method: string, data: unknown = {},timeoutMs?:number): Promise<T> {
     if (this.resumingSignal){
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
     const idempotent = this.resumeKey && (method === 'produce' || method === 'createTransport' || method === 'consume' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
     const opId = idempotent && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined;
-    return this.sendSignalRequest(method, data, timeoutMs??this.options.requestTimeoutMs??10000, opId);
+    return this.sendSignalRequest<T>(method, data, timeoutMs??this.options.requestTimeoutMs??10000, opId);
   }
-  private sendSignalRequest(method: string, data: unknown, timeoutMs: number, opId?: string): Promise<any> {
+  private sendSignalRequest<T = unknown>(method: string, data: unknown, timeoutMs: number, opId?: string): Promise<T> {
     if (this.socket?.readyState !== WebSocket.OPEN) {
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
     const id = ++this.sequence;
     const epoch = this.recoveryEpoch;
-    return this.measureHealthPhase(String(id),`signal:${method}`,()=>new Promise((resolve, reject) => {
+    return this.measureHealthPhase<T>(String(id),`signal:${method}`,()=>new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new FinchError("request_timeout", `${method} timed out`));
@@ -1034,7 +1184,8 @@ export class Call {
           void this.reconcileInventory(epoch).catch(() => {});
         }
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject:(error:Error)=>{this.rememberReportError(error);reject(error);}, timer, method, data, timeoutMs, opId });
+      // SAFETY: Server JSON-RPC response payload for this request id matches the caller's expected method reply shape.
+      this.pending.set(id, { resolve: value => resolve(value as T), reject:(error:Error)=>{this.rememberReportError(error);reject(error);}, timer, method, data, timeoutMs, opId });
       this.socket!.send(JSON.stringify(opId ? { id, method, opId, data } : { id, method, data }));
     }));
   }
@@ -1050,7 +1201,7 @@ export class Call {
     const generation=this.generation;
     if(Number.isSafeInteger(revision))this.nextDemandRevision=Math.max(this.nextDemandRevision,revision);
     const snapshot={visible:selection.visible.map(d=>({...d})),pins:(selection.pins??[]).map(d=>({...d}))};
-    const result=await this.request('setReceiverDemand',{revision,...snapshot});
+    const result=await this.request<{revision:number}>('setReceiverDemand',{revision,...snapshot});
     if(generation!==this.generation)throw new FinchError('obsolete_activation','Receiver demand superseded');
     if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.demandConfigured=true;this.visibleDemand=snapshot.visible;this.pinnedDemand=snapshot.pins;}
     return result;
@@ -1073,7 +1224,7 @@ export class Call {
     try {
       for(;options.lobbyProtocol===1;){
         check();
-        try{this.updateAdmission(await this.request('enterLobby',options));}
+        try{this.updateAdmission(await this.request<AdmissionState>('enterLobby',options));}
         catch(error){if(error instanceof FinchError && error.code==='lobby_denied')this.updateAdmission({status:'denied',role:this.admission?.role??'guest'});throw error;}
         if(this.admission?.status==='admitted')break;
         await new Promise<void>(resolve=>{
@@ -1084,10 +1235,16 @@ export class Call {
         });
       }
       const deadline=performance.now()+3000;
-      let joined:any,attempt=0;
+      let joined!:JoinedPayload;
+      let attempt=0;
       for(;;){
         check();
-        try{joined=await this.request("join",{...options,...(initialDemand?{initialReceiverDemand:initialDemand}:{}),protocol:1,receiverDemandProtocol:1,...(this.options.recovery?{signalingContinuity:1}:{})},Math.max(1,deadline-performance.now()));break;}
+        try{
+          const joinPayload:JoinRequestPayload={...options,protocol:1,receiverDemandProtocol:1};
+          if(initialDemand)joinPayload.initialReceiverDemand=initialDemand;
+          if(this.options.recovery)joinPayload.signalingContinuity=1;
+          joined=await this.request<JoinedPayload>("join",joinPayload,Math.max(1,deadline-performance.now()));break;
+        }
         catch(e){
           if(e instanceof FinchError&&e.code==='request_timeout')throw new FinchError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
           if(!(e instanceof FinchError)||!['room_busy','metering_unavailable'].includes(e.code))throw e;
@@ -1114,9 +1271,9 @@ export class Call {
       try{
         await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new FinchError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
       }catch(error){
-        if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&(this.state as State)==='joined'&&generation===this.generation))throw error;
+        if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&this.currentState==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
-      if(performance.now()>deadline&&(this.state as State)!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
+      if(performance.now()>deadline&&this.currentState!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
       if(generation===this.generation)this.scheduleRenewal(joined.expires_at);
 
     } catch (e) {
@@ -1124,7 +1281,7 @@ export class Call {
       throw e;
     }
   }
-  private async prepareMedia(joined: any, generation: number) {
+  private async prepareMedia(joined: JoinedPayload, generation: number) {
     const check = () => {
       if (generation !== this.generation) throw new FinchError("obsolete_activation", "Media setup superseded");
     };
@@ -1192,9 +1349,9 @@ export class Call {
     }).finally(()=>replaced?.());
     if(!transport||generation!==this.generation)return;
     if(slot==='send'){
-      for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
+      for(const source of Array.from(this.retained.keys()))if(this.desired.has(source))await this.publish(source);
     }else{
-      const evidence=await this.request("mediaEvidence",{detail:'health'});
+      const evidence=await this.request<Evidence>("mediaEvidence",{detail:'health'});
       if(generation!==this.generation)return;
       for(const p of evidence.producers)if(p.connection!==evidence.connection&&!this.tombstones.has(p.id)&&this.transports.receive(p.kind)===transport)this.subscribe(p.id,p.connection,p.kind);
       await this.subscriptions;
@@ -1214,7 +1371,7 @@ export class Call {
         if (error instanceof AuthorizationError && !["replacement_unavailable", "grant_replayed"].includes(error.code)) {
           this.failAuthority(error);
         } else if (this.resumeKey && this.authorityExpires * 1000 > Date.now()) {
-          this.rememberReportError(error as Error);
+          this.rememberReportError(error);
           this.scheduleRenewal(this.authorityExpires, Math.min(4000, Math.max(250, (retryDelay ?? 125) * 2)));
         } else if (!this.isRelayRefreshFailure(error)) {
           this.onRecoveryChange?.("authority_required");
@@ -1240,7 +1397,7 @@ export class Call {
         const grant = await this.options.recovery.freshGrant("renew");
         if (generation !== this.generation) return;
         this.validateRecoveryGrant(grant);
-        renewed = await this.request("renew", {token:grant.token});
+        renewed = await this.request<MediaRenewalReply>("renew", {token:grant.token});
         break;
       } catch (error) {
         if (generation !== this.generation) return;
@@ -1259,7 +1416,7 @@ export class Call {
       transports:this.transports,
       selectIceServers:iceServers=>this.renewalIceServers(iceServers),
       senderRepairs:()=>this.senderRepairs.values(),
-      restartIce:transportId=>this.request('restartIce',{transportId}),
+      restartIce:transportId=>this.request<types.IceParameters>('restartIce',{transportId}),
       selectionFailed:()=>new FinchError('ice_refresh_failed','Fresh relay path not selected'),
       expand:reply=>this.transports.expand(reply,this.actions,generation,async()=>{
         this.health.clearSubscriptions();this.registerPublications(reply.producers??[]);
@@ -1290,7 +1447,7 @@ export class Call {
     for (const source of this.publications.keys()) this.sourceIntents.delete(source);
     const subscribed=this.actions.has("subscribe");
     this.actions = new Set(actions);
-    for (const source of [...this.desired]) {
+    for (const source of Array.from(this.desired)) {
       const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
       if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) continue;
       this.desired.delete(source);this.sourceIntents.delete(source);this.publishing.delete(source);
@@ -1314,16 +1471,19 @@ export class Call {
     return new Device();
   }
   private renewalIceServers(servers:RTCIceServer[]):RTCIceServer[]{
-    return servers.map(server=>({...server,urls:(Array.isArray(server.urls)?server.urls:[server.urls]).filter(url=>{
-      const protocol=this.options.turnTransport;
-      return !protocol || (protocol==='tls'?url.startsWith('turns:'):url.startsWith('turn:')&&url.includes(`transport=${protocol}`));
-    })})).filter(server=>server.urls.length);
+    const protocol=this.options.turnTransport;
+    return servers.flatMap(server=>{
+      const urls=(Array.isArray(server.urls)?server.urls:[server.urls]).filter(url=>
+        !protocol || (protocol==='tls'?url.startsWith('turns:'):url.startsWith('turn:')&&url.includes(`transport=${protocol}`)),
+      );
+      return urls.length?[{...server,urls}]:[];
+    });
   }
   async restartIce() {
     if (this.state !== 'joined') throw new FinchError('invalid_state','Join before restarting ICE');
     const results = await Promise.allSettled(this.transports.all().map(async transport => {
       if (!transport || transport.closed) return;
-      const iceParameters = await this.request('restartIce',{transportId:transport.id});
+      const iceParameters = await this.request<types.IceParameters>('restartIce',{transportId:transport.id});
       await transport.restartIce({iceParameters});
     }));
     const failure = results.find(r => r.status === "rejected");
@@ -1352,20 +1512,21 @@ export class Call {
     }
     return result;
   }
-  private retiredAudio=new Map<string,{producerId:string;consumer:types.Consumer;waitFor?:string;finish:()=>void;timer?:ReturnType<typeof setTimeout>}>();
+  private retiredAudio=new Map<string,RetiredAudioEntry>();
   private closeRetiredAudio(producerId?:string){
     for(const [id,entry] of this.retiredAudio)if(producerId===undefined||entry.producerId===producerId){clearTimeout(entry.timer);entry.consumer.close();this.retiredAudio.delete(id);}
   }
   private retireAudio(producerId:string,consumer:types.Consumer,replacing=false){
     consumer.track.enabled=false;
-    const pending=[...this.pendingSubscriptions.entries()].filter(([id])=>this.announced.get(id)?.kind==='audio').map(([,work])=>work);
+    const pending:Promise<void>[]=[];
+    for(const [id,work] of this.pendingSubscriptions)if(this.announced.get(id)?.kind==='audio')pending.push(work);
     if(!pending.length&&!replacing){consumer.close();return;}
     const finish=()=>{
       if(this.retiredAudio.get(consumer.id)!==entry)return;
       clearTimeout(entry.timer);
       consumer.close();this.retiredAudio.delete(consumer.id);
     };
-    const entry:{producerId:string;consumer:types.Consumer;waitFor?:string;finish:()=>void;timer?:ReturnType<typeof setTimeout>}={
+    const entry:RetiredAudioEntry={
       producerId,consumer,waitFor:replacing?producerId:undefined,finish,timer:setTimeout(finish,1500),
     };
     this.retiredAudio.set(consumer.id,entry);
@@ -1373,7 +1534,7 @@ export class Call {
   }
   private pendingSubscriptions=new Map<string,Promise<void>>();
   private consumeRequestsInFlight=new Map<types.Transport,number>();
-  private consumeBatch=new Map<types.Transport,Array<{options:any;resolve:(consumer:types.Consumer)=>void;reject:(error:Error)=>void}>>();
+  private consumeBatch=new Map<types.Transport,QueuedConsumer[]>();
   private consumeBatchTimers=new Map<types.Transport,ReturnType<typeof setTimeout>>();
   private beginConsumeRequest(recv:types.Transport){this.consumeRequestsInFlight.set(recv,(this.consumeRequestsInFlight.get(recv)??0)+1);}
   private endConsumeRequest(recv:types.Transport){
@@ -1382,7 +1543,7 @@ export class Call {
     this.consumeRequestsInFlight.delete(recv);
     this.flushConsumeBatch(recv);
   }
-  private queueConsumer(recv:types.Transport,options:any):Promise<types.Consumer>{
+  private queueConsumer(recv:types.Transport,options:types.ConsumerOptions):Promise<types.Consumer>{
     return new Promise((resolve,reject)=>{
       const batch=this.consumeBatch.get(recv);
       if(batch)batch.push({options,resolve,reject});else this.consumeBatch.set(recv,[{options,resolve,reject}]);
@@ -1402,7 +1563,7 @@ export class Call {
     this.consumeBatch.delete(recv);
     for(const {options,resolve,reject} of batch){
       let consumer:Promise<types.Consumer>;
-      try{consumer=recv.consume(options);}catch(error){reject(error as Error);continue;}
+      try{consumer=recv.consume(options);}catch(error){reject(toError(error));continue;}
       consumer.then(resolve,reject);
     }
   }
@@ -1419,10 +1580,10 @@ export class Call {
         let serverId: string | undefined;
         let offered: RejectedOffer | undefined;
         try {
-          let options: any;
+          let options: types.ConsumerOptions;
           this.beginConsumeRequest(recv);
           try {
-            options = await this.request("consume", {
+            options = await this.request<types.ConsumerOptions>("consume", {
               transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
             });
           } catch (error) {
@@ -1430,7 +1591,7 @@ export class Call {
             throw error;
           }
           serverId = options.id;
-          offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap((e: {ssrc?: number; rtx?: {ssrc?: number}}) => [e.ssrc, e.rtx?.ssrc]).filter((x: unknown): x is number => typeof x === 'number')};
+          offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap(e => [e.ssrc, e.rtx?.ssrc]).filter((x): x is number => typeof x === 'number')};
           if (!current()) { this.endConsumeRequest(recv); return; }
           this.offersInFlight.add(offered);
           const batched = this.queueConsumer(recv, options);
@@ -1446,15 +1607,15 @@ export class Call {
           this.onTrack?.(consumer.track, id, connection);
           return;
         } catch (e) {
-          if(serverId && !consumer && (e as Error)?.name==='OperationError')this.noteRejectedOffer(offered);
+          if(serverId && !consumer && errorName(e)==='OperationError')this.noteRejectedOffer(offered);
           if (!current()) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
-          if(serverId && !consumer && (e as Error)?.name==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
-            void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error as Error));
+          if(serverId && !consumer && errorName(e)==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
+            void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error));
             return;
           }
           const terminal = e instanceof AuthorizationError;
-          if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
+          if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e); return; }
         } finally {
           if (offered) this.offersInFlight.delete(offered);
           if (consumer) this.receivingConsumers.delete(consumer);
@@ -1471,7 +1632,7 @@ export class Call {
                     if (this.resumingSignal || (this.resumeKey && error instanceof FinchError && (error.code === 'not_connected' || error.code === 'connection_closed'))) {
                       if (serverId) this.pendingConsumerCloses.add(serverId);
                     } else {
-                      this.socket?.close(); this.dispose(); this.reportError(error as Error);
+                      this.socket?.close(); this.dispose(); this.reportError(error);
                     }
                   }
                 }
@@ -1536,11 +1697,16 @@ export class Call {
     const wanted = () => generation === this.generation && this.state === "joined" && this.sourceIntents.get(source) === intent;
     const sendReplaced = () => wanted() && this.transports.send !== send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
+    let captureVideo: boolean | MediaTrackConstraints = false;
+    if (source === "camera") {
+      captureVideo = {width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
+      if (deviceId) captureVideo.deviceId = {exact: deviceId};
+    }
     const stream = retained ? new MediaStream([retained]) :
       source === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: {width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:10,max:20}} })
         : await navigator.mediaDevices.getUserMedia({
-            video: source === "camera" ? ({width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30},...(deviceId?{deviceId:{exact:deviceId}}:{})}) : false,
+            video: captureVideo,
             audio: source === "mic" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
           });
     const raw = stream.getTracks()[0];
@@ -1601,9 +1767,14 @@ export class Call {
     const generation=this.generation,intent=Symbol(source);
     this.sourceIntents.set(source,intent);
     const current=()=>generation===this.generation && this.state==='joined' && this.publications.get(source)===producer && this.sourceIntents.get(source)===intent;
+    let replaceVideo:boolean|MediaTrackConstraints=false;
+    if(source==='camera'){
+      replaceVideo={width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
+      if(deviceId)replaceVideo.deviceId={exact:deviceId};
+    }
     const stream=await navigator.mediaDevices.getUserMedia({
       audio:source==='mic'?(deviceId?{deviceId:{exact:deviceId}}:true):false,
-      video:source==='camera'?{...(deviceId?{deviceId:{exact:deviceId}}:{}),width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}:false,
+      video:replaceVideo,
     });
     const raw=stream.getTracks().find(t=>t.kind===(source==='mic'?'audio':'video'));
     let track=raw;
@@ -1632,7 +1803,7 @@ export class Call {
               this.publications.delete(source);this.desired.delete(source);
               if(old.readyState==='live'&&!this.retained.has(source))this.retained.set(source,old);
               producer.close();this.emitLocalTracks();
-              this.reportError(rollbackError as Error);
+              this.reportError(rollbackError);
               try {await this.request('closeProducer',{producerId:producer.id});}
               catch {this.socket?.close();this.dispose();}
             }
@@ -1715,19 +1886,19 @@ export class Call {
     this.receiveOfferRejections.push({at:Date.now(),kind:offered?.kind==='video'?'video':'audio',conflict,liveConsumers:consumers.length});
     this.receiveOfferRejections=this.receiveOfferRejections.slice(-8);
   }
-  private rememberReportError(error:Error){
-    const candidate=(error as Error & {code?:string}).code;
+  private rememberReportError(error:unknown){
+    const candidate=errorCode(error);
     const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','ice_refresh_failed','connection_closed','processor_failed','media_recovery_exhausted','not_connected','request_timeout','invalid_poll','invalid_option','poll_closed','rate_limited'].includes(candidate))?candidate:'other';
     this.reportErrors.push({at:Date.now(),code});this.reportErrors=this.reportErrors.slice(-32);
   }
-  private reportError(error:Error){this.rememberReportError(error);this.onError?.(error);}
+  private reportError(error:unknown){this.rememberReportError(error);this.onError?.(toError(error));}
   async createProblemReport():Promise<string>{
     const allowedStates=['new','connecting','connected','disconnected','failed','closed','checking','completed'];
     const media=await Promise.all([...this.publications.values(),...this.consumers.values()].slice(0,32).map(async m=>{
       const rows=await this.health.readStats(m);
-      return rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4).map(r=>{
+      return rows.filter(r=>r.type!==undefined&&['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4).map(r=>{
         const values:Record<string,number>={};
-        for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
+        for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'] as const)if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
         return {kind:m.kind==='audio'?'audio':'video',...values};
       });
     }));
@@ -1747,13 +1918,14 @@ export class Call {
   async exportDiagnostics(playback: {producerId:string;paused?:boolean;readyState?:number;playRejected?:boolean}[] = []):Promise<string> {
     const generation=this.generation;
     const sample=async()=>{
-      const media=[...this.publications].map(([source,p])=>({direction:"send",source,producerId:p.id,consumerId:undefined as string|undefined,kind:p.kind,track:p.track,media:p as types.Producer|types.Consumer}));
-      media.push(...[...this.consumers].map(([id,c])=>({direction:"recv",source:undefined as any,producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c})));
+      const media:DiagnosticMediaEntry[]=[];
+      for(const [source,p] of this.publications)media.push({direction:"send",source,producerId:p.id,kind:p.kind,track:p.track,media:p});
+      for(const [id,c] of this.consumers)media.push({direction:"recv",producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c});
       return Promise.all(media.slice(0,32).map(async entry=>{
         const rows=await this.health.readStats(entry.media);
         const r=entry.direction==="send"?sourceCounters(rows,"outbound-rtp"):rows.find(r=>r.type==="inbound-rtp"&&!r.isRemote);
         const counters:Record<string,number|null>={};
-        for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
+        for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"] as const){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
         return {direction:entry.direction,source:entry.source,producerId:entry.producerId,consumerId:entry.consumerId,kind:entry.kind,
           sourceEnergy:entry.direction==="send"&&entry.kind==="audio"&&this.meters.get(entry.producerId)?.context.state==="running"?
             this.meters.get(entry.producerId)!.values.reduce((sum,v)=>sum+v*v,0)/this.meters.get(entry.producerId)!.values.length:null,
@@ -1779,7 +1951,7 @@ export class Call {
     }));
     let diagnosticEvidence=this.health.lastEvidence;
     if(this.state==='joined'&&this.socket?.readyState===WebSocket.OPEN){
-      try{diagnosticEvidence=await this.request('mediaEvidence');}catch{}
+      try{diagnosticEvidence=await this.request<Evidence>('mediaEvidence');}catch{}
     }
     if(generation!==this.generation)throw new FinchError("obsolete_activation","Diagnostic activation changed");
     const report={version:1,at:Date.now(),activation:generation,state:this.state,lastCloseReason:this.lastCloseReason,server:diagnosticEvidence??null,
@@ -1794,21 +1966,24 @@ export class Call {
     const reports = await Promise.all(
       entries.map(([,c]) => c.getStats()),
     );
-    return reports.flatMap((r, index) =>
-      [...r.values()]
-        .filter((v) => v.type === "inbound-rtp")
-        .map((v) => ({
-          producerId: entries[index][0],
-          statsId: v.id as string,
-          consumerId: entries[index][1].id,
-          kind: v.kind,
-          active: !entries[index][1].paused && entries[index][1].track.enabled,
-          packetsReceived: v.packetsReceived as number,
-          framesDecoded: v.framesDecoded as number | undefined,
-          totalAudioEnergy: v.totalAudioEnergy as number | undefined,
-          bytesReceived: v.bytesReceived as number,
-        })),
-    );
+    return reports.flatMap((r, index) => {
+      const [producerId, consumer] = entries[index];
+      return [...r.values()].flatMap((v) =>
+        isInboundRtpStat(v)
+          ? [{
+              producerId,
+              statsId: v.id,
+              consumerId: consumer.id,
+              kind: v.kind,
+              active: !consumer.paused && consumer.track.enabled,
+              packetsReceived: v.packetsReceived,
+              framesDecoded: typeof v.framesDecoded === 'number' ? v.framesDecoded : undefined,
+              totalAudioEnergy: typeof v.totalAudioEnergy === 'number' ? v.totalAudioEnergy : undefined,
+              bytesReceived: v.bytesReceived,
+            }]
+          : [],
+      );
+    });
   }
   private async recover(sources: Source[], takeover: boolean) {
     const config = this.options.recovery!;
@@ -1873,7 +2048,7 @@ export class Call {
       if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired)) return;
       this.socket?.close(); this.dispose();
       this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
-      this.reportError(error as Error);
+      this.reportError(error);
     } finally {
       clearTimeout(timer);
       if (this.rebuildController === controller) {

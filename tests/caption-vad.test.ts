@@ -4,7 +4,7 @@ import {SpeechGate} from '../packages/live-speech/src/speech-gate.js';
 import {createSpeechDetector} from '../packages/live-speech/src/speech-detector.js';
 test('silence never leaves the speech gate, speech ends at silence and DTX idle, utterances stay within 60 seconds',async()=>{
  let sends=0,commits=0,speech=false;
- const gate=new SpeechGate({detect:async()=>({speech}),reset(){}},()=>{sends++;return true;},()=>{commits++;});
+ const gate=new SpeechGate({mode:'vad',detect:async()=>({speech}),reset(){}},()=>{sends++;return true;},()=>{commits++;});
  for(let i=0;i<20;i++)await gate.write(Buffer.alloc(4800));assert.equal(sends,0);
  speech=true;for(let i=0;i<5;i++)await gate.write(Buffer.alloc(4800));
  speech=false;for(let i=0;i<12;i++)await gate.write(Buffer.alloc(4800));assert.equal(commits,1);assert.ok(sends>0);

@@ -1,2 +1,0 @@
-FROM ubuntu@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
-RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mariadb-server redis-server libstdc++6 libssl3t64 libffi8 libjpeg-turbo8 libopenjp2-7 libtiff6 libxml2-16 libxslt1.1 libglib2.0-0t64 libgomp1 ca-certificates curl && rm -rf /var/lib/apt/lists/*

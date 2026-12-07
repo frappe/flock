@@ -20,13 +20,14 @@ export function groupCallBody(count:number){
  const launch=test.info().project.use.launchOptions??{};
  const capture=count>=10&&browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,...launch}):browser;
  if(capture!==browser)isolated.push(capture);
- const context=await capture.newContext();await observeReceiveEpochs(context);await observeGroupTiming(context);const pages=[];const joins:number[]=[];
+ const context=await capture.newContext();await observeReceiveEpochs(context);await observeGroupTiming(context);const pages:Page[]=[];const joins:number[]=[];
  const families=[context],batch=Number(process.env.GROUP_BROWSER_BATCH??(count>=10||browser.browserType().name()==='firefox'?5:0));
  console.log('GROUP_FIXTURE_LAYOUT',JSON.stringify({browser:browser.browserType().name(),count,maxParticipantsPerBrowser:batch||count,browsers:batch>0?Math.ceil(count/batch):1}));
  const room='group-'+randomUUID();let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
  const serverPid=readFileSync('.dev/server.pid','utf8').trim();
- const cpu=()=>[serverPid,...readFileSync(`/proc/${serverPid}/task/${serverPid}/children`,'utf8').trim().split(/\s+/)].filter(Boolean).map(pid=>{
-  const fields=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ');return {pid,ticks:Number(fields[11])+Number(fields[12])};
+ const cpu=()=>[serverPid,...readFileSync(`/proc/${serverPid}/task/${serverPid}/children`,'utf8').trim().split(/\s+/)].flatMap(pid=>{
+  if(!pid)return [];
+  const fields=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ');return [{pid,ticks:Number(fields[11])+Number(fields[12])}];
  });
  const cpuStart=cpu(),cpuAt=Date.now();
  try {
@@ -44,7 +45,7 @@ export function groupCallBody(count:number){
     (window as any).WebSocket=class extends Native {constructor(url:string,protocols?:string|string[]){super(url,protocols);this.addEventListener('close',event=>(window as any).groupSignal.push({event:'socketClosed',data:{code:event.code,reason:event.reason}}));this.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.event==='receiverPolicy'||m.event==='receiverEvicted'||m.error)(window as any).groupSignal.push({...m,at:Date.now()});});}};
     navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d')!;let n=0;const timer=setInterval(()=>{x.fillStyle=n++%2?'#f06':'#06f';x.fillRect(0,0,640,360);},100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
     navigator.mediaDevices.getUserMedia=async constraints=>{
-     if(constraints.video){const canvas=document.createElement('canvas');canvas.width=160;canvas.height=120;const x=canvas.getContext('2d')!;let frame=0;const draws:number[]=[];const draw=()=>{draws.push(Date.now());if(draws.length>100)draws.shift();x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,160,120);x.fillStyle='#fff';x.fillRect(frame%120,40,30,30);};draw();const timer=setInterval(draw,100),stream=canvas.captureStream(10),track=stream.getVideoTracks()[0],stop=track.stop.bind(track);track.stop=()=>{clearInterval(timer);stop();};(window as any).groupCamera={canvas,stream,draws};return stream;}
+     if(constraints?.video){const canvas=document.createElement('canvas');canvas.width=160;canvas.height=120;const x=canvas.getContext('2d')!;let frame=0;const draws:number[]=[];const draw=()=>{draws.push(Date.now());if(draws.length>100)draws.shift();x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,160,120);x.fillStyle='#fff';x.fillRect(frame%120,40,30,30);};draw();const timer=setInterval(draw,100),stream=canvas.captureStream(10),track=stream.getVideoTracks()[0],stop=track.stop.bind(track);track.stop=()=>{clearInterval(timer);stop();};(window as any).groupCamera={canvas,stream,draws};return stream;}
      const w=window as any,owner=window.opener?.groupToneFactory?window.opener:window;
      if(!owner.groupToneFactory)owner.groupToneFactory=(index:number)=>{
       const master=owner.groupToneMaster??={context:new AudioContext()};const context=master.context;
@@ -70,7 +71,7 @@ export function groupCallBody(count:number){
    console.log('GROUP_JOIN',JSON.stringify({count,participant:i,ms:joins.at(-1)}));
   }
   await Promise.all(pages.map(p=>expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count)));
-  const microphoneIds=await Promise.all(pages.map((_,i)=>i>=4&&i!==count-1?null:pages[i===0?1:0].evaluate(i=>{const s=(window as any).finch.getSnapshot(),connection=s.participants.find((p:any)=>p.subject==='group-'+i).connection;return s.publications.find((p:any)=>p.connection===connection&&p.source==='mic').id;},i)));
+  const microphoneIds=await Promise.all(pages.map((_,i)=>i>=4&&i!==count-1?Promise.resolve(null):pages[i===0?1:0].evaluate((i:number)=>{const s=(window as any).finch.getSnapshot(),connection=s.participants.find((p:any)=>p.subject==='group-'+i).connection;return s.publications.find((p:any)=>p.connection===connection&&p.source==='mic').id;},i)));
   console.log('GROUP_CAPTURE_CADENCE',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>{
    const w=window as any,s=w.finch.getSnapshot(),subject=(document.querySelector('#subject') as HTMLInputElement)?.value;
    const connection=s.participants.find((p:any)=>p.subject===subject)?.connection;
@@ -85,7 +86,7 @@ export function groupCallBody(count:number){
     const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
     const stats=()=>sampleInbound(p);
     const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
-    let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
+    let initial:any[]|undefined;
     const decodeTimeout=count>=10?90000:60000;
     await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:decodeTimeout}).toBe(videoCount);
     let before=initial!,after=before,hasBefore=true;
@@ -105,7 +106,7 @@ export function groupCallBody(count:number){
     if(video.length!==videoCount)console.log('GROUP_CAPTURE_PLATEAU',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>({subject:(document.querySelector('#subject') as HTMLInputElement)?.value,visibility:document.visibilityState,draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState,outbound:[...(window as any).nativeOutboundReports.values()]}))))));
     expect(video.length,`receiver ${receiver} video`).toBe(videoCount);
     expect(audio.length,`receiver ${receiver} audio`).toBe(audioCount);
-    expect(audio.map((r:any)=>r.producerId).sort(),`receiver ${receiver} expected speakers`).toEqual(microphoneIds.filter((id,i)=>id&&i!==receiver).slice(0,3).sort());
+    expect(audio.map((r:any)=>r.producerId).sort((a:string,b:string)=>a.localeCompare(b)),`receiver ${receiver} expected speakers`).toEqual(microphoneIds.filter((id,i)=>id&&i!==receiver).slice(0,3).sort((a,b)=>String(a).localeCompare(String(b))));
     const pixels=await cameraPixels(p,videoCount);for(const row of pixels){expect(row.width).toBeGreaterThan(0);expect(row.height).toBeGreaterThan(0);expect(row.paused).toBe(false);expect(row.uniqueFrames,`receiver ${receiver} camera ${row.producerId}`).toBeGreaterThan(1);}
     const seconds=(after[0].observation.wall-before[0].observation.wall)/1000;
     const bitrate=after.reduce((sum:number,r:any)=>sum+Math.max(0,r.bytesReceived-(before.find((b:any)=>b.producerId===r.producerId)?.bytesReceived??r.bytesReceived))*8,0)/seconds;
@@ -124,7 +125,7 @@ export function groupCallBody(count:number){
   for(let run=0;run<Number(process.env.GROUP_SPEAKER_RUNS??1);run++){
    if(run){
     await toggleMicrophone(pages[promoted]);
-    await expect.poll(()=>pages[0].evaluate(id=>(window as any).finch.getSnapshot().publications.some((p:any)=>p.id===id),promotedId)).toBe(false);
+    await expect.poll(()=>pages[0].evaluate((id:string)=>(window as any).finch.getSnapshot().publications.some((p:any)=>p.id===id),promotedId)).toBe(false);
     await toggleMicrophone(pages[promoted]);
     await expect.poll(()=>pages[promoted].evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.mic)).toBe(true);
     promotedId=await pages[0].evaluate(()=>{const s=(window as any).finch.getSnapshot(),c=s.participants.find((p:any)=>p.subject==='group-'+(s.participants.length-1)).connection;return s.publications.find((p:any)=>p.connection===c&&p.source==='mic')?.id;});
@@ -178,7 +179,7 @@ export function groupCallBody(count:number){
   console.log('GROUP_FAULT_RESULT',JSON.stringify({count,browser:browser.browserType().name(),switches,rejoinMs,recoveryMs,screenRows,network:network!.state}));
   for(const row of switches){expect(row.ms).not.toBeNull();expect(row.ms!).toBeLessThan(1000);}
 
- }catch(error){for(const [receiver,p] of pages.entries())console.error('GROUP_FAILURE',JSON.stringify({count,receiver,snapshot:await p.evaluate(async()=>({snapshot:(window as any).finch?.getSnapshot(),errors:(window as any).groupErrors,waveError:(window as any).groupWaveError,probe:(window as any).groupSpeakerProbe,trace:(window as any).groupTrace,signal:(window as any).groupSignal,audioContext:(window as any).groupAudio?.context.state,sourceEndedAt:(window as any).groupSourceEndedAt,sourceActive:(window as any).groupAudio?.stream.active,sourceTime:(window as any).groupAudio?.context.currentTime,peers:((window as any).groupPeers??[]).map((pc:RTCPeerConnection)=>({connection:pc.connectionState,ice:pc.iceConnectionState,signaling:pc.signalingState,senders:pc.getSenders().map(s=>({kind:s.track?.kind,live:s.track?.readyState,muted:s.track?.muted,enabled:s.track?.enabled,encodings:s.getParameters().encodings}))})),rtc:await Promise.race([Promise.all(((window as any).groupPeers??[]).map(async(pc:RTCPeerConnection)=>[...(await pc.getStats()).values()].filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp','transport'].includes(r.type))).map((p:Promise<any>)=>p.catch(()=>[]))),new Promise(r=>setTimeout(()=>r('stats_timeout'),1500))]),capture:{draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState,visibility:document.visibilityState},native:[...((window as any).nativeProgressReports?.entries()??[])],outbound:[...((window as any).nativeOutboundReports?.entries()??[])],audioElements:[...document.querySelectorAll('video,audio')].filter((e:any)=>e.srcObject?.getAudioTracks().length).map((e:any)=>({paused:e.paused,muted:e.muted,ready:e.readyState,enabled:e.srcObject.getAudioTracks()[0].enabled}))})).catch(()=>null)}));throw error;}finally{for(const p of pages)await p.getByRole('button',{name:'Leave',exact:true}).click({timeout:1000}).catch(()=>{});await context.close();for(const own of isolated)await own.close();network?.close();}
+ }catch(error){for(const [receiver,p] of pages.entries())console.error('GROUP_FAILURE',JSON.stringify({count,receiver,snapshot:await p.evaluate(async()=>({snapshot:(window as any).finch?.getSnapshot(),errors:(window as any).groupErrors,waveError:(window as any).groupWaveError,probe:(window as any).groupSpeakerProbe,trace:(window as any).groupTrace,signal:(window as any).groupSignal,audioContext:(window as any).groupAudio?.context.state,sourceEndedAt:(window as any).groupSourceEndedAt,sourceActive:(window as any).groupAudio?.stream.active,sourceTime:(window as any).groupAudio?.context.currentTime,peers:((window as any).groupPeers??[]).map((pc:RTCPeerConnection)=>({connection:pc.connectionState,ice:pc.iceConnectionState,signaling:pc.signalingState,senders:pc.getSenders().map(s=>({kind:s.track?.kind,live:s.track?.readyState,muted:s.track?.muted,enabled:s.track?.enabled,encodings:s.getParameters().encodings}))})),rtc:await Promise.race([Promise.all(((window as any).groupPeers??[]).map(async(pc:RTCPeerConnection)=>[...(await pc.getStats()).values()].filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp','transport'].includes(r.type))).map((p:Promise<any>)=>p.catch(()=>[]))),new Promise(r=>setTimeout(()=>r('stats_timeout'),1500))]),capture:{draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState,visibility:document.visibilityState},native:[...((window as any).nativeProgressReports?.entries()??[])],outbound:[...((window as any).nativeOutboundReports?.entries()??[])],audioElements:Array.from(document.querySelectorAll('video,audio')).flatMap((e:any)=>e.srcObject?.getAudioTracks().length?[{paused:e.paused,muted:e.muted,ready:e.readyState,enabled:e.srcObject.getAudioTracks()[0].enabled}]:[])})).catch(()=>null)}));throw error;}finally{for(const p of pages)await p.getByRole('button',{name:'Leave',exact:true}).click({timeout:1000}).catch(()=>{});await context.close();for(const own of isolated)await own.close();network?.close();}
 };
  return groupCase;
 }

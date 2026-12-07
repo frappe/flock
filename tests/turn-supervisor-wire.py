@@ -10,7 +10,6 @@ import secrets
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -99,7 +98,7 @@ def faults(tmp, wire):
                 elif fault in ('paused','brief-deschedule'):
                     if fault=='brief-deschedule':
                         before=json.loads(health.read_text())['heartbeat']
-                        wait_for(lambda:json.loads(health.read_text())['heartbeat']!=before,owner)
+                        wait_for(lambda before=before, health=health: json.loads(health.read_text())['heartbeat'] != before, owner)
                     os.kill(state['supervisorPid'],signal.SIGSTOP)
                     if fault=='brief-deschedule':
                         time.sleep(.13)
@@ -130,7 +129,7 @@ def faults(tmp, wire):
             finally:
                 for a in (allocation,other):
                     a and a.close()
-        with server(tmp) as (replacement,health):
+        with server(tmp) as (_replacement, health):
             if fault!='login':
                 assert json.loads(health.read_text())['generation']!=state['generation']
             recovered=allocate('udp',int(time.time())+20,'recovery')
