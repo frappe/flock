@@ -168,6 +168,8 @@ export class Call {
     rosterQuiescenceMs?: number;
     /** Room admission and preparation join budget in milliseconds. Defaults to 3000. */
     joinBudgetMs?: number;
+    /** Unanswered signaling request timeout in milliseconds. Defaults to 10000. */
+    requestTimeoutMs?: number;
     recovery?: {
       /** Fresh-grant rebuild deadline in milliseconds. Defaults to 60 seconds.
        * With the default, gateway takeover allows 70 seconds for the old owner lease. */
@@ -185,6 +187,8 @@ export class Call {
       throw new RangeError("rosterQuiescenceMs must be a positive timer duration");
     if (options.joinBudgetMs !== undefined && (!Number.isSafeInteger(options.joinBudgetMs) || options.joinBudgetMs < 1 || options.joinBudgetMs > 2147483647))
       throw new RangeError("joinBudgetMs must be a positive timer duration");
+    if (options.requestTimeoutMs !== undefined && (!Number.isSafeInteger(options.requestTimeoutMs) || options.requestTimeoutMs < 1 || options.requestTimeoutMs > 2147483647))
+      throw new RangeError("requestTimeoutMs must be a positive timer duration");
   }
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required" | undefined) => void;
   private authorityRoute?: Readonly<{project:string;room:string;session?:string;incarnation?:number}>;
@@ -932,11 +936,11 @@ export class Call {
       }
     }
   }
-  private request(method: string, data: unknown = {},timeoutMs=10000): Promise<any> {
+  private request(method: string, data: unknown = {},timeoutMs?:number): Promise<any> {
     if (this.resumingSignal){
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
-    return this.sendSignalRequest(method, data, timeoutMs);
+    return this.sendSignalRequest(method, data, timeoutMs??this.options.requestTimeoutMs??10000);
   }
   private sendSignalRequest(method: string, data: unknown, timeoutMs: number): Promise<any> {
     if (this.socket?.readyState !== WebSocket.OPEN) {

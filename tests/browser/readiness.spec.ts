@@ -2,8 +2,8 @@ import {test, expect, type Page} from '@playwright/test';
 import {observeJoins,joinObservations,joinNetworkObservations} from './join-observations';
 test.describe.configure({mode:'parallel'});
 const demo='http://127.0.0.1:7881';
-async function join(page: Page, room: string, subject: string) {
-  await page.goto(demo);
+async function join(page: Page, room: string, subject: string, requestTimeoutMs?: number) {
+  await page.goto(requestTimeoutMs ? `${demo}?requestTimeout=${requestTimeoutMs}` : demo);
   await page.locator('#room').fill(room);
   await page.locator('#subject').fill(subject);
   const start=Date.now();let grantAt=0,joined=false;
@@ -75,10 +75,13 @@ test('permanent readiness failure reports exhaustion and leaves zero server Cons
 });
 
 for(const method of ['consume','resume']) test(`lost ${method} reply is cleaned up before retry and real media flows`,async({browser})=>{
+ // A 10s unanswered-request wait is the production default; this test only
+ // needs to observe the timeout rollback, so 2.5s keeps the same retry path
+ // without blocking the suite for the full default window.
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();let dropped=false;
  await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();const resumes=new Set<number>();socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method===method)resumes.add(m.id);server.send(raw);});server.onMessage(raw=>{const m=JSON.parse(String(raw));if(resumes.has(m.id)&&!dropped){dropped=true;return;}socket.send(raw);});});
  try{
-  const room='lost-readiness-'+crypto.randomUUID();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();await a.locator('#camera').click();
+  const room='lost-readiness-'+crypto.randomUUID();await join(a,room,'a');await join(b,room,'b',2500);await a.locator('#mic').click();await a.locator('#camera').click();
   await expect.poll(()=>dropped).toBe(true);
   await expect.poll(()=>b.evaluate(async()=> (await (window as any).finch.inboundStats()).filter((s:any)=>s.bytesReceived>0).length),{timeout:20000}).toBe(2);
   await flowing(b);

@@ -1,6 +1,8 @@
 import { AuthorizationError, Call } from "@finch/core";
 const params = new URLSearchParams(location.search);
+const requestTimeout = Number(params.get("requestTimeout"));
 const call = new Call({
+  requestTimeoutMs: Number.isSafeInteger(requestTimeout) && requestTimeout > 0 ? requestTimeout : undefined,
   recovery: params.has("recovery") ? {
     recapture: true,
     freshGrant: async (_reason, signal) => {

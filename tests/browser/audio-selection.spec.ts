@@ -1,5 +1,5 @@
 import {demoOrigin,turnUdpUrl} from './stack-urls';
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
 test('louder fourth microphone replaces a selected speaker within one second without deselection repairs',async({browser})=>{
@@ -13,8 +13,11 @@ test('louder fourth microphone replaces a selected speaker within one second wit
  const fullHealth=process.env.SPEAKER_FULL_HEALTH==='1',diagnosticDelayMs=Number(process.env.SPEAKER_DIAGNOSTIC_DELAY_MS??0),evidenceMs:number[]=[],signal:any[]=[];let loudAt=0,closing=false;
  try{
   const room='selection-'+Date.now();
-  for(let i=0;i<5;i++){
-   const p=await context.newPage();pages.push(p);
+  // Page load and route setup are the slow part; overlap them for all five
+  // pages. Publications still start in level order (quiet fourth last) so the
+  // initial selection proof is unchanged.
+  const setUp=async(i:number)=>{
+   const p=await context.newPage();
    await p.routeWebSocket('**/signal',socket=>{
     const server=socket.connectToServer(),pending=new Map<number,number>();let queue=Promise.resolve();
     if(i===4)pauseAudio=id=>server.send(JSON.stringify({id:999999,method:'testPauseConsumer',data:{consumerId:id}}));
@@ -39,14 +42,22 @@ test('louder fourth microphone replaces a selected speaker within one second wit
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
    await p.goto(demoOrigin);
    await p.evaluate((i)=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=[.04,.08,.16,.01][i]??0;osc.connect(gain).connect(dest);osc.start();(window as any).speakerGain=gain;(window as any).speakerContext=ctx;navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream;};},i);
+   return p;
+  };
+  pages.push(...await Promise.all([0,1,2,3,4].map(setUp)));
+  const joinPage=async(p:Page,i:number)=>{
    await p.locator('#room').fill(room);await p.locator('#subject').fill('speaker-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');if(i<4){await p.evaluate(()=>{const b=document.createElement('button');b.id='start-speaker';b.textContent='Start speaker';b.onclick=()=>{void (window as any).speakerContext.resume();};document.body.append(b);});await p.locator('#start-speaker').click();await expect.poll(()=>p.evaluate(()=>(window as any).speakerContext.state)).toBe('running');await p.locator('#mic').click();}
-  }
+  };
+  for(let i=0;i<5;i++)await joinPage(pages[i],i);
   const receiver=pages[4];const sample=()=>receiver.evaluate(async()=>(window as any).finch.inboundStats());
   const ids=await Promise.all(pages.slice(0,4).map(p=>p.evaluate(async()=>(await (window as any).finch.mediaInventory()).producers[0].id)));
-  await expect.poll(async()=>(await sample()).filter((s:any)=>s.bytesReceived>0).length).toBe(3);
+  await expect.poll(async()=>(await sample()).filter((s:any)=>s.bytesReceived>0).length,{intervals:[50]}).toBe(3);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3])).toBe(false);
-  console.log('SPEAKER_IDS',ids);await receiver.waitForTimeout(1000);
-  await receiver.waitForTimeout(300);expect(consumeAttempts.includes(ids[3])).toBe(false);
+  console.log('SPEAKER_IDS',ids);
+  // A short quiet window (two 250ms speaker-selection frames) is enough to prove
+  // the quiet fourth microphone was never requested before the loud switch.
+  await receiver.waitForTimeout(600);
+  expect(consumeAttempts.includes(ids[3])).toBe(false);
   const began=loudAt=Date.now();await pages[3].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
   const switchMs=Date.now()-began;console.log('SPEAKER_SWITCH_MS',switchMs);expect(switchMs).toBeLessThan(1000);
@@ -57,7 +68,11 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   console.log('SPEAKER_TIMING_PROOF',JSON.stringify({fullHealth,diagnosticDelayMs,began,switchMs,quietSwitchMs,evidenceMs,signal}));
   // Focused distribution runs keep the same setup, switches and latency budget.
   if(process.env.SPEAKER_TIMING_ONLY==='1')return;
-  await receiver.waitForTimeout(5000);
+  // The warm pool is already present; wait for its third Consumer instead of a
+  // fixed 5s settle, then keep a short quiet window for a delayed deselect
+  // repair to surface before asserting that none occurred.
+  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length,{timeout:3000,intervals:[50]}).toBe(3);
+  await receiver.waitForTimeout(750);
   const report=JSON.parse(await receiver.evaluate(async()=>(window as any).finch.exportDiagnostics()));
   expect(report.recovery.filter((e:any)=>e.action==='recreate_consumer')).toHaveLength(0);
   expect((await receiver.evaluate(async()=>(window as any).finch.mediaInventory())).consumers).toHaveLength(3);

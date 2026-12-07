@@ -15,43 +15,42 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
-// Measured test-body seconds from CI run 47714206549 with two workers per
-// shard, then reduced for the redundant waits removed from video-health,
-// repair-authority, video-receive-health, authority-wire and metering. Every
-// spec still runs the same assertions; only repeated observation windows were
-// dropped. group-calls carries a few seconds of headroom because the
-// multi-participant observation runs in bounded receiver batches. New files
-// default to 8s so they are always covered and never unbalance a shard silently.
+// Measured test-body seconds (plus the trims in readiness, live-captions,
+// guests-lobby and audio-selection) from warm-cache run 47718241368 attempt 2.
+// The previous table underestimated video-health and guests-lobby, which made
+// shard 1 the longest job. Only waits that duplicated an observation were
+// removed; every spec keeps its assertions. New files default to 8s so they are
+// always covered and never unbalance a shard silently.
 const weights = {
   'activation.spec.ts': 4,
-  'audio-selection.spec.ts': 18,
+  'audio-selection.spec.ts': 13,
   'audio-startup.spec.ts': 5,
   'authority-fault.spec.ts': 2,
-  'authority-wire.spec.ts': 30,
+  'authority-wire.spec.ts': 32,
   'camera-publish.spec.ts': 5,
   'central-local.spec.ts': 1,
-  'daily-features.spec.ts': 21,
+  'daily-features.spec.ts': 22,
   'decode-stall.spec.ts': 10,
   'diagnostics.spec.ts': 6,
   'frameworks.spec.ts': 6,
-  'group-calls.spec.ts': 30,
-  'group-calls-large.spec.ts': 45,
+  'group-calls.spec.ts': 29,
+  'group-calls-large.spec.ts': 37,
   'group-join.spec.ts': 7,
   'group-mixed.spec.ts': 1,
   'group-screen.spec.ts': 4,
   'group-speaker.spec.ts': 4,
-  'guests-lobby.spec.ts': 20,
+  'guests-lobby.spec.ts': 22,
   'health-signaling.spec.ts': 3,
   'health-snapshot.spec.ts': 4,
-  'inventory-faults.spec.ts': 16,
+  'inventory-faults.spec.ts': 17,
   'inventory-race.spec.ts': 10,
   'layer-continuity.spec.ts': 5,
-  'lease-fanout.spec.ts': 22,
+  'lease-fanout.spec.ts': 18,
   'lifecycle.spec.ts': 4,
-  'live-captions.spec.ts': 39,
-  'lost-join-reply.spec.ts': 9,
+  'live-captions.spec.ts': 22,
+  'lost-join-reply.spec.ts': 12,
   'low-fps-layers.spec.ts': 1,
-  'media-health.spec.ts': 12,
+  'media-health.spec.ts': 11,
   'media.spec.ts': 2,
   'metering.spec.ts': 24,
   'moderation.spec.ts': 5,
@@ -59,39 +58,38 @@ const weights = {
   'platform-hooks.spec.ts': 7,
   'playback-lifecycle.spec.ts': 1,
   'publication.spec.ts': 3,
-  'readiness.spec.ts': 27,
+  'readiness.spec.ts': 12,
   'receive-health.spec.ts': 7,
   'receive-stats.spec.ts': 2,
   'recovery-crash.spec.ts': 1,
   'recovery-storm.spec.ts': 5,
-  'recovery.spec.ts': 16,
+  'recovery.spec.ts': 17,
   'renewal.spec.ts': 4,
-  'repair-authority.spec.ts': 20,
+  'repair-authority.spec.ts': 23,
   'room-collaboration.spec.ts': 7,
   'roster.spec.ts': 2,
-  'seamless-renewal.spec.ts': 28,
-  'sharded-media.spec.ts': 12,
+  'seamless-renewal.spec.ts': 29,
+  'sharded-media.spec.ts': 16,
   'simulcast-fallback.spec.ts': 4,
-  'small-session.spec.ts': 10,
+  'small-session.spec.ts': 12,
   'video-demand.spec.ts': 17,
-  'video-health.spec.ts': 88,
-  'video-receive-health.spec.ts': 50,
+  'video-health.spec.ts': 100,
+  'video-receive-health.spec.ts': 52,
   'worker-failure.spec.ts': 8,
 };
 const defaultWeight = 8;
 const weightOf = name => weights[name] ?? defaultWeight;
 
-// Explicit three-shard membership (run 47717315390 measured 123s suites on
-// shards 1 and 3 and 135s on shard 2). Playwright re-sorts the spec arguments
-// we hand `playwright test`, so membership is all this plan controls: execution
+// Explicit three-shard membership. Playwright re-sorts the spec arguments we
+// hand `playwright test`, so membership is all this plan controls: execution
 // follows alphabetical file order — the first file starts on worker 0, the
 // second on worker 1, and each worker takes the next file as it frees up.
 // `makespan()` replays exactly that order, so the seconds it prints are the
-// timeline CI actually sees. Run 47717315390 ended shard 2 with
-// seamless-renewal dispatched beside video-receive-health, which starved the
-// three strict 300ms renewal windows (366ms) and stretched the suite to 135s.
-// Body weights are 230/230/238 seconds and no shard keeps a second video suite
-// adjacent to seamless-renewal's window.
+// timeline CI actually sees. Warm-cache run 47718241368 attempt 2 measured
+// 258.5/230.0/238.6 body seconds and 136/129/125s suites; after the four wait
+// trims the weights below total 225/227/229 and inventory-race, frameworks and
+// room-collaboration move from the long shards into shard 2. All three sort
+// before seamless-renewal, so they cannot overlap its strict renewal windows.
 //
 // 1. video-health ('v') is the only video-heavy suite here, so it dispatches
 //    near the end of the alphabetical order and shares that window with nothing
@@ -101,7 +99,7 @@ const weightOf = name => weights[name] ?? defaultWeight;
 //    its three strict renewal windows overlap only the authority/renewal tail —
 //    readiness, receive-health, recovery-storm, repair-authority — never a
 //    competitor decoding video.
-// 3. group-calls-large ('g') dispatches at ~10s and is finished by ~55s, long
+// 3. group-calls-large ('g') dispatches first and is finished by ~45s, long
 //    before video-receive-health ('v') starts at the very end, so the ten-peer
 //    decode never competes with the receive-health video suite.
 const plan = [
@@ -120,7 +118,6 @@ const plan = [
     'audio-selection.spec.ts',
     'inventory-faults.spec.ts',
     'media-health.spec.ts',
-    'inventory-race.spec.ts',
     'worker-failure.spec.ts',
     'renewal.spec.ts',
   ],
@@ -139,12 +136,13 @@ const plan = [
     'decode-stall.spec.ts',
     'receive-health.spec.ts',
     'recovery-storm.spec.ts',
+    'inventory-race.spec.ts',
+    'frameworks.spec.ts',
+    'room-collaboration.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
     'lost-join-reply.spec.ts',
-    'room-collaboration.spec.ts',
-    'frameworks.spec.ts',
     'layer-continuity.spec.ts',
     'camera-publish.spec.ts',
     'audio-startup.spec.ts',
