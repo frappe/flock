@@ -9,11 +9,11 @@ import {AuthoritySupervisor} from './authority/supervisor.js';
 import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
 type Store={call<T=any>(method:string,body:unknown):Promise<T>};
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:mediasoup.types.AudioLevelObserver;lease:number;index:number;participants:number};
-export type SlotState='spawning'|'live'|'evicting'|'dead';
-export class ChannelTimeoutError extends Error{}
+type SlotState='spawning'|'live'|'evicting'|'dead';
+class ChannelTimeoutError extends Error{}
 const nodeIdentity=process.env.FLOCK_NODE_ID||(hostname()||'local').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,64)||'local';
 
-export function configuredMs(name:string,fallback:number,min:number,max:number){
+function configuredMs(name:string,fallback:number,min:number,max:number){
  const raw=process.env[name];
  if(raw===undefined||raw==='')return fallback;
  const value=Number(raw);
@@ -23,7 +23,7 @@ export function configuredMs(name:string,fallback:number,min:number,max:number){
  return value;
 }
 
-export function withChannelTimeout<T>(work:Promise<T>,ms:number,label:string,pauseGraceMs=25):Promise<T>{
+function withChannelTimeout<T>(work:Promise<T>,ms:number,label:string,pauseGraceMs=25):Promise<T>{
  let settled=false;
  let timer:NodeJS.Timeout|undefined;
  let grace:NodeJS.Timeout|undefined;

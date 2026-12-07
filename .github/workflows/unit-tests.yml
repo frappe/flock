@@ -42,6 +42,7 @@ jobs:
       - run: yarn lint
       - run: yarn test:comments
       - run: yarn build
+      - run: yarn knip
       - run: yarn test:unit
 
   service-tests:

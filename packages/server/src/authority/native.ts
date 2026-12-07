@@ -83,8 +83,6 @@ export function streamDeadlines(transport: types.Transport, streamId: string, au
   return armResource(transport, Math.min(authority, sourceLease, destinationLease), streamId);
 }
 
-export const pipeStreamDeadlines = streamDeadlines;
-
 export async function deadlineBatch(updates: Array<()=>Promise<void>>, width=64) {
   const failures:unknown[]=[];
   for(let offset=0;offset<updates.length;offset+=width){

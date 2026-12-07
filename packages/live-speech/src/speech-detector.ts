@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import * as ort from 'onnxruntime-node';
 
-export const SILERO_REVISION = '1e261b036686cd0017d500ee96acd1c4ba572a9d';
-export const SILERO_SHA256 =
+const SILERO_SHA256 =
 	'1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3';
 import {fileURLToPath} from 'node:url';
 const MODEL_PATH = fileURLToPath(new URL('../assets/silero-vad/silero_vad.onnx', import.meta.url));
@@ -22,7 +21,7 @@ export interface SpeechDetector {
 	reset(): void;
 }
 
-export class VadResampler {
+class VadResampler {
 	private history = new Float64Array(64);
 	private inputCount = 0;
 	private outputCount = 0;
@@ -86,10 +85,6 @@ async function session(): Promise<ort.InferenceSession> {
 		});
 	})();
 	return sharedSession;
-}
-
-export async function preloadSpeechDetector(): Promise<void> {
-	await session();
 }
 
 export class SileroSpeechDetector implements SpeechDetector {

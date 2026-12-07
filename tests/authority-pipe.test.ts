@@ -1,7 +1,7 @@
 import {describe,test} from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
-import {bootMs,deadlines,pipeStreamDeadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
+import {bootMs,deadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
 const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 test('RoomPipes authorizes each publication before creating its pipe stream',async()=>{
  const {RoomPipes}=await import('../packages/server/src/pipes.js');

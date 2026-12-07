@@ -14,7 +14,7 @@ Realtime media platform service for FCV2 (Atlas, Central): mediasoup SFU, coturn
 
 - `./scripts/install.sh`, then `./scripts/dev.sh start|stop|status` (`--public` adds a temporary tunnel; don't leave it running).
 - `./scripts/control-bench.sh init|start|stop|status|migrate|test`: control app bench and Python tests.
-- `yarn lint` (`oxlint`, `ruff`, and comment policy), `yarn test:comments`, `yarn build`, `yarn test` (Node; needs the control service running), `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn test:browser`.
+- `yarn lint` (`oxlint`, `ruff`, and comment policy), `yarn test:comments`, `yarn knip`, `yarn build`, `yarn test` (Node; needs the control service running), `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn test:browser`.
 
 Run the relevant tests before claiming work is done, and report actual results.
 

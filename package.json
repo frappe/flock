@@ -10,6 +10,7 @@
   "scripts": {
     "build": "node scripts/build-workspace.mjs",
     "check:comments": "node .github/scripts/comment-policy.mjs check",
+    "knip": "knip",
     "lint": "bash scripts/lint.sh",
     "pack:sdk": "npm pack ./packages/core --pack-destination artifacts",
     "setup": "yarn build && yarn pack:sdk && node scripts/setup-example.mjs",
@@ -29,6 +30,8 @@
     "@types/ws": "8.18.1",
     "@vue/server-renderer": "3.5.45",
     "entities": "8.0.0",
+    "esbuild": "0.25.12",
+    "knip": "6.53.0",
     "oxlint": "1.40.0",
     "parse5": "8.1.1",
     "postcss": "8.5.34",
@@ -37,7 +40,8 @@
     "react-test-renderer": "19.3.1",
     "tsx": "4.20.6",
     "typescript": "5.9.3",
-    "vue": "3.5.45"
+    "vue": "3.5.45",
+    "ws": "8.18.3"
   },
   "type": "module",
   "engines": {

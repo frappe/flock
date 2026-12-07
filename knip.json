@@ -1,0 +1,121 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "tags": [
+    "-lintignore"
+  ],
+  "ignoreExportsUsedInFile": {
+    "interface": true,
+    "type": true
+  },
+  "workspaces": {
+    ".": {
+      "entry": [
+        "scripts/check-captions-pilot.ts",
+        "scripts/check-collaboration-pilot.ts",
+        "scripts/check-daily-pilot.ts",
+        "scripts/check-guests-lobby-pilot.ts",
+        "scripts/check-lobby-refresh-pilot.ts",
+        "scripts/check-pilot-share.ts",
+        "scripts/check-platform-preview-pilot.ts",
+        "scripts/check-ports.mjs",
+        "scripts/check-recording-pilot.ts",
+        "scripts/check-recording.ts",
+        "scripts/check-seamless-renewal-pilot.ts",
+        "scripts/check-stack.mjs",
+        "scripts/check-suite-pilot.ts",
+        "scripts/check-transcription-pilot.ts",
+        "scripts/configure-turn.mjs",
+        "scripts/copy-ui-css.mjs",
+        "scripts/low-fps-feedback.cjs",
+        "scripts/manifest.mjs",
+        "scripts/mediasoup-gateway-heartbeat.cjs",
+        "scripts/metering-throughput-bench.mjs",
+        "scripts/reliability-load.ts",
+        "scripts/reliability-soak.ts",
+        "scripts/suite-pilot-runtime.ts",
+        "scripts/suite-pilot-share.ts",
+        "scripts/udp-buffer-burst.mjs",
+        "scripts/verify-mediasoup-bindings.cjs",
+        "scripts/wait-metering-drain.mjs",
+        "tests/*.test.ts",
+        "tests/browser/sharded-host.mjs",
+        "tests/external/probe.mjs",
+        "tests/fixtures/authority-wire-browser.ts",
+        "tests/fixtures/authority-wire-host.ts",
+        "tests/fixtures/pipe-authority-host.ts",
+        "tests/fixtures/suite-adapter/*.test.ts",
+        "tests/fixtures/suite-adapter/crosshost-browser.mjs",
+        "tests/fixtures/turn-fault-gateway.mts",
+        "tests/fixtures/turn-outage-browser.mts",
+        "tests/load/admission.ts",
+        "tests/load/batch-6-browser.js",
+        "tests/load/batch-6-capture.mjs",
+        "tests/load/batch-6-host.ts",
+        "tests/load/batch-6-local-capture-host.ts",
+        "tests/load/batch-6-local-capture.mjs",
+        "tests/load/batch-6-row.mjs",
+        "tests/load/batch-6-storm.ts",
+        "tests/load/batch-9-host.ts",
+        "tests/load/batch-9-proxy.mjs",
+        "tests/load/batch-9-remote-storm.ts",
+        "tests/load/group-host.ts",
+        "tests/load/native-host.ts",
+        "tests/load/native-publisher-proxy.mjs",
+        "tests/load/native-publisher.mjs",
+        "tests/load/rtp.mjs",
+        "tests/load/sdk-storm-client.ts",
+        "tests/load/sdk-storm.ts",
+        "tests/load/stage-media-host.ts",
+        "tests/load/startup-latency.ts",
+        "tests/load/webrtc-browser.js",
+        "tests/load/webrtc-generator.mjs",
+        "tests/load/webrtc-host.ts",
+        "tests/scripts/*.test.ts",
+        "workers/recording/renderer.ts",
+        "workers/recording/worker.ts"
+      ],
+      "project": [
+        ".github/scripts/**/*.{js,mjs}",
+        "scripts/**/*.{js,mjs,cjs,ts,mts}",
+        "tests/**/*.{js,mjs,cjs,ts,mts}",
+        "workers/recording/**/*.ts",
+        "*.ts"
+      ],
+      "ignoreDependencies": [
+        "oxlint",
+        "mediasoup",
+        "mediasoup-client",
+        "awaitqueue",
+        "playwright",
+        "playwright-core"
+      ],
+      "ignoreBinaries": [
+        "flock"
+      ],
+      "ignoreUnresolved": [
+        "./scripts/suite-pilot.sh",
+        "./scripts/check-stack.sh",
+        "./scripts/control-bench.sh"
+      ],
+      "playwright": {
+        "config": [
+          "playwright*.config.ts",
+          "scripts/low-fps-layers.config.ts",
+          "scripts/renewal-ab.config.ts"
+        ]
+      },
+      "github-actions": false,
+      "vue": false
+    },
+    "packages/server": {
+      "entry": [
+        "src/index.ts",
+        "src/metering/spool-worker.ts",
+        "src/transcription/decoder-worker.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    }
+  }
+}
