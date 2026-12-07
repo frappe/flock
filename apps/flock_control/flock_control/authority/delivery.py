@@ -8,7 +8,6 @@ NO_DELIVERY_TOPICS = (
     'issue_grant', 'consume_grant', 'admit', 'release_connection', 'ensure_session',
     'ensure_room', 'lobby_decision', 'set_role', 'approve_member',
     'usage_checkpoint', 'usage_revision', 'usage_seal',
-    'restrict',  # Historical transaction-test topic.
 )
 
 

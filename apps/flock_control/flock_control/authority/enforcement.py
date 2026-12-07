@@ -181,20 +181,10 @@ def pending(b):
 
 def receipt(b):
     project=b.get('project')
-    # The Outbox row lock alone serializes concurrent receipts for different
-    # generations; no project-wide wait. Legacy callers without a project
-    # still serialize on the same row.
     row=frappe.get_doc('Outbox',b['id'],for_update=True)
-    if project and row.project != project: raise ControlError('scope_mismatch')
+    if not project or row.project != project: raise ControlError('scope_mismatch')
     payload=json.loads(row.payload)
-    # Freeze the assignment roster at command acceptance. A later owner cannot
-    # acknowledge a different execution's native close barrier.
-    assignments=payload.get('assignments')
-    if assignments is None:  # Backward-compatible delivery of existing outbox rows.
-        assignments={}
-        for cid in payload['connections']:
-            generation=frappe.db.get_value('Connection Intent',cid,'generation')
-            if generation: assignments.setdefault(generation,[]).append(cid)
+    assignments=payload['assignments']
     generation=b['generation']
     if assignments and generation not in assignments: raise ControlError('scope_mismatch')
     receipts=json.loads(row.get('assignment_receipts') or '{}')

@@ -109,10 +109,6 @@ def application(environ, start_response):
             if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
                 raise ControlError('invalid_fleet_credentials')
         protocol = environ.get('HTTP_X_FLOCK_PROTOCOL')
-        # Processing workers run apart from control, and those deployed before the
-        # Flock rename still send the old header. Everything else uses the new one.
-        if protocol is None and authenticated_worker:
-            protocol = environ.get('HTTP_X_JETBRIDGE_PROTOCOL')
         if protocol != '1':
             raise ControlError('unsupported_protocol')
         if environ.get('REQUEST_METHOD') != 'POST':
@@ -185,9 +181,9 @@ def application(environ, start_response):
         if getattr(frappe.local, 'db', None):
             frappe.db.rollback()
         import traceback
-        if capture_action is None and recording_action is None:
+        if capture_action is None and recording_action is None and processing_action is None:
             traceback.print_exc()
-        elif recording_action is not None or capture_action in ('start', 'touch', 'stop'):
+        elif recording_action is not None or processing_action is not None or capture_action in ('start', 'touch', 'stop'):
             # Processing requests can contain media and credentials. Log exception
             # locations without the request, exception text, or local variables.
             frame = traceback.extract_tb(error.__traceback__)[-1]

@@ -359,6 +359,7 @@ def test_ledger_revision_rejects_non_numeric_quantity_loudly(database):
 
 def test_recording_maintain_gc_progresses_past_limit_50_without_starvation(database, tmp_path, monkeypatch):
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', uuid.uuid4().hex)
     rec_root = tmp_path / 'recordings'
     now = runs.milliseconds()
     created = []
@@ -391,6 +392,7 @@ def test_recording_maintain_gc_progresses_past_limit_50_without_starvation(datab
 
 def test_recording_maintain_isolates_corrupt_artifact_row_with_bounded_retry_and_quarantine(database, tmp_path, monkeypatch):
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', uuid.uuid4().hex)
     rec_root = tmp_path / 'recordings'
     now = runs.milliseconds()
     bad_cap, bad_run = '0' * 32, '0' * 32
@@ -481,6 +483,7 @@ def test_recording_maintain_isolates_corrupt_artifact_row_with_bounded_retry_and
 def test_recording_maintain_reraises_frappe_deadlock_and_timeout_without_quarantine(database, tmp_path, monkeypatch):
     import pymysql
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', uuid.uuid4().hex)
     rec_root = tmp_path / 'recordings'
     now = runs.milliseconds()
     cap, run_id, win_att = 'c' * 32, 'd' * 32, 'e' * 32

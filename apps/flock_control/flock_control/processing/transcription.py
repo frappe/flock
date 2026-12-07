@@ -260,10 +260,11 @@ def _append(row, body, now):
     # mysqlclient's query logger decodes interpolated SQL as UTF-8. Audio is
     # binary, and private payloads do not belong in SQL debug telemetry.
     # `digest` and `size` describe the decoded PCM the worker verifies.
+    opus_sha = hashlib.sha256(stored).hexdigest() if codec == 'opus' else None
     frappe.db._cursor.execute("""insert into jb_capture_source
-        (capture,id,speaker_id,speaker_name,start_ms,end_ms,digest,size,pcm,codec)
-        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (row.id, source, speaker, name, start, end, sha, len(pcm), stored, codec))
+        (capture,id,speaker_id,speaker_name,start_ms,end_ms,digest,opus_digest,size,pcm,codec)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (row.id, source, speaker, name, start, end, sha, opus_sha, len(pcm), stored, codec))
     binding = body.get('binding')
     if binding is not None:
         connection = _text(binding.get('connection'), 140)
@@ -447,13 +448,15 @@ def _worker(action, body, now):
         runs._end_attempt(run, 'failed' if discard else 'complete', now)
         return _publish(run, row, now)
     source = _key(body, 'source')
-    entry = _row('select pcm,codec,size,digest,transcript from jb_capture_source where capture=%s and id=%s',
+    entry = _row('select pcm,codec,size,digest,opus_digest,transcript from jb_capture_source where capture=%s and id=%s',
                  (row.id, source))
     if not entry:
         raise ControlError('not_found')
     if action == 'source':
         if entry.codec != 'opus':
             return dict(pcm=entry.pcm.hex())
+        if not entry.opus_digest or hashlib.sha256(entry.pcm).hexdigest() != entry.opus_digest:
+            raise ControlError('capture_corrupted')
         pcm = _decode(entry.pcm, entry.size // 2)
         sha = hashlib.sha256(pcm).hexdigest()
         if sha != entry.digest:

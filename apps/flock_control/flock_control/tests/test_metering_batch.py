@@ -171,7 +171,8 @@ def test_legacy_prefix_backfill_preserves_result_conflict_and_retirement():
                status='accepted', result=canonical(result))
         insert('Outbox', operation, project=b['project'], operation=operation, topic='usage_checkpoint',
                payload=canonical(result))
-    assert ledger.accept_batch(dict(checkpoints=[b, tail])) == first
+    with pytest.raises(RuntimeError, match='missing_checkpoint_receipt'):
+        ledger.accept_batch(dict(checkpoints=[b, tail]))
     from flock_control.metering.migrations.checkpoint_receipts import copy_receipts
     from flock_control.benchmark_cleanup import delete_project_rows
 

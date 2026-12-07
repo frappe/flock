@@ -45,9 +45,14 @@ def _root():
     return Path(os.environ.get('FLOCK_DATA_DIR', '.'), 'recordings')
 
 
+_REALM_RE = re.compile(r'^[a-zA-Z0-9._-]{1,64}$')
+
+
 def _realm():
-    # Dev and pilot share Control's database and have distinct filesystem roots.
-    return digest([str(_root().resolve())])
+    realm = os.environ.get('FLOCK_RECORDING_REALM', 'default')
+    if not _REALM_RE.fullmatch(realm):
+        raise ValueError('invalid_recording_realm')
+    return digest([realm])
 
 
 def _media(row, attempt):

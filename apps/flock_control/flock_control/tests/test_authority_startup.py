@@ -21,7 +21,7 @@ def test_health_after_framework_bootstrap_reads_starts_a_fresh_request_transacti
     assert json.loads(b''.join(result))['execution_protocols']==[1,2]
 
 
-def test_processing_workers_deployed_before_the_rename_keep_their_protocol_header(monkeypatch, tmp_path):
+def test_legacy_protocol_header_is_rejected_for_workers_and_fleet(monkeypatch, tmp_path):
     secret = Path(os.environ['FLOCK_DATA_DIR'], 'fleet-secret').read_text().strip()
     (tmp_path / 'processing-workers').mkdir()
     (tmp_path / 'processing-workers' / 'transcription').write_text('k' * 64)
@@ -36,8 +36,9 @@ def test_processing_workers_deployed_before_the_rename_keep_their_protocol_heade
                                   **{'wsgi.input': io.BytesIO(payload)}), lambda value, headers: status.append(value))
         return status[0], json.loads(b''.join(result))
 
-    status, _ = call('/internal/v1/transcription-claim', 'k' * 64, {'pool': 'transcription', 'worker': 'a' * 32})
-    assert status == '200 OK'
-    # A gateway or backend caller still needs the current header.
+    status, body = call('/internal/v1/transcription-claim', 'k' * 64, {'pool': 'transcription', 'worker': 'a' * 32})
+    assert status == '403 Forbidden'
+    assert body['code'] == 'unsupported_protocol'
     status, body = call('/internal/v1/health', secret, {})
+    assert status == '403 Forbidden'
     assert body['code'] == 'unsupported_protocol'

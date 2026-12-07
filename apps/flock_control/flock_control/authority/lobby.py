@@ -153,8 +153,6 @@ def decide(b):
                 from .grants import allowed
                 allowed(claims['project'],claims['room'],current['subject'])
             if not current or current['revision']!=target.get('revision') or current['status']!='waiting' or current['session']!=claims['session'] or current['expires']<=time.time(): raise ControlError('stale_lobby')
-            from .grants import allowed
-            allowed(claims['project'],claims['room'],current['subject'])
             endpoints.require_open(claims['project'],claims['session'],current['subject'],current['endpoint'])
     def apply():
         fence()
