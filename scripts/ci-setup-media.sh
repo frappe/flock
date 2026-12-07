@@ -26,10 +26,15 @@ run_job() { # name command...
 
 media_setup() {
   # Mirrors scripts/install.sh through the verified mediasoup worker, then runs
-  # the remaining independent setup jobs concurrently.
+  # the remaining independent setup jobs concurrently. A warm dependency cache
+  # already has the installed tree and built worker, so skip both slow steps.
   export MEDIASOUP_WORKER_BIN="$PWD/node_modules/mediasoup/worker/out/Release/mediasoup-worker"
-  ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --check-files
-  ./scripts/fetch-mediasoup.sh
+  if [[ "${CI_NODE_DEPS_CACHED:-0}" == 1 && -x "$MEDIASOUP_WORKER_BIN" && -d node_modules/.bin ]]; then
+    printf 'node deps: cached\n'
+  else
+    ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --check-files
+    ./scripts/fetch-mediasoup.sh
+  fi
 
   node_setup() {
     # Build workspace packages once, then pack all five SDK tarballs and build

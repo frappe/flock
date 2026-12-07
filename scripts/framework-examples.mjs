@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 
 const run = (cmd, args, cwd = ".") =>
@@ -45,25 +46,58 @@ await Promise.all(
     const lockText = await readFile(lockPath, "utf8");
     const lock = JSON.parse(lockText);
     try {
-      // Only this checkout's freshly packed tarballs differ from the committed
-      // lockfile, so patch just their integrity instead of letting `npm install
-      // --force` rewrite the whole lock, then let `npm ci` verify the pinned tree.
-      await Promise.all(
-        Object.values(lock.packages ?? {}).map(async (entry) => {
-          if (
-            !entry.resolved?.startsWith("file:") ||
-            !entry.resolved.includes("/artifacts/finch-")
-          ) {
-            return;
-          }
-          entry.integrity = await integrityOf(
-            resolvePath(cwd, entry.resolved.slice("file:".length)),
-          );
-        }),
+      const sdkTarballs = Object.entries(lock.packages ?? {}).filter(
+        ([, entry]) =>
+          entry.resolved?.startsWith("file:") &&
+          entry.resolved.includes("/artifacts/finch-"),
       );
-      await writeFile(lockPath, JSON.stringify(lock, null, 2) + "\n");
-      await run("npm", ["ci", "--no-audit", "--no-fund"], cwd);
-      await run("npm", ["run", "build"], cwd);
+      if (
+        process.env.CI_NODE_DEPS_CACHED === "1" &&
+        existsSync(resolvePath(cwd, "node_modules"))
+      ) {
+        // The restored node_modules holds the committed tree; only this
+        // checkout's packed SDK tarballs differ, so re-extract just those and
+        // skip the full `npm ci` (and the lockfile patch it would need).
+        await Promise.all(
+          sdkTarballs.map(async ([relPath, entry]) => {
+            const dest = resolvePath(cwd, relPath);
+            const tarball = resolvePath(
+              cwd,
+              entry.resolved.slice("file:".length),
+            );
+            await rm(dest, { recursive: true, force: true });
+            await mkdir(dest, { recursive: true });
+            await run("tar", [
+              "-xzf",
+              tarball,
+              "--strip-components=1",
+              "-C",
+              dest,
+            ]);
+          }),
+        );
+        await run("npm", ["run", "build"], cwd);
+      } else {
+        // Only this checkout's freshly packed tarballs differ from the committed
+        // lockfile, so patch just their integrity instead of letting `npm install
+        // --force` rewrite the whole lock, then let `npm ci` verify the pinned tree.
+        await Promise.all(
+          Object.values(lock.packages ?? {}).map(async (entry) => {
+            if (
+              !entry.resolved?.startsWith("file:") ||
+              !entry.resolved.includes("/artifacts/finch-")
+            ) {
+              return;
+            }
+            entry.integrity = await integrityOf(
+              resolvePath(cwd, entry.resolved.slice("file:".length)),
+            );
+          }),
+        );
+        await writeFile(lockPath, JSON.stringify(lock, null, 2) + "\n");
+        await run("npm", ["ci", "--no-audit", "--no-fund"], cwd);
+        await run("npm", ["run", "build"], cwd);
+      }
     } catch (error) {
       console.error(`Example setup failed: ${cwd}`);
       throw error;

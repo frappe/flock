@@ -98,6 +98,20 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+      # Cached installs let ci-setup-media.sh skip yarn install, the mediasoup
+      # worker build, npm ci and the caption decoder download on warm runs.
+      - name: Restore Node and example dependencies
+        id: node-deps-cache
+        if: matrix.suite != 'Python'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: |
+            node_modules
+            examples/two-person/node_modules
+            examples/react-meeting/node_modules
+            examples/vue-meeting/node_modules
+            .dev/captions
+          key: ci-node-deps-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock', 'packages/*/package.json', 'examples/*/package.json', 'examples/*/package-lock.json', 'scripts/fetch-mediasoup.sh', 'scripts/install-caption-decoder.py') }}
       # The Python ledger suite starts a TypeScript spool fixture through Node.
       - name: Install workspace dependencies and control service in parallel
         if: matrix.suite == 'Python'
@@ -139,6 +153,7 @@ jobs:
         env:
           CI_SETUP_PLAYWRIGHT: ${{ matrix.suite == 'Browser' && '1' || '0' }}
           CI_PLAYWRIGHT_CACHED: ${{ steps.playwright-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          CI_NODE_DEPS_CACHED: ${{ steps.node-deps-cache.outputs.cache-hit == 'true' && '1' || '0' }}
           CI_MATRIX_SHARD: ${{ matrix.shard }}
           CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bash scripts/ci-setup-media.sh
@@ -165,6 +180,17 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+      - name: Save Node and example dependencies
+        if: matrix.suite == 'Node integration' && steps.node-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: |
+            node_modules
+            examples/two-person/node_modules
+            examples/react-meeting/node_modules
+            examples/vue-meeting/node_modules
+            .dev/captions
+          key: ci-node-deps-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock', 'packages/*/package.json', 'examples/*/package.json', 'examples/*/package-lock.json', 'scripts/fetch-mediasoup.sh', 'scripts/install-caption-decoder.py') }}
       - name: Start restored control bench
         if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
         env:
