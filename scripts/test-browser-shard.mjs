@@ -15,67 +15,75 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
 
-// Measured test-body seconds (plus the trims in readiness, live-captions,
-// guests-lobby and audio-selection) from warm-cache run 47718241368 attempt 2.
-// The previous table underestimated video-health and guests-lobby, which made
-// shard 1 the longest job. Only waits that duplicated an observation were
-// removed; every spec keeps its assertions. New files default to 8s so they are
-// always covered and never unbalance a shard silently.
+// Measured test-body seconds from warm-cache run 47721282600 (all 7 CI jobs
+// green). Every value is the sum of that file's Playwright test durations in
+// that run; opt-in process-fault specs that were skipped weigh 0. New files
+// default to 8s so they are always covered and never unbalance a shard
+// silently.
 const weights = {
-  'activation.spec.ts': 4,
-  'audio-selection.spec.ts': 13,
-  'audio-startup.spec.ts': 5,
-  'authority-fault.spec.ts': 2,
-  'authority-wire.spec.ts': 32,
-  'camera-publish.spec.ts': 5,
-  'central-local.spec.ts': 1,
-  'daily-features.spec.ts': 22,
-  'decode-stall.spec.ts': 10,
-  'diagnostics.spec.ts': 6,
-  'frameworks.spec.ts': 6,
-  'group-calls.spec.ts': 29,
-  'group-calls-large.spec.ts': 37,
-  'group-join.spec.ts': 7,
-  'group-mixed.spec.ts': 1,
-  'group-screen.spec.ts': 4,
-  'group-speaker.spec.ts': 4,
-  'guests-lobby.spec.ts': 22,
-  'health-signaling.spec.ts': 3,
-  'health-snapshot.spec.ts': 4,
-  'inventory-faults.spec.ts': 17,
-  'inventory-race.spec.ts': 10,
-  'layer-continuity.spec.ts': 5,
-  'lease-fanout.spec.ts': 18,
-  'lifecycle.spec.ts': 4,
-  'live-captions.spec.ts': 22,
-  'lost-join-reply.spec.ts': 12,
-  'low-fps-layers.spec.ts': 1,
-  'media-health.spec.ts': 11,
-  'media.spec.ts': 2,
-  'metering.spec.ts': 24,
-  'moderation.spec.ts': 5,
-  'permission-renewal.spec.ts': 4,
-  'platform-hooks.spec.ts': 7,
-  'playback-lifecycle.spec.ts': 1,
-  'publication.spec.ts': 3,
-  'readiness.spec.ts': 12,
-  'receive-health.spec.ts': 7,
-  'receive-stats.spec.ts': 2,
-  'recovery-crash.spec.ts': 1,
-  'recovery-storm.spec.ts': 5,
-  'recovery.spec.ts': 17,
-  'renewal.spec.ts': 4,
-  'repair-authority.spec.ts': 23,
-  'room-collaboration.spec.ts': 7,
-  'roster.spec.ts': 2,
-  'seamless-renewal.spec.ts': 29,
-  'sharded-media.spec.ts': 16,
-  'simulcast-fallback.spec.ts': 4,
-  'small-session.spec.ts': 12,
-  'video-demand.spec.ts': 17,
-  'video-health.spec.ts': 100,
-  'video-receive-health.spec.ts': 52,
-  'worker-failure.spec.ts': 8,
+  'activation.spec.ts': 2.3,
+  'audio-selection.spec.ts': 14.2,
+  'audio-startup.spec.ts': 3.8,
+  'authority-fault.spec.ts': 0,
+  'authority-wire.spec.ts': 38.1,
+  'camera-publish.spec.ts': 7.8,
+  'central-local.spec.ts': 0,
+  'daily-features.spec.ts': 25.1,
+  'decode-stall.spec.ts': 10.9,
+  'diagnostics.spec.ts': 8.1,
+  'frameworks.spec.ts': 4.5,
+  'group-calls.spec.ts': 39.1,
+  'group-calls-large.spec.ts': 29.4,
+  'group-join.spec.ts': 11.5,
+  'group-mixed.spec.ts': 0,
+  'group-screen.spec.ts': 3.3,
+  'group-speaker.spec.ts': 4.0,
+  'guests-lobby.spec.ts': 34.3,
+  'health-signaling.spec.ts': 4.7,
+  'health-snapshot.spec.ts': 6.2,
+  'inventory-faults.spec.ts': 22.2,
+  'inventory-race.spec.ts': 8.2,
+  'layer-continuity.spec.ts': 4.7,
+  'lease-fanout.spec.ts': 21.3,
+  'lifecycle.spec.ts': 3.3,
+  'live-captions.spec.ts': 22.9,
+  'lost-join-reply.spec.ts': 10.1,
+  'low-fps-layers.spec.ts': 0,
+  'media-health.spec.ts': 12.2,
+  'media.spec.ts': 2.12,
+  'metering.spec.ts': 23.8,
+  'moderation.spec.ts': 5.6,
+  'permission-renewal.spec.ts': 5.7,
+  'platform-hooks.spec.ts': 8.174,
+  'playback-lifecycle.spec.ts': 0.21,
+  'publication.spec.ts': 2.878,
+  'readiness.spec.ts': 13.5,
+  'receive-health.spec.ts': 7.5,
+  'receive-stats.spec.ts': 1.9,
+  'recovery-crash.spec.ts': 0,
+  'recovery-storm.spec.ts': 5.2,
+  'recovery.spec.ts': 14.4,
+  'renewal.spec.ts': 5.8,
+  'repair-authority.spec.ts': 24.8,
+  'room-collaboration.spec.ts': 6.831,
+  'roster.spec.ts': 2.739,
+  'seamless-renewal.spec.ts': 32.6,
+  'sharded-media.spec.ts': 12.2,
+  'simulcast-fallback.spec.ts': 4.2,
+  'small-session.spec.ts': 10.3,
+  'video-demand.spec.ts': 16.7,
+  'video-health.spec.ts': 102.1,
+  'video-receive-health.spec.ts': 49.0,
+  'worker-failure.spec.ts': 10.3,
+};
+// Tests per file for the parallel-mode specs that dominate the tail. Playwright
+// hands each test to the next free worker, so video-health and
+// video-receive-health finish in roughly weight/workers instead of occupying one
+// worker for the whole weight. The printed "parallel-file makespan" uses this
+// map; the alphabetical timeline keeps files atomic so both views are visible.
+const parallelTests = {
+  'video-health.spec.ts': 8,
+  'video-receive-health.spec.ts': 5,
 };
 const defaultWeight = 8;
 const weightOf = name => weights[name] ?? defaultWeight;
@@ -85,31 +93,27 @@ const weightOf = name => weights[name] ?? defaultWeight;
 // follows alphabetical file order — the first file starts on worker 0, the
 // second on worker 1, and each worker takes the next file as it frees up.
 // `makespan()` replays exactly that order, so the seconds it prints are the
-// timeline CI actually sees. Warm-cache run 47718241368 attempt 2 measured
-// 258.5/230.0/238.6 body seconds and 136/129/125s suites; after the four wait
-// trims the weights below total 225/227/229 and inventory-race, frameworks and
-// room-collaboration move from the long shards into shard 2. All three sort
-// before seamless-renewal, so they cannot overlap its strict renewal windows.
+// timeline CI actually sees. Warm-cache run 47721282600 measured
+// 258.4/257.8/204.6 body seconds and 135/150/109s suites. This plan redistributes
+// the same 720.8s to 240.5/239.3/241.0 and keeps every spec exactly once.
 //
-// 1. video-health ('v') is the only video-heavy suite here, so it dispatches
-//    near the end of the alphabetical order and shares that window with nothing
-//    heavier than worker-failure. No ten-peer group suite runs in this shard, so
-//    the 3s detector windows and the 9s transport-repair budget keep their CPU.
-// 2. Shard 2 holds no video-* spec at all. seamless-renewal ('s') is last, so
-//    its three strict renewal windows overlap only the authority/renewal tail —
-//    readiness, receive-health, recovery-storm, repair-authority — never a
-//    competitor decoding video.
-// 3. group-calls-large ('g') dispatches first and is finished by ~45s, long
-//    before video-receive-health ('v') starts at the very end, so the ten-peer
-//    decode never competes with the receive-health video suite.
+// 1. video-health ('v') is the only video-heavy suite here. Its eight tests are
+//    parallel, so both workers share the tail instead of one worker blocking for
+//    102s; the other files are light enough to keep the body near 240s. No
+//    ten-peer group suite runs in this shard, so the 3s
+//    detector windows and the 9s transport-repair budget keep their CPU.
+// 2. Shard 2 holds no video-* spec at all. seamless-renewal ('s') is the last
+//    heavy file, and sharded-media, small-session and worker-failure all sort
+//    after it. Those three occupy the other worker while the renewal runs,
+//    replacing the old 15s dead tail with <=3s of idle time.
+// 3. group-calls-large ('g') finishes by ~50s, while video-demand and
+//    video-receive-health ('v') start after ~84s, so the ten-peer decode never
+//    competes with either receive-health video suite.
 const plan = [
   [
     'video-health.spec.ts',
     'platform-hooks.spec.ts',
-    'diagnostics.spec.ts',
-    'group-screen.spec.ts',
     'health-snapshot.spec.ts',
-    'simulcast-fallback.spec.ts',
     'lifecycle.spec.ts',
     'roster.spec.ts',
     'recovery-crash.spec.ts',
@@ -117,50 +121,53 @@ const plan = [
     'guests-lobby.spec.ts',
     'audio-selection.spec.ts',
     'inventory-faults.spec.ts',
+    'layer-continuity.spec.ts',
+    'group-screen.spec.ts',
     'media-health.spec.ts',
-    'worker-failure.spec.ts',
     'renewal.spec.ts',
   ],
   [
     'seamless-renewal.spec.ts',
     'readiness.spec.ts',
     'health-signaling.spec.ts',
+    'audio-startup.spec.ts',
     'media.spec.ts',
     'playback-lifecycle.spec.ts',
     'group-join.spec.ts',
     'live-captions.spec.ts',
     'authority-wire.spec.ts',
     'group-calls.spec.ts',
-    'daily-features.spec.ts',
-    'repair-authority.spec.ts',
     'decode-stall.spec.ts',
     'receive-health.spec.ts',
-    'recovery-storm.spec.ts',
     'inventory-race.spec.ts',
     'frameworks.spec.ts',
     'room-collaboration.spec.ts',
+    'sharded-media.spec.ts',
+    'small-session.spec.ts',
+    'worker-failure.spec.ts',
   ],
   [
     'group-calls-large.spec.ts',
     'lost-join-reply.spec.ts',
-    'layer-continuity.spec.ts',
     'camera-publish.spec.ts',
-    'audio-startup.spec.ts',
     'moderation.spec.ts',
     'group-speaker.spec.ts',
     'activation.spec.ts',
     'permission-renewal.spec.ts',
+    'recovery-storm.spec.ts',
     'publication.spec.ts',
     'authority-fault.spec.ts',
     'receive-stats.spec.ts',
     'central-local.spec.ts',
     'low-fps-layers.spec.ts',
     'group-mixed.spec.ts',
+    'simulcast-fallback.spec.ts',
     'metering.spec.ts',
+    'diagnostics.spec.ts',
+    'daily-features.spec.ts',
+    'repair-authority.spec.ts',
     'video-demand.spec.ts',
     'recovery.spec.ts',
-    'sharded-media.spec.ts',
-    'small-session.spec.ts',
     'video-receive-health.spec.ts',
   ],
 ];
@@ -222,9 +229,10 @@ if (total === 3) {
 // above. Each worker takes the next file as it frees up; replaying that
 // assignment over the sorted list shows the real two-worker makespan instead of
 // total weight / 2 (which hides the tail that one worker inherits).
+const workerCount = () => Math.max(1, Number(process.env.PLAYWRIGHT_WORKERS || 2));
+
 function timeline(order) {
-  const workers = Math.max(1, Number(process.env.PLAYWRIGHT_WORKERS || 2));
-  const free = Array.from({length: workers}, () => 0);
+  const free = Array.from({length: workerCount()}, () => 0);
   return [...order].sort().map(name => {
     const at = free.indexOf(Math.min(...free));
     const start = free[at];
@@ -233,19 +241,49 @@ function timeline(order) {
   });
 }
 
+// The atomic timeline above overstates files that run their tests in parallel:
+// video-health occupies one worker for 102s there, but in reality each of its
+// eight tests goes to whichever worker frees first. Expand those files into
+// test-sized blocks so the shared tail is visible.
+function parallelTimeline(order) {
+  const free = Array.from({length: workerCount()}, () => 0);
+  return [...order].sort().flatMap(name => {
+    const tests = parallelTests[name] ?? 1;
+    const each = weightOf(name) / tests;
+    return Array.from({length: tests}, (_, test) => {
+      const at = free.indexOf(Math.min(...free));
+      const start = free[at];
+      free[at] += each;
+      return {name, test: tests > 1 ? test + 1 : null, worker: at, start, end: free[at]};
+    });
+  });
+}
+
 const makespan = order => Math.max(...timeline(order).map(row => row.end));
+const parallelMakespan = order => Math.max(...parallelTimeline(order).map(row => row.end));
+
+function tailIdle(order) {
+  const ends = Array.from({length: workerCount()}, () => 0);
+  for (const row of parallelTimeline(order)) ends[row.worker] = Math.max(ends[row.worker], row.end);
+  return Math.max(...ends) - Math.min(...ends);
+}
 
 if (hasFrameworks) {
   process.exit(shards[index - 1].files.includes('frameworks.spec.ts') ? 0 : 1);
 }
 
 if (print) {
-  for (const [offset, shard] of shards.entries()) {
-    console.log(`Shard ${offset + 1}/${total}: weight=${shard.weight} alphabetical makespan=${makespan(shard.files)}s`);
-    timeline(shard.files).forEach((row, position) =>
-      console.log(`  ${position + 1}. w${row.worker} ${String(row.start).padStart(3)}→${String(row.end).padStart(3)}s ${row.name} (${weightOf(row.name)}s)`),
-    );
+  if (total === 3) {
+    const assignedNames = shards.flatMap(shard => shard.files);
+    const missing = files.filter(name => !assignedNames.includes(name));
+    const duplicates = assignedNames.filter((name, position) => assignedNames.indexOf(name) !== position);
+    console.log(`Plan: ${assignedNames.length}/${files.length} specs assigned, ${duplicates.length} duplicates, ${missing.length} missing, total weight=${shards.reduce((sum, shard) => sum + shard.weight, 0).toFixed(1)}s`);
   }
+  const shard = shards[index - 1];
+  console.log(`Shard ${index}/${total}: weight=${shard.weight.toFixed(1)}s alphabetical makespan=${makespan(shard.files).toFixed(1)}s parallel-file makespan=${parallelMakespan(shard.files).toFixed(1)}s tail idle=${tailIdle(shard.files).toFixed(1)}s`);
+  timeline(shard.files).forEach((row, position) =>
+    console.log(`  ${position + 1}. w${row.worker} ${row.start.toFixed(1).padStart(4)}→${row.end.toFixed(1).padStart(4)}s ${row.name} (${weightOf(row.name).toFixed(1)}s)`),
+  );
   process.exit(0);
 }
 
