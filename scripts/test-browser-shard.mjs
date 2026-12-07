@@ -77,11 +77,12 @@ const weights = {
   'worker-failure.spec.ts': 10.3,
 };
 // Tests per file for the parallel-mode specs that dominate the tail. Playwright
-// hands each test to the next free worker, so video-health and
-// video-receive-health finish in roughly weight/workers instead of occupying one
+// hands each test to the next free worker, so video-health, video-receive-health
+// and sharded-media finish in roughly weight/workers instead of occupying one
 // worker for the whole weight. The printed "parallel-file makespan" uses this
 // map; the alphabetical timeline keeps files atomic so both views are visible.
 const parallelTests = {
+  'sharded-media.spec.ts': 4,
   'video-health.spec.ts': 8,
   'video-receive-health.spec.ts': 5,
 };
@@ -95,24 +96,27 @@ const weightOf = name => weights[name] ?? defaultWeight;
 // `makespan()` replays exactly that order, so the seconds it prints are the
 // timeline CI actually sees. Warm-cache run 47721282600 measured
 // 258.4/257.8/204.6 body seconds and 135/150/109s suites. This plan redistributes
-// the same 720.8s to 240.5/239.3/241.0 and keeps every spec exactly once.
+// the same 720.8s to 244.5/235.2/241.0 and keeps every spec exactly once.
 //
 // 1. video-health ('v') is the only video-heavy suite here. Its eight tests are
 //    parallel, so both workers share the tail instead of one worker blocking for
 //    102s; the other files are light enough to keep the body near 240s. No
 //    ten-peer group suite runs in this shard, so the 3s
 //    detector windows and the 9s transport-repair budget keep their CPU.
-// 2. Shard 2 holds no video-* spec at all. seamless-renewal ('s') is the last
-//    heavy file, and sharded-media, small-session and worker-failure all sort
-//    after it. Those three occupy the other worker while the renewal runs,
-//    replacing the old 15s dead tail with <=3s of idle time.
+//    sharded-media lives here, not in shard 2: its four multi-worker mediasoup
+//    tests must never start while seamless-renewal's seven workers are holding
+//    the strict 300ms gap budget. platform-hooks moved the other way to keep
+//    the shard totals where they were.
+// 2. Shard 2 holds no video-* spec, no group-calls-large and no sharded-media.
+//    seamless-renewal ('s') is the last heavy file; only the single-process
+//    small-session and worker-failure sort after it, so they run on the other
+//    worker while the renewal holds CPU and the tail stays under 10s.
 // 3. group-calls-large ('g') finishes by ~50s, while video-demand and
 //    video-receive-health ('v') start after ~84s, so the ten-peer decode never
 //    competes with either receive-health video suite.
 const plan = [
   [
     'video-health.spec.ts',
-    'platform-hooks.spec.ts',
     'health-snapshot.spec.ts',
     'lifecycle.spec.ts',
     'roster.spec.ts',
@@ -125,6 +129,7 @@ const plan = [
     'group-screen.spec.ts',
     'media-health.spec.ts',
     'renewal.spec.ts',
+    'sharded-media.spec.ts',
   ],
   [
     'seamless-renewal.spec.ts',
@@ -142,7 +147,7 @@ const plan = [
     'inventory-race.spec.ts',
     'frameworks.spec.ts',
     'room-collaboration.spec.ts',
-    'sharded-media.spec.ts',
+    'platform-hooks.spec.ts',
     'small-session.spec.ts',
     'worker-failure.spec.ts',
   ],

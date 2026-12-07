@@ -104,11 +104,14 @@ test('ten six-person admissions deliver decoded video and rotating-speaker audio
   for(let sample=0;sample<10;sample++){
    await Promise.all(stable.map((p,i)=>p.evaluate(active=>{(window as any).lobbyTone.gain.gain.value=active ? .15 : 0},i===sample%stable.length)));
    const waiter=await guest(sample);
-   if(sample<9)void guest(sample+1);
    const previous=(await snap(host.p)).lobbyRevision??0,arrived=Date.now();await waiter.enter();
    await expect.poll(async()=>(await snap(host.p)).lobbyRevision??0,{intervals:[10],timeout:1000}).toBeGreaterThan(previous);
    const freshness=Date.now()-arrived;
    await expect.poll(async()=>(await snap(waiter.p)).admission?.status,{intervals:[10],timeout:2000}).toBe('waiting');
+   // Prefetch the next applicant only after both freshness gates: a concurrent
+   // page load plus its grant would starve this host page inside the 1000ms
+   // lobby-revision window measured above.
+   if(sample<9)void guest(sample+1);
    const entry=await host.p.evaluate(async()=>((await (window as any).finch.lobbySnapshot()).waiting)[0]);
    await host.p.evaluate(entry=>{const w=window as any,button=document.createElement('button');button.id='admit-timing';button.textContent='Admit';button.onclick=()=>{w.admitClicked=Date.now();w.finch.decideLobby('admit',[entry])};document.body.append(button)},entry);
    // Observe decoded media inside the admitted browser, independently of join state.
