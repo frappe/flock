@@ -1,4 +1,7 @@
+import { mkdir } from "node:fs/promises";
 import { runCommand, setupExample } from "./setup-example.mjs";
+
+await mkdir("artifacts", { recursive: true });
 
 await Promise.all(
   ["core", "react", "vue", "react-ui", "vue-ui"].map((name) =>
