@@ -107,8 +107,6 @@ services() {
   for i in {1..100}; do "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
   "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null
   if ! alive redis; then
-    # Let Redis own its pidfile instead of racing the shell's `$!`: setsid may
-    # fork, and whichever writer landed last would decide liveness.
     rm -f "$BENCH/redis.pid"
     (cd "$BENCH"; exec setsid nohup redis-server --bind 127.0.0.1 --port "$CONTROL_REDIS_PORT" --save '' --appendonly no --pidfile "$BENCH/redis.pid") >"$BENCH/logs/redis.log" 2>&1 < /dev/null &
   fi

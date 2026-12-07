@@ -1468,19 +1468,11 @@ export class Call {
     this.consumeRequestsInFlight.delete(recv);
     this.flushConsumeBatch(recv);
   }
-  /** Hold consume options until every concurrent consume reply on this transport
-   * has arrived, then give them to mediasoup-client in one task. That turns
-   * concurrent consumes into a single receive SDP negotiation rather than one
-   * answer per Producer. The deadline keeps one slow reply from stalling the
-   * rest beyond the join budget. */
   private queueConsumer(recv:types.Transport,options:any):Promise<types.Consumer>{
     return new Promise((resolve,reject)=>{
       const batch=this.consumeBatch.get(recv);
       if(batch)batch.push({options,resolve,reject});else this.consumeBatch.set(recv,[{options,resolve,reject}]);
       if(!this.consumeBatchTimers.has(recv)){
-        // Fallback bounded by the join budget: a hung consume reply must not
-        // stall every other Consumer indefinitely, but a slow gateway still
-        // keeps one negotiation for the whole batch.
         const timer=setTimeout(()=>{this.consumeBatchTimers.delete(recv);this.flushConsumeBatch(recv);},3000);
         timer.unref?.();
         this.consumeBatchTimers.set(recv,timer);
@@ -1494,8 +1486,6 @@ export class Call {
     const batch=this.consumeBatch.get(recv);
     if(!batch?.length)return;
     this.consumeBatch.delete(recv);
-    // mediasoup-client coalesces consume calls made in the same task into one
-    // receive negotiation, so call them without yielding between entries.
     for(const {options,resolve,reject} of batch){
       let consumer:Promise<types.Consumer>;
       try{consumer=recv.consume(options);}catch(error){reject(error as Error);continue;}
