@@ -99,7 +99,9 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
   await expect.poll(()=>Math.min(...epochs),{timeout:20000}).toBeGreaterThanOrEqual(cycle);
   for(const [i,p] of pages.entries()){
    phase='cycle-'+cycle+'-receiver-'+i;const sample=()=>sampleInbound(p);
-   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'immediately-after-renewal',cycle,participant:i,pairs:await p.evaluate(()=>(window as any).finch.selectedCandidates())}));
+   const immediatePairs=await p.evaluate(()=>(window as any).finch.selectedCandidates());
+   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'immediately-after-renewal',cycle,participant:i,pairs:immediatePairs}));
+   observePorts(i,immediatePairs);
    await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
    const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);
    const pairs=await p.evaluate(async()=> (window as any).finch.selectedCandidates());
