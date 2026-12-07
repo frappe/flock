@@ -19,10 +19,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"flock/receivers/internal/samplebuilder"
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"flock/receivers/internal/samplebuilder"
 )
 
 type M = map[string]any

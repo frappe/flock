@@ -39,7 +39,7 @@ start)
   if ! alive; then
     (cd "$BENCH/sites"; exec setsid nohup "$BENCH/env/bin/gunicorn" --workers 2 --bind 127.0.0.1:8021 --pid "$BENCH/central-local.pid" 'frappe.app:application') > "$BENCH/logs/central-local.log" 2>&1 < /dev/null &
   fi
-  for i in {1..50}; do alive && break; sleep .1; done
+  for _ in {1..50}; do alive && break; sleep .1; done
   alive
   ;;
 stop) if alive; then kill "$(cat "$BENCH/central-local.pid")"; fi ;;

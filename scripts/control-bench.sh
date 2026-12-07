@@ -8,7 +8,10 @@ export CONTROL_DB_PORT="${CONTROL_DB_PORT:-3320}" CONTROL_REDIS_PORT="${CONTROL_
 MDB="${CONTROL_MARIADB_HOME:-/home/t3code/projects/exp/fc-bench/vendor/mariadb-11.8.6-linux-systemd-x86_64}"
 export PATH="$MDB/bin:$BENCH/env/bin:$PATH"
 export LD_LIBRARY_PATH="${CONTROL_REDIS_LIBS:-$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-[[ ! -f "$BENCH/root-password" ]] || export MYSQL_PWD="$(cat "$BENCH/root-password")"
+if [[ -f "$BENCH/root-password" ]]; then
+  MYSQL_PWD="$(cat "$BENCH/root-password")"
+  export MYSQL_PWD
+fi
 export FRAPPE_SITE=control.localhost
 cli() { (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m frappe.utils.bench_helper frappe "$@"); }
 env_python() { "$BENCH/env/bin/python" -c 'import frappe, flock_control.api' >/dev/null 2>&1; }
@@ -104,13 +107,13 @@ services() {
   if ! alive mariadb; then
     (cd "$BENCH"; exec setsid nohup "$MDB/bin/mariadbd" --defaults-file="$BENCH/config/mariadb-memory.cnf" --basedir="$MDB" --datadir="$BENCH/mariadb" --socket="$BENCH/mariadb.sock" --port="$CONTROL_DB_PORT" --bind-address=127.0.0.1 --pid-file="$BENCH/mariadb.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-flush-log-at-trx-commit=1) >"$BENCH/logs/mariadb.log" 2>&1 < /dev/null &
   fi
-  for i in {1..100}; do "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
+  for _ in {1..100}; do "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
   "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null
   if ! alive redis; then
     rm -f "$BENCH/redis.pid"
     (cd "$BENCH"; exec setsid nohup redis-server --bind 127.0.0.1 --port "$CONTROL_REDIS_PORT" --save '' --appendonly no --pidfile "$BENCH/redis.pid") >"$BENCH/logs/redis.log" 2>&1 < /dev/null &
   fi
-  for i in {1..50}; do
+  for _ in {1..50}; do
     if alive redis && redis-cli -p "$CONTROL_REDIS_PORT" ping >/dev/null 2>&1; then break; fi
     sleep .1
   done
@@ -161,7 +164,8 @@ PY
     openssl rand -hex 32 > "$BENCH/root-password"
     "$MDB/bin/mariadb" --no-defaults --socket="$BENCH/mariadb.sock" -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '$(cat "$BENCH/root-password")'"
   fi
-  export MYSQL_PWD="$(cat "$BENCH/root-password")"
+  MYSQL_PWD="$(cat "$BENCH/root-password")"
+  export MYSQL_PWD
   if [[ ! -f "$BENCH/sites/control.localhost/.installed" ]]; then
     cli new-site control.localhost --db-host 127.0.0.1 --db-port "$CONTROL_DB_PORT" --db-root-username root --db-root-password "$MYSQL_PWD" --admin-password "$(openssl rand -hex 32)" --install-app flock_control
   fi
@@ -194,7 +198,7 @@ start)
   if (( was_alive == 0 )); then
     (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" FLOCK_RECORDING_REALM="${FLOCK_RECORDING_REALM:-default}" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers "${CONTROL_WORKERS:-6}" --timeout "${CONTROL_GUNICORN_TIMEOUT:-30}" --graceful-timeout 15 --keep-alive 5 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
   fi
-  for i in {1..50}; do alive control && break; sleep .1; done
+  for _ in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
   if (( was_alive == 1 )); then
     pid=$(cat "$BENCH/control.pid")
@@ -210,7 +214,7 @@ stop)
   for name in control redis mariadb; do
     if alive "$name"; then
       kill "$(cat "$BENCH/$name.pid")"
-      for i in {1..100}; do alive "$name" || break; sleep .1; done
+      for _ in {1..100}; do alive "$name" || break; sleep .1; done
     fi
   done
   if systemctl --user show "$control_unit" --property=LoadState --value 2>/dev/null | grep -qx loaded; then

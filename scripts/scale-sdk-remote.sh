@@ -11,7 +11,7 @@ node_modules/.bin/tsx tests/load/native-host.ts > "$row_data/host.log" 2>&1 &
 host=$!
 cleanup(){ status=$?;trap - EXIT;kill "$host" 2>/dev/null || true;wait "$host" || true;cat "$row_data/host.log";if ss -lntup | rg ':7898|:7899|:50109';then echo OWNED_PORT_CLEANUP_FAILED;status=1;else echo NO_OWNED_PROBE_LISTENERS;fi;exit "$status"; }
 trap cleanup EXIT
-for i in {1..100};do if curl -fsS http://127.0.0.1:7898/room > "$row_data/room";then break;fi;sleep .1;done
+for _ in {1..100};do if curl -fsS http://127.0.0.1:7898/room > "$row_data/room";then break;fi;sleep .1;done
 ss -lntup | rg ':7898|:7899|:50109'
 tar -czf "$row_data/client.tgz" -C .dev/scale-batch-3 sdk-storm-client.cjs
 sha256sum .dev/scale-batch-3/sdk-storm-client.cjs

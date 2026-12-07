@@ -2,9 +2,9 @@ package samplebuilder_test
 
 import (
 	"bytes"
+	"flock/receivers/internal/samplebuilder"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
-	"flock/receivers/internal/samplebuilder"
 	"runtime"
 	"testing"
 )

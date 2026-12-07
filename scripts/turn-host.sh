@@ -23,7 +23,7 @@ case "${1:-status}" in
     systemd-run --user --quiet --collect --unit="$unit-health" --property=Restart=always --working-directory="$ROOT" \
       python3 "$ROOT/scripts/turn-health-server.py" "$health_ip" "$health_port" \
       "$FLOCK_DATA_DIR/turn-secret" "$ROOT/.dev/turn-health.json"
-    for i in {1..50}; do
+    for _ in {1..50}; do
       probe 2>/dev/null | grep -q '"ready"' && break
       sleep .2
     done

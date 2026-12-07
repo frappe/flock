@@ -37,7 +37,7 @@ install_mariadb() {
   mv -T "$stage/$mariadb" "$CONTROL_MARIADB_HOME"
 }
 
-redis=redis-7.2.17
+redis='redis-7.2.17'
 redis_home="$vendor/$redis"
 install_redis() {
   download "https://download.redis.io/releases/$redis.tar.gz" \
@@ -73,8 +73,10 @@ export PATH="$redis_home/bin:$PATH"
 export FLOCK_CONTROL_SERVICE=1
 export CONTROL_DB_BUFFER_POOL_SIZE=256M CONTROL_DB_BUFFER_POOL_MAX=256M
 # mysqlclient builds against the headers and shared library bundled with MariaDB.
-export MYSQLCLIENT_CFLAGS="$("$CONTROL_MARIADB_HOME/bin/mariadb_config" --cflags)"
-export MYSQLCLIENT_LDFLAGS="$("$CONTROL_MARIADB_HOME/bin/mariadb_config" --libs) -Wl,-rpath,$CONTROL_MARIADB_HOME/lib"
+MYSQLCLIENT_CFLAGS="$("$CONTROL_MARIADB_HOME/bin/mariadb_config" --cflags)"
+export MYSQLCLIENT_CFLAGS
+MYSQLCLIENT_LDFLAGS="$("$CONTROL_MARIADB_HOME/bin/mariadb_config" --libs) -Wl,-rpath,$CONTROL_MARIADB_HOME/lib"
+export MYSQLCLIENT_LDFLAGS
 ./scripts/control-bench.sh start
 
 data_dir="${FLOCK_DATA_DIR:-$PWD/.dev/data}"

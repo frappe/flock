@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One complete attempt; retain every exit status, including failed steps.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 if [[ "${1:-}" == --list-known-intermittent ]]; then
   exec ./scripts/renewal-ab.py --list-known-intermittent
 fi

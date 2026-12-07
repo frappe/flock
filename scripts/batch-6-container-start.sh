@@ -7,7 +7,7 @@ export LD_LIBRARY_PATH="$repo/.dev/turn/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 mkdir -p /work/db /work/logs /work/run
 mariadb-install-db --no-defaults --datadir=/work/db --auth-root-authentication-method=normal > /work/logs/db-init.log 2>&1
 mariadbd --no-defaults --user=root --datadir=/work/db --socket=/work/run/db.sock --pid-file=/work/run/db.pid --port=3320 --bind-address=127.0.0.1 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci > /work/logs/db.log 2>&1 &
-for i in {1..100};do mariadb-admin --no-defaults --socket=/work/run/db.sock -u root ping >/dev/null 2>&1 && break;sleep .1;done
+for _ in {1..100};do mariadb-admin --no-defaults --socket=/work/run/db.sock -u root ping >/dev/null 2>&1 && break;sleep .1;done
 /work/python/bin/python3.14 - <<'PY'
 import json,subprocess
 from pathlib import Path

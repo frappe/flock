@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "build": "node scripts/build-workspace.mjs",
+    "check:boundaries": "node .github/scripts/check-boundaries.mjs",
     "check:comments": "node .github/scripts/comment-policy.mjs check",
     "knip": "knip",
     "lint": "bash scripts/lint.sh",

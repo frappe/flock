@@ -30,7 +30,7 @@ if [[ ${REMOTE_PUBLISHERS:-0} -gt 0 ]];then
  docker image inspect --format '{{json .RepoDigests}}' "$image"
  container=$(basename "$work")
  docker run -d --name "$container" --label flock.batch5.source="$SOURCE_SHA" --label flock.batch5.work="$work" --label flock.batch5.image-owned="$owned_image" --network host --memory=2g --shm-size=256m -v "$work:/work:ro" -w /work -e PUBLISHERS="$REMOTE_PUBLISHERS" -e PUBLISHER_OFFSET="${PUBLISHER_OFFSET:-2}" -e WORKLOAD_PROFILE="${WORKLOAD_PROFILE:-baseline}" -e PUBLISHER_URL=http://127.0.0.1:17898 "$image" bash -c 'node tests/load/native-publisher-proxy.mjs & proxy=$!; trap "kill $proxy 2>/dev/null || true" EXIT; node tests/load/native-publisher.mjs'
- for i in {1..600};do
+ for _ in {1..600};do
   python3 -c 'from pathlib import Path;import sys,json;p={k:float(Path("/proc/pressure/"+k).read_text().split("avg10=")[1].split()[0]) for k in ("cpu","memory")};stop=p["cpu"]>50 or p["memory"]>0.1;print(json.dumps({"remotePublisherStartupStop":p})) if stop else None;sys.exit(stop)' || { echo PUBLISHER_STARTUP_PRESSURE_STOP;exit 3; }
   if [[ $(docker inspect --format '{{.State.Running}}' "$container") != true ]];then echo PUBLISHER_CONTAINER_STOP;docker inspect --format '{{json .State}}' "$container";exit 3;fi
   if docker logs "$container" 2>&1 | grep -q PUBLISHER_READY;then break;fi;sleep .2;done
