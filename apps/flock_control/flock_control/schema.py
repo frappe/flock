@@ -1,4 +1,7 @@
+import json
+
 import frappe
+from flock_control.authority.operations import default_session_id
 from flock_control.processing import schema as processing_schema
 
 def after_migrate():
@@ -24,6 +27,7 @@ def after_migrate():
     for doctype, fields in [
         ('Session', ['project', 'room', 'incarnation']),
         ('Usage Ledger Entry', ['project', 'session']),
+        ('Usage Ledger Entry', ['project', 'period']),
         ('Usage Ledger Entry', ['project', 'connection', 'leg_type', 'disposition', 'window_end']),
         ('Usage Revision', ['project', 'period', 'sealed']),
         ('Usage Finalization', ['archived_at', 'hold', 'effective_finalized_at']),
@@ -31,10 +35,30 @@ def after_migrate():
         ('Usage Quarantine Receipt', ['project', 'connection']),
         ('Usage Quarantine Receipt', ['project', 'session']),
         ('Outbox', ['delivered_at', 'topic']),
+        ('Outbox', ['delivered_at', 'topic', 'session_id']),
         ('Outbox', ['project']),
+        ('Connection Intent', ['project', 'session', 'status', 'expires_at']),
+        ('Connection Intent', ['status', 'expires_at']),
         ('Grant', ['project']),
         ('Backend Credential', ['project']),
         ('Webhook Event', ['room', 'delivered', 'sequence']),
         ('Webhook Event', ['delivered', 'next_at', 'lease_until']),
     ]:
         frappe.db.add_index(doctype, fields)
+    Outbox = frappe.qb.DocType('Outbox')
+    missing = (
+        frappe.qb.from_(Outbox)
+        .select(Outbox.name, Outbox.project, Outbox.payload)
+        .where(Outbox.delivered_at.isnull() & ((Outbox.session_id.isnull()) | (Outbox.session_id == '')))
+        .run(as_dict=True)
+    )
+    for row in missing:
+        try:
+            payload = json.loads(row.payload or '{}')
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        session_id = payload.get('session') or (default_session_id(row.project, payload['room']) if payload.get('room') else '')
+        if session_id:
+            frappe.db.set_value('Outbox', row.name, 'session_id', session_id, update_modified=False)

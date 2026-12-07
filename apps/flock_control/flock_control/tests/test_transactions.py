@@ -20,10 +20,10 @@ def test_duplicate_conflict_version_and_outbox():
     insert('Project',pid,resource_version=0,status='active')
     def policy():
         frappe.db.set_value('Project',pid,'status','restricted')
-        return {'accepted':True}
+        return {'accepted':True,'session':'test-session'}
     request = {'kind':'remove_participant'}
-    assert execute(pid,'one',request,0,policy) == {'accepted':True}
-    assert execute(pid,'one',request,0,lambda: pytest.fail('reapplied')) == {'accepted':True}
+    assert execute(pid,'one',request,0,policy) == {'accepted':True,'session':'test-session'}
+    assert execute(pid,'one',request,0,lambda: pytest.fail('reapplied')) == {'accepted':True,'session':'test-session'}
     assert frappe.db.count('Outbox',{'project':pid}) == 1
     with pytest.raises(ControlError,match='operation_conflict'):
         execute(pid,'one',{'kind':'issue_grant'},0,policy)
@@ -32,7 +32,7 @@ def test_duplicate_conflict_version_and_outbox():
     frappe.db.commit()
     frappe.destroy()
     frappe.init(site='control.localhost',sites_path=os.getcwd()); frappe.connect()
-    assert execute(pid,'one',request,0,lambda: pytest.fail('reapplied after restart')) == {'accepted':True}
+    assert execute(pid,'one',request,0,lambda: pytest.fail('reapplied after restart')) == {'accepted':True,'session':'test-session'}
 
 def test_grant_consumption_intent_and_rollback(monkeypatch):
     pid='test-'+uuid.uuid4().hex
@@ -82,7 +82,7 @@ def test_outbox_failure_rolls_back_policy_and_operation(monkeypatch):
     monkeypatch.setattr(operations,'insert',failing_insert)
     def policy():
         frappe.db.set_value('Project',pid,'status','restricted')
-        return {'accepted':True}
+        return {'accepted':True,'session':'test-session'}
     with pytest.raises(RuntimeError): execute(pid,'op',{'kind':'remove_participant'},0,policy)
     frappe.db.rollback(save_point='before_outbox')
     assert frappe.db.get_value('Project',pid,'status') == 'active'

@@ -73,13 +73,20 @@ def migrate():
             allowance bigint not null, retained bigint not null default 0, source_bytes bigint not null default 0,
             connection varchar(140), generation varchar(140), began bigint,
             outcome varchar(16), artifact text, acknowledged bigint,
-            cleaned tinyint not null default 0, deleted tinyint not null default 0,
+            cleaned tinyint not null default 0, attempt_gc tinyint not null default 0,
+            gc_failures int not null default 0, gc_next_at bigint not null default 0,
+            deleted tinyint not null default 0,
             attached tinyint not null default 0, realm char(64) not null
         ) engine=InnoDB""",
         # `pcm` holds the segment as sent: raw PCM, or Ogg Opus (processing/audio.py).
         """alter table jb_capture_source add column if not exists codec varchar(8) not null default 'pcm'""",
         """alter table jb_recording add column if not exists realm char(64) not null,
-            add column if not exists source_bytes bigint not null default 0""",
+            add column if not exists source_bytes bigint not null default 0,
+            add column if not exists attempt_gc tinyint not null default 0,
+            add column if not exists gc_failures int not null default 0,
+            add column if not exists gc_next_at bigint not null default 0""",
+        """create index if not exists recording_attempt_gc on jb_recording (realm, cleaned, attempt_gc, gc_failures, run)""",
+        """create index if not exists recording_cleanup on jb_recording (realm, cleaned, deleted, gc_failures, run)""",
         """create table if not exists jb_recording_worker (
             id char(32) primary key, seen bigint not null, realm char(64) not null
         ) engine=InnoDB""",

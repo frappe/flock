@@ -26,6 +26,11 @@
       "reqd": 1
     },
     {
+      "fieldname": "session_id",
+      "label": "Session ID",
+      "fieldtype": "Data"
+    },
+    {
       "fieldname": "payload",
       "label": "Payload",
       "fieldtype": "JSON",

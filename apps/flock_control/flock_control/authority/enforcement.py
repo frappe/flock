@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import frappe
 from frappe.utils import get_datetime, now_datetime
 from .delivery import ENFORCEMENT_TOPICS
-from .operations import ControlError, execute, execute_fast, digest, insert, lock_room, lock_session
+from .operations import ControlError, default_session_id, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
 from . import sessions, endpoints
 
@@ -145,6 +145,9 @@ def activate(b):
     participant(grant,'participant_joined')
     return dict(active=True)
 
+RECONCILE_BATCH_LIMIT = 200
+
+
 def pending(b):
     # Reads do not mark delivered: a lost response/crash redelivers the same row.
     if 'sessions' in b:
@@ -153,17 +156,25 @@ def pending(b):
         if not selected: return []
         clauses, values = [], []
         for row in selected:
-            if row['session'] == digest([row['project'], row['room'], 1]):
+            if row['session'] == default_session_id(row['project'], row['room']):
                 clauses.append("(project=%s and (JSON_VALUE(payload,'$.session')=%s or (JSON_VALUE(payload,'$.session') is null and JSON_VALUE(payload,'$.room')=%s)))")
                 values.extend([row['project'], row['session'], row['room']])
             else:
                 clauses.append("(project=%s and JSON_VALUE(payload,'$.session')=%s)")
                 values.extend([row['project'], row['session']])
-        # Force the compound index so the pending poll always bounds by topic.
         topics = ','.join(['%s'] * len(ENFORCEMENT_TOPICS))
-        rows=frappe.db.sql(f"""select name,payload from `tabOutbox` FORCE INDEX (delivered_at_topic_index) where delivered_at is null
+        session_ids = list(dict.fromkeys(row['session'] for row in selected))
+        sids = ','.join(['%s'] * len(session_ids))
+        rows=frappe.db.sql(f"""select name,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
             and topic in ({topics})
+            and session_id in ({sids})
+            order by creation asc limit 100""", [*ENFORCEMENT_TOPICS, *session_ids], as_dict=True)
+        legacy=frappe.db.sql(f"""select name,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
+            and topic in ({topics})
+            and session_id is null
             and ("""+' or '.join(clauses)+") order by creation asc limit 100", [*ENFORCEMENT_TOPICS, *values], as_dict=True)
+        merged = {row.name: row for row in (*legacy, *rows)}
+        rows = sorted(merged.values(), key=lambda row: row.creation)[:100]
     else:
         rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',ENFORCEMENT_TOPICS]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
     return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
@@ -191,7 +202,7 @@ def receipt(b):
         saved=json.loads(row.enforcement_receipt or '{}')
         receipts=saved.get('assignments') or {saved.get('generation'):dict(observed_at=saved.get('observed_at'))}
     receipts.setdefault(generation,dict(observed_at=time.time()))
-    delivered=all(g in receipts for g in assignments) and not payload.get('unassigned')
+    delivered=all(g in receipts for g in assignments)
     result=dict(generation=generation,reason=payload['reason'],observed_at=time.time(),assignments=receipts)
     if not row.delivered_at:
         values=dict(assignment_receipts=json.dumps(receipts))
@@ -200,26 +211,64 @@ def receipt(b):
         frappe.db.set_value('Outbox',row.name,values)
     return dict(delivered=bool(row.delivered_at) or delivered,assignments=sorted(receipts),enforcement_receipt=json.loads(row.enforcement_receipt) if row.enforcement_receipt else (result if delivered else None))
 
+def _scoped_reconcile_sql(now, unique_scopes, limit):
+    placeholders = ','.join(['(%s,%s)'] * len(unique_scopes))
+    params = [now]
+    for proj, sess in unique_scopes:
+        params.extend((proj, sess))
+    params.append(limit)
+    sql = f"""SELECT name, project, session, `grant` FROM (
+        SELECT name, project, session, `grant`, expires_at,
+            ROW_NUMBER() OVER (PARTITION BY project, session ORDER BY expires_at ASC, name ASC) AS rn
+        FROM `tabConnection Intent`
+        WHERE status IN ('intended', 'active') AND expires_at <= %s
+          AND (project, session) IN ({placeholders})
+    ) ranked
+    ORDER BY rn ASC, expires_at ASC, name ASC
+    LIMIT %s"""
+    return sql, tuple(params)
+
+
 def reconcile(b):
     # An expired intent cannot allocate or renew. Keep undelivered moderation rows
     # pending when a crashed worker's actual enforcement was not observed.
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     selected = b.get('sessions')
     if selected is not None and (not isinstance(selected,list) or len(selected)>1024): raise ControlError('invalid_request')
-    filters = dict(status=['in',['intended','active']],expires_at=['<=',now])
     scopes=[dict(project=name(r.get('project')),session=name(r.get('session'))) for r in selected] if selected is not None else [{}]
     rows=[]
     if b.get('webhooks'):
         # Start from configured projects and use the project index, rather than
         # scanning every historical Intent once per gateway delivery tick.
-        rows=frappe.db.sql("""select i.name,i.project,i.session,i.`grant`
-            from `tabWebhook Subscription` w join `tabConnection Intent` i on i.project=w.project
-            where w.url!='' and i.status in ('intended','active') and i.expires_at<=%s
-            limit 100""",now,as_dict=True)
+        Intent = frappe.qb.DocType('Connection Intent')
+        Webhook = frappe.qb.DocType('Webhook Subscription')
+        rows=(
+            frappe.qb.from_(Webhook)
+            .join(Intent)
+            .on(Intent.project == Webhook.project)
+            .select(Intent.name, Intent.project, Intent.session, Intent.grant)
+            .where((Webhook.url != '') & (Intent.status.isin(['intended', 'active'])) & (Intent.expires_at <= now))
+            .orderby(Intent.expires_at, Intent.name)
+            .limit(RECONCILE_BATCH_LIMIT)
+            .run(as_dict=True)
+        )
         scopes=[]
-    for scope in scopes:
-        rows.extend(frappe.get_all('Connection Intent',filters=dict(filters,**scope),fields=['name','project','session','grant'],limit_page_length=100))
-    for item in rows:
+    if scopes:
+        if selected is None:
+            Intent = frappe.qb.DocType('Connection Intent')
+            rows = (
+                frappe.qb.from_(Intent)
+                .select(Intent.name, Intent.project, Intent.session, Intent.grant)
+                .where((Intent.status.isin(['intended', 'active'])) & (Intent.expires_at <= now))
+                .orderby(Intent.expires_at, Intent.name)
+                .limit(RECONCILE_BATCH_LIMIT)
+                .run(as_dict=True)
+            )
+        else:
+            unique_scopes = list(dict.fromkeys((s['project'], s['session']) for s in scopes))
+            sql, params = _scoped_reconcile_sql(now, unique_scopes, RECONCILE_BATCH_LIMIT)
+            rows = frappe.db.sql(sql, params, as_dict=True)
+    for item in sorted(rows[:RECONCILE_BATCH_LIMIT], key=lambda item: (item.project, item.session, item.name)):
         claims=json.loads(frappe.db.get_value('Grant',item.grant,'claims'))
         sessions.room_lock(item.project,claims['room'])
         intent=frappe.get_doc('Connection Intent',item.name,for_update=True)
@@ -255,6 +304,6 @@ def observe_closure(project, operation_id):
     for generation in payload['assignments']:
         status = frappe.db.get_value('Execution Assignment', digest([project, payload['session'], generation]), 'status')
         if status == 'retired': receipts.setdefault(generation, dict(proof='retired_assignment'))
-    if all(g in receipts for g in payload['assignments']) and not payload.get('unassigned'):
+    if all(g in receipts for g in payload['assignments']):
         frappe.db.set_value('Outbox', key, dict(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),
             assignment_receipts=json.dumps(receipts), enforcement_receipt=json.dumps(dict(reason=payload['reason'], assignments=receipts))))
