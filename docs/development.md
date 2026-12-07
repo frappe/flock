@@ -30,7 +30,7 @@ Pull requests run five check types on Ubuntu 24.04:
 
 | Job | Coverage |
 | --- | --- |
-| Lint, build and unit tests | `yarn lint` (Oxlint and Ruff 0.14.10), `yarn build`, and `yarn test:unit` |
+| Lint, build and unit tests | `yarn lint` (Oxlint, Ruff 0.14.10, and comment policy), `yarn knip`, `yarn build`, and `yarn test:unit` |
 | Node integration | All top-level Node tests via `yarn test`, the control readiness test, and TURN wire tests |
 | Python | Control app pytest suite, transcription worker, TURN supervisor and capture decoder tests |
 | Browser | Default `yarn test:browser` Playwright suite split across three isolated Chromium runners, each with its own loopback media stack and packed SDK examples |

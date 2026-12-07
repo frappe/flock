@@ -1,0 +1,31 @@
+exclude: '(^|/)(node_modules|\.git|\.dev|artifacts|dist)(/|$)'
+default_stages: [pre-commit]
+fail_fast: false
+
+repos:
+  - repo: local
+    hooks:
+      - id: oxlint
+        name: Oxlint
+        entry: node_modules/.bin/oxlint --deny-warnings
+        language: system
+        files: \.(ts|tsx|js|jsx|mjs|cjs)$
+
+      - id: ruff
+        name: Ruff
+        entry: ruff check --target-version py314 --select E9,F63,F7,F82
+        language: system
+        files: \.py$
+
+      - id: comment-policy
+        name: Comment policy
+        entry: node .github/scripts/comment-policy.mjs check
+        language: system
+        files: \.(js|jsx|mjs|cjs|ts|tsx|mts|cts|py|vue|html|css)$
+
+      - id: knip
+        name: Knip
+        entry: node_modules/.bin/knip --no-progress
+        language: system
+        pass_filenames: false
+        files: (\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$|(^|/)(package\.json|tsconfig\.json|knip\.json|yarn\.lock)$)

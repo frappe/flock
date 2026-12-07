@@ -15,7 +15,6 @@
     "pack:sdk": "npm pack ./packages/core --pack-destination artifacts",
     "setup": "yarn build && yarn pack:sdk && node scripts/setup-example.mjs",
     "test": "tsx --test --test-reporter=tap tests/*.test.ts",
-    "test:comments": "node --test .github/scripts/comment-policy.test.mjs",
     "test:unit": "bash scripts/test-unit.sh",
     "test:integration": "bash scripts/test-integration.sh",
     "test:browser": "./scripts/check-stack.sh && playwright test",
