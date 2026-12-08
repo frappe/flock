@@ -10,7 +10,7 @@ Group=flock
 UMask=0077
 Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin NODE_ENV=production FLOCK_DATA_DIR=@STATE@/data CONTROL_URL=http://127.0.0.1:8020 TURN_SECRET_FILE=@STATE@/data/turn-secret TURN_HEALTH_FILE=@STATE@/turn/health.json FLOCK_WATCHDOG_PYTHON=@STATE@/control/env/bin/python
 EnvironmentFile=@ETC@/flock.env
-ExecStart=@PREFIX@/current/deploy/bin/gateway
+ExecStart=@PREFIX@/current/deploy/flockctl run gateway
 KillMode=control-group
 TimeoutStopSec=60
 Restart=on-failure

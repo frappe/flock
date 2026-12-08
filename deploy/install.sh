@@ -4,8 +4,17 @@
 #   deploy/install.sh --ref v0.2.0    build a tag or branch of https://github.com/frappe/flock
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=deploy/versions.env
-source "$here/versions.env"
+NODE_VERSION=24.21.0
+NODE_SHA256=fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
+UV_VERSION=0.12.19
+UV_SHA256=23bf5552d220e0842b65c862097b2ebaeba0064b74eda5e565e77fd25969d8c8
+YARN_VERSION=1.22.22
+MARIADB_VERSION=11.8.6
+MARIADB_SHA256=9367b26f63a7f4936acf914a987d15f37e2449ef568552b70d3c4ffa48896f8b
+REDIS_VERSION=7.2.17
+REDIS_SHA256=07c679c013fd82513299733bddf91999bbbc830351ec9ea985a533b09a595d76
+FRAPPE_REVISION=1bb71e74436a8837b861082cd1b0a6e2901b496d
+PYTHON_VERSION=3.14
 PREFIX=${FLOCK_PREFIX:-/opt/flock}
 STATE=${FLOCK_STATE:-/var/lib/flock}
 ETC=${FLOCK_ETC:-/etc/flock}
@@ -138,6 +147,97 @@ if [[ ! -f "$release/.complete" ]]; then
 fi
 echo "Release $version ($commit) at $release"
 
+configure_nginx() {
+local port=${SERVER_PORT:-7880} turn_tls=${TURN_TLS_PORT:-5349} webroot=/var/www/flock-acme listen domain
+local domains=("$FLOCK_DOMAIN")
+[[ -z "${FLOCK_TURN_DOMAIN:-}" ]] || domains+=("$FLOCK_TURN_DOMAIN")
+install -d -m 755 "$webroot"
+rm -f /etc/nginx/sites-enabled/default
+
+cat >/etc/nginx/sites-available/flock-http <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${domains[*]};
+    location /.well-known/acme-challenge/ { root $webroot; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+EOF
+ln -sfn /etc/nginx/sites-available/flock-http /etc/nginx/sites-enabled/flock-http
+nginx -t -q
+systemctl reload-or-restart nginx
+
+cat >"$ETC/renew-hook" <<EOF
+#!/bin/sh
+set -e
+install -d -o flock -g flock -m 700 $STATE/turn/tls
+install -o flock -g flock -m 600 /etc/letsencrypt/live/flock/fullchain.pem $STATE/turn/tls/cert.pem
+install -o flock -g flock -m 600 /etc/letsencrypt/live/flock/privkey.pem $STATE/turn/tls/key.pem
+systemctl reload nginx || true
+pkill -USR2 -u flock -x turnserver || true
+EOF
+chmod 755 "$ETC/renew-hook"
+local domain_args=()
+for domain in "${domains[@]}"; do domain_args+=(-d "$domain"); done
+certbot certonly --webroot -w "$webroot" --cert-name flock "${domain_args[@]}" --non-interactive --agree-tos \
+  -m "$LETSENCRYPT_EMAIL" --keep-until-expiring --expand --deploy-hook "$ETC/renew-hook"
+"$ETC/renew-hook"
+
+if [[ -n "${FLOCK_TURN_DOMAIN:-}" ]]; then
+  listen="listen 127.0.0.1:8443 ssl;"
+  cat >/etc/nginx/flock-stream.conf <<EOF
+stream {
+    map \$ssl_preread_server_name \$flock_upstream {
+        $FLOCK_TURN_DOMAIN 127.0.0.1:$turn_tls;
+        default 127.0.0.1:8443;
+    }
+    server {
+        listen 443;
+        listen [::]:443;
+        ssl_preread on;
+        proxy_pass \$flock_upstream;
+    }
+}
+EOF
+  grep -q 'include /etc/nginx/flock-stream.conf;' /etc/nginx/nginx.conf ||
+    printf '\ninclude /etc/nginx/flock-stream.conf;\n' >>/etc/nginx/nginx.conf
+else
+  listen="listen 443 ssl; listen [::]:443 ssl;"
+  rm -f /etc/nginx/flock-stream.conf
+  sed -i '/include \/etc\/nginx\/flock-stream.conf;/d' /etc/nginx/nginx.conf
+fi
+
+cat >/etc/nginx/sites-available/flock <<EOF
+map \$http_upgrade \$flock_connection {
+    default upgrade;
+    '' close;
+}
+server {
+    $listen
+    http2 on;
+    server_name $FLOCK_DOMAIN;
+    ssl_certificate /etc/letsencrypt/live/flock/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/flock/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 1m;
+    location / {
+        proxy_pass http://127.0.0.1:$port;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$flock_connection;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+EOF
+ln -sfn /etc/nginx/sites-available/flock /etc/nginx/sites-enabled/flock
+nginx -t -q
+systemctl reload-or-restart nginx
+}
+
 render() {
   sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@STATE@|$STATE|g" -e "s|@ETC@|$ETC|g" "$1"
 }
@@ -214,7 +314,7 @@ chmod 600 "$sites/common_site_config.json"
 
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then
   log 'Configuring nginx and TLS'
-  "$here/nginx.sh" "$STATE" "$ETC"
+  configure_nginx
 fi
 
 log 'Starting Flock'
