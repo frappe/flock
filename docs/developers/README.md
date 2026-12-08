@@ -60,6 +60,6 @@ After changing SDK source, rebuild (`yarn build`), pack again and reinstall with
 
 ## What is not covered yet
 
-- Production hosting: HTTPS/WSS termination, NAT and firewall qualification, and project provisioning through Central. See the [service spec](../specs/spec.md) and [TURN and public development](../adr/0002-turn-public.md).
+- Running Flock on a server: see [Self-hosting](../self-hosting.md). Project provisioning through Central is not covered.
 - Webhooks, recording, transcription and live captions. These exist for the pilots but are not yet a documented developer surface. See ADRs [0017](../adr/0017-sdk-platform-hooks.md) (webhooks) and [0023](../adr/0023-live-caption-processing.md)–[0026](../adr/0026-shared-stage-recording.md).
 - End-to-end encryption. Requests with `e2ee_required: true` are rejected with `e2ee_unsupported` ([ADR 0031](../adr/0031-e2ee-deferred.md)).
