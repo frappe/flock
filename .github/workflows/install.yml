@@ -1,0 +1,42 @@
+name: Install
+
+on:
+  pull_request:
+    paths:
+      - deploy/**
+      - scripts/**
+      - apps/flock_control/**
+      - packages/server/**
+      - .github/workflows/install.yml
+      - .github/scripts/install-smoke.sh
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  systemd:
+    name: systemd install on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Configure the host
+        run: |
+          sudo install -d -m 755 /etc/flock
+          sudo install -m 640 deploy/flock.env.example /etc/flock/flock.env
+          sudo sed -i "s/^PUBLIC_IP=.*/PUBLIC_IP=$(hostname -I | awk '{print $1}')/" /etc/flock/flock.env
+          sudo sed -i 's/^CONTROL_DB_BUFFER_POOL_SIZE=.*/CONTROL_DB_BUFFER_POOL_SIZE=256M/' /etc/flock/flock.env
+      - name: Install
+        run: sudo deploy/install.sh
+      - name: Smoke test
+        run: sudo .github/scripts/install-smoke.sh
+      - name: Upgrade in place
+        run: sudo flockctl upgrade --source "$GITHUB_WORKSPACE" && sudo flockctl wait
+      - name: Service logs
+        if: failure()
+        run: sudo journalctl -u 'flock-*' --no-pager -n 300

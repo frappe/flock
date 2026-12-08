@@ -1,0 +1,16 @@
+[Unit]
+Description=Flock control database
+PartOf=flock.target
+After=network.target
+
+[Service]
+Type=notify
+User=flock
+Group=flock
+ExecStart=@PREFIX@/vendor/mariadb/bin/mariadbd --defaults-file=@ETC@/mariadb.cnf
+Restart=on-failure
+TimeoutStopSec=300
+LimitNOFILE=32768
+
+[Install]
+WantedBy=flock.target

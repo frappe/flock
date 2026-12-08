@@ -1,0 +1,13 @@
+[Unit]
+Description=Flock control cache
+PartOf=flock.target
+After=network.target
+
+[Service]
+User=flock
+Group=flock
+ExecStart=@PREFIX@/vendor/redis/bin/redis-server --bind 127.0.0.1 --port 13320 --save "" --appendonly no
+Restart=on-failure
+
+[Install]
+WantedBy=flock.target

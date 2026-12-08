@@ -1,0 +1,21 @@
+[Unit]
+Description=Flock gateway and media workers
+PartOf=flock.target
+Wants=flock-control.service flock-turn.service
+After=flock-control.service flock-turn.service network-online.target
+
+[Service]
+User=flock
+Group=flock
+UMask=0077
+Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin NODE_ENV=production FLOCK_DATA_DIR=@STATE@/data CONTROL_URL=http://127.0.0.1:8020 TURN_SECRET_FILE=@STATE@/data/turn-secret TURN_HEALTH_FILE=@STATE@/turn/health.json FLOCK_WATCHDOG_PYTHON=@STATE@/control/env/bin/python
+EnvironmentFile=@ETC@/flock.env
+ExecStart=@PREFIX@/current/deploy/bin/gateway
+KillMode=control-group
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=flock.target

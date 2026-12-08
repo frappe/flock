@@ -1,0 +1,20 @@
+[Unit]
+Description=Flock control app
+PartOf=flock.target
+Requires=flock-mariadb.service flock-redis.service
+After=flock-mariadb.service flock-redis.service
+
+[Service]
+User=flock
+Group=flock
+UMask=0077
+WorkingDirectory=@STATE@/control/sites
+Environment=FLOCK_DATA_DIR=@STATE@/data FLOCK_RECORDING_REALM=default CONTROL_WORKERS=4
+EnvironmentFile=@ETC@/flock.env
+ExecStart=@STATE@/control/env/bin/gunicorn --chdir @STATE@/control/sites --workers ${CONTROL_WORKERS} --timeout 30 --graceful-timeout 15 --keep-alive 5 --bind 127.0.0.1:8020 flock_control.api:application
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+TimeoutStopSec=30
+
+[Install]
+WantedBy=flock.target

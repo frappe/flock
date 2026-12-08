@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+PREFIX=${FLOCK_PREFIX:-/opt/flock}
+STATE=${FLOCK_STATE:-/var/lib/flock}
+ETC=${FLOCK_ETC:-/etc/flock}
+services=(flock-mariadb flock-redis flock-control flock-turn flock-gateway)
+
+usage() {
+  cat <<EOF
+Usage: flockctl <command>
+  status                       show services, release and health
+  wait                         wait until control and the gateway answer
+  project create <label>       create a project and write its credential file
+  project describe <file>      show the project behind a credential file
+  project rotate <file>        replace a project's secret
+  migrate                      apply control database migrations
+  upgrade [--ref <git-ref>]    build and switch to another release
+  rollback                     switch back to the previous release
+  logs [service]               follow logs (gateway, control, turn, mariadb, redis)
+EOF
+  exit 2
+}
+[[ $EUID == 0 ]] || { echo 'flockctl: run as root' >&2; exit 1; }
+set -a
+# shellcheck source=/dev/null
+[[ ! -f "$ETC/flock.env" ]] || source "$ETC/flock.env"
+set +a
+export FLOCK_DATA_DIR=$STATE/data
+
+frappe_cli() {
+  (cd "$STATE/control/sites" && runuser -u flock -- env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$@" \
+    "$STATE/control/env/bin/python" -m frappe.utils.bench_helper frappe --site control.localhost "${cli_args[@]}")
+}
+provision() {
+  local out
+  out=$(cd "$STATE/control/sites" && runuser -u flock -- env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" \
+    "$STATE/control/env/bin/python" -m flock_control.provisioning "$@") || { echo "flockctl: $out" >&2; exit 1; }
+  printf '%s\n' "$out"
+}
+control_healthy() {
+  curl -fsS --max-time 5 -H "Authorization: Bearer $(cat "$STATE/data/fleet-secret")" -H 'X-Flock-Protocol: 1' \
+    --data '{}' http://127.0.0.1:8020/internal/v1/health >/dev/null 2>&1
+}
+gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
+restart_app() {
+  systemctl restart flock-control.service
+  systemctl restart flock-turn.service flock-gateway.service
+}
+credential_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
+identity_of() {
+  local file=$1 identity
+  identity=$STATE/credentials/.identity/$(basename "$file")
+  [[ -f "$identity" ]] || { echo "No record of which site $file belongs to" >&2; exit 1; }
+  cat "$identity"
+}
+
+case "${1:-}" in
+  status)
+    echo "Release: $(readlink "$PREFIX/current" 2>/dev/null || echo none)"
+    for unit in "${services[@]}"; do printf '%-16s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"; done
+    if control_healthy; then echo 'control          healthy'; else echo 'control          not answering'; fi
+    if gateway_healthy; then echo 'gateway          healthy'; else echo 'gateway          not answering'; fi
+    ;;
+  wait)
+    for _ in {1..120}; do control_healthy && gateway_healthy && exit 0; sleep 1; done
+    echo 'Flock did not become healthy; see journalctl -u flock-control -u flock-gateway' >&2
+    exit 1
+    ;;
+  migrate)
+    cli_args=(migrate); frappe_cli >/dev/null
+    cli_args=(execute flock_control.bootstrap.run); frappe_cli FLOCK_BOOTSTRAP_DEMO=0 >/dev/null
+    ;;
+  project)
+    install -d -o flock -g flock -m 700 "$STATE/credentials" "$STATE/credentials/.identity"
+    case "${2:-}" in
+      create)
+        label=${3:?project label}
+        [[ "$label" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo 'Use letters, digits, dot, dash or underscore' >&2; exit 2; }
+        file=$STATE/credentials/$label.json
+        [[ ! -e "$file" ]] || { echo "$file already exists" >&2; exit 1; }
+        site=$(cat /proc/sys/kernel/random/uuid)
+        provision bootstrap --site-uuid "$site" --environment self-hosted --operation-id initial \
+          --identity-confirmed --label "$label" --output-dir "$STATE/credentials" --output-name "$label.json" >/dev/null
+        printf '%s\n' "$site" | runuser -u flock -- tee "$STATE/credentials/.identity/$label.json" >/dev/null
+        echo "Project: $(credential_field "$file" id)"
+        echo "Credential file (keep it secret): $file"
+        ;;
+      describe)
+        provision describe --site-uuid "$(identity_of "${3:?credential file}")" --environment self-hosted
+        ;;
+      rotate)
+        file=${3:?credential file}
+        site=$(identity_of "$file")
+        expected=$(credential_field "$file" secret | tr -d '\n' | sha256sum | cut -d' ' -f1)
+        name=$(basename "$file" .json)-$(date +%Y%m%d%H%M%S).json
+        provision rotate --site-uuid "$site" --environment self-hosted --operation-id "rotate-$name" \
+          --identity-confirmed --expected-credential "$expected" --output-dir "$STATE/credentials" --output-name "$name" >/dev/null
+        mv -f "$STATE/credentials/$name" "$file"
+        echo "Rotated. The old secret no longer works; give your app the new one in $file"
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  upgrade)
+    shift
+    "$PREFIX/current/deploy/install.sh" "$@"
+    ;;
+  rollback)
+    previous=$(readlink "$PREFIX/previous" 2>/dev/null) || { echo 'No previous release' >&2; exit 1; }
+    current=$(readlink "$PREFIX/current")
+    ln -sfn "$previous" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
+    ln -sfn "$current" "$PREFIX/previous"
+    restart_app
+    "$0" wait
+    echo "Rolled back to $previous"
+    ;;
+  logs)
+    unit=${2:-gateway}
+    exec journalctl -f -u "flock-$unit"
+    ;;
+  *) usage ;;
+esac

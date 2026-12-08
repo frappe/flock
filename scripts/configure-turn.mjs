@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 const relayPorts = relayPortRange();
+const config = resolve(process.env.TURN_CONFIG_FILE ?? '.dev/turnserver.conf');
 const data = resolve(process.env.FLOCK_DATA_DIR ?? '.dev/data');
 mkdirSync(data, {recursive:true});
 const secret = resolve(data, 'turn-secret');
@@ -30,10 +31,10 @@ const lines = [
  'realm=flock.local','fingerprint','use-auth-secret',`static-auth-secret=${readFileSync(secret,'utf8').trim()}`,
  `cert=${cert}`,`pkey=${key}`,'no-multicast-peers','no-tcp-relay', 
  `user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=2','no-software-attribute',
- 'log-file=stdout','simple-log',`pidfile=${resolve('.dev/turnserver.internal.pid')}`,
+ 'log-file=stdout','simple-log',`pidfile=${config.replace(/\.conf$/, '')}.internal.pid`,
  ...peers.map(ip=>`allowed-peer-ip=${ip}`),
  ...['0.0.0.0-255.255.255.255','::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'].map(r=>`denied-peer-ip=${r}`),
  ...(publicProfile ? [] : ['allow-loopback-peers']),
 ];
-configureOwnedTurn('.dev/turnserver.conf', resolve(data,'turn-cli-password'),
+configureOwnedTurn(config, resolve(data,'turn-cli-password'),
  process.env.TURN_CLI_PORT ?? 5766, lines, totalQuota + 64);

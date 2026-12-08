@@ -1,0 +1,21 @@
+[Unit]
+Description=Flock TURN relay
+PartOf=flock.target
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=flock
+Group=flock
+UMask=0077
+Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin FLOCK_STATE=@STATE@ FLOCK_DATA_DIR=@STATE@/data TURN_HEALTH_FILE=@STATE@/turn/health.json
+EnvironmentFile=@ETC@/flock.env
+ExecStartPre=@PREFIX@/current/deploy/bin/turn configure
+ExecStart=@PREFIX@/current/deploy/bin/turn run
+KillMode=control-group
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=flock.target
