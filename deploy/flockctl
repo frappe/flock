@@ -121,7 +121,7 @@ case "${1:-}" in
         site=$(identity_of "$file")
         expected=$(credential_field "$file" secret | tr -d '\n' | sha256sum | cut -d' ' -f1)
         name=$(basename "$file" .json)-$(date +%Y%m%d%H%M%S).json
-        provision rotate --site-uuid "$site" --environment self-hosted --operation-id "rotate-$name" \
+        provision rotate --site-uuid "$site" --environment self-hosted --operation-id "rotate-$(date +%Y%m%d%H%M%S)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
           --identity-confirmed --expected-credential "$expected" --output-dir "$STATE/credentials" --output-name "$name" >/dev/null
         mv -f "$STATE/credentials/$name" "$file"
         echo "Rotated. The old secret no longer works; give your app the new one in $file"
