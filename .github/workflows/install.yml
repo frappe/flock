@@ -4,11 +4,19 @@ on:
   pull_request:
     paths:
       - deploy/**
-      - scripts/**
-      - apps/flock_control/**
-      - packages/server/**
       - .github/workflows/install.yml
+      - scripts/build-coturn.sh
+      - scripts/fetch-mediasoup.sh
+      - scripts/configure-turn.mjs
+      - scripts/turn-config.mjs
+      - scripts/turn-session-supervisor.py
+      - scripts/turn-sources.json
+      - scripts/mediasoup-release.json
+      - scripts/control-requirements.lock
+      - apps/flock_control/flock_control/bootstrap.py
+      - apps/flock_control/flock_control/provisioning.py
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
