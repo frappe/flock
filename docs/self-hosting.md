@@ -7,8 +7,9 @@ Status: **alpha.** The install is tested on a clean GitHub Actions Ubuntu 24.04 
 ## What you need
 
 - An Ubuntu 24.04 x86_64 server with a public IPv4 address and root access. The mediasoup Worker is built for Linux x64 only.
+- Ports 80 and 443 free on that server. The installer sets up nginx on them and removes nginx's default site.
 - A domain name, for example `flock.example.com`, with an A record pointing at the server. Browsers only allow camera and microphone on HTTPS pages, so real calls need one.
-- Optionally a second name, for example `turn.example.com`, for TURN over TLS on port 443. It helps people on networks that block UDP and every port except 443.
+- Optionally a second name, for example `turn.example.com`, for TURN over TLS on port 443. It helps people on networks that block UDP and every port except 443. It also needs an A record pointing at the server, because both names share one certificate.
 - Outbound internet access during installation. The installer downloads pinned versions of Node, uv, MariaDB, Redis, Frappe and coturn and checks their hashes.
 
 Each release takes a few GB under `/opt/flock/releases`. Old releases stay until you delete them.
@@ -24,9 +25,9 @@ Each release takes a few GB under `/opt/flock/releases`. Old releases stay until
 | `TURN_TLS_PORT` (default 5349) | TCP | TURN over TLS when `FLOCK_TURN_DOMAIN` is not set |
 | `TURN_MIN_PORT` to `TURN_MAX_PORT` (default 20000–32000) | UDP | TURN relays |
 
-Media workers default to one fewer than the CPU count. Set `FLOCK_WORKERS` to fix the number, and open that many ports from `RTC_PORT`.
+Media workers default to one fewer than the CPU count, at least 1 and at most 32. On a server with more than 33 CPUs, set `FLOCK_WORKERS` to 32 or less, or the gateway will not start. Open that many UDP ports from `RTC_PORT`. Worker ports may not fall in 20000–32000 or 50090–50478.
 
-Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER_PORT`, default 7880), the control app (8020), MariaDB (3320) and Redis.
+Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER_PORT`, default 7880), the control app (8020), MariaDB (3320), Redis and TURN's admin port (5766). When `FLOCK_TURN_DOMAIN` is set, coturn still listens on `TURN_TLS_PORT` on every address; keep that port closed in your firewall.
 
 ## Install
 
@@ -35,7 +36,7 @@ Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER
    ```sh
    git clone https://github.com/frappe/flock.git
    cd flock
-   git checkout <tag>
+   git checkout <tag-or-commit>
    ```
 
 2. Run the installer once. It writes `/etc/flock/flock.env` and stops:
@@ -60,7 +61,7 @@ Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER
    sudo deploy/install.sh
    ```
 
-   It installs system packages, builds the release, creates the `flock` user and the control database, gets a certificate, and starts everything. Expect 5 to 10 minutes on the first run.
+   It installs system packages, creates the `flock` user, builds the release, creates the control database, gets a certificate, and starts everything. Expect 5 to 10 minutes on the first run.
 
 5. Check it:
 
@@ -69,7 +70,7 @@ Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER
    curl -s https://flock.example.com/health
    ```
 
-   `/health` should report `"status":"ok"` and `"turnAvailable":true`.
+   `/health` should report `"status":"ok"` and, within a few seconds, `"turnAvailable":true`.
 
 ## Create a project
 
@@ -114,10 +115,13 @@ join(wss://flock.example.com/signal, grant)  ───────────�
 | Stop or start everything | `sudo systemctl stop flock.target`, `sudo systemctl start flock.target` |
 | Show a project | `sudo flockctl project describe my-app` |
 | Replace a project's secret | `sudo flockctl project rotate my-app`. The old secret stops working at once; update your app |
-| Upgrade | `sudo flockctl upgrade --ref <tag>` |
+| Upgrade | `sudo flockctl upgrade --ref <tag-or-commit>` |
+| Apply changes to `/etc/flock/flock.env` | `sudo /opt/flock/current/deploy/install.sh`. After changing `CONTROL_DB_BUFFER_POOL_*`, also `sudo systemctl restart flock-mariadb` |
 | Go back one release | `sudo flockctl rollback` |
 
-An upgrade builds the new release next to the running one, migrates the database, then restarts the services on the new release. Calls in progress end. If the migration or the start fails, the installer switches back to the previous release. Flock's database changes only add tables and columns, so the previous release still runs after a rollback.
+An upgrade builds the new release next to the running one, updates the service files and nginx, points `/opt/flock/current` at the new release, migrates the database, and restarts Redis, control, TURN and the gateway. MariaDB keeps running. Calls in progress end. If the migration fails, or control or the gateway does not answer afterwards, the installer switches back to the previous release. It does not check TURN, so look at `/health` after every upgrade. Flock's database changes only add tables and columns, so the previous release still runs after a rollback. A rollback restores the release, its service files and `flockctl`, but not nginx or MariaDB settings.
+
+Run the installer from `/opt/flock/current/deploy/` as above, not from an old checkout: an older checkout installs its own, older release.
 
 ### Where things live
 
@@ -128,15 +132,16 @@ An upgrade builds the new release next to the running one, migrates the database
 | `/opt/flock/current` | The running release; `/opt/flock/previous` is the one before |
 | `/var/lib/flock/mariadb` | The control database |
 | `/var/lib/flock/data` | Internal secrets shared by the services |
-| `/var/lib/flock/credentials` | Project credential files |
+| `/var/lib/flock/control/sites` | The control app's database login and encryption key |
+| `/var/lib/flock/credentials` | Project credential files, and which project each name maps to |
 
 ### Backups
 
-Back up the database, `/etc/flock` and `/var/lib/flock/data`:
+Back up the database, `/etc/flock`, `/var/lib/flock/data`, `/var/lib/flock/control/sites` and `/var/lib/flock/credentials`. The dump holds password hashes and credentials, so keep it private:
 
 ```sh
-sudo sh -c 'MYSQL_PWD=$(cat /etc/flock/mariadb-root-password) /opt/flock/vendor/mariadb/bin/mariadb-dump \
-  --defaults-file=/etc/flock/mariadb.cnf -u root --single-transaction --all-databases' > flock.sql
+(umask 077; sudo sh -c 'MYSQL_PWD=$(cat /etc/flock/mariadb-root-password) /opt/flock/vendor/mariadb/bin/mariadb-dump \
+  --defaults-file=/etc/flock/mariadb.cnf -u root --single-transaction --all-databases' > flock.sql)
 ```
 
 Restoring onto a new host is not documented or tested yet.
@@ -145,19 +150,20 @@ Restoring onto a new host is not documented or tested yet.
 
 **`flockctl status` says control or the gateway is not answering.** Read `sudo flockctl logs control` and `sudo flockctl logs gateway`. The gateway needs the control app, so look at control first.
 
-**The installer fails at the certificate step.** The domain must resolve to `PUBLIC_IP`, and port 80 must be reachable from the internet. Check with `getent hosts flock.example.com`.
+**The installer fails at the certificate step.** The domain, and `FLOCK_TURN_DOMAIN` if set, must resolve to `PUBLIC_IP`, with no AAAA record pointing elsewhere, and port 80 must be reachable from the internet. Check with `getent hosts flock.example.com`.
 
 **People join but see or hear nothing.** Media is not getting through. Check that:
 - the media UDP ports are open in every firewall, including your cloud provider's;
 - `PUBLIC_IP` is the address browsers reach. On clouds with a private address on the network interface, keep `PUBLIC_IP` set to the public one;
 - `/health` shows `"turnAvailable":true`. If it is `false`, read `sudo flockctl logs turn`.
 
-**It works at home but not on an office network.** That network probably blocks UDP. Open `TURN_PORT` over TCP, or set `FLOCK_TURN_DOMAIN` so TURN also runs over TLS on 443, then run `sudo deploy/install.sh` again.
+**It works at home but not on an office network.** That network probably blocks UDP. Open `TURN_PORT` over TCP in your firewall (and `TURN_TLS_PORT` when `FLOCK_TURN_DOMAIN` is not set); Flock already offers TURN over TCP. If the network blocks everything except 443, point a second name at `PUBLIC_IP`, set `FLOCK_TURN_DOMAIN`, and run `sudo /opt/flock/current/deploy/install.sh`.
 
 For what each `/health` field means, see the [gateway health runbook](runbooks/gateway-health.md).
 
 ## Known limits
 
-- With `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN, and the gateway sees every client as `127.0.0.1`.
-- Setting `TURN_LISTEN_IP` to one address breaks TURN over TLS on 443.
+- With `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN without passing on client addresses, so nginx's logs and `X-Forwarded-For`, and coturn for TLS clients on 443, see every client as `127.0.0.1`.
+- Setting `TURN_LISTEN_IP` or `RTC_LISTEN_IP` to one address instead of `0.0.0.0` breaks TURN over TLS on 443.
+- Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
 - One host only. There is no failover.

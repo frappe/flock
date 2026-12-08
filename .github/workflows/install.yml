@@ -79,6 +79,10 @@ jobs:
           echo 'Install smoke test passed'
       - name: Upgrade in place
         run: sudo flockctl upgrade --source "$GITHUB_WORKSPACE" && sudo flockctl wait
+      - name: Reapply settings from the installed release
+        run: |
+          sudo /opt/flock/current/deploy/install.sh
+          test "$(ls /opt/flock/releases | wc -l)" = 1
       - name: Service logs
         if: failure()
         run: sudo journalctl -u 'flock-*' --no-pager -n 300

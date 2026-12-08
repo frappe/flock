@@ -152,7 +152,10 @@ export PATH="$node_home/bin:$uv_home:$mariadb_home/bin:$redis_home/bin:$PATH"
 export UV_PYTHON_INSTALL_DIR=$VENDOR/python UV_PYTHON_PREFERENCE=only-managed UV_CACHE_DIR=$stage/uv-cache
 
 log 'Building the release'
-if [[ -n "$ref" ]]; then
+installed=$(cd "$source_dir" && pwd -P)
+if [[ -z "$ref" && "$installed" == "$PREFIX/releases/"* && -f "$installed/.complete" ]]; then
+  release=$installed version=$(basename "$release") commit=""
+elif [[ -n "$ref" ]]; then
   git init --quiet "$stage/src"
   git -C "$stage/src" fetch --quiet --depth 1 "$REPO" "$ref"
   git -C "$stage/src" checkout --quiet --detach FETCH_HEAD
@@ -164,10 +167,12 @@ else
   git -C "$stage/src" checkout --quiet --detach "$(source_git rev-parse HEAD)"
   version=$(source_git describe --tags --always 2>/dev/null || true)
 fi
-commit=$(git -C "$stage/src" rev-parse --short=12 HEAD)
-version=${version:-$commit}
-version=${version//[^A-Za-z0-9._-]/-}
-release=$PREFIX/releases/$version-$commit
+if [[ -z "${release:-}" ]]; then
+  commit=$(git -C "$stage/src" rev-parse --short=12 HEAD)
+  version=${version:-$commit}
+  version=${version//[^A-Za-z0-9._-]/-}
+  release=$PREFIX/releases/$version-$commit
+fi
 if [[ ! -f "$release/.complete" ]]; then
   rm -rf -- "$release"
   mv -T "$stage/src" "$release"
@@ -194,7 +199,7 @@ if [[ ! -f "$release/.complete" ]]; then
   chmod -R go-w,a+rX "$release" "$VENDOR"
   touch "$release/.complete"
 fi
-echo "Release $version ($commit) at $release"
+echo "Release $version${commit:+ ($commit)} at $release"
 
 configure_nginx() {
   local port=${SERVER_PORT:-7880} turn_tls=${TURN_TLS_PORT:-5349} webroot=/var/www/flock-acme v6="" listen domain
