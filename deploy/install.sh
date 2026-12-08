@@ -157,6 +157,10 @@ collation-server=utf8mb4_unicode_ci
 innodb-flush-log-at-trx-commit=1
 innodb-buffer-pool-size=$pool
 innodb-buffer-pool-size-max=$pool_max
+
+[client]
+socket=$STATE/run/mariadb.sock
+port=3320
 EOF
 chmod 644 "$ETC/mariadb.cnf"
 install -m 755 "$here/flockctl" /usr/local/sbin/flockctl
