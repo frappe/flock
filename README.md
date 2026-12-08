@@ -64,6 +64,7 @@ For browser tests, configuration and TURN setup, see [Development](docs/developm
 ## Learn More
 
 - [Developer Guide](docs/developers/README.md)
+- [Self-hosting](docs/self-hosting.md)
 - [Glossary](GLOSSARY.md)
 - [Architecture Decisions](docs/adr/)
 
