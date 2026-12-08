@@ -1,5 +1,6 @@
 [Unit]
 Description=Flock control app
+StartLimitIntervalSec=0
 PartOf=flock.target
 Requires=flock-mariadb.service flock-redis.service
 After=flock-mariadb.service flock-redis.service
@@ -12,7 +13,9 @@ WorkingDirectory=@STATE@/control/sites
 Environment=FLOCK_DATA_DIR=@STATE@/data FLOCK_RECORDING_REALM=default CONTROL_WORKERS=4
 EnvironmentFile=@ETC@/flock.env
 ExecStart=@STATE@/control/env/bin/gunicorn --chdir @STATE@/control/sites --workers ${CONTROL_WORKERS} --timeout 30 --graceful-timeout 15 --keep-alive 5 --bind 127.0.0.1:8020 flock_control.api:application
+ExecStartPost=/bin/bash -c 'for _ in {1..120}; do curl -s -o /dev/null http://127.0.0.1:8020/ && exit 0; sleep 1; done; exit 1'
 ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
 Restart=on-failure
 TimeoutStopSec=30
 

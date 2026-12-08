@@ -1,5 +1,6 @@
 [Unit]
 Description=Flock TURN relay
+StartLimitIntervalSec=0
 PartOf=flock.target
 After=network-online.target
 Wants=network-online.target
@@ -8,11 +9,11 @@ Wants=network-online.target
 User=flock
 Group=flock
 UMask=0077
-Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin TURN_HEALTH_FILE=@STATE@/turn/health.json
+Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin TURN_HEALTH_FILE=@STATE@/turn/health.json FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@
 EnvironmentFile=@ETC@/flock.env
 ExecStartPre=@PREFIX@/current/deploy/flockctl run turn-config
 ExecStart=@PREFIX@/current/deploy/flockctl run turn
-KillMode=control-group
+KillMode=mixed
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=1048576

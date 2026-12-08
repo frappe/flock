@@ -51,15 +51,22 @@ jobs:
           )
           curl -fsS -H "Authorization: Bearer $secret" -H 'Content-Type: application/json' --data "$grant" "$gateway/v1/grants" |
             python3 -c 'import json,sys; g=json.load(sys.stdin); assert g, g; print("grant issued:", sorted(g))'
-          flockctl project describe /var/lib/flock/credentials/smoke.json
-          flockctl project rotate /var/lib/flock/credentials/smoke.json
+          flockctl project describe smoke | grep -q '"label": "smoke"'
+          flockctl project rotate smoke
+          flockctl project describe smoke | grep -q '"label": "smoke"'
           python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["secret"] != sys.argv[2]' "$credential" "$secret"
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $secret" -H 'Content-Type: application/json' \
             --data '{"room":"smoke","operation_id":"x"}' "$gateway/v1/sessions/ensure")" != 200
-          for _ in {1..30}; do grep -q '"ready"' /var/lib/flock/turn/health.json 2>/dev/null && break; sleep 1; done
-          cat /var/lib/flock/turn/health.json; echo
+          for _ in {1..30}; do curl -fsS "$gateway/health" | grep -q '"turnAvailable":true' && break; sleep 1; done
+          curl -fsS "$gateway/health" | grep -q '"turnAvailable":true'
+          test "$(stat -c %U:%a /var/lib/flock)" = root:750
+          if sudo -u nobody /opt/flock/vendor/mariadb/bin/mariadb --no-defaults -h 127.0.0.1 -P 3320 -u root -e 'select 1' 2>/dev/null; then
+            echo 'MariaDB root accepts an empty password' >&2; exit 1
+          fi
           ss -lunp | grep -E ':(3478|50000)\b'
-          systemctl restart flock.target
+          systemctl stop flock.target
+          if systemctl is-active --quiet flock-gateway; then echo 'flock.target did not stop the gateway' >&2; exit 1; fi
+          systemctl start flock.target
           flockctl wait
           echo 'Install smoke test passed'
       - name: Upgrade in place
