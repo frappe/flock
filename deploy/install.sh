@@ -335,6 +335,9 @@ SQL
   mv -f "$ETC/mariadb-root-password.new" "$ETC/mariadb-root-password"
 fi
 
+[[ -e "$PREFIX/current" ]] || switch_to "$release"
+ln -sfn "$PREFIX/current/.control/apps" "$STATE/control/apps"
+ln -sfn "$PREFIX/current/.control/env" "$STATE/control/env"
 sites=$STATE/control/sites
 redis="unix://$STATE/run/redis.sock"
 printf 'frappe\nflock_control\n' | write_as_flock "$sites/apps.txt"
@@ -360,10 +363,8 @@ if [[ -n "${FLOCK_DOMAIN:-}" ]]; then
 fi
 
 log 'Starting Flock'
-previous=$(readlink "$PREFIX/current" 2>/dev/null || true)
+previous=$(readlink "$PREFIX/current")
 switch_to "$release"
-ln -sfn "$PREFIX/current/.control/apps" "$STATE/control/apps"
-ln -sfn "$PREFIX/current/.control/env" "$STATE/control/env"
 if ! /usr/local/sbin/flockctl migrate || ! restart_app; then
   if [[ -n "$previous" && "$previous" != "$release" ]]; then
     echo 'Starting the new release failed; switching back' >&2
