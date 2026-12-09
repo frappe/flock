@@ -9,8 +9,10 @@ const tsc = resolve(root, 'node_modules/.bin', process.platform === 'win32' ? 't
 const tiers = [['core'], ['react', 'vue'], ['react-ui', 'vue-ui']];
 const packages = tiers.flat();
 const styled = ['react-ui', 'vue-ui'];
+const stagingTag = 'alpha-staging';
 const manifestPath = name => resolve(root, 'packages', name, 'package.json');
 const readManifest = name => JSON.parse(readFileSync(manifestPath(name), 'utf8'));
+const versionModule = resolve(root, 'packages/core/src/version.ts');
 
 const run = (cmd, args, options = {}) => new Promise((done, fail) => {
   const child = spawn(cmd, args, {cwd: root, stdio: 'inherit', ...options});
@@ -23,33 +25,74 @@ const copyStyle = name => copyFileSync(
   resolve(root, 'packages', name, 'dist/style.css'),
 );
 
+const writeVersionModule = version => {
+  const source = `export const SDK_VERSION = '${version}';\n`;
+  if (readFileSync(versionModule, 'utf8') !== source) writeFileSync(versionModule, source);
+};
+
 async function build() {
+  writeVersionModule(readManifest('core').version);
   for (const tier of tiers) await Promise.all(tier.map(name => run(tsc, ['-p', `packages/${name}`])));
   styled.forEach(copyStyle);
 }
 
 async function watchSdk() {
   await build();
-  const children = packages.map(name => spawn(
-    tsc,
-    ['-p', `packages/${name}`, '--watch', '--preserveWatchOutput'],
-    {cwd: root, stdio: 'inherit'},
-  ));
-  const watchers = styled.map(name => watch(resolve(root, 'packages', name, 'src/style.css'), () => {
-    try {
-      copyStyle(name);
-      console.log(`copied packages/${name}/src/style.css`);
-    } catch (error) {
-      console.error(error.message);
-    }
-  }));
-  const stop = () => {
+  let stopping = false;
+  const watchers = [];
+  const children = new Set();
+  const stop = code => {
+    if (stopping) return;
+    stopping = true;
     watchers.forEach(watcher => watcher.close());
-    children.forEach(child => child.kill('SIGTERM'));
-    process.exit(0);
+    const exit = () => process.exit(code);
+    const deadline = setTimeout(() => {
+      children.forEach(child => child.kill('SIGKILL'));
+      exit();
+    }, 3000);
+    const settle = () => {
+      if (children.size) return;
+      clearTimeout(deadline);
+      exit();
+    };
+    children.forEach(child => {
+      child.once('exit', () => {
+        children.delete(child);
+        settle();
+      });
+      child.kill('SIGTERM');
+    });
+    settle();
   };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+  const fail = message => {
+    if (stopping) return;
+    console.error(`sdk:watch: ${message}; stopping all watchers`);
+    stop(1);
+  };
+  for (const name of packages) {
+    const child = spawn(tsc, ['-p', `packages/${name}`, '--watch', '--preserveWatchOutput'], {cwd: root, stdio: 'inherit'});
+    children.add(child);
+    child.on('error', error => fail(`tsc for packages/${name} failed: ${error.message}`));
+    child.on('exit', (code, signal) => {
+      children.delete(child);
+      fail(`tsc for packages/${name} exited (${signal ?? code})`);
+    });
+  }
+  for (const name of styled) {
+    const watcher = watch(resolve(root, 'packages', name, 'src'), (_event, filename) => {
+      if (filename && filename !== 'style.css') return;
+      try {
+        copyStyle(name);
+        console.log(`copied packages/${name}/src/style.css`);
+      } catch (error) {
+        console.error(error.message);
+      }
+    });
+    watcher.on('error', error => fail(`watching packages/${name}/src failed: ${error.message}`));
+    watchers.push(watcher);
+  }
+  process.on('SIGINT', () => stop(0));
+  process.on('SIGTERM', () => stop(0));
 }
 
 function stamp(build) {
@@ -63,6 +106,7 @@ function stamp(build) {
       if (dep.startsWith('@frappe/finch')) manifest.dependencies[dep] = version;
     writeFileSync(manifestPath(name), JSON.stringify(manifest, null, 2) + '\n');
   }
+  writeVersionModule(version);
   console.log(version);
 }
 
@@ -75,14 +119,20 @@ const published = (name, version) => {
 };
 
 async function publish(flags) {
-  const extra = flags.includes('--dry-run') ? ['--dry-run'] : ['--provenance'];
-  for (const name of packages) {
-    const {name: pkg, version} = readManifest(name);
-    if (published(pkg, version)) {
-      console.log(`${pkg}@${version} is already published`);
+  const dryRun = flags.includes('--dry-run');
+  const extra = dryRun ? ['--dry-run'] : ['--provenance'];
+  const releases = packages.map(name => ({dir: name, ...readManifest(name)}));
+  for (const {dir, name, version} of releases) {
+    if (published(name, version)) {
+      console.log(`${name}@${version} is already published`);
       continue;
     }
-    await run('npm', ['publish', `./packages/${name}`, '--access', 'public', '--tag', 'alpha', ...extra]);
+    await run('npm', ['publish', `./packages/${dir}`, '--access', 'public', '--tag', stagingTag, ...extra]);
+  }
+  for (const {name, version} of releases) {
+    const promote = ['dist-tag', 'add', `${name}@${version}`, 'alpha'];
+    if (dryRun) console.log(`would run: npm ${promote.join(' ')}`);
+    else await run('npm', promote);
   }
 }
 
