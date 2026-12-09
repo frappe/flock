@@ -1413,7 +1413,7 @@ export class Call {
     }
     if (generation !== this.generation) return;
     this.authorityExpires = renewed.expires_at;
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();
     await renewMedia(renewed,{
       isCurrent:()=>generation===this.generation,
       applyActions:actions=>this.applyRenewedActions(actions),

@@ -216,6 +216,25 @@ test('a policy change cancels a delayed eviction resubscription', async t => {
   assert.ok(wasCleared());
 });
 
+test('a routine renewal keeps a delayed eviction resubscription', async t => {
+  const {f, wasCleared} = await armedEvictionBackoff(t);
+  const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
+  Reflect.set(f.call, 'authorityRoute', route);
+  Object.assign(Reflect.get(internals(f.call).transports, 'transports') as object, {recv: {id: 'recv', closed: false}});
+  Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
+  const request = Reflect.get(f.call, 'request') as (method: string, data?: unknown) => Promise<unknown>;
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) =>
+    method === 'renew' ? {actions: ['subscribe'], expires_at: expires, relayUnavailable: true} : request.call(f.call, method, data)) as never);
+  await f.call.renew();
+  clearTimeout(internals(f.call).renewalTimer);
+  assert.equal(wasCleared(), false);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await settle();
+  assert.equal(f.requests.filter(m => m === 'consume').length, 4, 'the speaker is subscribed again after the backoff');
+  assert.equal(f.consumers().has('speaker'), true);
+});
+
 test('a superseded eviction backoff cannot bypass the next one', async t => {
   let signal!: ReturnType<typeof signaled>;
   let evictFourth!: () => void;
