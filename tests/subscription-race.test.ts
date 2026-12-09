@@ -16,6 +16,8 @@ type CallInternals = {
   exhaustedSubscriptions: Set<string>;
   subscriptions: Promise<void>;
   subscribe: (id: string, connection: string, kind: string) => void;
+  dispose: () => void;
+  subscriptionEvictions: Map<string, number>;
   scheduleRenewal: (expires: number) => void;
   authorityExpires: number;
   renewalTimer: ReturnType<typeof setTimeout>;
@@ -67,7 +69,7 @@ function signaled(f: ReturnType<typeof joinedCall>) {
   const socket: SignalSocket = {readyState: 1, close() {}};
   Reflect.set(f.call, 'socket', socket);
   internals(f.call).bindSignalMessages.call(f.call, socket);
-  return (event: 'receiverEvicted' | 'receiverPolicy', data: {producerId: string; selected?: boolean; connection?: string}) => socket.onmessage?.({data: JSON.stringify({event, data})});
+  return (event: 'receiverEvicted' | 'receiverPolicy' | 'producerClosed', data: {producerId?: string; id?: string; selected?: boolean; connection?: string}) => socket.onmessage?.({data: JSON.stringify({event, data})});
 }
 
 test('a policy eviction before resume leaves the startup barrier and resubscribes outside it', async t => {
@@ -166,6 +168,88 @@ test('repeated eviction before resume is bounded and reported', async t => {
   assert.equal(f.exhausted().has('speaker'), true);
   assert.equal(f.errors.length, 1, 'the exhausted producer is reported to the app');
   assert.equal(f.consumers().has('speaker'), false);
+});
+
+async function settle(rounds = 10) {
+  for (let i = 0; i < rounds; i++) await new Promise(resolve => setImmediate(resolve));
+}
+
+async function armedEvictionBackoff(t: import('node:test').TestContext) {
+  let signal!: ReturnType<typeof signaled>;
+  const f = joinedCall(t, attempt => {
+    if (attempt > 3) return {};
+    signal('receiverEvicted', {producerId: 'speaker'});
+    throw new FinchError('consumer_closed', 'Consumer closed before readiness');
+  });
+  signal = signaled(f);
+  const armed = t.mock.method(globalThis, 'setTimeout');
+  const cleared = t.mock.method(globalThis, 'clearTimeout');
+  f.subscribe('speaker');
+  await settle();
+  const backoff = armed.mock.calls.find(call => call.arguments[1] === 250)?.result as ReturnType<typeof setTimeout> | undefined;
+  assert.ok(backoff, 'the third eviction arms a delayed resubscription');
+  assert.equal(f.requests.filter(m => m === 'consume').length, 3);
+  const wasCleared = () => cleared.mock.calls.some(call => call.arguments[0] === backoff);
+  return {f, signal, backoff, wasCleared};
+}
+
+test('a delayed eviction resubscription does not hold the event loop open', async t => {
+  const {backoff} = await armedEvictionBackoff(t);
+  assert.equal(backoff.hasRef(), false);
+});
+
+test('dispose cancels a delayed eviction resubscription', async t => {
+  const {f, wasCleared} = await armedEvictionBackoff(t);
+  internals(f.call).dispose.call(f.call);
+  assert.ok(wasCleared());
+});
+
+test('producerClosed cancels a delayed eviction resubscription', async t => {
+  const {signal, wasCleared} = await armedEvictionBackoff(t);
+  signal('producerClosed', {id: 'speaker'});
+  assert.ok(wasCleared());
+});
+
+test('a policy change cancels a delayed eviction resubscription', async t => {
+  const {signal, wasCleared} = await armedEvictionBackoff(t);
+  signal('receiverPolicy', {producerId: 'speaker', selected: false, connection: 'remote'});
+  assert.ok(wasCleared());
+});
+
+test('a superseded eviction backoff cannot bypass the next one', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  let evictFourth!: () => void;
+  const f = joinedCall(t, attempt => {
+    if (attempt === 4) return new Promise((_, reject) => { evictFourth = () => {
+      signal('receiverEvicted', {producerId: 'speaker'});
+      reject(new FinchError('consumer_closed', 'Consumer closed before readiness'));
+    }; });
+    if (attempt > 4) return {};
+    signal('receiverEvicted', {producerId: 'speaker'});
+    throw new FinchError('consumer_closed', 'Consumer closed before readiness');
+  });
+  signal = signaled(f);
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const consumes = () => f.requests.filter(m => m === 'consume').length;
+  f.subscribe('speaker');
+  await settle();
+  assert.equal(consumes(), 3);
+  t.mock.timers.tick(50);
+  signal('receiverPolicy', {producerId: 'speaker', selected: true, connection: 'remote'});
+  await settle();
+  assert.equal(consumes(), 4);
+  t.mock.timers.tick(50);
+  evictFourth();
+  await settle();
+  t.mock.timers.tick(150);
+  await settle();
+  assert.equal(consumes(), 4, 'the earlier 250 ms backoff no longer fires');
+  t.mock.timers.tick(350);
+  await settle();
+  assert.equal(consumes(), 5, 'the 500 ms backoff of the latest eviction resubscribes');
+  await internals(f.call).subscriptions;
+  assert.equal(f.consumers().get('speaker')?.id, 'consumer-5');
+  assert.deepEqual(f.errors, []);
 });
 
 test('repeated loss before resume stays within the existing retry budget', async t => {

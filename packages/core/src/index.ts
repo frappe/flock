@@ -894,6 +894,7 @@ export class Call {
         if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c,Boolean(m.data.replacing));else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         const {producerId,selected,connection}=m.data;
+        this.clearEvictionTimer(producerId);
         this.policySelection.set(producerId,selected);
         if(selected){
           this.policyPaused.delete(producerId);
@@ -942,7 +943,7 @@ export class Call {
         this.syncDecoderLayer(m.data);
       } else if (m.event === "producerClosed") {
         this.closeRetiredAudio(m.data.id);
-        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);this.subscriptionEvictions.delete(m.data.id);
+        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);this.subscriptionEvictions.delete(m.data.id);this.clearEvictionTimer(m.data.id);
         if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
@@ -1347,6 +1348,7 @@ export class Call {
       for(const id of this.pendingSubscriptions.keys()){
         if(owns(this.announced.get(id)?.kind)){this.pendingSubscriptions.delete(id);this.subscriptionAttempts.delete(id);}
       }
+      for(const id of Array.from(this.evictionTimers.keys()))if(owns(this.announced.get(id)?.kind))this.clearEvictionTimer(id);
       if(owns('audio')&&owns('video'))this.subscriptions=Promise.resolve();
     }).finally(()=>replaced?.());
     if(!transport||generation!==this.generation)return;
@@ -1411,7 +1413,7 @@ export class Call {
     }
     if (generation !== this.generation) return;
     this.authorityExpires = renewed.expires_at;
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();
     await renewMedia(renewed,{
       isCurrent:()=>generation===this.generation,
       applyActions:actions=>this.applyRenewedActions(actions),
@@ -1426,7 +1428,7 @@ export class Call {
         await this.subscriptions;
       }),
       restoreSubscriptions:async reply=>{
-        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();
+        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();
         this.registerPublications(reply.producers??[]);
         for(const p of reply.producers??[])this.queuePublication(p);
         await this.subscriptions;
@@ -1460,7 +1462,7 @@ export class Call {
     if (!this.actions.has("subscribe")) {
       this.buffered=[];
       for(const [id,c] of this.consumers){c.close();this.onTrackClosed?.(id);}
-      this.consumers.clear();this.closeRetiredAudio();
+      this.consumers.clear();this.closeRetiredAudio();this.clearEvictionTimers();
     }
     this.emitLocalTracks();
     return subscribed;
@@ -1537,6 +1539,14 @@ export class Call {
   private pendingSubscriptions=new Map<string,Promise<void>>();
   private subscriptionAttempts=new Map<string,{evicted:boolean}>();
   private subscriptionEvictions=new Map<string,number>();
+  private evictionTimers=new Map<string,ReturnType<typeof setTimeout>>();
+  private clearEvictionTimer(id:string){
+    clearTimeout(this.evictionTimers.get(id));this.evictionTimers.delete(id);
+  }
+  private clearEvictionTimers(){
+    for(const timer of this.evictionTimers.values())clearTimeout(timer);
+    this.evictionTimers.clear();
+  }
   private consumeRequestsInFlight=new Map<types.Transport,number>();
   private consumeBatch=new Map<types.Transport,QueuedConsumer[]>();
   private consumeBatchTimers=new Map<types.Transport,ReturnType<typeof setTimeout>>();
@@ -1584,9 +1594,16 @@ export class Call {
       return;
     }
     if(evictions<=2){this.queuePublication({id,connection,expected:true});return;}
-    setTimeout(()=>{if(this.resubscribable(id,kind,generation,recv))this.queuePublication({id,connection,expected:true});},250*(evictions-2));
+    this.clearEvictionTimer(id);
+    const timer=setTimeout(()=>{
+      this.evictionTimers.delete(id);
+      if(this.resubscribable(id,kind,generation,recv))this.queuePublication({id,connection,expected:true});
+    },250*(evictions-2));
+    timer.unref?.();
+    this.evictionTimers.set(id,timer);
   }
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
+    this.clearEvictionTimer(id);
     if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
     this.health.noteSubscription(id);
     const generation = this.generation, recv = this.transports.receive(kind);
@@ -2111,7 +2128,7 @@ export class Call {
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.lobbyWake?.();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
