@@ -889,9 +889,12 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c,Boolean(m.data.replacing));else c.close();this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);
+        const pending=this.subscriptionAttempts.get(id);if(pending)pending.evicted=true;
+        if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c,Boolean(m.data.replacing));else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         const {producerId,selected,connection}=m.data;
+        this.clearEvictionTimer(producerId);
         this.policySelection.set(producerId,selected);
         if(selected){
           this.policyPaused.delete(producerId);
@@ -940,7 +943,7 @@ export class Call {
         this.syncDecoderLayer(m.data);
       } else if (m.event === "producerClosed") {
         this.closeRetiredAudio(m.data.id);
-        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);
+        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);this.subscriptionEvictions.delete(m.data.id);this.clearEvictionTimer(m.data.id);
         if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
@@ -1343,8 +1346,9 @@ export class Call {
       }
       if(owns('audio'))this.closeRetiredAudio();
       for(const id of this.pendingSubscriptions.keys()){
-        if(owns(this.announced.get(id)?.kind))this.pendingSubscriptions.delete(id);
+        if(owns(this.announced.get(id)?.kind)){this.pendingSubscriptions.delete(id);this.subscriptionAttempts.delete(id);}
       }
+      for(const id of Array.from(this.evictionTimers.keys()))if(owns(this.announced.get(id)?.kind))this.clearEvictionTimer(id);
       if(owns('audio')&&owns('video'))this.subscriptions=Promise.resolve();
     }).finally(()=>replaced?.());
     if(!transport||generation!==this.generation)return;
@@ -1409,7 +1413,7 @@ export class Call {
     }
     if (generation !== this.generation) return;
     this.authorityExpires = renewed.expires_at;
-    this.exhaustedSubscriptions.clear();
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();
     await renewMedia(renewed,{
       isCurrent:()=>generation===this.generation,
       applyActions:actions=>this.applyRenewedActions(actions),
@@ -1424,7 +1428,7 @@ export class Call {
         await this.subscriptions;
       }),
       restoreSubscriptions:async reply=>{
-        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();
+        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();
         this.registerPublications(reply.producers??[]);
         for(const p of reply.producers??[])this.queuePublication(p);
         await this.subscriptions;
@@ -1458,7 +1462,7 @@ export class Call {
     if (!this.actions.has("subscribe")) {
       this.buffered=[];
       for(const [id,c] of this.consumers){c.close();this.onTrackClosed?.(id);}
-      this.consumers.clear();this.closeRetiredAudio();
+      this.consumers.clear();this.closeRetiredAudio();this.clearEvictionTimers();
     }
     this.emitLocalTracks();
     return subscribed;
@@ -1533,6 +1537,16 @@ export class Call {
     if(pending.length)void Promise.allSettled(pending).then(()=>{if(entry.waitFor===undefined)finish();});
   }
   private pendingSubscriptions=new Map<string,Promise<void>>();
+  private subscriptionAttempts=new Map<string,{evicted:boolean}>();
+  private subscriptionEvictions=new Map<string,number>();
+  private evictionTimers=new Map<string,ReturnType<typeof setTimeout>>();
+  private clearEvictionTimer(id:string){
+    clearTimeout(this.evictionTimers.get(id));this.evictionTimers.delete(id);
+  }
+  private clearEvictionTimers(){
+    for(const timer of this.evictionTimers.values())clearTimeout(timer);
+    this.evictionTimers.clear();
+  }
   private consumeRequestsInFlight=new Map<types.Transport,number>();
   private consumeBatch=new Map<types.Transport,QueuedConsumer[]>();
   private consumeBatchTimers=new Map<types.Transport,ReturnType<typeof setTimeout>>();
@@ -1567,18 +1581,43 @@ export class Call {
       consumer.then(resolve,reject);
     }
   }
+  private resubscribable(id:string,kind:string|undefined,generation:number,recv:types.Transport|undefined){
+    return recv!==undefined&&generation===this.generation&&this.transports.receive(kind)===recv&&this.state==='joined'&&this.actions.has('subscribe')&&!this.tombstones.has(id)&&!this.exhaustedSubscriptions.has(id)&&!this.consumers.has(id)&&!this.pendingSubscriptions.has(id);
+  }
+  private resubscribeEvicted(id:string,connection:string|undefined,kind:string|undefined,generation:number,recv:types.Transport|undefined){
+    if(!this.resubscribable(id,kind,generation,recv)||this.policySelection.get(id)===false)return;
+    const evictions=(this.subscriptionEvictions.get(id)??0)+1;
+    this.subscriptionEvictions.set(id,evictions);
+    if(evictions>5){
+      this.subscriptionEvictions.delete(id);this.exhaustedSubscriptions.add(id);
+      this.reportError(new FinchError('consumer_closed','Consumer repeatedly evicted before readiness'));
+      return;
+    }
+    if(evictions<=2){this.queuePublication({id,connection,expected:true});return;}
+    this.clearEvictionTimer(id);
+    const timer=setTimeout(()=>{
+      this.evictionTimers.delete(id);
+      if(this.resubscribable(id,kind,generation,recv))this.queuePublication({id,connection,expected:true});
+    },250*(evictions-2));
+    timer.unref?.();
+    this.evictionTimers.set(id,timer);
+  }
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
+    this.clearEvictionTimer(id);
     if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
     this.health.noteSubscription(id);
     const generation = this.generation, recv = this.transports.receive(kind);
     const current = () => generation === this.generation && this.transports.receive(kind) === recv &&
       this.state === "joined" && this.actions.has("subscribe") && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
+    const attempt={evicted:false};
+    let evicted=false,paused=false;
     const work=(async () => {
       if (!current() || this.consumers.has(id) || !recv) return;
-      for (let attempt = 0; attempt < 3 && current(); attempt++) {
+      for (let tries = 0; tries < 3 && current(); tries++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
         let offered: RejectedOffer | undefined;
+        attempt.evicted=false;
         try {
           let options: types.ConsumerOptions;
           this.beginConsumeRequest(recv);
@@ -1592,36 +1631,37 @@ export class Call {
           }
           serverId = options.id;
           offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap(e => [e.ssrc, e.rtx?.ssrc]).filter((x): x is number => typeof x === 'number')};
-          if (!current()) { this.endConsumeRequest(recv); return; }
+          if (!current() || attempt.evicted) { this.endConsumeRequest(recv); return; }
           this.offersInFlight.add(offered);
           const batched = this.queueConsumer(recv, options);
           this.endConsumeRequest(recv);
           consumer = await this.measureHealthPhase(options.id,'consume',()=>batched);
           this.receivingConsumers.add(consumer);
-          if (!current()) return;
+          if (!current() || attempt.evicted) return;
           await this.request("resume", {consumerId: consumer.id});
-          if (!current()) return;
-          this.consumers.set(id, consumer);
+          if (!current() || attempt.evicted) return;
+          this.consumers.set(id, consumer);this.subscriptionEvictions.delete(id);
           const committed=consumer;
           committed.observer.on('close',()=>this.clearDecoderLayer(committed.id));
           this.onTrack?.(consumer.track, id, connection);
           return;
         } catch (e) {
           if(serverId && !consumer && errorName(e)==='OperationError')this.noteRejectedOffer(offered);
-          if (!current()) return;
+          if (!current() || attempt.evicted) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           if(serverId && !consumer && errorName(e)==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error));
             return;
           }
           const terminal = e instanceof AuthorizationError;
-          if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e); return; }
+          if (terminal || tries === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e); return; }
         } finally {
+          evicted=attempt.evicted;paused=this.policyPaused.has(id);
           if (offered) this.offersInFlight.delete(offered);
           if (consumer) this.receivingConsumers.delete(consumer);
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
-            if (generation === this.generation && this.transports.receive(kind)===recv) {
+            if (!evicted && generation === this.generation && this.transports.receive(kind)===recv) {
               if (this.resumingSignal || (this.socket !== undefined && this.socket.readyState !== WebSocket.OPEN)) {
                 if (serverId) this.pendingConsumerCloses.add(serverId);
               } else {
@@ -1640,11 +1680,16 @@ export class Call {
             }
           }
         }
-        await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+        await new Promise(resolve => setTimeout(resolve, 250 * (tries + 1)));
       }
     })();
-    this.pendingSubscriptions.set(id,work);
-    void work.finally(()=>{if(this.pendingSubscriptions.get(id)===work)this.pendingSubscriptions.delete(id);}).catch(()=>{});
+    this.pendingSubscriptions.set(id,work);this.subscriptionAttempts.set(id,attempt);
+    void work.finally(()=>{
+      if(this.pendingSubscriptions.get(id)===work)this.pendingSubscriptions.delete(id);
+      if(this.subscriptionAttempts.get(id)===attempt)this.subscriptionAttempts.delete(id);
+      if(evicted)this.resubscribeEvicted(id,connection,kind,generation,recv);
+      else if(paused&&this.policySelection.get(id)===true&&this.resubscribable(id,kind,generation,recv))this.queuePublication({id,connection,expected:true});
+    }).catch(()=>{});
     if(kind==='audio')for(const entry of this.retiredAudio.values())if(entry.waitFor===id){
       entry.waitFor=undefined;
       void work.finally(entry.finish);
@@ -2083,7 +2128,7 @@ export class Call {
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
-    this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.lobbyWake?.();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
@@ -2097,7 +2142,7 @@ export class Call {
     this.publishing.clear();
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
-    this.pendingSubscriptions.clear();
+    this.pendingSubscriptions.clear();this.subscriptionAttempts.clear();
     for(const timer of this.consumeBatchTimers.values())clearTimeout(timer);
     this.consumeBatchTimers.clear();
     const supersededConsumers=[...this.consumeBatch.values()].flat();
