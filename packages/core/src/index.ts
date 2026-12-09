@@ -1582,7 +1582,7 @@ export class Call {
     }
   }
   private resubscribable(id:string,kind:string|undefined,generation:number,recv:types.Transport|undefined){
-    return recv!==undefined&&generation===this.generation&&this.transports.receive(kind)===recv&&this.state==='joined'&&!this.consumers.has(id)&&!this.pendingSubscriptions.has(id);
+    return recv!==undefined&&generation===this.generation&&this.transports.receive(kind)===recv&&this.state==='joined'&&this.actions.has('subscribe')&&!this.tombstones.has(id)&&!this.exhaustedSubscriptions.has(id)&&!this.consumers.has(id)&&!this.pendingSubscriptions.has(id);
   }
   private resubscribeEvicted(id:string,connection:string|undefined,kind:string|undefined,generation:number,recv:types.Transport|undefined){
     if(!this.resubscribable(id,kind,generation,recv)||this.policySelection.get(id)===false)return;

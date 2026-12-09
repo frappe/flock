@@ -252,6 +252,41 @@ test('a superseded eviction backoff cannot bypass the next one', async t => {
   assert.deepEqual(f.errors, []);
 });
 
+test('an eviction unwinding after its producer closed is not counted again', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  const f = joinedCall(t, () => {
+    signal('receiverEvicted', {producerId: 'speaker'});
+    signal('producerClosed', {id: 'speaker'});
+    throw new FinchError('consumer_closed', 'Consumer closed before readiness');
+  });
+  signal = signaled(f);
+  f.subscribe('speaker');
+  await internals(f.call).subscriptions;
+  await settle();
+  assert.equal(internals(f.call).subscriptionEvictions.has('speaker'), false);
+  assert.deepEqual(f.requests, ['consume', 'resume']);
+});
+
+test('an eviction unwinding after subscribe is revoked is neither counted nor reported', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  const f = joinedCall(t, attempt => {
+    signal('receiverEvicted', {producerId: 'speaker'});
+    if (attempt === 6) Reflect.set(f.call, 'actions', new Set());
+    throw new FinchError('consumer_closed', 'Consumer closed before readiness');
+  });
+  signal = signaled(f);
+  t.mock.timers.enable({apis: ['setTimeout']});
+  f.subscribe('speaker');
+  for (let i = 0; i < 10; i++) {
+    await settle(2);
+    t.mock.timers.tick(1000);
+  }
+  await internals(f.call).subscriptions;
+  assert.equal(f.requests.filter(m => m === 'consume').length, 6);
+  assert.equal(f.exhausted().has('speaker'), false);
+  assert.deepEqual(f.errors, []);
+});
+
 test('repeated loss before resume stays within the existing retry budget', async t => {
   const f = joinedCall(t, () => { throw new FinchError('consumer_closed', 'Consumer closed before readiness'); });
   f.subscribe('speaker');
