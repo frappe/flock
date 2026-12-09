@@ -20,7 +20,7 @@ export async function setupExample(cwd, { cached = false } = {}) {
   const sdkTarballs = Object.entries(lock.packages ?? {}).filter(
     ([, entry]) =>
       entry.resolved?.startsWith("file:") &&
-      entry.resolved.includes("/artifacts/finch-"),
+      entry.resolved.includes("/artifacts/frappe-finch"),
   );
   const tarballAt = (entry) =>
     resolvePath(cwd, entry.resolved.slice("file:".length));

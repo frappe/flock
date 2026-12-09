@@ -1,18 +1,31 @@
 {
-  "name": "@finch/core",
-  "version": "0.1.0",
+  "name": "@frappe/finch",
+  "version": "0.2.0-alpha.0",
+  "description": "Finch browser SDK for Flock: framework-free Call and MeetingSession",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frappe/flock.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/frappe/flock/tree/main/docs/developers",
+  "bugs": "https://github.com/frappe/flock/issues",
   "type": "module",
-  "files": [
-    "dist"
-  ],
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
   },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
-    "mediasoup-client": "3.26.0"
+    "mediasoup-client": "^3.26.0"
   }
 }

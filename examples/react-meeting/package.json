@@ -9,9 +9,9 @@
     "start": "node backend.mjs"
   },
   "dependencies": {
-    "@finch/core": "file:../../artifacts/finch-core-0.1.0.tgz",
-    "@finch/react": "file:../../artifacts/finch-react-0.1.0.tgz",
-    "@finch/react-ui": "file:../../artifacts/finch-react-ui-0.1.0.tgz",
+    "@frappe/finch": "file:../../artifacts/frappe-finch-0.2.0-alpha.0.tgz",
+    "@frappe/finch-react": "file:../../artifacts/frappe-finch-react-0.2.0-alpha.0.tgz",
+    "@frappe/finch-react-ui": "file:../../artifacts/frappe-finch-react-ui-0.2.0-alpha.0.tgz",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

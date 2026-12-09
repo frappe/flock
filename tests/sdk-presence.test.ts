@@ -1,4 +1,4 @@
 import {nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
-import {test} from 'node:test';import assert from 'node:assert/strict';import {Call} from '@finch/core';import {start} from '../packages/server/src/index.js';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {Call} from '@frappe/finch';import {start} from '../packages/server/src/index.js';
 test('a presence-only grant joins without allocating browser media',async()=>{const app=await start({port:7870,rtcPort:50129});const call=new Call();try{const secret=fixture.alpha.secret;const grant=await(await fetch('http://127.0.0.1:7870/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room:'presence-'+crypto.randomUUID(),subject:'presence',actions:[]})})).json();await call.connect('ws://127.0.0.1:7870/signal');await call.join(grant);assert.equal(call.state,'joined');assert.deepEqual((await call.mediaInventory()).transports,[]);}finally{await call.leave();await app.close();}});

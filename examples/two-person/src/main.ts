@@ -1,4 +1,4 @@
-import { AuthorizationError, Call, attachTrack } from "@finch/core";
+import { AuthorizationError, Call, attachTrack } from "@frappe/finch";
 const params = new URLSearchParams(location.search);
 const requestTimeout = Number(params.get("requestTimeout"));
 const $ = (id: string) => document.getElementById(id)!;

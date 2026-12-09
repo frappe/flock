@@ -10,9 +10,9 @@ import {
   type Plugin,
   type Ref,
 } from "vue";
-import { MeetingSession, attachTrack } from "@finch/core";
-export { MeetingSession } from "@finch/core";
-export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@finch/core";
+import { MeetingSession, attachTrack } from "@frappe/finch";
+export { MeetingSession } from "@frappe/finch";
+export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@frappe/finch";
 export type {
   CallOptions,
   JoinGrant,
@@ -26,7 +26,7 @@ export type {
   RemoteTrack,
   RemotePublication,
   SharedStageState,
-} from "@finch/core";
+} from "@frappe/finch";
 const key: InjectionKey<MeetingSession> = Symbol("flock");
 export function createMeetingPlugin(session = new MeetingSession()): Plugin {
   return {
@@ -75,11 +75,11 @@ export function useTrack(
   onUnmounted(() => detach?.());
 }
 
-export { REACTION_EMOJI } from "@finch/core";
-export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@finch/core";
+export { REACTION_EMOJI } from "@frappe/finch";
+export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@frappe/finch";
 
-export type { ParticipantRole, AdmissionState, LobbyEntry, LobbyState } from "@finch/core";
+export type { ParticipantRole, AdmissionState, LobbyEntry, LobbyState } from "@frappe/finch";
 
-export type {DeviceStorage,LocalInput,MediaProcessor,ProcessorContext,ProcessorError} from "@finch/core";
+export type {DeviceStorage,LocalInput,MediaProcessor,ProcessorContext,ProcessorError} from "@frappe/finch";
 
-export type { RoomDataState, DataEntry, DataPolicy, DataValue, DataWrite, DataDelta } from "@finch/core";
+export type { RoomDataState, DataEntry, DataPolicy, DataValue, DataWrite, DataDelta } from "@frappe/finch";

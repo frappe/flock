@@ -3,6 +3,7 @@ export type TranscriptionState={outputs?:CaptureOutputs;transcription_interrupte
 import {applyCaptionEvent,CAPTIONS_OFF,type CaptionEvent,type CaptionsState} from './captions.js';
 export type {Caption,CaptionEvent,CaptionStatus,CaptionsState} from './captions.js';
 import {RoomDataClient} from "./room-data.js";
+import {SDK_VERSION} from "./version.js";
 export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
 import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
@@ -1956,9 +1957,9 @@ export class Call {
     const browser=/Firefox\/(\d+)/.exec(agent)?.[0]??/Chrome\/(\d+)/.exec(agent)?.[0]??(/Version\/(\d+).*Safari/.exec(agent)?.[1]?'Safari':'unknown');
     const history=this.healthPhases.slice(-64).map(e=>({at:e.at,phase:allowedStates.includes(e.phase.split(':').at(-1)!)?e.phase.split(':').at(-1):'other'}));
     const layers=[...this.visibleDemand,...this.pinnedDemand].slice(0,32).map(d=>({spatial:Number.isFinite(d.spatialLayer)?d.spatialLayer:null,temporal:Number.isFinite(d.temporalLayer)?d.temporalLayer:null}));
-    const report={version:1,sdkVersion:'0.1.0',at:Date.now(),browser,state:this.state,states:this.reportStates.slice(-32),connectionHistory:history,media:media.flat(),recentMedia:this.reportMedia.slice(-64),errors:this.reportErrors.slice(-32),receiveOfferRejections:this.receiveOfferRejections.slice(-8),deviceKinds,selection:{visible:this.visibleDemand.length,pinned:this.pinnedDemand.length,layers}};
+    const report={version:1,sdkVersion:SDK_VERSION,at:Date.now(),browser,state:this.state,states:this.reportStates.slice(-32),connectionHistory:history,media:media.flat(),recentMedia:this.reportMedia.slice(-64),errors:this.reportErrors.slice(-32),receiveOfferRejections:this.receiveOfferRejections.slice(-8),deviceKinds,selection:{visible:this.visibleDemand.length,pinned:this.pinnedDemand.length,layers}};
     const encoded=JSON.stringify(report);
-    return new TextEncoder().encode(encoded).length<=32768?encoded:JSON.stringify({version:1,sdkVersion:'0.1.0',at:report.at,state:this.state,truncated:true});
+    return new TextEncoder().encode(encoded).length<=32768?encoded:JSON.stringify({version:1,sdkVersion:SDK_VERSION,at:report.at,state:this.state,truncated:true});
   }
   async exportDiagnostics(playback: {producerId:string;paused?:boolean;readyState?:number;playRejected?:boolean}[] = []):Promise<string> {
     const generation=this.generation;

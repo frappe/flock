@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,WebSocket} from 'ws';
-import {Call} from '@finch/core';
+import {Call} from '@frappe/finch';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 test('SDK retries explicit room_busy with the same proof and reports a typed exhausted join budget',async()=>{
  const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;

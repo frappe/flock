@@ -1,5 +1,5 @@
 import { createElement as h, useState, type ReactNode } from "react";
-import { useMeeting, useTrack, type Participant } from "@finch/react";
+import { useMeeting, useTrack, type Participant } from "@frappe/finch-react";
 export interface Strings {
   controls: string;
   mic: string;
@@ -225,8 +225,8 @@ export function Meeting({
   );
 }
 
-export { REACTION_EMOJI } from '@finch/react';
-export type {Poll,DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from '@finch/react';
+export { REACTION_EMOJI } from '@frappe/finch-react';
+export type {Poll,DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from '@frappe/finch-react';
 export function DailyPanel(){
  const {session,snapshot}=useMeeting(),[text,setText]=useState(''),[open,setOpen]=useState(false),[question,setQuestion]=useState(''),[options,setOptions]=useState('');
  const host=['host','cohost'].includes(snapshot.admission?.role??'');

@@ -1,11 +1,17 @@
 {
-  "name": "@finch/vue-ui",
-  "version": "0.1.0",
+  "name": "@frappe/finch-vue-ui",
+  "version": "0.2.0-alpha.0",
+  "description": "Ready-made Vue meeting components for the Finch browser SDK",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frappe/flock.git",
+    "directory": "packages/vue-ui"
+  },
+  "homepage": "https://github.com/frappe/flock/tree/main/docs/developers",
+  "bugs": "https://github.com/frappe/flock/issues",
   "type": "module",
-  "files": [
-    "dist"
-  ],
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -13,13 +19,19 @@
     },
     "./style.css": "./dist/style.css"
   },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
-    "@finch/vue": "0.1.0"
+    "@frappe/finch-vue": "0.2.0-alpha.0"
   },
   "peerDependencies": {
     "vue": "^3.5.0"
-  },
-  "sideEffects": [
-    "**/*.css"
-  ]
+  }
 }

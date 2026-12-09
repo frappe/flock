@@ -1,12 +1,12 @@
-import { AuthorizationError } from "@finch/core";
+import { AuthorizationError } from "@frappe/finch";
 import { createApp, h, ref } from "vue";
 import {
   createMeetingPlugin,
   MeetingSession,
   useMeeting,
-} from "@finch/vue";
-import { Meeting } from "@finch/vue-ui";
-import "@finch/vue-ui/style.css";
+} from "@frappe/finch-vue";
+import { Meeting } from "@frappe/finch-vue-ui";
+import "@frappe/finch-vue-ui/style.css";
 let activationIdentity: Readonly<{room:string;subject:string}>;
 async function freshGrant(_reason?: "reconnect" | "renew", signal?: AbortSignal) {
   const result = await fetch("/join-token", {signal,method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
