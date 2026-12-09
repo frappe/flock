@@ -63,28 +63,109 @@ test('a consumer closed by the gateway before resume is retried, not exhausted u
   assert.deepEqual(f.requests, ['consume', 'resume', 'closeConsumer', 'consume', 'resume']);
 });
 
-test('a policy eviction before resume leaves the startup barrier and resubscribes without backoff', async t => {
-  let evict!: () => void;
-  const f = joinedCall(t, attempt => {
-    if (attempt === 1) {
-      evict();
-      throw new FinchError('consumer_closed', 'Consumer closed before readiness');
-    }
-    return {};
-  });
+function signaled(f: ReturnType<typeof joinedCall>) {
   const socket: SignalSocket = {readyState: 1, close() {}};
   Reflect.set(f.call, 'socket', socket);
   internals(f.call).bindSignalMessages.call(f.call, socket);
-  evict = () => socket.onmessage?.({data: JSON.stringify({event: 'receiverEvicted', data: {producerId: 'speaker'}})});
+  return (event: 'receiverEvicted' | 'receiverPolicy', data: {producerId: string; selected?: boolean; connection?: string}) => socket.onmessage?.({data: JSON.stringify({event, data})});
+}
+
+test('a policy eviction before resume leaves the startup barrier and resubscribes outside it', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  let release!: () => void;
+  const f = joinedCall(t, attempt => {
+    if (attempt === 1) {
+      signal('receiverEvicted', {producerId: 'speaker'});
+      throw new FinchError('consumer_closed', 'Consumer closed before readiness');
+    }
+    return new Promise<void>(resolve => { release = resolve; });
+  });
+  signal = signaled(f);
   const startedAt = performance.now();
   f.subscribe('speaker');
-  await internals(f.call).subscriptions;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = await Promise.race([
+    internals(f.call).subscriptions.then(() => true),
+    new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 1000); }),
+  ]).finally(() => clearTimeout(timer));
+  assert.ok(settled, 'the barrier does not wait for the resubscription');
   assert.ok(performance.now() - startedAt < 200, 'the barrier does not wait for a retry backoff');
-  await internals(f.call).subscriptions;
-  assert.equal(f.consumers().get('speaker')?.id, 'consumer-2', 'the producer is resubscribed');
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.requests, ['consume', 'resume', 'consume', 'resume'], 'the gateway already closed the evicted Consumer');
+  assert.equal(f.consumers().has('speaker'), false, 'the barrier resolved while the resubscription was still pending');
+  release();
+  await internals(f.call).subscriptions;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.consumers().get('speaker')?.id, 'consumer-2', 'the producer is resubscribed');
   assert.equal(f.exhausted().has('speaker'), false);
   assert.deepEqual(f.errors, []);
+});
+
+test('an eviction followed by deselection stays unsubscribed without closing the evicted Consumer', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  const f = joinedCall(t, () => ({}));
+  signal = signaled(f);
+  t.mock.method(internals(f.call).transports.receive('audio'), 'consume', async (options: {id: string}) => {
+    signal('receiverEvicted', {producerId: 'speaker'});
+    signal('receiverPolicy', {producerId: 'speaker', selected: false, connection: 'remote'});
+    return {id: options.id, kind: 'audio', closed: false, track: {}, observer: {on() {}}, close() {}};
+  });
+  f.subscribe('speaker');
+  await internals(f.call).subscriptions;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.requests, ['consume'], 'no closeConsumer for a Consumer the gateway already evicted');
+  assert.equal(f.consumers().has('speaker'), false);
+  assert.deepEqual(f.errors, []);
+});
+
+test('a reselection while a deselected attempt cleans up ends subscribed', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  let releaseClose!: () => void;
+  let consumes = 0;
+  const f = joinedCall(t, () => ({}));
+  signal = signaled(f);
+  const requests: string[] = [];
+  t.mock.method(f.call as never, 'request' as never, (async (method: string) => {
+    requests.push(method);
+    if (method === 'consume') return {id: `consumer-${++consumes}`, producerId: 'speaker', kind: 'audio', rtpParameters: {}};
+    if (method === 'closeConsumer') return new Promise<void>(resolve => { releaseClose = resolve; });
+    return {};
+  }) as never);
+  t.mock.method(internals(f.call).transports.receive('audio'), 'consume', async (options: {id: string}) => {
+    if (options.id === 'consumer-1') signal('receiverPolicy', {producerId: 'speaker', selected: false, connection: 'remote'});
+    return {id: options.id, kind: 'audio', closed: false, track: {}, observer: {on() {}}, close() {}};
+  });
+  f.subscribe('speaker');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, ['consume', 'closeConsumer']);
+  signal('receiverPolicy', {producerId: 'speaker', selected: true, connection: 'remote'});
+  releaseClose();
+  await internals(f.call).subscriptions;
+  await new Promise(resolve => setImmediate(resolve));
+  await internals(f.call).subscriptions;
+  assert.equal(f.consumers().get('speaker')?.id, 'consumer-2', 'the reselected producer is subscribed');
+  assert.deepEqual(f.errors, []);
+});
+
+test('repeated eviction before resume is bounded and reported', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  const f = joinedCall(t, attempt => {
+    if (attempt > 50) return {};
+    signal('receiverEvicted', {producerId: 'speaker'});
+    throw new FinchError('consumer_closed', 'Consumer closed before readiness');
+  });
+  signal = signaled(f);
+  t.mock.timers.enable({apis: ['setTimeout']});
+  f.subscribe('speaker');
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(1000);
+  }
+  await internals(f.call).subscriptions;
+  assert.equal(f.requests.filter(m => m === 'consume').length, 6, 'evictions stop after a finite number of resubscriptions');
+  assert.equal(f.exhausted().has('speaker'), true);
+  assert.equal(f.errors.length, 1, 'the exhausted producer is reported to the app');
+  assert.equal(f.consumers().has('speaker'), false);
 });
 
 test('repeated loss before resume stays within the existing retry budget', async t => {
