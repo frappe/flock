@@ -11,7 +11,9 @@ type CallInternals = {
     receiveSlot: (kind?: string) => string;
     canReplace: (slot: string) => boolean;
     rtpCapabilities: unknown;
+    transports: Record<string, unknown>;
   };
+  request: (method: string, data?: unknown) => Promise<unknown>;
   consumers: Map<string, {id: string; kind?: string; closed?: boolean; rtpParameters?: unknown}>;
   exhaustedSubscriptions: Set<string>;
   subscriptions: Promise<void>;
@@ -220,9 +222,9 @@ test('a routine renewal keeps a delayed eviction resubscription', async t => {
   const {f, wasCleared} = await armedEvictionBackoff(t);
   const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
   Reflect.set(f.call, 'authorityRoute', route);
-  Object.assign(Reflect.get(internals(f.call).transports, 'transports') as object, {recv: {id: 'recv', closed: false}});
+  Object.assign(internals(f.call).transports.transports, {recv: {id: 'recv', closed: false}});
   Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
-  const request = Reflect.get(f.call, 'request') as (method: string, data?: unknown) => Promise<unknown>;
+  const request = internals(f.call).request;
   const expires = Math.floor(Date.now() / 1000) + 300;
   t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) =>
     method === 'renew' ? {actions: ['subscribe'], expires_at: expires, relayUnavailable: true} : request.call(f.call, method, data)) as never);
