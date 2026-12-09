@@ -10,6 +10,9 @@ on:
       - packages/react-ui/**
       - packages/vue-ui/**
       - scripts/sdk.mjs
+      - tsconfig.json
+      - .node-version
+      - .github/workflows/sdk-publish.yml
   workflow_dispatch:
 
 concurrency:
@@ -22,6 +25,7 @@ permissions:
 jobs:
   publish:
     name: Publish Finch alpha to npm
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
