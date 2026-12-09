@@ -1631,13 +1631,13 @@ export class Call {
           }
           serverId = options.id;
           offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap(e => [e.ssrc, e.rtx?.ssrc]).filter((x): x is number => typeof x === 'number')};
-          if (!current()) { this.endConsumeRequest(recv); return; }
+          if (!current() || attempt.evicted) { this.endConsumeRequest(recv); return; }
           this.offersInFlight.add(offered);
           const batched = this.queueConsumer(recv, options);
           this.endConsumeRequest(recv);
           consumer = await this.measureHealthPhase(options.id,'consume',()=>batched);
           this.receivingConsumers.add(consumer);
-          if (!current()) return;
+          if (!current() || attempt.evicted) return;
           await this.request("resume", {consumerId: consumer.id});
           if (!current() || attempt.evicted) return;
           this.consumers.set(id, consumer);this.subscriptionEvictions.delete(id);

@@ -287,6 +287,53 @@ test('an eviction unwinding after subscribe is revoked is neither counted nor re
   assert.deepEqual(f.errors, []);
 });
 
+test('an attempt evicted during its consume reply skips the local offer', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  let consumes = 0;
+  const f = joinedCall(t, () => ({}));
+  signal = signaled(f);
+  const requests: string[] = [];
+  t.mock.method(f.call as never, 'request' as never, (async (method: string) => {
+    requests.push(method);
+    if (method !== 'consume') return {};
+    await Promise.resolve();
+    if (++consumes === 1) signal('receiverEvicted', {producerId: 'speaker'});
+    return {id: `consumer-${consumes}`, producerId: 'speaker', kind: 'audio', rtpParameters: {}};
+  }) as never);
+  const offered: string[] = [];
+  t.mock.method(internals(f.call).transports.receive('audio'), 'consume', async (options: {id: string}) => {
+    offered.push(options.id);
+    return {id: options.id, kind: 'audio', closed: false, track: {}, observer: {on() {}}, close() {}};
+  });
+  f.subscribe('speaker');
+  await internals(f.call).subscriptions;
+  await settle();
+  await internals(f.call).subscriptions;
+  assert.deepEqual(offered, ['consumer-2']);
+  assert.deepEqual(requests, ['consume', 'consume', 'resume']);
+  assert.equal(f.consumers().get('speaker')?.id, 'consumer-2');
+});
+
+test('an attempt evicted while its offer is applied skips resume and closes the local Consumer', async t => {
+  let signal!: ReturnType<typeof signaled>;
+  const f = joinedCall(t, () => ({}));
+  signal = signaled(f);
+  const local: {id: string; closed: boolean}[] = [];
+  t.mock.method(internals(f.call).transports.receive('audio'), 'consume', async (options: {id: string}) => {
+    if (options.id === 'consumer-1') signal('receiverEvicted', {producerId: 'speaker'});
+    const consumer = {id: options.id, kind: 'audio', closed: false, track: {}, observer: {on() {}}, close() { this.closed = true; }};
+    local.push(consumer);
+    return consumer;
+  });
+  f.subscribe('speaker');
+  await internals(f.call).subscriptions;
+  await settle();
+  await internals(f.call).subscriptions;
+  assert.deepEqual(f.requests, ['consume', 'consume', 'resume']);
+  assert.equal(local[0]?.closed, true, 'the evicted local Consumer is closed');
+  assert.equal(f.consumers().get('speaker')?.id, 'consumer-2');
+});
+
 test('repeated loss before resume stays within the existing retry budget', async t => {
   const f = joinedCall(t, () => { throw new FinchError('consumer_closed', 'Consumer closed before readiness'); });
   f.subscribe('speaker');
