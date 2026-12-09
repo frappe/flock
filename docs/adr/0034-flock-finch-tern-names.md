@@ -1,6 +1,6 @@
 # Name the platform Flock, the client SDK Finch and TURN Tern
 
-The service was named Jetbridge. Rename it with at most three brand names, one per thing people talk about separately: **Flock** for the platform, its SFU, the control app (`flock_control`) and server-side packages (`@flock/*`); **Finch** for everything that runs in a client (`@finch/core`, `@finch/react`, `@finch/vue`, `@finch/react-ui`, `@finch/vue-ui`); **Tern** for the TURN deployment. Every other part takes a descriptive name under Flock.
+The service was named Jetbridge. Rename it with at most three brand names, one per thing people talk about separately: **Flock** for the platform, its SFU, the control app (`flock_control`) and server-side packages (`@flock/*`); **Finch** for everything that runs in a client (published as `@frappe/finch` and `@frappe/finch-*`, see [ADR 0048](0048-sdk-npm-names.md)); **Tern** for the TURN deployment. Every other part takes a descriptive name under Flock.
 
 The rename is total, with no aliases: the old names were only used by this repository and its local benches, and Suite consumes the SDK only through the adapter patches kept here.
 

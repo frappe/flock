@@ -9,7 +9,7 @@
     "start": "node backend.mjs"
   },
   "dependencies": {
-    "@finch/core": "file:../../artifacts/finch-core-0.1.0.tgz"
+    "@frappe/finch": "file:../../artifacts/frappe-finch-0.2.0-alpha.0.tgz"
   },
   "devDependencies": {
     "typescript": "5.9.3",

@@ -6,7 +6,7 @@ test("installed packed SDK import and construction are inert in SSR", () => {
   assert.equal(
     lstatSync(
       new URL(
-        "../examples/two-person/node_modules/@finch/core",
+        "../examples/two-person/node_modules/@frappe/finch",
         import.meta.url,
       ),
     ).isSymbolicLink(),
@@ -19,7 +19,7 @@ test("installed packed SDK import and construction are inert in SSR", () => {
       "-e",
       `
  for(const key of ['WebSocket','navigator','localStorage','window','document','fetch','RTCPeerConnection','Worker','EventSource','XMLHttpRequest','indexedDB'])Object.defineProperty(globalThis,key,{get(){throw new Error('SSR effect: '+key)},configurable:true});
- const {Call,AuthorizationError}=await import('@finch/core');
+ const {Call,AuthorizationError}=await import('@frappe/finch');
  const call=new Call();if(call.state!=='idle')throw new Error('bad initial state');
  if(new AuthorizationError('scope_mismatch','denied').code!=='scope_mismatch')throw new Error('error contract');
  console.log('packed SDK SSR import + construction: inert');

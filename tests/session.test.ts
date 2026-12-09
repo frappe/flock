@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MeetingSession, AuthorizationError, DEFAULT_VISIBLE_CAMERA_LIMIT } from "@finch/core";
+import { MeetingSession, AuthorizationError, DEFAULT_VISIBLE_CAMERA_LIMIT } from "@frappe/finch";
 test("visible-camera budget defaults to 16 and follows the joined gateway", async () => {
   assert.equal(DEFAULT_VISIBLE_CAMERA_LIMIT, 16);
   const session = new MeetingSession({ state:"idle", visibleCameraLimit: 25 } as any);

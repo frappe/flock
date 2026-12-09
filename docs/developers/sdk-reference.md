@@ -1,6 +1,6 @@
 # SDK reference
 
-Finch is the browser SDK. `@finch/core` holds all media, signaling and recovery logic. `@finch/react` and `@finch/vue` are thin bindings over the same `MeetingSession`. `@finch/react-ui` and `@finch/vue-ui` add ready-made components. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
+Finch is the browser SDK. `@frappe/finch` holds all media, signaling and recovery logic. `@frappe/finch-react` and `@frappe/finch-vue` are thin bindings over the same `MeetingSession`. `@frappe/finch-react-ui` and `@frappe/finch-vue-ui` add ready-made components. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
 
 Two levels of API:
 
@@ -12,7 +12,7 @@ Both are safe to import during server-side rendering. They touch browser APIs on
 ## `Call`
 
 ```ts
-import { Call, AuthorizationError, FinchError } from "@finch/core";
+import { Call, AuthorizationError, FinchError } from "@frappe/finch";
 
 const call = new Call({ /* options, see below */ });
 ```
@@ -133,7 +133,7 @@ Channel `mode` is `"append"` (log) or `"state"` (one entry per `key`) and cannot
 ## `MeetingSession`
 
 ```ts
-import { MeetingSession } from "@finch/core";
+import { MeetingSession } from "@frappe/finch";
 
 const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
 const stop = session.subscribe(() => render(session.getSnapshot()));
@@ -169,9 +169,9 @@ Methods mirror `Call`, with these differences:
 ## React
 
 ```tsx
-import { MeetingProvider, MeetingSession, useMeeting, useTrack } from "@finch/react";
-import { Meeting } from "@finch/react-ui";
-import "@finch/react-ui/style.css";
+import { MeetingProvider, MeetingSession, useMeeting, useTrack } from "@frappe/finch-react";
+import { Meeting } from "@frappe/finch-react-ui";
+import "@frappe/finch-react-ui/style.css";
 
 const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
 
@@ -202,7 +202,7 @@ export const root = (
 - `MeetingProvider` owns one session and calls `leave()` when it unmounts. Its `session` prop is read once.
 - `useMeeting()` returns `{session, snapshot}` and re-renders on every snapshot change.
 - `useTrack(track)` returns a ref for a `<video>` or `<audio>` element.
-- `@finch/react-ui` exports `Meeting` (whole meeting view), `ParticipantTile`, `Track`, `Toolbar`, `DeviceChooser`, `Preview`, `DailyPanel` and `Notice`. Pass `strings` to translate labels (`defaultStrings` lists them).
+- `@frappe/finch-react-ui` exports `Meeting` (whole meeting view), `ParticipantTile`, `Track`, `Toolbar`, `DeviceChooser`, `Preview`, `DailyPanel` and `Notice`. Pass `strings` to translate labels (`defaultStrings` lists them).
 
 Full example: [`examples/react-meeting`](../../examples/react-meeting/).
 
@@ -210,8 +210,8 @@ Full example: [`examples/react-meeting`](../../examples/react-meeting/).
 
 ```ts
 import { createApp } from "vue";
-import { createMeetingPlugin, MeetingSession } from "@finch/vue";
-import "@finch/vue-ui/style.css";
+import { createMeetingPlugin, MeetingSession } from "@frappe/finch-vue";
+import "@frappe/finch-vue-ui/style.css";
 import App from "./App.vue";
 
 const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
@@ -221,13 +221,13 @@ createApp(App).use(createMeetingPlugin(session)).mount("#app");
 - `createMeetingPlugin(session)` provides the session app-wide and leaves when the app unmounts. `provideMeeting(session)` does the same for one component subtree.
 - `useMeeting()` returns `{session, snapshot}`, where `snapshot` is a shallow ref.
 - `useTrack(elementRef, trackRef)` attaches a track to an element ref.
-- `@finch/vue-ui` exports the same components as `@finch/react-ui`.
+- `@frappe/finch-vue-ui` exports the same components as `@frappe/finch-react-ui`.
 
 Full example: [`examples/vue-meeting`](../../examples/vue-meeting/).
 
 ## Bundlers
 
-The packages are standard ES modules and work with any bundler. `@finch/core` loads `mediasoup-client` (CommonJS) with a dynamic import when you first join. The Vite **dev server** does not pre-bundle it automatically, and `join` then fails with `Device is not a constructor`. Add it to `optimizeDeps`:
+The packages are standard ES modules and work with any bundler. `@frappe/finch` loads `mediasoup-client` (CommonJS) with a dynamic import when you first join. The Vite **dev server** does not pre-bundle it automatically, and `join` then fails with `Device is not a constructor`. Add it to `optimizeDeps`:
 
 ```js
 // vite.config.js

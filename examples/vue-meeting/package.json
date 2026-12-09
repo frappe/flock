@@ -9,9 +9,9 @@
     "start": "node backend.mjs"
   },
   "dependencies": {
-    "@finch/core": "file:../../artifacts/finch-core-0.1.0.tgz",
-    "@finch/vue": "file:../../artifacts/finch-vue-0.1.0.tgz",
-    "@finch/vue-ui": "file:../../artifacts/finch-vue-ui-0.1.0.tgz",
+    "@frappe/finch": "file:../../artifacts/frappe-finch-0.2.0-alpha.0.tgz",
+    "@frappe/finch-vue": "file:../../artifacts/frappe-finch-vue-0.2.0-alpha.0.tgz",
+    "@frappe/finch-vue-ui": "file:../../artifacts/frappe-finch-vue-ui-0.2.0-alpha.0.tgz",
     "vue": "3.5.45"
   },
   "devDependencies": {

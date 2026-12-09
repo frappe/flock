@@ -1,6 +1,6 @@
 # Quickstart
 
-Run Flock on your machine, try the demo call, then build a minimal app of your own: a Node backend that issues grants and a browser page that joins with `@finch/core`.
+Run Flock on your machine, try the demo call, then build a minimal app of your own: a Node backend that issues grants and a browser page that joins with `@frappe/finch`.
 
 ## Prerequisites
 
@@ -43,7 +43,7 @@ Create a directory outside the Flock checkout and add four files.
 Install the packed SDK and Vite:
 
 ```bash
-npm install /path/to/flock/artifacts/finch-core-0.1.0.tgz vite@6.4.5
+npm install /path/to/flock/artifacts/frappe-finch-0.2.0-alpha.0.tgz vite@6.4.5
 ```
 
 `backend.mjs` issues grants. It is the only part that sees the backend credential:
@@ -88,7 +88,7 @@ createServer(async (req, res) => {
 
 ```js
 export default {
-  // @finch/core loads mediasoup-client (CommonJS) lazily. Pre-bundle it for the dev server.
+  // @frappe/finch loads mediasoup-client (CommonJS) lazily. Pre-bundle it for the dev server.
   optimizeDeps: { include: ["mediasoup-client"] },
   server: {
     port: 5173,
@@ -120,7 +120,7 @@ export default {
 `src/main.ts`:
 
 ```ts
-import { Call } from "@finch/core";
+import { Call } from "@frappe/finch";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const call = new Call();

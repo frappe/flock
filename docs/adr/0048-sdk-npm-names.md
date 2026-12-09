@@ -1,0 +1,21 @@
+# Publish the Finch SDK under the @frappe npm scope
+
+The Finch packages were named `@finch/core`, `@finch/react`, `@finch/vue`, `@finch/react-ui` and `@finch/vue-ui`. The `@finch` scope on npm belongs to someone else (`@finch/core` is already published there), so those names can never be published. Publish them under Frappe's existing scope instead, keeping Finch as the brand:
+
+| Before | npm name |
+| --- | --- |
+| `@finch/core` | `@frappe/finch` |
+| `@finch/react` | `@frappe/finch-react` |
+| `@finch/vue` | `@frappe/finch-vue` |
+| `@finch/react-ui` | `@frappe/finch-react-ui` |
+| `@finch/vue-ui` | `@frappe/finch-vue-ui` |
+
+The core package takes the bare brand name because it is what every app installs; the bindings and UI packages add a suffix. A separate `@frappe-finch` scope was rejected: it needs a new npm organisation, and Frappe apps already install `frappe-ui` and `@frappe/*` from the same owners. The server-side `@flock/*` packages stay private workspace packages and are not published.
+
+All five packages share one version. Every push to `main` that changes them publishes `<base>-alpha.<workflow run number>` with the npm tag `alpha`, where `<base>` is the version in `packages/core/package.json` without its prerelease. Each published package depends on the exact same version of its sibling packages. Apps such as Suite install them from npm and, while changing Finch, link `node_modules/@frappe/finch*` to a Flock checkout running `yarn sdk:watch`.
+
+## Consequences
+
+- Publishing needs an `NPM_TOKEN` repository secret with publish rights on `@frappe`. Without it the publish workflow skips with a notice.
+- A stable release changes the base version and the tag by hand; the workflow only produces alphas.
+- Apps that installed the earlier `finch-core-0.1.0.tgz` tarballs must switch their imports to the new names.
