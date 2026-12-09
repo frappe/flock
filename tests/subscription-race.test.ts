@@ -2,7 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {AuthorizationError, Call, FinchError} from '../packages/core/src/index.js';
 
+type SignalSocket = {readyState: number; close(): void; onmessage?: (event: {data: string}) => void};
+
 type CallInternals = {
+  bindSignalMessages: (socket: SignalSocket) => void;
   transports: {
     receive: (kind?: string) => {consume: (options: unknown) => Promise<unknown>};
     receiveSlot: (kind?: string) => string;
@@ -58,6 +61,30 @@ test('a consumer closed by the gateway before resume is retried, not exhausted u
   assert.equal(f.consumers().get('speaker')?.id, 'consumer-2', 'the retry delivers a fresh consumer');
   assert.deepEqual(f.errors, [], 'a transient eviction is not reported to the app');
   assert.deepEqual(f.requests, ['consume', 'resume', 'closeConsumer', 'consume', 'resume']);
+});
+
+test('a policy eviction before resume leaves the startup barrier and resubscribes without backoff', async t => {
+  let evict!: () => void;
+  const f = joinedCall(t, attempt => {
+    if (attempt === 1) {
+      evict();
+      throw new FinchError('consumer_closed', 'Consumer closed before readiness');
+    }
+    return {};
+  });
+  const socket: SignalSocket = {readyState: 1, close() {}};
+  Reflect.set(f.call, 'socket', socket);
+  internals(f.call).bindSignalMessages.call(f.call, socket);
+  evict = () => socket.onmessage?.({data: JSON.stringify({event: 'receiverEvicted', data: {producerId: 'speaker'}})});
+  const startedAt = performance.now();
+  f.subscribe('speaker');
+  await internals(f.call).subscriptions;
+  assert.ok(performance.now() - startedAt < 200, 'the barrier does not wait for a retry backoff');
+  await internals(f.call).subscriptions;
+  assert.equal(f.consumers().get('speaker')?.id, 'consumer-2', 'the producer is resubscribed');
+  assert.deepEqual(f.requests, ['consume', 'resume', 'consume', 'resume'], 'the gateway already closed the evicted Consumer');
+  assert.equal(f.exhausted().has('speaker'), false);
+  assert.deepEqual(f.errors, []);
 });
 
 test('repeated loss before resume stays within the existing retry budget', async t => {

@@ -889,7 +889,8 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c,Boolean(m.data.replacing));else c.close();this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);
+        if(this.pendingSubscriptions.has(id))this.evictedSubscriptions.add(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c,Boolean(m.data.replacing));else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         const {producerId,selected,connection}=m.data;
         this.policySelection.set(producerId,selected);
@@ -1533,6 +1534,7 @@ export class Call {
     if(pending.length)void Promise.allSettled(pending).then(()=>{if(entry.waitFor===undefined)finish();});
   }
   private pendingSubscriptions=new Map<string,Promise<void>>();
+  private evictedSubscriptions=new Set<string>();
   private consumeRequestsInFlight=new Map<types.Transport,number>();
   private consumeBatch=new Map<types.Transport,QueuedConsumer[]>();
   private consumeBatchTimers=new Map<types.Transport,ReturnType<typeof setTimeout>>();
@@ -1573,12 +1575,14 @@ export class Call {
     const generation = this.generation, recv = this.transports.receive(kind);
     const current = () => generation === this.generation && this.transports.receive(kind) === recv &&
       this.state === "joined" && this.actions.has("subscribe") && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
+    let evicted=false;
     const work=(async () => {
       if (!current() || this.consumers.has(id) || !recv) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
         let offered: RejectedOffer | undefined;
+        this.evictedSubscriptions.delete(id);
         try {
           let options: types.ConsumerOptions;
           this.beginConsumeRequest(recv);
@@ -1608,7 +1612,8 @@ export class Call {
           return;
         } catch (e) {
           if(serverId && !consumer && errorName(e)==='OperationError')this.noteRejectedOffer(offered);
-          if (!current()) return;
+          evicted=this.evictedSubscriptions.delete(id)&&e instanceof FinchError&&e.code==='consumer_closed';
+          if (!current() || evicted) return;
           if(e instanceof FinchError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           if(serverId && !consumer && errorName(e)==='OperationError' && !this.renewing && this.transports.canReplace(this.transports.receiveSlot(kind))){
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error));
@@ -1621,7 +1626,7 @@ export class Call {
           if (consumer) this.receivingConsumers.delete(consumer);
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
-            if (generation === this.generation && this.transports.receive(kind)===recv) {
+            if (!evicted && generation === this.generation && this.transports.receive(kind)===recv) {
               if (this.resumingSignal || (this.socket !== undefined && this.socket.readyState !== WebSocket.OPEN)) {
                 if (serverId) this.pendingConsumerCloses.add(serverId);
               } else {
@@ -1644,7 +1649,10 @@ export class Call {
       }
     })();
     this.pendingSubscriptions.set(id,work);
-    void work.finally(()=>{if(this.pendingSubscriptions.get(id)===work)this.pendingSubscriptions.delete(id);}).catch(()=>{});
+    void work.finally(()=>{
+      if(this.pendingSubscriptions.get(id)===work)this.pendingSubscriptions.delete(id);
+      if(evicted&&generation===this.generation)this.queuePublication({id,connection,expected:true});
+    }).catch(()=>{});
     if(kind==='audio')for(const entry of this.retiredAudio.values())if(entry.waitFor===id){
       entry.waitFor=undefined;
       void work.finally(entry.finish);
