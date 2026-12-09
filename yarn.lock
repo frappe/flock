@@ -980,7 +980,7 @@ matcher@^4.0.0:
   dependencies:
     escape-string-regexp "^4.0.0"
 
-mediasoup-client@3.26.0:
+mediasoup-client@^3.26.0:
   version "3.26.0"
   resolved "https://registry.yarnpkg.com/mediasoup-client/-/mediasoup-client-3.26.0.tgz#739e2d22a48d90870135d7d40992c4f1dabbe105"
   integrity sha512-XrbXA6yhBW6/MVqYSWHtZ+OiTvu3AIdXdpW6bAy7jkuhQtxQXUGv8BCssLYEt4hJC8GNwNAlTYcv/NhwSBD8tA==
