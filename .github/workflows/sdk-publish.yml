@@ -1,0 +1,66 @@
+name: SDK publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/core/**
+      - packages/react/**
+      - packages/vue/**
+      - packages/react-ui/**
+      - packages/vue-ui/**
+      - scripts/sdk.mjs
+  workflow_dispatch:
+
+concurrency:
+  group: sdk-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish Finch alpha to npm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check npm token
+        id: token
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [[ -z "$NPM_TOKEN" ]]; then
+            echo "::notice title=SDK publish skipped::The NPM_TOKEN secret is not set, so no packages were published."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          registry-url: https://registry.npmjs.org
+      - name: Install dependencies
+        if: steps.token.outputs.present == 'true'
+        run: |
+          corepack enable
+          yarn install --frozen-lockfile --non-interactive --ignore-scripts
+      - name: Stamp prerelease version
+        if: steps.token.outputs.present == 'true'
+        run: node scripts/sdk.mjs stamp "${{ github.run_number }}"
+      - name: Build SDK
+        if: steps.token.outputs.present == 'true'
+        run: yarn sdk:build
+      - name: Publish
+        if: steps.token.outputs.present == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/sdk.mjs publish
