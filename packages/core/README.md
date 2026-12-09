@@ -5,7 +5,7 @@ Framework-free `Call` and `MeetingSession` classes for joining Flock rooms from 
 Finch is the browser SDK for [Flock](https://github.com/frappe/flock), Frappe's realtime media platform.
 
 ```bash
-npm install @frappe/finch
+npm install @frappe/finch@alpha
 ```
 
 Install every Finch package at the same version. Prereleases are published under the `alpha` tag.

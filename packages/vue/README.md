@@ -5,7 +5,7 @@ Vue 3.5 bindings for Finch: `createMeetingPlugin`, `provideMeeting`, `useMeeting
 Finch is the browser SDK for [Flock](https://github.com/frappe/flock), Frappe's realtime media platform.
 
 ```bash
-npm install @frappe/finch @frappe/finch-vue
+npm install @frappe/finch@alpha @frappe/finch-vue@alpha
 ```
 
 Install every Finch package at the same version. Prereleases are published under the `alpha` tag.

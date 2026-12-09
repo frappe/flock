@@ -5,7 +5,7 @@ Ready-made Vue meeting components for Finch. Import `@frappe/finch-vue-ui/style.
 Finch is the browser SDK for [Flock](https://github.com/frappe/flock), Frappe's realtime media platform.
 
 ```bash
-npm install @frappe/finch @frappe/finch-vue @frappe/finch-vue-ui
+npm install @frappe/finch@alpha @frappe/finch-vue@alpha @frappe/finch-vue-ui@alpha
 ```
 
 Install every Finch package at the same version. Prereleases are published under the `alpha` tag.

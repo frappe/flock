@@ -39,7 +39,7 @@ Vocabulary (Project, Room, Media Session, Subject, Grant, Participant Connection
 | `@frappe/finch-vue` | `createMeetingPlugin`, `provideMeeting`, `useMeeting`, `useTrack` (Vue 3.5) |
 | `@frappe/finch-react-ui`, `@frappe/finch-vue-ui` | Ready-made meeting components and `style.css` |
 
-All packages are licensed MIT and share one version. They are ES modules for browsers. `@frappe/finch` depends on `mediasoup-client` 3.26.0. [ADR 0048](../adr/0048-sdk-npm-names.md) explains the names.
+All packages are licensed MIT and share one version. They are ES modules for browsers. `@frappe/finch` depends on `mediasoup-client` `^3.26.0`. [ADR 0048](../adr/0048-sdk-npm-names.md) explains the names.
 
 Every change to the SDK on `main` publishes all five packages as `0.2.0-alpha.<n>` under the npm tag `alpha`. Install the same version of each:
 
@@ -73,13 +73,18 @@ Use this when your app depends on the published packages but you are changing Fi
 1. In the Flock checkout, install once and keep the watch build running. It rebuilds each package's `dist/` within a second or two of a change and copies the UI `style.css`:
 
    ```bash
-   yarn install --frozen-lockfile
+   yarn install --frozen-lockfile --ignore-scripts
    yarn sdk:watch
    ```
 
+   `--ignore-scripts` skips the media server's native builds, which the SDK does not need. If one watcher stops, `sdk:watch` stops all of them and exits with an error, so restart it rather than trusting a stale `dist/`.
+
 2. In the app, point `node_modules/@frappe/<package>` at `packages/<dir>` in the checkout, one link per Finch package the app uses: `finch` → `core`, `finch-react` → `react`, `finch-vue` → `vue`, `finch-react-ui` → `react-ui`, `finch-vue-ui` → `vue-ui`. Link all of them, so that every Finch package resolves `@frappe/finch` to the same copy:
 
+   Remove the installed package directories first. `ln -sfn` does not replace a real directory: it creates the link inside it and leaves the installed copy in use.
+
    ```bash
+   rm -rf node_modules/@frappe/finch node_modules/@frappe/finch-vue
    ln -sfn "$PWD/flock/packages/core" node_modules/@frappe/finch
    ln -sfn "$PWD/flock/packages/vue" node_modules/@frappe/finch-vue
    ```
