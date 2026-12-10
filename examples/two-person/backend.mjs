@@ -11,6 +11,15 @@ export function startDemoBackend(defaultPort, portEnv = "DEMO_PORT") {
       "utf8",
     ),
   );
+  let cachedRtpCaps;
+  async function getRtpCapabilities() {
+    if (cachedRtpCaps) return cachedRtpCaps;
+    try {
+      const res = await fetch(`${gateway}/v1/rtp-capabilities`);
+      if (res.ok) cachedRtpCaps = await res.json();
+    } catch {}
+    return cachedRtpCaps;
+  }
   const server = createServer(async (req, res) => {
     try {
       if (req.method === "POST" && req.url === "/join-token") {
@@ -31,30 +40,35 @@ export function startDemoBackend(defaultPort, portEnv = "DEMO_PORT") {
         }
         const { room, subject } = JSON.parse(raw);
         const selected = await fetch(`${gateway}/v1/sessions/ensure`, {
-          method:'POST', headers:{authorization:`Bearer ${secret}`, 'content-type':'application/json'},
-          body:JSON.stringify({room, operation_id:crypto.randomUUID()}),
+          method: "POST",
+          headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+          body: JSON.stringify({ room, operation_id: crypto.randomUUID() }),
         });
         const session = await selected.json();
-        if(!selected.ok){res.writeHead(selected.status,{'content-type':'application/json'});res.end(JSON.stringify(session));return;}
+        if (!selected.ok) {
+          res.writeHead(selected.status, { "content-type": "application/json" });
+          res.end(JSON.stringify(session));
+          return;
+        }
         const result = await fetch(`${gateway}/v1/grants`, {
           method: "POST",
           headers: {
             authorization: `Bearer ${secret}`,
             "content-type": "application/json",
           },
-          body: JSON.stringify({ room, subject, session:session.session, incarnation:session.incarnation }),
+          body: JSON.stringify({ room, subject, session: session.session, incarnation: session.incarnation }),
         });
         res.writeHead(result.status, { "content-type": "application/json" });
         res.end(await result.text());
         return;
       }
       if (req.url === "/config") {
+        const rtpCapabilities = await getRtpCapabilities();
         res.setHeader("content-type", "application/json");
-        res.end(
-          JSON.stringify({
-            signaling: "/signal",
-          }),
-        );
+        res.setHeader("cache-control", "public, max-age=60");
+        const payload = { signaling: "/signal" };
+        if (rtpCapabilities) payload.rtpCapabilities = rtpCapabilities;
+        res.end(JSON.stringify(payload));
         return;
       }
       const path = new URL(req.url, "http://localhost").pathname;
@@ -72,6 +86,10 @@ export function startDemoBackend(defaultPort, portEnv = "DEMO_PORT") {
         { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" }[
           extname(file)
         ] ?? "application/octet-stream",
+      );
+      res.setHeader(
+        "cache-control",
+        path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
       );
       res.end(readFileSync(file));
     } catch {
