@@ -140,3 +140,22 @@ def test_restart_fences_receiver_and_preserves_independent_delivery(session, mon
     recording.dispatch('maintain', {})
     assert not artifact_path.exists()
     assert 'Good morning.' in capture.application('artifact', session['project'], scope)['text']
+
+
+def test_capture_actions_require_host_or_cohost_role(session):
+    from flock_control.authority import grants
+
+    project, room = session['project'], session['room']
+    for role in ('host', 'cohost'):
+        issued = grants.issue(project, dict(
+            room=room, subject=f'{role}-1', role=role,
+            actions=['publish_audio', 'subscribe', 'capture_video', 'capture_transcription'],
+        ))
+        assert issued['token']
+    for role in ('member', 'guest'):
+        for action in ('capture_video', 'capture_transcription'):
+            with pytest.raises(ControlError, match='action_denied'):
+                grants.issue(project, dict(
+                    room=room, subject=f'{role}-{action}', role=role,
+                    actions=['publish_audio', 'subscribe', action],
+                ))
