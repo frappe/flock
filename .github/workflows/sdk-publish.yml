@@ -7,8 +7,6 @@ on:
       - packages/core/**
       - packages/react/**
       - packages/vue/**
-      - packages/react-ui/**
-      - packages/vue-ui/**
       - scripts/sdk.mjs
       - tsconfig.json
       - .node-version

@@ -5,14 +5,12 @@ The Finch packages were named `@finch/core`, `@finch/react`, `@finch/vue`, `@fin
 | Before | npm name |
 | --- | --- |
 | `@finch/core` | `@frappe/finch` |
-| `@finch/react` | `@frappe/finch-react` |
-| `@finch/vue` | `@frappe/finch-vue` |
-| `@finch/react-ui` | `@frappe/finch-react-ui` |
-| `@finch/vue-ui` | `@frappe/finch-vue-ui` |
+| `@finch/react`, `@finch/react-ui` | `@frappe/finch-react` (with `./ui` and `./style.css` subpath exports) |
+| `@finch/vue`, `@finch/vue-ui` | `@frappe/finch-vue` (with `./ui` and `./style.css` subpath exports) |
 
 The core package takes the bare brand name because it is what every app installs; the bindings and UI packages add a suffix. A separate `@frappe-finch` scope was rejected: it needs a new npm organisation, and Frappe apps already install `frappe-ui` and `@frappe/*` from the same owners. The server-side `@flock/*` packages stay private workspace packages and are not published.
 
-All five packages share one version. Every push to `main` that changes them publishes `<base>-alpha.<workflow run number>`, where `<base>` is the version in `packages/core/package.json` without its prerelease. The workflow publishes only from `main`, including manual runs. It publishes all five packages under the npm tag `alpha-staging` and moves `alpha` to the new version only once all five are on npm, so a failed publish leaves `alpha` on the previous complete set. A re-run skips packages that are already published and still moves `alpha`. The version is also stamped into the SDK, so problem reports carry it. Each published package depends on the exact same version of its sibling packages. Apps such as Suite install them from npm and, while changing Finch, link `node_modules/@frappe/finch*` to a Flock checkout running `yarn sdk:watch`.
+All three packages share one version. Every push to `main` that changes them publishes `<base>-alpha.<workflow run number>`, where `<base>` is the version in `packages/core/package.json` without its prerelease. The workflow publishes only from `main`, including manual runs. It publishes all three packages under the npm tag `alpha-staging` and moves `alpha` to the new version only once all three are on npm, so a failed publish leaves `alpha` on the previous complete set. A re-run skips packages that are already published and still moves `alpha`. The version is also stamped into the SDK, so problem reports carry it. Each published package depends on the exact same version of its sibling packages. Apps such as Suite install them from npm and, while changing Finch, link `node_modules/@frappe/finch*` to a Flock checkout running `yarn sdk:watch`.
 
 ## Consequences
 

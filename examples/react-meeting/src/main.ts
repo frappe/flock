@@ -2,8 +2,8 @@ import { AuthorizationError } from "@frappe/finch";
 import { createElement as h, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MeetingProvider, MeetingSession, useMeeting } from "@frappe/finch-react";
-import { Meeting } from "@frappe/finch-react-ui";
-import "@frappe/finch-react-ui/style.css";
+import { Meeting } from "@frappe/finch-react/ui";
+import "@frappe/finch-react/style.css";
 let activationIdentity: Readonly<{room:string;subject:string}>;
 async function freshGrant(_reason?: "reconnect" | "renew", signal?: AbortSignal) {
   const result = await fetch("/join-token", {signal,method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});

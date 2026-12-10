@@ -35,16 +35,15 @@ Vocabulary (Project, Room, Media Session, Subject, Grant, Participant Connection
 | Package | Use |
 | --- | --- |
 | `@frappe/finch` | Framework-free `Call` and `MeetingSession` classes |
-| `@frappe/finch-react` | `MeetingProvider`, `useMeeting`, `useTrack` (React 19) |
-| `@frappe/finch-vue` | `createMeetingPlugin`, `provideMeeting`, `useMeeting`, `useTrack` (Vue 3.5) |
-| `@frappe/finch-react-ui`, `@frappe/finch-vue-ui` | Ready-made meeting components and `style.css` |
+| `@frappe/finch-react` | React 19 bindings (`MeetingProvider`, `useMeeting`, `useTrack`) and optional UI (`/ui`, `/style.css`) |
+| `@frappe/finch-vue` | Vue 3.5 bindings (`createMeetingPlugin`, `provideMeeting`, `useMeeting`, `useTrack`) and optional UI (`/ui`, `/style.css`) |
 
 All packages are licensed MIT and share one version. They are ES modules for browsers. `@frappe/finch` depends on `mediasoup-client` `^3.26.0`. [ADR 0048](../adr/0048-sdk-npm-names.md) explains the names.
 
-Every change to the SDK on `main` publishes all five packages as `0.2.0-alpha.<n>` under the npm tag `alpha`. Install the same version of each:
+Every change to the SDK on `main` publishes all three packages as `0.2.0-alpha.<n>` under the npm tag `alpha`. Install the same version of each:
 
 ```bash
-npm install @frappe/finch@alpha @frappe/finch-react@alpha @frappe/finch-react-ui@alpha
+npm install @frappe/finch@alpha @frappe/finch-react@alpha
 ```
 
 ### Tarballs from a checkout
@@ -53,15 +52,14 @@ To try unpublished changes without a link, build and pack from the repository ro
 
 ```bash
 ./scripts/install.sh                 # yarn install, mediasoup worker, build, pack core
-node scripts/framework-examples.mjs  # packs all five packages into artifacts/, builds the examples
+node scripts/framework-examples.mjs  # packs all three packages into artifacts/, builds the examples
 ```
 
-This writes `artifacts/frappe-finch{,-react,-vue,-react-ui,-vue-ui}-0.2.0-alpha.0.tgz`. Install them as file dependencies, always together with `@frappe/finch` from the same build:
+This writes `artifacts/frappe-finch{,-react,-vue}-0.2.0-alpha.0.tgz`. Install them as file dependencies, always together with `@frappe/finch` from the same build:
 
 ```bash
 npm install /path/to/flock/artifacts/frappe-finch-0.2.0-alpha.0.tgz \
-            /path/to/flock/artifacts/frappe-finch-react-0.2.0-alpha.0.tgz \
-            /path/to/flock/artifacts/frappe-finch-react-ui-0.2.0-alpha.0.tgz
+            /path/to/flock/artifacts/frappe-finch-react-0.2.0-alpha.0.tgz
 ```
 
 After changing SDK source, rebuild (`yarn build`), pack again and reinstall with `npm install --force <tarballs>`. Your lockfile records each tarball's integrity hash, and a rebuilt tarball keeps the same file name, so reinstalling is what refreshes the recorded hash. The examples under [`examples/`](../../examples/) are deliberately outside the Yarn workspaces and consume these tarballs the same way.
@@ -79,7 +77,7 @@ Use this when your app depends on the published packages but you are changing Fi
 
    `--ignore-scripts` skips the media server's native builds, which the SDK does not need. If one watcher stops, `sdk:watch` stops all of them and exits with an error, so restart it rather than trusting a stale `dist/`.
 
-2. In the app, point `node_modules/@frappe/<package>` at `packages/<dir>` in the checkout, one link per Finch package the app uses: `finch` → `core`, `finch-react` → `react`, `finch-vue` → `vue`, `finch-react-ui` → `react-ui`, `finch-vue-ui` → `vue-ui`. Link all of them, so that every Finch package resolves `@frappe/finch` to the same copy:
+2. In the app, point `node_modules/@frappe/<package>` at `packages/<dir>` in the checkout, one link per Finch package the app uses: `finch` → `core`, `finch-react` → `react`, `finch-vue` → `vue`. Link all of them, so that every Finch package resolves `@frappe/finch` to the same copy:
 
    Remove the installed package directories first. `ln -sfn` does not replace a real directory: it creates the link inside it and leaves the installed copy in use.
 
