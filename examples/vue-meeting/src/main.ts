@@ -26,10 +26,9 @@ const app = createApp({
       busy.value = true;
       try {
       activationIdentity = Object.freeze({room:room.value,subject:subject.value});
-      const grant = await freshGrant();
         await session.join(
           new URL("/signal", location.href.replace(/^http/, "ws")).href,
-          grant,
+          freshGrant(),
         );
       } catch (e) {
         session.reportError(e);

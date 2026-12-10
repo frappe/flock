@@ -22,10 +22,9 @@ function App() {
     setBusy(true);
     try {
       activationIdentity = Object.freeze({room,subject});
-      const grant = await freshGrant();
       await session.join(
         new URL("/signal", location.href.replace(/^http/, "ws")).href,
-        grant,
+        freshGrant(),
       );
     } catch (e) {
       session.reportError(e);

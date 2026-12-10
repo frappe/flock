@@ -34,6 +34,15 @@ const call = new Call({
       return response.json();
     },
   } : undefined, iceTransportPolicy: params.get("ice") === "relay" ? "relay" : "all", turnTransport });
+void call.preloadMedia();
+let signalingPath = "/signal";
+void fetch("/config")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((cfg) => {
+    if (typeof cfg?.signaling === "string") signalingPath = cfg.signaling;
+    if (cfg?.rtpCapabilities) void call.preloadMedia(cfg.rtpCapabilities);
+  })
+  .catch(() => {});
 const status = (s: string) => {
   $("status").textContent = s;
 };
@@ -46,6 +55,17 @@ const clearRemote = () => {
   for (const detach of detachments.values()) detach();
   detachments.clear();
   $("remote").replaceChildren();
+};
+call.onLocalTracks = (tracks) => {
+  const local = $video("local");
+  const stream = local.srcObject;
+  const current = stream instanceof MediaStream ? stream.getVideoTracks()[0] : undefined;
+  if (tracks.camera && current !== tracks.camera) {
+    local.srcObject = new MediaStream([tracks.camera]);
+    void local.play().catch(() => {});
+  } else if (!tracks.camera && current) {
+    local.srcObject = null;
+  }
 };
 call.onStateChange = (state) => {
   status(state);
@@ -78,22 +98,37 @@ const action = (id: string, fn: () => Promise<unknown>) => {
   };
 };
 action("join", async () => {
-  const room = $input("room").value,
-    subject = $input("subject").value;
-  const res = await fetch("/join-token", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ room, subject }),
-  });
-  const grant = await res.json();
-  if (!res.ok) throw new Error(grant.message);
-  const config = await (await fetch("/config")).json();
-  await call.connect(new URL(config.signaling, location.href.replace(/^http/, "ws")).href);
-  await call.join(grant);
+  const joinBtn = $button("join");
+  joinBtn.disabled = true;
+  try {
+    const room = $input("room").value,
+      subject = $input("subject").value;
+    const signalUrl = new URL(signalingPath, location.href.replace(/^http/, "ws")).href;
+    const [res] = await Promise.all([
+      fetch("/join-token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ room, subject }),
+      }),
+      call.connect(signalUrl),
+    ]);
+    const grant = await res.json();
+    if (!res.ok) {
+      await call.leave().catch(() => {});
+      throw new Error(grant.message);
+    }
+    await call.join(grant);
+  } finally {
+    joinBtn.disabled = false;
+  }
 });
 action("camera", async () => {
   const track = await call.publishCamera();
-  $video("local").srcObject = new MediaStream([track]);
+  const local = $video("local");
+  const stream = local.srcObject;
+  if (!(stream instanceof MediaStream) || stream.getVideoTracks()[0] !== track) {
+    local.srcObject = new MediaStream([track]);
+  }
 });
 action("mic", () => call.publishMic());
 action("screen", () => call.publishScreen());
