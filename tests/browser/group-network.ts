@@ -8,33 +8,37 @@ export async function groupNetwork(page:Page,address=Object.values(networkInterf
  await page.routeWebSocket('**/signal',socket=>{
   const server=socket.connectToServer();let closed=false;
   socket.onClose(()=>{closed=true;void server.close();});
+  const rewriteTransport=async(target:any)=>{
+   if(!target?.iceCandidates)return;
+   const candidate=target.iceCandidates.find((c:any)=>c.protocol==='udp');
+   if(!candidate)return;
+   const front=createSocket('udp4'),back=createSocket('udp4');
+   await new Promise<void>(r=>front.bind(0,address,r));await new Promise<void>(r=>back.bind(0,'127.0.0.1',r));
+   let client:{port:number;address:string}|undefined;
+   let active=true,up=0,down=0;
+   const forward=(send:()=>void)=>{
+    if(state.delayMs)setTimeout(()=>{if(active)send();},state.delayMs);
+    else send();
+   };
+   front.on('message',(packet,remote)=>{
+    client=remote;up++;
+    if(state.drop||(state.dropEvery>0&&up%state.dropEvery===0)){state.droppedUp++;return;}
+    forward(()=>{state.forwardedUp++;back.send(packet,candidate.port,'127.0.0.1');});
+   });
+   back.on('message',packet=>{
+    const dest=client;if(!dest)return;
+    down++;
+    if(state.drop||(state.dropEvery>0&&down%state.dropEvery===0)){state.droppedDown++;return;}
+    forward(()=>{state.forwardedDown++;front.send(packet,dest.port,dest.address);});
+   });
+   bridges.push({clientPort:()=>client?.port,close(){active=false;front.close();back.close();}});
+   target.iceCandidates=[{...candidate,address,ip:address,port:(front.address() as {port:number}).port}];
+  };
   server.onMessage(async raw=>{
    const message=JSON.parse(String(raw));
-   if(message.result?.iceCandidates){
-    const candidate=message.result.iceCandidates.find((c:any)=>c.protocol==='udp');
-    if(candidate){
-     const front=createSocket('udp4'),back=createSocket('udp4');
-     await new Promise<void>(r=>front.bind(0,address,r));await new Promise<void>(r=>back.bind(0,'127.0.0.1',r));
-     let client:{port:number;address:string}|undefined;
-     let active=true,up=0,down=0;
-     const forward=(send:()=>void)=>{
-      if(state.delayMs)setTimeout(()=>{if(active)send();},state.delayMs);
-      else send();
-     };
-     front.on('message',(packet,remote)=>{
-      client=remote;up++;
-      if(state.drop||(state.dropEvery>0&&up%state.dropEvery===0)){state.droppedUp++;return;}
-      forward(()=>{state.forwardedUp++;back.send(packet,candidate.port,'127.0.0.1');});
-     });
-     back.on('message',packet=>{
-      const target=client;if(!target)return;
-      down++;
-      if(state.drop||(state.dropEvery>0&&down%state.dropEvery===0)){state.droppedDown++;return;}
-      forward(()=>{state.forwardedDown++;front.send(packet,target.port,target.address);});
-     });
-     bridges.push({clientPort:()=>client?.port,close(){active=false;front.close();back.close();}});
-     message.result.iceCandidates=[{...candidate,address,ip:address,port:(front.address() as {port:number}).port}];
-    }
+   await rewriteTransport(message.result);
+   if(message.result?.transports&&typeof message.result.transports==='object'){
+    for(const transport of Object.values(message.result.transports))await rewriteTransport(transport);
    }
    if(!closed)socket.send(JSON.stringify(message));
   });
