@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import test from 'node:test';
 import {WebSocket,WebSocketServer} from 'ws';
-import {acceptRecorder} from '../packages/server/src/recording/receiver.js';
+import {acceptRecorder,recorderIceAddress} from '../packages/server/src/recording/receiver.js';
+
+test('recorder ICE candidate maps wildcard bind addresses to loopback',()=>{
+ assert.equal(recorderIceAddress(undefined),'127.0.0.1');
+ assert.equal(recorderIceAddress('0.0.0.0'),'127.0.0.1');
+ assert.equal(recorderIceAddress('::'),'::1');
+ assert.equal(recorderIceAddress('127.0.0.2'),'127.0.0.2');
+});
 
 test('recorder is scoped to its authorized projection and has no participant mutations',async()=>{
  const server=new WebSocketServer({port:0,host:'127.0.0.1'});
