@@ -90,10 +90,58 @@ _INTERNAL_ROUTES = {
 }
 
 
+def _reset_request_locals():
+    frappe.local.project_lock_ms = 0.0
+    frappe.local.room_lock_ms = 0.0
+    for attr in ('message_log', 'error_log', 'debug_log', 'locked_documents',
+                 'rollback_observers', 'after_commit', 'before_commit',
+                 'cache', 'request_cache', 'role_permissions'):
+        val = getattr(frappe.local, attr, None)
+        if hasattr(val, 'clear'):
+            val.clear()
+    flags = getattr(frappe.local, 'flags', None)
+    if flags is not None:
+        flags.clear()
+        flags.currently_saving = []
+
+
+def _ensure_frappe_session(reuse):
+    if reuse and getattr(frappe.local, '_flock_session_ready', False) and getattr(frappe.local, 'db', None) is not None:
+        try:
+            conn = getattr(frappe.local.db, '_conn', None)
+            if conn is not None:
+                conn.ping(reconnect=False)
+                _reset_request_locals()
+                frappe.db.rollback()
+                return
+        except Exception:
+            pass
+        try:
+            frappe.destroy()
+        except Exception:
+            pass
+    frappe.init(site='control.localhost', sites_path=os.getcwd())
+    _reset_request_locals()
+    frappe.connect()
+    frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 5")
+    frappe.db.rollback()
+    if reuse:
+        frappe.local._flock_session_ready = True
+
+
+def warm_worker():
+    if os.environ.get('FLOCK_CONTROL_REUSE_SESSION') == '1':
+        _ensure_frappe_session(True)
+
+
 def application(environ, start_response):
     started = perf_counter()
     lock_ms = 0.0
+    room_ms = 0.0
     status = '200 OK'
+    reuse = os.environ.get('FLOCK_CONTROL_REUSE_SESSION') == '1'
+    session_started = False
     try:
         path=environ.get('PATH_INFO','')
         processing_action = path.removeprefix('/internal/v1/processing-') if path.startswith('/internal/v1/processing-') else None
@@ -131,13 +179,8 @@ def application(environ, start_response):
         b = json.loads(environ['wsgi.input'].read(length) or '{}')
         if authenticated_worker:
             runs.authenticate_worker(environ.get('HTTP_AUTHORIZATION', ''),b)
-        frappe.init(site='control.localhost', sites_path=os.getcwd())
-        frappe.local.project_lock_ms = 0.0
-        frappe.local.room_lock_ms = 0.0
-        frappe.connect()
-        frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 5")
-        frappe.db.rollback()
+        _ensure_frappe_session(reuse)
+        session_started = True
         path = environ['PATH_INFO']
         retryable = False
         if path == '/operator/v1/usage-quarantine':
@@ -178,13 +221,18 @@ def application(environ, start_response):
                     continue
                 raise
     except ControlError as e:
-        if getattr(frappe.local, 'db', None):
+        if session_started and getattr(frappe.local, 'db', None):
             frappe.db.rollback()
         status = '404 Not Found' if e.code == 'not_found' else '403 Forbidden'
         result = dict(code=e.code, message=str(e))
     except Exception as error:
-        if getattr(frappe.local, 'db', None):
-            frappe.db.rollback()
+        if session_started and getattr(frappe.local, 'db', None):
+            try:
+                frappe.db.rollback()
+            except Exception:
+                frappe.local._flock_session_ready = False
+        if reuse and session_started:
+            frappe.local._flock_session_ready = False
         import traceback
         if capture_action is None and recording_action is None and processing_action is None and provisioning_action is None:
             traceback.print_exc()
@@ -194,8 +242,10 @@ def application(environ, start_response):
             print(f'Processing error {type(error).__name__} in {Path(frame.filename).name}:{frame.lineno}', flush=True)
         status, result = '500 Internal Server Error', dict(code='control_unavailable')
     finally:
-        lock_ms = getattr(frappe.local, 'project_lock_ms', 0.0)
-        room_ms = getattr(frappe.local, 'room_lock_ms', 0.0)
-        frappe.destroy()
+        if session_started:
+            lock_ms = getattr(frappe.local, 'project_lock_ms', 0.0)
+            room_ms = getattr(frappe.local, 'room_lock_ms', 0.0)
+            if not reuse or not getattr(frappe.local, '_flock_session_ready', False):
+                frappe.destroy()
     start_response(status, [('Content-Type','application/json'), ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}, room_lock;dur={room_ms:.3f}')])
-    return [json.dumps(result).encode()]
+    return [json.dumps(result, separators=(',', ':')).encode()]
