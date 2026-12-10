@@ -1424,14 +1424,21 @@ export async function start(
                 case 'toggleCapture': case 'toggleTranscription': {
                   if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
                   if(m.method==='toggleCapture'&&b.enabled&&b.outputs===undefined)throw new AuthError('invalid_capture_request','Select capture outputs');
-                  const actor=peer, activeRoom=room;
+                  const actor=peer, activeRoom=room, outputs=m.method==='toggleCapture'?b.outputs:undefined;
+                  const captureAuthorized=()=>{
+                    if(!activeRoom.peers.has(actor)||!dailyEligible(actor)||!['host','cohost'].includes(actor.grant.role??''))return false;
+                    if(!b.enabled)return true;
+                    const actions=actor.grant.actions;
+                    if(m.method==='toggleTranscription')return actions.includes('capture_transcription');
+                    return !!outputs&&typeof outputs==='object'&&(!outputs.video||actions.includes('capture_video'))&&(!outputs.transcription||actions.includes('capture_transcription'));
+                  };
                   const address=server.address();
                   return await room.transcription.toggle(b.enabled,{
                     role:actor.grant.role,encrypted:actor.grant.e2ee_required,title:room.captionTitle,
-                    authorized:()=>activeRoom.peers.has(actor)&&dailyEligible(actor)&&['host','cohost'].includes(actor.grant.role??''),
+                    authorized:captureAuthorized,
                     recording:address&&typeof address!=='string'?{recording_url:'ws://127.0.0.1:'+address.port+'/signal',
                       connection:actor.grant.connection,generation:actor.shard.generation}:undefined,
-                  },m.method==='toggleCapture'?b.outputs:undefined);
+                  },outputs);
                 }
                 case 'toggleCaptions': {
                   if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');

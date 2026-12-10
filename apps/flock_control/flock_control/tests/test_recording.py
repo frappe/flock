@@ -140,3 +140,20 @@ def test_restart_fences_receiver_and_preserves_independent_delivery(session, mon
     recording.dispatch('maintain', {})
     assert not artifact_path.exists()
     assert 'Good morning.' in capture.application('artifact', session['project'], scope)['text']
+
+
+def test_capture_actions_require_host_or_cohost_role(session):
+    import json
+    import frappe
+    from flock_control.authority import grants
+
+    project, room = session['project'], session['room']
+    def issued_actions(subject, role):
+        grants.issue(project, dict(room=room, subject=subject, role=role,
+                                   actions=['publish_audio', 'subscribe', 'capture_video', 'capture_transcription']))
+        return json.loads(frappe.db.get_value('Grant', {'project': project, 'subject': subject}, 'actions', order_by='creation desc'))
+    for role in ('host', 'cohost'):
+        assert {'capture_video', 'capture_transcription'} <= set(issued_actions(f'{role}-1', role))
+    for role in ('member', 'guest'):
+        assert not ({'capture_video', 'capture_transcription'} & set(issued_actions(f'{role}-1', role)))
+    assert not ({'capture_video', 'capture_transcription'} & set(issued_actions('member-1', 'cohost')))

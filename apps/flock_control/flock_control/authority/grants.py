@@ -50,7 +50,7 @@ def issue(project, b):
     if type(ttl) is not int or not 1 <= ttl <= 300:
         raise ControlError('invalid_request')
     actions = b.get('actions', ['publish_audio','publish_video','publish_screen','subscribe'])
-    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands','read_data','send_data','manage_data','use_captions'] for a in actions):
+    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands','read_data','send_data','manage_data','use_captions','capture_video','capture_transcription'] for a in actions):
         raise ControlError('invalid_actions')
     def apply():
         allowed(project, room, subject)
@@ -70,11 +70,12 @@ def issue(project, b):
         display_name = b.get('display_name', subject)
         if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 120: raise ControlError('invalid_request')
         if ('manage_data' in actions and role not in ('host', 'cohost')) or (role == 'guest' and 'moderate_hands' in actions): raise ControlError('action_denied')
+        granted = [a for a in actions if role in ('host', 'cohost') or a not in ('capture_video', 'capture_transcription')]
         endpoints.require_open(project, sid, subject, endpoint)
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
         claims = dict(v=1, iss='flock-local', aud='flock-participant', project=project, room=room,
-                      subject=subject, endpoint=endpoint, actions=actions, role=role, role_policy='role' in b, display_name=display_name.strip(), session=sid,
+                      subject=subject, endpoint=endpoint, actions=granted, role=role, role_policy='role' in b, display_name=display_name.strip(), session=sid,
                       incarnation=selected['incarnation'], connection=connection, jti=jti, exp=int(time.time())+ttl)
         claims.update(sessions.caption_policy(sid))
         if 'caption_title' in b:
