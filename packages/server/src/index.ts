@@ -792,7 +792,7 @@ export async function start(
         res.end(JSON.stringify(result));
         return;
       }
-      const provisioning=url.pathname.match(/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|ping)$/);
+      const provisioning=url.pathname.match(/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|limits|ping)$/);
       if(req.method==='POST' && provisioning){
         res.setHeader('Cache-Control','no-store');
         let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)throw new AuthError('invalid_request','Body too large');}
@@ -1253,7 +1253,7 @@ export async function start(
                   attachment={connection:selected.connection,project:b.project,room:b.room,session:selected.session,shard:home.shard,revoked:false};
                   attachments.add(attachment);
                 }catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
-                const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
+                const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID(), turn_requested: turn.available() }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
                 if (lobbyGrant) removeLobbyWaiter(lobbyGrant.project, lobbyGrant.room, ws);
                 clearTimeout(lobbyTimer);lobbyGrant=undefined;

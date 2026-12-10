@@ -70,6 +70,15 @@ def admit(row, source, body, now):
         coalesce(sum(if(outcome is null,2*allowance,retained+source_bytes)),0) from jb_recording where realm=%s""", _realm())[0]
     if active >= min(workers, _limit('CAPACITY', 1)):
         raise ControlError('recording_capacity')
+    project_limit = int(frappe.db.get_value('Project', row.project, 'max_concurrent_recordings') or 0)
+    if project_limit > 0:
+        project_active = frappe.db.sql(
+            """select count(*) from jb_recording o join jb_processing_run r on r.id=o.run
+               where o.realm=%s and o.outcome is null and r.project=%s""",
+            (_realm(), row.project),
+        )[0][0]
+        if project_active >= project_limit:
+            raise ControlError('project_recording_limit')
     allowance = _limit('CAPTURE_BYTES', CAPTURE_BYTES)
     floor = _limit('MIN_FREE_BYTES', 9 * 1024**3)
     if (reserved + 2 * allowance > _limit('STORAGE_BYTES', STORAGE_BYTES)

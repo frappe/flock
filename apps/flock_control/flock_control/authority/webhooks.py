@@ -68,8 +68,9 @@ def participant(claims,kind):
 
 
 def claim(b):
-    from . import sessions, enforcement
+    from . import sessions, enforcement, limits
     enforcement.reconcile(dict(webhooks=True))
+    limits.sweep_budget_alerts()
     from .lobby import finish_waiters
     waiting=frappe.db.sql("select r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.admission like %s order by r.name limit 100",'%"waiting"%',as_dict=True)
     for item in waiting:

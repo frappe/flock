@@ -18,6 +18,7 @@ from pathlib import Path
 
 import frappe
 from frappe.utils import now_datetime
+from flock_control.authority import limits as project_limits
 from flock_control.authority.operations import ControlError, digest, insert, lock
 
 
@@ -59,7 +60,8 @@ def describe(site_uuid, environment):
         ['project', 'site_uuid', 'environment', 'hostname', 'label', 'credential_hash'], as_dict=True)
     if not row:
         raise ControlError('mapping_not_found')
-    return dict(row, status=frappe.db.get_value('Project', row.project, 'status'))
+    return dict(row, status=frappe.db.get_value('Project', row.project, 'status'),
+                limits=project_limits.get_limits(row.project))
 
 
 @contextmanager
@@ -243,13 +245,28 @@ def set_status(site_uuid, environment, action, lock_timeout=10):
         return dict(project=row['project'], status=target)
 
 
+def set_limits(site_uuid, environment, limits, lock_timeout=10):
+    """Update per-project admission and budget limits for a site's project."""
+    cleaned = project_limits.validate_limits(limits)
+    identity = _identity(site_uuid, environment)
+    with _serialized(identity, lock_timeout):
+        row = describe(site_uuid, environment)
+        lock(row['project'])
+        current = frappe.db.sql('select status from `tabProject` where name=%s for update', row['project'])[0][0]
+        if current not in _LIVE_STATUSES:
+            raise ControlError('project_inactive')
+        frappe.db.set_value('Project', row['project'], cleaned)
+        frappe.db.commit()
+        return dict(project=row['project'], limits=project_limits.get_limits(row['project']))
+
+
 PROVISIONER_PREFIX = 'flpv_'
 API_LOCK_TIMEOUT = 3
 _SITE_FIELDS = {'site_uuid', 'environment'}
 _ISSUE_FIELDS = _SITE_FIELDS | {'operation_id', 'hostname', 'label', 'identity_confirmed'}
 _API_FIELDS = dict(bootstrap=_ISSUE_FIELDS, rotate=_ISSUE_FIELDS | {'expected_credential'},
                    describe=_SITE_FIELDS, revoke=_SITE_FIELDS, suspend=_SITE_FIELDS, resume=_SITE_FIELDS,
-                   archive=_SITE_FIELDS, ping=set())
+                   archive=_SITE_FIELDS, limits=_SITE_FIELDS | {'limits'}, ping=set())
 _PROVISIONER = r'[a-z][a-z0-9-]{0,47}'
 
 
@@ -284,6 +301,8 @@ def dispatch(action, b):
         return set_status(**identity, action=action, lock_timeout=API_LOCK_TIMEOUT)
     if action == 'describe':
         return describe(**identity)
+    if action == 'limits':
+        return set_limits(**identity, limits=request.get('limits'), lock_timeout=API_LOCK_TIMEOUT)
     if action == 'revoke':
         return revoke(**identity, lock_timeout=API_LOCK_TIMEOUT)
     return issue(**identity, operation_id=request.get('operation_id'), hostname=request.get('hostname', ''),

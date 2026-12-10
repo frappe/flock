@@ -7,8 +7,8 @@ import time
 import uuid
 import frappe
 from frappe.utils import get_datetime
-from flock_control.authority import sessions, endpoints
-from flock_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock_room, lock_session
+from flock_control.authority import sessions, endpoints, limits
+from flock_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock, lock_room, lock_session
 
 
 def name(value):
@@ -97,11 +97,17 @@ def consume(b):
     token = b.get('token')
     if not isinstance(token, str) or len(token)>4096:
         raise ControlError('invalid_grant')
+    turn_requested = b.get('turn_requested', True)
+    if type(turn_requested) is not bool:
+        raise ControlError('invalid_request')
     gid = frappe.db.get_value('Grant', {'token_hash':hashlib.sha256(token.encode()).hexdigest()}, 'name')
     if not gid:
         raise ControlError('invalid_grant')
+    grant_meta = frappe.db.get_value('Grant', gid, ['project', 'session'], as_dict=True)
+    if not b.get('renew_connection') and grant_meta and limits.needs_project_lock(grant_meta.project):
+        lock(grant_meta.project)
     sessions.room_lock(b.get('project'), b.get('room'))
-    encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
+    encrypted = lock_session(grant_meta.session if grant_meta else frappe.db.get_value('Grant', gid, 'session'))
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
     grant = frappe._dict(rows[0])
     claims = json.loads(grant.claims)
@@ -121,8 +127,10 @@ def consume(b):
             raise ControlError('grant_expired')
         if grant.consumed_at:
             raise ControlError('grant_replayed')
-        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(UTC).replace(tzinfo=None))
         previous = b.get('renew_connection')
+        if not previous:
+            limits.check_join(grant.project, grant.session, grant.subject, grant.endpoint, turn_requested=turn_requested)
+        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(UTC).replace(tzinfo=None))
         if previous:
             old = frappe.get_doc('Connection Intent', previous, for_update=True)
             if (old.project, old.session, old.subject, old.endpoint) != (grant.project, grant.session, grant.subject, grant.endpoint):
@@ -134,7 +142,8 @@ def consume(b):
             return claims
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
-               grant=gid, status='intended', expires_at=grant.expires_at)
+               grant=gid, status='intended', expires_at=grant.expires_at,
+               turn_allocated=1 if turn_requested else 0)
         endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
@@ -153,12 +162,18 @@ def admit(b):
     token = b.get('token')
     if not isinstance(token, str) or len(token) > 4096:
         raise ControlError('invalid_grant')
+    turn_requested = b.get('turn_requested', True)
+    if type(turn_requested) is not bool:
+        raise ControlError('invalid_request')
     generation = name(b.get('generation'))
     gid = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, 'name')
     if not gid:
         raise ControlError('invalid_grant')
+    grant_meta = frappe.db.get_value('Grant', gid, ['project', 'session'], as_dict=True)
+    if grant_meta and limits.needs_project_lock(grant_meta.project):
+        lock(grant_meta.project)
     sessions.room_lock(b.get('project'), b.get('room'))
-    encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
+    encrypted = lock_session(grant_meta.session if grant_meta else frappe.db.get_value('Grant', gid, 'session'))
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
     grant = frappe._dict(rows[0])
     claims = json.loads(grant.claims)
@@ -188,11 +203,12 @@ def admit(b):
             digest([grant.project, grant.session, generation]), ['lease_expires_at','status'], as_dict=True)
         if (not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at) <= datetime.now(UTC).replace(tzinfo=None)):
             raise ControlError('authority_expired')
+        limits.check_join(grant.project, grant.session, grant.subject, grant.endpoint, turn_requested=turn_requested)
         frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(UTC).replace(tzinfo=None))
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='active', generation=generation,
-               expires_at=grant.expires_at)
+               expires_at=grant.expires_at, turn_allocated=1 if turn_requested else 0)
         from .webhooks import participant
         participant(claims,'participant_joined')
         return claims

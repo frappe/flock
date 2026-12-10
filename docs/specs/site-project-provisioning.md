@@ -120,6 +120,7 @@ Suite Cloud calls the gateway with its provisioner token. Each route is
 | `/v1/provisioning/suspend` | `site_uuid`, `environment` | `project`, `status: suspended` |
 | `/v1/provisioning/resume` | `site_uuid`, `environment` | `project`, `status: active` |
 | `/v1/provisioning/archive` | `site_uuid`, `environment` | `project`, `status: archived` |
+| `/v1/provisioning/limits` | `site_uuid`, `environment`, `limits` (`max_room_participants`, `max_concurrent_connections`, `max_turn_allocations`, `max_concurrent_recordings`, `monthly_budget_minutes`, `budget_alert_percent`) | `project`, `limits` |
 | `/v1/provisioning/ping` | none | `provisioner` |
 
 ```sh

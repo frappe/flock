@@ -16,6 +16,42 @@
       "label": "Status",
       "fieldtype": "Data",
       "reqd": 1
+    },
+    {
+      "fieldname": "max_room_participants",
+      "label": "Max Room Participants",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "max_concurrent_connections",
+      "label": "Max Concurrent Connections",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "max_turn_allocations",
+      "label": "Max TURN Allocations",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "max_concurrent_recordings",
+      "label": "Max Concurrent Recordings",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "monthly_budget_minutes",
+      "label": "Monthly Budget Minutes",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "budget_alert_percent",
+      "label": "Budget Alert Percent",
+      "fieldtype": "Int",
+      "default": "80"
     }
   ],
   "permissions": [],
