@@ -21,17 +21,24 @@ export class RoomPipes{
   const key=this.pairKey(from,to);this.claims.set(key,(this.claims.get(key)??0)+1);let pending=this.pairs.get(key);
   if(!pending){
    pending=(async()=>{
-    const source=await from.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false});
-    let destination:types.PipeTransport|undefined;
+    const [srcRes, dstRes] = await Promise.allSettled([
+     from.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false}),
+     to.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false}),
+    ]);
+    if(srcRes.status==='rejected'||dstRes.status==='rejected'){
+     if(srcRes.status==='fulfilled')srcRes.value.close();
+     if(dstRes.status==='fulfilled')dstRes.value.close();
+     if(srcRes.status==='rejected')throw srcRes.reason;
+     if(dstRes.status==='rejected')throw dstRes.reason;
+    }
+    const source=srcRes.value, destination=dstRes.value;
     try{
-     if(this.stopped)throw Error('Publication unavailable');
-     destination=await to.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false});
      if(this.stopped)throw Error('Publication unavailable');
      const pair={source,destination,entries:0,from,to};await this.armPair(pair);
      await Promise.all([source.connect({ip:'127.0.0.1',port:destination.tuple.localPort}),destination.connect({ip:'127.0.0.1',port:source.tuple.localPort})]);
      if(this.stopped)throw Error('Publication unavailable');
      return pair;
-    }catch(error){source.close();destination?.close();throw error;}
+    }catch(error){source.close();destination.close();throw error;}
    })();this.pairs.set(key,pending);void pending.catch(()=>{if(this.pairs.get(key)===pending)this.pairs.delete(key);});
   }
   return pending.catch(error=>{const n=(this.claims.get(key)??1)-1;if(n)this.claims.set(key,n);else this.claims.delete(key);throw error;});

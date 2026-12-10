@@ -62,7 +62,8 @@ export function workerPortPlan(base:number,count:number,production=true){
  return ports;
 }
 
-const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2},{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':1000}}];
+const videoStartBitrate = Math.max(300, Math.min(5000, Number(process.env.FLOCK_VIDEO_START_BITRATE ?? 1500) || 1500));
+const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2},{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':videoStartBitrate}}];
 const placementSampleMs=250;
 type PlacementCpu={previous?:{at:number;total:number};smoothed?:number;reading?:boolean;busy:boolean};
 type PlacementMetrics={videoConsumers?:(index:number)=>number;cpuPercent?:(index:number)=>number};
@@ -568,6 +569,20 @@ export class ExecutionPool{
     throw error;
    }
   }));
+ }
+ private cachedRtpCapabilities?:Promise<mediasoup.types.RtpCapabilities|undefined>;
+ rtpCapabilities(){
+  if(this.cachedRtpCapabilities)return this.cachedRtpCapabilities;
+  const slot=this.slots.find(s=>s.state==='live'&&!s.worker.closed);
+  if(!slot)return Promise.resolve(undefined);
+  const pending=(async()=>{
+   const router=await slot.worker.createRouter({mediaCodecs:codecs});
+   try{return router.rtpCapabilities;}
+   finally{router.close();}
+  })();
+  this.cachedRtpCapabilities=pending;
+  void pending.catch(()=>{if(this.cachedRtpCapabilities===pending)this.cachedRtpCapabilities=undefined;});
+  return pending;
  }
  async close(){
   this.closing=true;
