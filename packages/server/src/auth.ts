@@ -22,6 +22,7 @@ export interface Grant {
   role_policy?: boolean;
   e2ee_required?: boolean;
   caption_title?: string;
+  turn_allocated?: boolean;
   incarnation: number;
   jti: string;
   exp: number;

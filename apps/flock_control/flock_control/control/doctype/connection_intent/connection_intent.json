@@ -60,6 +60,12 @@
       "fieldname": "generation",
       "label": "Generation",
       "fieldtype": "Data"
+    },
+    {
+      "fieldname": "turn_allocated",
+      "label": "TURN Allocated",
+      "fieldtype": "Check",
+      "default": "0"
     }
   ],
   "permissions": [],
