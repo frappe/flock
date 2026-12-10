@@ -70,14 +70,14 @@ def bind(project, room, subject, b, session=None, endpoint=None):
     state = load(project, room)
     role = b.get('role', 'member')
     if role not in ROLES: raise ControlError('invalid_role')
+    assigned = state['roles'].get(subject, role)
     if 'meeting_type' in b:
-        if role != 'host' or b['meeting_type'] not in ('open', 'restricted'): raise ControlError('action_denied')
+        if assigned != 'host' or b['meeting_type'] not in ('open', 'restricted'): raise ControlError('action_denied')
         state['meeting_type'] = b['meeting_type']
     if role=='host' and any(r=='host' for s,r in state['roles'].items() if s!=subject): raise ControlError('action_denied')
     state['roles'].setdefault(subject, role)
-    if b.get('approved') is True and role=='member' and subject not in state['approved']: state['approved'].append(subject)
+    if b.get('approved') is True and assigned=='member' and subject not in state['approved']: state['approved'].append(subject)
     save(project, room, state)
-    assigned = state['roles'][subject]
     if session is not None and endpoint is not None:
         current = state['entries'].get(digest([session, subject, endpoint]))
         admitted = _evaluate_admission(state, subject, assigned, current) == 'admitted'
