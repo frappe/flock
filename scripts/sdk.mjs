@@ -6,9 +6,9 @@ import {fileURLToPath} from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tsc = resolve(root, 'node_modules/.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
-const tiers = [['core'], ['react', 'vue'], ['react-ui', 'vue-ui']];
+const tiers = [['core'], ['react', 'vue']];
 const packages = tiers.flat();
-const styled = ['react-ui', 'vue-ui'];
+const styled = ['react', 'vue'];
 const stagingTag = 'alpha-staging';
 const manifestPath = name => resolve(root, 'packages', name, 'package.json');
 const readManifest = name => JSON.parse(readFileSync(manifestPath(name), 'utf8'));

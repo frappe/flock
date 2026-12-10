@@ -1,6 +1,6 @@
 # @frappe/finch-react
 
-React 19 bindings for Finch: `MeetingProvider`, `useMeeting` and `useTrack`.
+React 19 bindings (`MeetingProvider`, `useMeeting`, `useTrack`) and optional ready-made meeting UI components (`@frappe/finch-react/ui`, `@frappe/finch-react/style.css`) for Finch.
 
 Finch is the browser SDK for [Flock](https://github.com/frappe/flock), Frappe's realtime media platform.
 

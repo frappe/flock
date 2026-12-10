@@ -1,6 +1,6 @@
 # SDK reference
 
-Finch is the browser SDK. `@frappe/finch` holds all media, signaling and recovery logic. `@frappe/finch-react` and `@frappe/finch-vue` are thin bindings over the same `MeetingSession`. `@frappe/finch-react-ui` and `@frappe/finch-vue-ui` add ready-made components. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
+Finch is the browser SDK. `@frappe/finch` holds all media, signaling and recovery logic. `@frappe/finch-react` and `@frappe/finch-vue` provide thin bindings over the same `MeetingSession` plus optional ready-made UI components under `/ui` and `/style.css`. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
 
 Two levels of API:
 
@@ -170,8 +170,8 @@ Methods mirror `Call`, with these differences:
 
 ```tsx
 import { MeetingProvider, MeetingSession, useMeeting, useTrack } from "@frappe/finch-react";
-import { Meeting } from "@frappe/finch-react-ui";
-import "@frappe/finch-react-ui/style.css";
+import { Meeting } from "@frappe/finch-react/ui";
+import "@frappe/finch-react/style.css";
 
 const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
 
@@ -202,7 +202,7 @@ export const root = (
 - `MeetingProvider` owns one session and calls `leave()` when it unmounts. Its `session` prop is read once.
 - `useMeeting()` returns `{session, snapshot}` and re-renders on every snapshot change.
 - `useTrack(track)` returns a ref for a `<video>` or `<audio>` element.
-- `@frappe/finch-react-ui` exports `Meeting` (whole meeting view), `ParticipantTile`, `Track`, `Toolbar`, `DeviceChooser`, `Preview`, `DailyPanel` and `Notice`. Pass `strings` to translate labels (`defaultStrings` lists them).
+- `@frappe/finch-react/ui` exports `Meeting` (whole meeting view), `ParticipantTile`, `Track`, `Toolbar`, `DeviceChooser`, `Preview`, `DailyPanel` and `Notice`. Pass `strings` to translate labels (`defaultStrings` lists them).
 
 Full example: [`examples/react-meeting`](../../examples/react-meeting/).
 
@@ -211,7 +211,7 @@ Full example: [`examples/react-meeting`](../../examples/react-meeting/).
 ```ts
 import { createApp } from "vue";
 import { createMeetingPlugin, MeetingSession } from "@frappe/finch-vue";
-import "@frappe/finch-vue-ui/style.css";
+import "@frappe/finch-vue/style.css";
 import App from "./App.vue";
 
 const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
@@ -221,7 +221,7 @@ createApp(App).use(createMeetingPlugin(session)).mount("#app");
 - `createMeetingPlugin(session)` provides the session app-wide and leaves when the app unmounts. `provideMeeting(session)` does the same for one component subtree.
 - `useMeeting()` returns `{session, snapshot}`, where `snapshot` is a shallow ref.
 - `useTrack(elementRef, trackRef)` attaches a track to an element ref.
-- `@frappe/finch-vue-ui` exports the same components as `@frappe/finch-react-ui`.
+- `@frappe/finch-vue/ui` exports the same components as `@frappe/finch-react/ui`.
 
 Full example: [`examples/vue-meeting`](../../examples/vue-meeting/).
 

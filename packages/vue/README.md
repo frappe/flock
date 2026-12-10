@@ -1,6 +1,6 @@
 # @frappe/finch-vue
 
-Vue 3.5 bindings for Finch: `createMeetingPlugin`, `provideMeeting`, `useMeeting` and `useTrack`.
+Vue 3.5 bindings (`createMeetingPlugin`, `provideMeeting`, `useMeeting`, `useTrack`) and optional ready-made meeting UI components (`@frappe/finch-vue/ui`, `@frappe/finch-vue/style.css`) for Finch.
 
 Finch is the browser SDK for [Flock](https://github.com/frappe/flock), Frappe's realtime media platform.
 

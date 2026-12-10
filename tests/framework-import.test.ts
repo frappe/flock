@@ -12,7 +12,7 @@ for (const framework of ["react", "vue"])
         "../examples/" + framework + "-meeting/",
         import.meta.url,
       );
-      for (const pkg of ["finch", "finch-" + framework, "finch-" + framework + "-ui"])
+      for (const pkg of ["finch", "finch-" + framework])
         assert.equal(
           lstatSync(
             new URL("node_modules/@frappe/" + pkg, cwd),
@@ -21,8 +21,8 @@ for (const framework of ["react", "vue"])
         );
       const code =
         framework === "react"
-          ? `const {createElement:h}=await import('react');const {renderToString}=await import('react-dom/server');const {MeetingProvider}=await import('@frappe/finch-react');const {Meeting}=await import('@frappe/finch-react-ui');const html=renderToString(h(MeetingProvider,null,h(Meeting)));if(!html.includes('Microphone'))throw Error('SSR missing UI');`
-          : `const {createSSRApp}=await import('vue');const {renderToString}=await import('@vue/server-renderer');const {createMeetingPlugin}=await import('@frappe/finch-vue');const {Meeting}=await import('@frappe/finch-vue-ui');const app=createSSRApp(Meeting);app.use(createMeetingPlugin());const html=await renderToString(app);if(!html.includes('Microphone'))throw Error('SSR missing UI');`;
+          ? `const {createElement:h}=await import('react');const {renderToString}=await import('react-dom/server');const {MeetingProvider}=await import('@frappe/finch-react');const {Meeting}=await import('@frappe/finch-react/ui');const html=renderToString(h(MeetingProvider,null,h(Meeting)));if(!html.includes('Microphone'))throw Error('SSR missing UI');`
+          : `const {createSSRApp}=await import('vue');const {renderToString}=await import('@vue/server-renderer');const {createMeetingPlugin}=await import('@frappe/finch-vue');const {Meeting}=await import('@frappe/finch-vue/ui');const app=createSSRApp(Meeting);app.use(createMeetingPlugin());const html=await renderToString(app);if(!html.includes('Microphone'))throw Error('SSR missing UI');`;
       execFileSync(
         process.execPath,
         [

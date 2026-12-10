@@ -34,14 +34,14 @@ test("React and Vue SSR expose an inert session through their public bindings", 
   assert.match(await renderVue(app), /idle/);
 });
 test("public UI exports render accessible controls and replaceable layouts in SSR", async () => {
-  const { Meeting } = await import("@frappe/finch-react-ui");
+  const { Meeting } = await import("@frappe/finch-react/ui");
   const html = renderToString(
     React.createElement(MeetingProvider, null, React.createElement(Meeting)),
   );
   assert.match(html, /Meeting controls/);
   assert.match(html, /Microphone/);
   assert.match(html, /Device/);
-  const { Meeting: VueMeeting } = await import("@frappe/finch-vue-ui");
+  const { Meeting: VueMeeting } = await import("@frappe/finch-vue/ui");
   const app = createSSRApp(VueMeeting);
   app.use(createMeetingPlugin());
   assert.match(await renderVue(app), /Meeting controls/);
