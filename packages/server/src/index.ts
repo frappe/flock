@@ -45,6 +45,7 @@ import { openStallTrace } from "./stall-trace.js";
 type Transport = mediasoup.types.WebRtcTransport;
 
 const receive332 = supports332Receive(mediasoup.version);
+const INLINE_ROSTER_LIMIT = 64;
 
 type Peer = {
   shard:ExecutionShard;
@@ -109,6 +110,8 @@ type JoinReply = {
   session: string;
   incarnation: number;
   participants: { connection: string; subject: string; local: boolean }[];
+  roster?: ReturnType<ReturnType<typeof rosterReader>>;
+  transports?: Record<string, { id: string; iceParameters: mediasoup.types.IceParameters; iceCandidates: mediasoup.types.IceCandidate[]; dtlsParameters: mediasoup.types.DtlsParameters }>;
   scaleTiming?: ScaleTiming;
   rosterProtocol: 1;
   receiverDemandProtocol: 1;
@@ -666,6 +669,13 @@ export async function start(
         res.end(JSON.stringify({ status, ready, spoolAlive:mh.spoolAlive, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:mh, protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
+      if (req.method === "GET" && req.url === "/v1/rtp-capabilities") {
+        const caps = await pool.rtpCapabilities();
+        if (!caps) { res.statusCode = 503; res.end(JSON.stringify({ code: "unavailable" })); return; }
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        res.end(JSON.stringify(caps));
+        return;
+      }
       if (req.method === "GET" && req.url === "/metrics") {
         const remote = req.socket.remoteAddress ?? '';
         const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
@@ -880,10 +890,19 @@ export async function start(
       );
     }
   });
-  const wss = new WebSocketServer({
+  const wssOptions: ConstructorParameters<typeof WebSocketServer>[0] = {
     noServer: true,
     maxPayload: 65536,
-  });
+  };
+  if (process.env.FLOCK_WS_DEFLATE === "1") {
+    wssOptions.perMessageDeflate = {
+      threshold: 256,
+      zlibDeflateOptions: { level: 1 },
+      clientNoContextTakeover: true,
+      serverNoContextTakeover: true,
+    };
+  }
+  const wss = new WebSocketServer(wssOptions);
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
       socket.destroy();
@@ -1069,6 +1088,29 @@ export async function start(
     let queue = Promise.resolve();
     let queued=0;
     let readRoster:ReturnType<typeof rosterReader>|undefined;
+    const allocateTransport = async (targetPeer: Peer, direction: "send" | "recv", receiveKind?: "audio" | "video") => {
+      const t = await targetPeer.shard.router.createWebRtcTransport({
+        webRtcServer: targetPeer.shard.rtc,
+        initialAvailableOutgoingBitrate: 3_000_000,
+        enableUdp: true,
+        enableTcp: options.testRtcTcp??false,
+      });
+      try{await deadlines(t,targetPeer.authority,targetPeer.shard.lease);}catch(error){t.close();throw error;}
+      meter.track(t, {project:targetPeer.grant.project,connection:targetPeer.grant.connection,execution_generation:targetPeer.shard.generation,jti:targetPeer.grant.jti,exp:targetPeer.grant.exp});
+      targetPeer.transports.set(t.id, {
+        transport: t,
+        direction,
+        receiveKind,
+        allocation: direction === 'recv' && receiveKind !== 'audio' ?
+          VideoAllocation.create(t, receive332) : undefined,
+      });
+      return {
+        id: t.id,
+        iceParameters: t.iceParameters,
+        iceCandidates: t.iceCandidates,
+        dtlsParameters: t.dtlsParameters,
+      };
+    };
     ws.on("message", (raw) => {
       if ((peer && (peer.ws !== ws || peer.signaling?.rebinding)) || ws.readyState !== WebSocket.OPEN) return;
       if(++queued>64){ws.close(4008,"slow_consumer");return;}
@@ -1195,6 +1237,7 @@ export async function start(
               let inflightRoom:Room|undefined;
               let home:Awaited<ReturnType<ExecutionPool["reserve"]>>|undefined;
               let key=admissionKey;
+              let joinReply:JoinReply|undefined;
               try{
                 await laneEnter(admissionKey);
                 try{
@@ -1261,7 +1304,8 @@ export async function start(
                   consumers: new Map(),
                 };
                 room.daily.attach(g);
-                dailyBroadcast(room,'hands',room.daily.snapshot().hands);
+                const raisedHands = room.daily.snapshot().hands;
+                if (raisedHands.length > 0) dailyBroadcast(room,'hands',raisedHands);
                 room.captionTitle ||= g.caption_title??'';
                 room.peers.add(peer);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                 notifyParticipants(room,peer);
@@ -1271,6 +1315,8 @@ export async function start(
                   () => expire(peer!, room!, "grant_expired"),
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
+                const wantsInline = b.inlineRoster === true || Array.isArray(b.eagerTransports);
+                const initialRoster = wantsInline && room.peers.size <= INLINE_ROSTER_LIMIT ? readRoster({}) : undefined;
                 const joinResult:JoinReply = {
                   transcription:room.transcription.state,daily:room.daily.snapshot(),session:g.session,incarnation:g.incarnation,
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
@@ -1290,6 +1336,7 @@ export async function start(
                   connection: g.connection,
                   protocol: 1,
                 };
+                if (initialRoster) joinResult.roster = initialRoster;
                 if (options.testParticipantLimit) joinResult.scaleTiming = scaleTiming;
                 if (receive332) joinResult.separateReceiveKinds = true;
                 if (b.signalingContinuity === 1) {
@@ -1299,11 +1346,46 @@ export async function start(
                   joinResult.signalingResumeKey = signaling.key;
                 }
                 connectionLog("connection_join", peer);
-                return joinResult;
+                joinReply = joinResult;
                 }finally{
                   laneLeave(admissionKey);
                   if(inflightRoom){inflightRoom.inflight--;if(!peer)teardownEmptyRoom(key,inflightRoom);}
                 }
+                if (joinReply && peer && room?.peers.has(peer) && Array.isArray(b.eagerTransports) && peer.grant.actions.length > 0) {
+                  const requested = new Set<string>();
+                  for (const item of b.eagerTransports) {
+                    if (typeof item === "string") requested.add(item);
+                  }
+                  const canPub = peer.grant.actions.some(a => a.startsWith("publish_"));
+                  const canSub = peer.grant.actions.includes("subscribe");
+                  const splitRecv = receive332 && requested.has("recv-audio");
+                  const descriptors: Array<{ slot: string; direction: "send" | "recv"; receiveKind?: "audio" | "video" }> = [];
+                  if (canPub && requested.has("send")) descriptors.push({ slot: "send", direction: "send" });
+                  if (canSub && requested.has("recv")) descriptors.push({ slot: "recv", direction: "recv", receiveKind: splitRecv ? "video" : undefined });
+                  if (canSub && splitRecv) descriptors.push({ slot: "recv-audio", direction: "recv", receiveKind: "audio" });
+                  if (descriptors.length) {
+                    const settled = await Promise.allSettled(
+                      descriptors.map(async d => [d.slot, await allocateTransport(peer!, d.direction, d.receiveKind)] as const),
+                    );
+                    if (settled.every(r => r.status === "fulfilled") && room.peers.has(peer) && ws.readyState === WebSocket.OPEN) {
+                      const transports: NonNullable<JoinReply['transports']> = {};
+                      for (const r of settled) {
+                        if (r.status === "fulfilled") transports[r.value[0]] = r.value[1];
+                      }
+                      joinReply.transports = transports;
+                    } else {
+                      for (const r of settled) {
+                        if (r.status === "fulfilled") {
+                          const id = r.value[1].id;
+                          const owned = peer.transports.get(id);
+                          owned?.transport.close();
+                          peer.transports.delete(id);
+                        }
+                      }
+                    }
+                  }
+                }
+                return joinReply;
               }catch(e) {
                 if(!peer)home?.release();
                 if(admitted&&!peer) await store.call("release-connection",{project:admitted.project,connection:admitted.connection}).catch(err=>console.error("Connection release pending",err.code));
@@ -1470,27 +1552,7 @@ export async function start(
                     )
                   )
                     throw new Error("Invalid or duplicate transport");
-                  const t = await peer.shard.router.createWebRtcTransport({
-                    webRtcServer: peer.shard.rtc,
-                    initialAvailableOutgoingBitrate: 3_000_000,
-                    enableUdp: true,
-                    enableTcp: options.testRtcTcp??false,
-                  });
-                  try{await deadlines(t,peer.authority,peer.shard.lease);}catch(error){t.close();throw error;}
-                  meter.track(t, {project:peer.grant.project,connection:peer.grant.connection,execution_generation:peer.shard.generation,jti:peer.grant.jti,exp:peer.grant.exp});
-                  peer.transports.set(t.id, {
-                    transport: t,
-                    direction: b.direction,
-                    receiveKind,
-                    allocation: b.direction === 'recv' && receiveKind !== 'audio' ?
-                      VideoAllocation.create(t, receive332) : undefined,
-                  });
-                  return {
-                    id: t.id,
-                    iceParameters: t.iceParameters,
-                    iceCandidates: t.iceCandidates,
-                    dtlsParameters: t.dtlsParameters,
-                  };
+                  return await allocateTransport(peer, b.direction, receiveKind);
                 }
                 case "closeTransport": {
                   const owned = peer.transports.get(b.transportId);
@@ -1566,6 +1628,7 @@ export async function start(
                     if(cameras.size>maxVisibleCameras)throw new AuthError('invalid_demand',`Shared stage limit ${maxVisibleCameras}`);
                   }
                   if(peer.demand.replace(b.revision,b.visible,b.pins)){
+                    const layerUpdates: Promise<unknown>[] = [];
                     for(const [id,c] of peer.consumers){
                       if(c.kind!=='video')continue;
                       if(!selected(room,peer,c.producerId,c.kind)){
@@ -1575,11 +1638,11 @@ export async function start(
                         const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);
                         if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer)){
                           const allocation = peer.transports.get(String(c.appData.transportId))?.allocation;
-                          if (allocation) await allocation.setPreference(c, layer);
-                          else await c.setPreferredLayers(layer);
+                          layerUpdates.push(allocation ? allocation.setPreference(c, layer) : c.setPreferredLayers(layer));
                         }
                       }
                     }
+                    if (layerUpdates.length) await Promise.all(layerUpdates);
                     for(const request of peer.demand.requests(()=>videoDefaults(room!,peer!))){
                       const owner=room.videos.get(request.producerId);
                       if(owner&&owner!==peer&&!previousVideo.has(request.producerId))send(ws,{event:"receiverPolicy",data:{producerId:request.producerId,connection:owner.grant.connection,selected:true,revision:peer.demand.revision}});
@@ -1736,11 +1799,22 @@ export async function start(
                   }
                   if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
                   const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
-                  if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
+                  const unblocked = blackhole!==true && blackhole!==c.appData.transportId;
+                  if(unblocked)await c.resume();
                   meter.mediaActive(peer.grant.connection);
                   c.appData.ready=true;
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
                   peer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
+                  if (unblocked && c.kind === 'video' && (c.type === 'simulcast' || c.type === 'svc') && !c.currentLayers) {
+                    const timer = setTimeout(() => {
+                      if (!c.closed && !c.paused && !c.currentLayers) {
+                        void c.requestKeyFrame().catch(() => {});
+                      }
+                    }, 100);
+                    timer.unref?.();
+                    c.once('layerschange', () => clearTimeout(timer));
+                    c.observer.once('close', () => clearTimeout(timer));
+                  }
                   return {};
                 }
                 case "closeProducer": {
