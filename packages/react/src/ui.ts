@@ -85,13 +85,20 @@ export function Notice({ strings }: Labels) {
 export function Toolbar({ strings }: Labels) {
   const { session, snapshot } = useMeeting();
   const s = labels(strings);
-  const [busy, setBusy] = useState(false);
-  const run = (fn: () => Promise<unknown>) => {
-    setBusy(true);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const run = (key: string, fn: () => Promise<unknown>) => {
+    setBusyKeys((prev) => new Set(prev).add(key));
     void fn()
       .catch(session.reportError)
-      .finally(() => setBusy(false));
+      .finally(() =>
+        setBusyKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        }),
+      );
   };
+  const leaving = busyKeys.has("leave");
   return h(
     "div",
     { role: "toolbar", "aria-label": s.controls },
@@ -101,10 +108,10 @@ export function Toolbar({ strings }: Labels) {
         {
           key: source,
           type: "button",
-          disabled: busy || snapshot.state !== "joined",
+          disabled: leaving || busyKeys.has(source) || snapshot.state !== "joined",
           "aria-pressed": !!snapshot.localTracks[source],
           onClick: () =>
-            run(() => session.setSource(source, !snapshot.localTracks[source])),
+            run(source, () => session.setSource(source, !snapshot.localTracks[source])),
         },
         s[source],
       ),
@@ -114,8 +121,8 @@ export function Toolbar({ strings }: Labels) {
       {
         type: "button",
         disabled:
-          busy || snapshot.state === "idle" || (snapshot.state === "closed" && snapshot.recovery !== "recovering"),
-        onClick: () => run(session.leave),
+          leaving || snapshot.state === "idle" || (snapshot.state === "closed" && snapshot.recovery !== "recovering"),
+        onClick: () => run("leave", session.leave),
       },
       s.leave,
     ),

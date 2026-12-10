@@ -30,6 +30,36 @@ test('SDK repairs a dropped roster departure without retaining a ghost connectio
  }finally{await context.close();}
 });
 
+test('joining skips rosterSnapshot when the join reply includes an inline roster', async ({page}) => {
+  let rosterSnapshotSent = false;
+  let inlineRosterRequested = false;
+  await page.routeWebSocket('**/signal', socket => {
+    const server = socket.connectToServer();
+    socket.onMessage(raw => {
+      const request = JSON.parse(String(raw));
+      if (request.method === 'join' && request.data?.inlineRoster === true) inlineRosterRequested = true;
+      if (request.method === 'rosterSnapshot') rosterSnapshotSent = true;
+      server.send(raw);
+    });
+    server.onMessage(raw => {
+      const reply = JSON.parse(String(raw));
+      if (reply.result?.rosterProtocol === 1 && !reply.result.roster && Array.isArray(reply.result.participants)) {
+        reply.result.roster = { items: reply.result.participants, cursor: 1, next: null };
+        socket.send(JSON.stringify(reply));
+        return;
+      }
+      socket.send(raw);
+    });
+  });
+  await page.goto('http://127.0.0.1:7881');
+  await page.locator('#room').fill('roster-inline-' + Date.now());
+  await page.locator('#join').click();
+  await expect(page.locator('#status')).toHaveText('joined');
+  expect(inlineRosterRequested).toBe(true);
+  expect(rosterSnapshotSent).toBe(false);
+  await page.locator('#leave').click();
+});
+
 test('joining can request the roster before the first media transport reply', async ({page}) => {
   let rosterRequested = false;
   await page.routeWebSocket('**/signal', socket => {
@@ -43,6 +73,11 @@ test('joining can request the roster before the first media transport reply', as
         roster.resolve();
       }
       if (request.method === 'createTransport') allocations.add(request.id);
+      if (request.method === 'join' && request.data) {
+        const { eagerTransports: _e, inlineRoster: _i, ...rest } = request.data;
+        server.send(JSON.stringify({ ...request, data: rest }));
+        return;
+      }
       server.send(raw);
     });
     server.onMessage(async raw => {
