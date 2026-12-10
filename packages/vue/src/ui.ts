@@ -111,29 +111,32 @@ export const Toolbar = defineComponent({
   props: { strings: stringProp },
   setup(props) {
     const { session, snapshot } = useMeeting();
-    const busy = ref(false);
-    const run = async (fn: () => Promise<unknown>) => {
-      busy.value = true;
+    const busyKeys = ref<Set<string>>(new Set());
+    const run = async (key: string, fn: () => Promise<unknown>) => {
+      busyKeys.value = new Set(busyKeys.value).add(key);
       try {
         await fn();
       } catch (e) {
         session.reportError(e);
       } finally {
-        busy.value = false;
+        const next = new Set(busyKeys.value);
+        next.delete(key);
+        busyKeys.value = next;
       }
     };
     return () => {
       const s = { ...defaultStrings, ...props.strings };
+      const leaving = busyKeys.value.has("leave");
       return h("div", { role: "toolbar", "aria-label": s.controls }, [
         ...(["mic", "camera", "screen"] as const).map((source) =>
           h(
             "button",
             {
               type: "button",
-              disabled: busy.value || snapshot.value.state !== "joined",
+              disabled: leaving || busyKeys.value.has(source) || snapshot.value.state !== "joined",
               "aria-pressed": !!snapshot.value.localTracks[source],
               onClick: () =>
-                run(() =>
+                run(source, () =>
                   session.setSource(
                     source,
                     !snapshot.value.localTracks[source],
@@ -148,8 +151,8 @@ export const Toolbar = defineComponent({
           {
             type: "button",
             disabled:
-              busy.value || (["idle", "closed"].includes(snapshot.value.state) && snapshot.value.recovery !== "recovering"),
-            onClick: () => run(session.leave),
+              leaving || (["idle", "closed"].includes(snapshot.value.state) && snapshot.value.recovery !== "recovering"),
+            onClick: () => run("leave", session.leave),
           },
           s.leave,
         ),

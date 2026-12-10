@@ -5,6 +5,7 @@ export type TransportSlot = 'send' | 'recv' | 'recv-audio';
 type Profile = {
   rtpCapabilities: types.RtpCapabilities;
   separateReceiveKinds?: boolean;
+  transports?: Partial<Record<TransportSlot, types.TransportOptions>>;
 };
 
 type Ice = {
@@ -13,7 +14,7 @@ type Ice = {
 };
 
 type Adapters = {
-  createDevice(): Promise<Device>;
+  createDevice(routerRtpCapabilities?: types.RtpCapabilities): Promise<Device>;
   isCurrent(generation: number): boolean;
   obsoleteSetup(): Error;
   request(method: string, data: unknown): Promise<unknown>;
@@ -90,10 +91,20 @@ export class TransportLifecycle {
     if (!actions.size) return;
     await this.load(profile, generation, 'join');
     this.checkSetup(generation);
-    if (canPublish(actions)) await this.allocate('send', generation, 'join', ice);
+    const needed: TransportSlot[] = [];
+    if (canPublish(actions)) needed.push('send');
     if (actions.has('subscribe')) {
-      await this.allocate('recv', generation, 'join', ice);
-      if (this.splitReceive) await this.allocate('recv-audio', generation, 'join', ice);
+      needed.push('recv');
+      if (this.splitReceive) needed.push('recv-audio');
+    }
+    const eager = profile.transports;
+    const toAllocate: TransportSlot[] = [];
+    for (const slot of needed) {
+      if (eager?.[slot]) this.attach(slot, eager[slot], ice);
+      else toAllocate.push(slot);
+    }
+    for (const slot of toAllocate) {
+      await this.allocate(slot, generation, 'join', ice);
     }
     this.checkSetup(generation);
     for (const transport of this.all()) {
@@ -188,18 +199,26 @@ export class TransportLifecycle {
   }
 
   private async load(profile: Profile, generation: number, operation: 'join' | 'active') {
-    const device = await this.adapters.createDevice();
+    const device = await this.adapters.createDevice(profile.rtpCapabilities);
     if (operation === 'join') this.checkSetup(generation);
     else if (!this.adapters.isCurrent(generation)) return;
     this.device = device;
     this.splitReceive = profile.separateReceiveKinds === true && device.handlerName === 'Firefox120';
-    await device.load({routerRtpCapabilities: profile.rtpCapabilities});
+    if (!device.loaded) await device.load({routerRtpCapabilities: profile.rtpCapabilities});
+  }
+
+  private attach(slot: TransportSlot, options: types.TransportOptions, ice?: Ice) {
+    const device = this.device!;
+    const transportOptions = {...options, ...(ice ?? this.ice)};
+    const transport = slot === 'send' ? device.createSendTransport(transportOptions) : device.createRecvTransport(transportOptions);
+    this.transports[slot] = transport;
+    this.allocatedSlots.add(slot);
+    return transport;
   }
 
   private async allocate(slot: TransportSlot, generation: number, operation: 'join' | 'active', ice?: Ice) {
     if (operation === 'join') this.checkSetup(generation);
     else if (!this.adapters.isCurrent(generation)) return;
-    const device = this.device!;
     const direction = slot === 'send' ? 'send' : 'recv';
     const data = direction === 'recv' && this.splitReceive
       ? {direction, receiveKind: slot === 'recv-audio' ? 'audio' : 'video'}
@@ -212,10 +231,7 @@ export class TransportLifecycle {
       await this.adapters.request('closeTransport', {transportId: options.id});
       return;
     }
-    const transportOptions = {...options, ...(ice ?? this.ice)};
-    const transport = slot === 'send' ? device.createSendTransport(transportOptions) : device.createRecvTransport(transportOptions);
-    this.transports[slot] = transport;
-    this.allocatedSlots.add(slot);
+    const transport = this.attach(slot, options, ice);
     if (operation === 'active') this.wire(transport, slot, generation, false);
     return transport;
   }

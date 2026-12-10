@@ -62,7 +62,7 @@ export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'onTra
   | "inboundStats"
   | "visibleCameraLimit"
   | "sharedStage"
->;
+> & { preloadMedia?: Call["preloadMedia"] };
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
@@ -119,7 +119,18 @@ export class MeetingSession {
     call.onDaily=daily=>{const previous=this.snapshot.daily.messages;const added=daily.messages.filter(m=>!previous.some(p=>p.id===m.id)).length;this.update({daily,unreadChat:daily.messages.length?(this.chatOpen?0:this.snapshot.unreadChat+added):0});};
     call.onRecoveryChange = recovery => this.update({recovery});
     call.onLocalTracks = localTracks => this.update({localTracks});
-    call.onMediaHealth = mediaHealth => this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
+    call.onMediaHealth = mediaHealth => {
+      const prev = this.snapshot.mediaHealth;
+      if (
+        prev.length === mediaHealth.length &&
+        prev.every((row, i) => {
+          const next = Object.entries(mediaHealth[i]);
+          const cur = Object.entries(row);
+          return cur.length === next.length && cur.every(([k, v], j) => next[j][0] === k && next[j][1] === v);
+        })
+      ) return;
+      this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
+    };
     call.onStateChange = (state) => {
       if (state === "closed") {
         this.update({
@@ -210,18 +221,32 @@ export class MeetingSession {
   setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.call.setReceiverDemand(...args));}
   setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.call.setPins(...args));}
   get visibleCameraLimit(){return this.call.visibleCameraLimit ?? DEFAULT_VISIBLE_CAMERA_LIMIT;}
-  async join(url: string, grant: Parameters<Call["join"]>[0]) {
+  preloadMedia(...args: Parameters<Call["preloadMedia"]>) {
+    return this.call.preloadMedia?.(...args);
+  }
+  async join(url: string, grant: Parameters<Call["join"]>[0] | Promise<Parameters<Call["join"]>[0]>) {
     if (
       this.busy || this.snapshot.recovery === "recovering" ||
       (this.snapshot.state !== "idle" && this.snapshot.state !== "closed")
-    )
+    ) {
+      void Promise.resolve(grant).catch(() => {});
       throw new FinchError("invalid_state", "Leave before joining");
+    }
     this.busy = true;
     const activation = ++this.activation;
     this.update({ error: undefined, recovery: undefined, sharedStage: undefined });
     try {
       await this.action(async () => {
-        await this.call.connect(url);
+        let resolvedGrant: Parameters<Call["join"]>[0];
+        try {
+          [resolvedGrant] = await Promise.all([
+            Promise.resolve(grant),
+            this.call.connect(url),
+          ]);
+        } catch (error) {
+          await this.call.leave().catch(() => {});
+          throw error;
+        }
         if (activation !== this.activation) {
           await this.call.leave();
           throw new FinchError(
@@ -229,7 +254,7 @@ export class MeetingSession {
             "Activation was cancelled",
           );
         }
-        await this.call.join(grant);
+        await this.call.join(resolvedGrant);
         if(typeof navigator!=="undefined")navigator.mediaDevices?.addEventListener?.("devicechange",this.deviceChange);
         if(activation!==this.activation)throw new FinchError("activation_cancelled","Activation was cancelled");
         this.update({ visibleCameraLimit: this.visibleCameraLimit, sharedStage: this.call.sharedStage });

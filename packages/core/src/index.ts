@@ -75,7 +75,7 @@ const authCodes = new Set([
   "session_required",
 ]);
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
-export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1}> & SessionIdentity;
+export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1;admission?:AdmissionState}> & SessionIdentity;
 export type ChatMessage=Readonly<{id:string;connection:string;subject:string;time:number;text:string}>;
 export type RaisedHand=Readonly<{subject:string;endpoint:string;connection:string;time:number;order:number}>;
 export type ReactionEmoji='👍'|'👏'|'❤️'|'😂'|'🎉';
@@ -124,6 +124,8 @@ type JoinedPayload = {
   iceServers?: RTCIceServer[];
   rtpCapabilities: types.RtpCapabilities;
   separateReceiveKinds?: boolean;
+  transports?: Partial<Record<TransportSlot, types.TransportOptions>>;
+  roster?: RosterSnapshotPage;
   producers?: JoinedProducer[];
   memberCount?: number;
   rosterProtocol?: unknown;
@@ -203,6 +205,8 @@ type JoinRequestPayload = JoinGrant & {
   initialReceiverDemand?: {revision: number; visible: LayerDemand[]; pins?: LayerDemand[]};
   protocol: 1;
   receiverDemandProtocol: 1;
+  inlineRoster?: true;
+  eagerTransports?: string[];
   signalingContinuity?: 1;
 };
 function isParticipant(value: unknown): value is import('./session.js').Participant {
@@ -308,9 +312,50 @@ export class Call {
     if (!this.authorityRoute || grant.project !== this.authorityRoute.project || grant.room !== this.authorityRoute.room || grant.session !== this.authorityRoute.session || grant.incarnation !== this.authorityRoute.incarnation)
       throw new AuthorizationError("scope_mismatch", "Fresh authorization must target the active session incarnation");
   }
+  private pendingLocalTracks = new Map<Source, MediaStreamTrack>();
+  private mediaClientPromise?: Promise<typeof import('mediasoup-client')>;
+  private detectedHandlerName?: string;
+  private preloadedDevice?: { key: string; promise: Promise<Device> };
   onLocalTracks?: (tracks:Readonly<Partial<Record<Source,MediaStreamTrack>>>)=>void;
   localTracks():Readonly<Partial<Record<Source,MediaStreamTrack>>> {
-    return Object.freeze({...Object.fromEntries(this.previews),...Object.fromEntries([...this.publications].flatMap(([source,p])=>p.track?.readyState==='live'?[[source,p.track]]:[]))});
+    return Object.freeze({...Object.fromEntries(this.previews),...Object.fromEntries(this.pendingLocalTracks),...Object.fromEntries([...this.publications].flatMap(([source,p])=>p.track?.readyState==='live'?[[source,p.track]]:[]))});
+  }
+  private rtpCapsCacheKey() {
+    if (this.signalingUrl) {
+      try { return `flock:rtpCapabilities:${new URL(this.signalingUrl).origin}`; } catch {}
+    }
+    if (typeof location !== 'undefined') return `flock:rtpCapabilities:${location.origin}`;
+    return 'flock:rtpCapabilities';
+  }
+  preloadMedia(routerRtpCapabilities?: types.RtpCapabilities) {
+    if (!this.mediaClientPromise) {
+      this.mediaClientPromise = import('mediasoup-client').then((mod) => {
+        try { this.detectedHandlerName ??= mod.detectDevice(); } catch {}
+        return mod;
+      });
+    }
+    let caps = routerRtpCapabilities;
+    if (!caps && typeof sessionStorage !== 'undefined') {
+      try {
+        const cached = sessionStorage.getItem(this.rtpCapsCacheKey());
+        if (cached) caps = JSON.parse(cached);
+      } catch {}
+    }
+    if (caps && typeof RTCPeerConnection !== 'undefined') {
+      const key = JSON.stringify(caps);
+      if (this.preloadedDevice?.key !== key) {
+        const targetCaps = caps;
+        const promise = this.buildMediaDevice().then(async (device) => {
+          await device.load({ routerRtpCapabilities: targetCaps });
+          return device;
+        });
+        void promise.catch(() => {
+          if (this.preloadedDevice?.promise === promise) this.preloadedDevice = undefined;
+        });
+        this.preloadedDevice = { key, promise };
+      }
+    }
+    return this.mediaClientPromise;
   }
   onProcessorError?: (event:ProcessorError)=>void;
   private processors=new Map<LocalInput,MediaProcessor>();
@@ -441,6 +486,14 @@ export class Call {
   private trackRosterSize(joined:JoinedPayload):Promise<void>|void{
     const count=joined.memberCount;
     if(typeof count==='number'&&Number.isSafeInteger(count)&&count>=0)this.rosterCount=count;
+    if(joined.roster && !joined.roster.next && Array.isArray(joined.roster.items) && typeof joined.roster.cursor==='number'){
+      this.rosterMembers=new Map();
+      for(const p of joined.roster.items)this.rosterMembers.set(p.connection,{...p,local:p.connection===this.localConnection});
+      this.rosterCursor=joined.roster.cursor;
+      this.rosterCount=Math.max(this.rosterCount,this.rosterMembers.size);
+      this.emitParticipants();
+      return;
+    }
     if(joined.rosterProtocol&&(typeof count!=='number'||count<=64))return this.syncRoster();
     if(joined.rosterProtocol){this.rosterDirty=true;this.kickRosterSync();return;}
     this.onParticipants?.(joined.participants??[]);
@@ -753,7 +806,7 @@ export class Call {
   onStateChange?: (state: State) => void;
   private socket?: WebSocket;
   private transports = new TransportLifecycle({
-    createDevice: () => this.createMediaDevice(),
+    createDevice: (caps) => this.createMediaDevice(caps),
     isCurrent: generation => generation === this.generation,
     obsoleteSetup: () => new FinchError("obsolete_activation", "Media setup superseded"),
     recordPhase: (id, phase, at, generation) => this.recordHealthPhase(id, phase, at, generation),
@@ -843,6 +896,7 @@ export class Call {
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(!this.recovering)this.authorityRoute=undefined;
     this.signalingUrl = url;
+    void this.preloadMedia();
     const generation = ++this.generation;
     this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
     const socket = new WebSocket(url);
@@ -1226,30 +1280,48 @@ export class Call {
       if (generation !== this.generation) throw new FinchError("obsolete_activation", "Join superseded");
     };
     try {
-      for(;options.lobbyProtocol===1;){
-        check();
-        try{this.updateAdmission(await this.request<AdmissionState>('enterLobby',options));}
-        catch(error){if(error instanceof FinchError && error.code==='lobby_denied')this.updateAdmission({status:'denied',role:this.admission?.role??'guest'});throw error;}
-        if(this.admission?.status==='admitted')break;
-        await new Promise<void>(resolve=>{
-          const wake=()=>{done();};
-          const timer=setTimeout(()=>done(),250);
-          const done=()=>{clearTimeout(timer);if(this.lobbyWake===wake)this.lobbyWake=undefined;resolve();};
-          this.lobbyWake=wake;
-        });
+      const waitLobby = async () => {
+        for(;options.lobbyProtocol===1;){
+          check();
+          try{this.updateAdmission(await this.request<AdmissionState>('enterLobby',options));}
+          catch(error){if(error instanceof FinchError && error.code==='lobby_denied')this.updateAdmission({status:'denied',role:this.admission?.role??'guest'});throw error;}
+          if(this.admission?.status==='admitted')break;
+          await new Promise<void>(resolve=>{
+            const wake=()=>{done();};
+            const timer=setTimeout(()=>done(),250);
+            const done=()=>{clearTimeout(timer);if(this.lobbyWake===wake)this.lobbyWake=undefined;resolve();};
+            this.lobbyWake=wake;
+          });
+        }
+      };
+      const preAdmitted = options.admission;
+      if (options.lobbyProtocol === 1 && preAdmitted?.status === 'admitted') {
+        this.updateAdmission(preAdmitted);
+      } else {
+        await waitLobby();
       }
-      const deadline=performance.now()+3000;
+      let deadline=performance.now()+3000;
+      void this.preloadMedia();
+      const eagerTransports = this.detectedHandlerName
+        ? (this.detectedHandlerName === 'Firefox120' ? ['send', 'recv', 'recv-audio'] : ['send', 'recv'])
+        : undefined;
       let joined!:JoinedPayload;
       let attempt=0;
       for(;;){
         check();
         try{
-          const joinPayload:JoinRequestPayload={...options,protocol:1,receiverDemandProtocol:1};
+          const joinPayload:JoinRequestPayload={...options,protocol:1,receiverDemandProtocol:1,inlineRoster:true};
           if(initialDemand)joinPayload.initialReceiverDemand=initialDemand;
+          if(eagerTransports)joinPayload.eagerTransports=eagerTransports;
           if(this.options.recovery)joinPayload.signalingContinuity=1;
           joined=await this.request<JoinedPayload>("join",joinPayload,Math.max(1,deadline-performance.now()));break;
         }
         catch(e){
+          if(e instanceof FinchError&&e.code==='lobby_waiting'&&options.lobbyProtocol===1){
+            await waitLobby();
+            deadline = performance.now() + 3000;
+            continue;
+          }
           if(e instanceof FinchError&&e.code==='request_timeout')throw new FinchError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
           if(!(e instanceof FinchError)||!['room_busy','metering_unavailable'].includes(e.code))throw e;
           const remaining=deadline-performance.now();
@@ -1471,9 +1543,23 @@ export class Call {
   private isRelayRefreshFailure(error: unknown) {
     return error instanceof FinchError && error.code === "ice_refresh_failed";
   }
-  private async createMediaDevice():Promise<Device>{
-    const {Device}=await import('mediasoup-client');
+  private async buildMediaDevice():Promise<Device>{
+    const {Device}=await (this.mediaClientPromise ??= import('mediasoup-client'));
     return new Device();
+  }
+  private async createMediaDevice(routerRtpCapabilities?: types.RtpCapabilities):Promise<Device>{
+    if (routerRtpCapabilities) {
+      const key = JSON.stringify(routerRtpCapabilities);
+      if (typeof sessionStorage !== 'undefined') {
+        try { sessionStorage.setItem(this.rtpCapsCacheKey(), key); } catch {}
+      }
+      if (this.preloadedDevice?.key === key) {
+        const ready = this.preloadedDevice.promise;
+        this.preloadedDevice = undefined;
+        try { return await ready; } catch {}
+      }
+    }
+    return this.buildMediaDevice();
   }
   private renewalIceServers(servers:RTCIceServer[]):RTCIceServer[]{
     const protocol=this.options.turnTransport;
@@ -1764,6 +1850,8 @@ export class Call {
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
       throw new FinchError("invalid_state", "Call left during capture");
     }
+    this.pendingLocalTracks.set(source, track);
+    this.emitLocalTracks();
     const previous = this.sourceTails.get(source) ?? Promise.resolve();
     let release!: () => void;
     const tail = new Promise<void>(resolve => { release = resolve; });
@@ -1786,6 +1874,7 @@ export class Call {
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
         throw new FinchError("obsolete_capture", "Publication superseded");
       }
+      if (this.pendingLocalTracks.get(source) === track) this.pendingLocalTracks.delete(source);
       this.publications.set(source, producer);if(source!=='screen')this.previews.delete(source);if(this.retained.get(source)===track)this.retained.delete(source);this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
@@ -1793,6 +1882,7 @@ export class Call {
       });
       return track;
     } catch (e) {
+      if (this.pendingLocalTracks.get(source) === track) { this.pendingLocalTracks.delete(source); this.emitLocalTracks(); }
       if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e, track, stream.getTracks()); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
       if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
@@ -2163,6 +2253,7 @@ export class Call {
     this.retained.clear();
     for (const p of this.publications.values()) {p.close();p.track?.stop();}
     for (const c of this.consumers.values()) c.close();
+    this.pendingLocalTracks.clear();
     this.publications.clear();this.emitLocalTracks();this.onMediaHealth?.([]);
     this.consumers.clear();
     this.transports.dispose();
