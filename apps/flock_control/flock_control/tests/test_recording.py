@@ -143,19 +143,17 @@ def test_restart_fences_receiver_and_preserves_independent_delivery(session, mon
 
 
 def test_capture_actions_require_host_or_cohost_role(session):
+    import json
+    import frappe
     from flock_control.authority import grants
 
     project, room = session['project'], session['room']
+    def issued_actions(subject, role):
+        grants.issue(project, dict(room=room, subject=subject, role=role,
+                                   actions=['publish_audio', 'subscribe', 'capture_video', 'capture_transcription']))
+        return json.loads(frappe.db.get_value('Grant', {'project': project, 'subject': subject}, 'actions', order_by='creation desc'))
     for role in ('host', 'cohost'):
-        issued = grants.issue(project, dict(
-            room=room, subject=f'{role}-1', role=role,
-            actions=['publish_audio', 'subscribe', 'capture_video', 'capture_transcription'],
-        ))
-        assert issued['token']
+        assert {'capture_video', 'capture_transcription'} <= set(issued_actions(f'{role}-1', role))
     for role in ('member', 'guest'):
-        for action in ('capture_video', 'capture_transcription'):
-            with pytest.raises(ControlError, match='action_denied'):
-                grants.issue(project, dict(
-                    room=room, subject=f'{role}-{action}', role=role,
-                    actions=['publish_audio', 'subscribe', action],
-                ))
+        assert not ({'capture_video', 'capture_transcription'} & set(issued_actions(f'{role}-1', role)))
+    assert not ({'capture_video', 'capture_transcription'} & set(issued_actions('member-1', 'cohost')))

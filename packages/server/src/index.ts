@@ -1427,13 +1427,10 @@ export async function start(
                   const actor=peer, activeRoom=room, outputs=m.method==='toggleCapture'?b.outputs:undefined;
                   const captureAuthorized=()=>{
                     if(!activeRoom.peers.has(actor)||!dailyEligible(actor)||!['host','cohost'].includes(actor.grant.role??''))return false;
+                    if(!b.enabled)return true;
                     const actions=actor.grant.actions;
-                    if(!b.enabled)return actions.includes('capture_video')||actions.includes('capture_transcription');
                     if(m.method==='toggleTranscription')return actions.includes('capture_transcription');
-                    if(!outputs||typeof outputs!=='object')return true;
-                    if(outputs.video&&!actions.includes('capture_video'))return false;
-                    if(outputs.transcription&&!actions.includes('capture_transcription'))return false;
-                    return true;
+                    return !!outputs&&typeof outputs==='object'&&(!outputs.video||actions.includes('capture_video'))&&(!outputs.transcription||actions.includes('capture_transcription'));
                   };
                   const address=server.address();
                   return await room.transcription.toggle(b.enabled,{
