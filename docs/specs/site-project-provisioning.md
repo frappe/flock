@@ -134,7 +134,13 @@ Suspending a project keeps its credential valid but refuses every backend call w
 end when their authority expires, within 5 minutes, because renewals are refused too.
 Resume makes it active again. Archive is terminal: it revokes the credentials, and resume,
 suspend and rotate are refused afterwards. Repeating an action is a no-op. A suspended
-project can still be rotated.
+project can still be rotated and have its `/v1/provisioning/limits` updated (archived
+projects cannot). Per-project limits (`max_room_participants`, `max_concurrent_connections`,
+`max_turn_allocations`, `max_concurrent_recordings`, `monthly_budget_minutes`,
+`budget_alert_percent`) refuse only new joins or recording starts; running calls, renewals,
+and recovery rejoins for an existing participant in an active session are never cut off.
+Monthly budget enforcement reads measured `connected_milliseconds` for the current open
+UTC month from `tabUsage Ledger Entry` (open months are never archived by finalized retention).
 
 The secret appears in exactly one response, the one that created it. Repeat and
 recovery follow the CLI rules above: a retried `operation_id` answers

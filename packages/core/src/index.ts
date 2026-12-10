@@ -73,6 +73,10 @@ const authCodes = new Set([
   "room_ended",
   "session_ended",
   "session_required",
+  "project_room_limit",
+  "project_connection_limit",
+  "project_turn_limit",
+  "project_budget_exceeded",
 ]);
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
 export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1;admission?:AdmissionState}> & SessionIdentity;

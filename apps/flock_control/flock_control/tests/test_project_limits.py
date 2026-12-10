@@ -164,12 +164,14 @@ def test_turn_allocation_limit_refuses_new_turn_joins_only(control_site):
     _, gen = _lease_room(project, 'room-turn')
 
     first = _admit_peer(project, 'room-turn', 'u1', gen, turn_requested=True)
+    assert first['turn_allocated'] is True
 
     with pytest.raises(ControlError, match='project_turn_limit'):
         _admit_peer(project, 'room-turn', 'u2', gen, turn_requested=True)
 
     direct_peer = _admit_peer(project, 'room-turn', 'u3', gen, turn_requested=False)
     assert direct_peer['subject'] == 'u3'
+    assert direct_peer['turn_allocated'] is False
 
     renewal_grant = grants.issue(project, dict(room='room-turn', subject='u1', endpoint='u1', ttl=300))
     renewed = grants.consume(dict(
@@ -181,6 +183,7 @@ def test_turn_allocation_limit_refuses_new_turn_joins_only(control_site):
         operation_id='renew-' + uuid4().hex[:8],
     ))
     assert renewed['connection'] == first['connection']
+    assert renewed['turn_allocated'] is True
 
 
 def test_recording_limit_per_project_refuses_new_starts_and_isolates_projects(control_site, monkeypatch, tmp_path):
@@ -267,6 +270,7 @@ def test_budget_alert_fires_at_threshold_and_cap_stops_new_joins_without_cutting
     assert body['limit_minutes'] == 100
     assert body['alert_percent'] == 80
     assert body['percent_used'] == 80
+    assert body['milestone'] == 'threshold'
     assert body['exceeded'] is False
     webhooks.ack(dict(id=claimed[0]['id'], token=claimed[0]['token'], ok=True))
 
@@ -277,9 +281,20 @@ def test_budget_alert_fires_at_threshold_and_cap_stops_new_joins_without_cutting
     ]
     assert duplicate_alerts == []
 
-    _record_usage_ms(project, session_id, first['connection'], gen, 20 * 60_000)
+    _record_usage_ms(project, session_id, first['connection'], gen, 40 * 60_000)
     with pytest.raises(ControlError, match='project_budget_exceeded'):
         _admit_peer(project, 'room-budget', 'u5', gen)
+
+    exceeded_events = [
+        e for e in webhooks.claim({})['events']
+        if json.loads(e['body'])['project'] == project and json.loads(e['body'])['type'] == 'project_budget_alert'
+    ]
+    assert len(exceeded_events) == 1
+    exceeded_body = json.loads(exceeded_events[0]['body'])
+    assert exceeded_body['milestone'] == 'exceeded'
+    assert exceeded_body['exceeded'] is True
+    assert exceeded_body['percent_used'] == 120
+    webhooks.ack(dict(id=exceeded_events[0]['id'], token=exceeded_events[0]['token'], ok=True))
 
     renewal_grant = grants.issue(project, dict(room='room-budget', subject='u1', endpoint='u1', ttl=300))
     renewed = grants.consume(dict(
@@ -291,6 +306,37 @@ def test_budget_alert_fires_at_threshold_and_cap_stops_new_joins_without_cutting
         operation_id='renew-' + uuid4().hex[:8],
     ))
     assert renewed['connection'] == first['connection']
+
+    grants.release(dict(project=project, connection=first['connection'], operation_id='rel-' + uuid4().hex[:8]))
+    recovered = _admit_peer(project, 'room-budget', 'u1', gen)
+    assert recovered['subject'] == 'u1'
+
+
+def test_budget_sweep_emits_threshold_and_exceeded_without_joins(control_site):
+    project = _make_project('sweep')
+    frappe.db.set_value('Project', project, dict(monthly_budget_minutes=10, budget_alert_percent=80))
+    webhooks.configure(project, dict(url='https://example.invalid/flock-sweep', secret='s' * 40))
+
+    session_id, gen = _lease_room(project, 'room-sweep')
+    first = _admit_peer(project, 'room-sweep', 'u1', gen)
+    _record_usage_ms(project, session_id, first['connection'], gen, 10 * 60_000)
+
+    first_batch = [
+        e for e in webhooks.claim({})['events']
+        if json.loads(e['body'])['project'] == project and json.loads(e['body'])['type'] == 'project_budget_alert'
+    ]
+    assert len(first_batch) == 1
+    assert json.loads(first_batch[0]['body'])['milestone'] == 'threshold'
+    webhooks.ack(dict(id=first_batch[0]['id'], token=first_batch[0]['token'], ok=True))
+
+    second_batch = [
+        e for e in webhooks.claim({})['events']
+        if json.loads(e['body'])['project'] == project and json.loads(e['body'])['type'] == 'project_budget_alert'
+    ]
+    assert len(second_batch) == 1
+    assert json.loads(second_batch[0]['body'])['milestone'] == 'exceeded'
+    assert json.loads(second_batch[0]['body'])['exceeded'] is True
+    webhooks.ack(dict(id=second_batch[0]['id'], token=second_batch[0]['token'], ok=True))
 
 
 def test_provisioning_set_limits_and_describe(control_site):
