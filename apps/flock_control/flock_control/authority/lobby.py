@@ -55,7 +55,18 @@ def save(project, room, state):
     _prune_entries(project, room, state)
     frappe.db.set_value('Room', digest([project, room]), 'admission', json.dumps(state))
 
-def bind(project, room, subject, b):
+def _evaluate_admission(state, subject, assigned_role, current_entry, connection=None):
+    if subject in state['denied'] or (current_entry and current_entry['status'] == 'denied'):
+        return 'denied'
+    if assigned_role in ('host', 'cohost') or state['meeting_type'] == 'open' or subject in state['approved']:
+        return 'admitted'
+    if current_entry and current_entry['status'] == 'admitted':
+        return 'admitted'
+    if connection and current_entry and current_entry['connection'] == connection and current_entry['expires'] > time.time():
+        return current_entry['status']
+    return 'waiting'
+
+def bind(project, room, subject, b, session=None, endpoint=None):
     state = load(project, room)
     role = b.get('role', 'member')
     if role not in ROLES: raise ControlError('invalid_role')
@@ -66,7 +77,12 @@ def bind(project, room, subject, b):
     state['roles'].setdefault(subject, role)
     if b.get('approved') is True and role=='member' and subject not in state['approved']: state['approved'].append(subject)
     save(project, room, state)
-    return state['roles'][subject]
+    assigned = state['roles'][subject]
+    if session is not None and endpoint is not None:
+        current = state['entries'].get(digest([session, subject, endpoint]))
+        admitted = _evaluate_admission(state, subject, assigned, current) == 'admitted'
+        return assigned, admitted
+    return assigned
 
 def role(claims, state):
     return state['roles'].get(claims['subject'], claims.get('role', 'member'))
@@ -80,11 +96,9 @@ def status(claims, state):
     endpoints.require_open(claims['project'], claims['session'], claims['subject'], claims['endpoint'])
     sessions.require_active(claims['project'], claims['room'], claims['session'])
     current = state['entries'].get(entry_key(claims))
-    if claims['subject'] in state['denied'] or (current and current['status'] == 'denied'): raise ControlError('lobby_denied')
-    if role(claims, state) in ('host', 'cohost') or state['meeting_type'] == 'open' or claims['subject'] in state['approved']: return 'admitted'
-    if current and current['status']=='admitted': return 'admitted'
-    if current and current['connection'] == claims['connection'] and current['expires'] > time.time(): return current['status']
-    return 'waiting'
+    decision = _evaluate_admission(state, claims['subject'], role(claims, state), current, claims.get('connection'))
+    if decision == 'denied': raise ControlError('lobby_denied')
+    return decision
 
 def require_admitted(claims):
     state = load(claims['project'], claims['room'])

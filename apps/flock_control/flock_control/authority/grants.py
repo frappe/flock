@@ -64,12 +64,12 @@ def issue(project, b):
         elif b['session'] != selected['session'] or b.get('incarnation', selected['incarnation']) != selected['incarnation']:
             raise ControlError('scope_mismatch')
         if selected['status'] != 'active': raise ControlError('session_ended')
+        sid = selected['session']
         from . import lobby
-        role = lobby.bind(project, room, subject, b)
+        role, lobby_admitted = lobby.bind(project, room, subject, b, session=sid, endpoint=endpoint)
         display_name = b.get('display_name', subject)
         if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 120: raise ControlError('invalid_request')
         if ('manage_data' in actions and role not in ('host', 'cohost')) or (role == 'guest' and 'moderate_hands' in actions): raise ControlError('action_denied')
-        sid = selected['session']
         endpoints.require_open(project, sid, subject, endpoint)
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
@@ -83,7 +83,10 @@ def issue(project, b):
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], UTC).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
-        return dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
+        result = dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
+        if lobby_admitted:
+            result['admission'] = dict(status='admitted', role=role)
+        return result
     operation_id = b.get('operation_id', str(uuid.uuid4()))
     expected = b.get('expected_resource_version')
     if expected is None:

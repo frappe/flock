@@ -196,7 +196,7 @@ start)
   was_alive=0
   if alive control; then was_alive=1; fi
   if (( was_alive == 0 )); then
-    (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" FLOCK_RECORDING_REALM="${FLOCK_RECORDING_REALM:-default}" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers "${CONTROL_WORKERS:-6}" --timeout "${CONTROL_GUNICORN_TIMEOUT:-30}" --graceful-timeout 15 --keep-alive 5 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
+    (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" FLOCK_RECORDING_REALM="${FLOCK_RECORDING_REALM:-default}" FLOCK_CONTROL_REUSE_SESSION=1 "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --config "$ROOT/apps/flock_control/flock_control/gunicorn_conf.py" --workers "${CONTROL_WORKERS:-6}" --max-requests 10000 --max-requests-jitter 1000 --timeout "${CONTROL_GUNICORN_TIMEOUT:-30}" --graceful-timeout 15 --keep-alive 5 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
   fi
   for _ in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
@@ -224,7 +224,7 @@ stop)
 refresh) refresh ;;
 check) python3 "$ROOT/scripts/control-readiness.py" check ;;
 status) for name in mariadb redis control; do if alive "$name"; then echo "$name running"; else echo "$name stopped"; fi; done ;;
-migrate) services; cli --site control.localhost migrate ;;
+migrate) services; cli --site control.localhost migrate; if alive control; then kill -HUP "$(cat "$BENCH/control.pid")"; fi ;;
 provision) shift; (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m flock_control.provisioning "$@") ;;
 cleanup-node) shift; "$BENCH/env/bin/python" -m flock_control.node_fixture_cleanup "$@" ;;
 cleanup-bench) shift; mkdir -p "$ROOT/.dev"; flock "$ROOT/.dev/throughput-bench.lock" "$BENCH/env/bin/python" -m flock_control.benchmark_cleanup "$@" ;;
