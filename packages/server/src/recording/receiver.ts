@@ -21,6 +21,12 @@ export type Projection={
 type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number};
 type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities};
 
+export function recorderIceAddress(listenIp=process.env.RTC_LISTEN_IP):string{
+ if(!listenIp||listenIp==='0.0.0.0')return '127.0.0.1';
+ if(listenIp==='::')return '::1';
+ return listenIp;
+}
+
 export function acceptRecorder(
  ws:WebSocket,
  authorize:(action:'attach'|'verify')=>Promise<Grant>,
@@ -100,8 +106,9 @@ export function acceptRecorder(
      transports.set(transport.id,{transport,shard:source.shard});
      transport.observer.on('close',()=>transports.delete(transport!.id));
     }
+    const address=recorderIceAddress();
     return {id:transport.id,iceParameters:transport.iceParameters,iceCandidates:transport.iceCandidates.map(candidate=>({...candidate,
-       address:process.env.RTC_LISTEN_IP??'127.0.0.1',ip:process.env.RTC_LISTEN_IP??'127.0.0.1'})),
+       address,ip:address})),
      dtlsParameters:transport.dtlsParameters,routerRtpCapabilities:source.shard.router.rtpCapabilities};
    }
    case 'connect': {
