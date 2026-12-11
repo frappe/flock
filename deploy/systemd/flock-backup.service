@@ -1,0 +1,7 @@
+[Unit]
+Description=Flock encrypted daily backup
+After=flock-mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flockctl backup
