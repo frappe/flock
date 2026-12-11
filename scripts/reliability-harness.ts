@@ -94,7 +94,7 @@ export type SignalPeer = {
   close: () => void;
 };
 
-export async function connectSignaling(signalUrl: string, timeoutMs = 10_000): Promise<SignalPeer> {
+export async function connectSignaling(signalUrl: string, timeoutMs = 10_000, dataKey = 'data'): Promise<SignalPeer> {
   const ws = new WebSocket(signalUrl);
   const waiters = new Map<number, (m: any) => void>();
   let seq = 0;
@@ -124,7 +124,7 @@ export async function connectSignaling(signalUrl: string, timeoutMs = 10_000): P
         clearTimeout(timer);
         resolve(msg);
       });
-      ws.send(JSON.stringify(opId ? {id, method, opId, data} : {id, method, data}));
+      ws.send(JSON.stringify(opId ? {id, method, opId, [dataKey]: data} : {id, method, [dataKey]: data}));
     });
   return {
     ws,
@@ -210,71 +210,43 @@ export async function scrapeProcessRssBytes(gateway: string): Promise<number> {
   return m ? Number(m[1]) : 0;
 }
 
-export type GatewayMemory = {rssBytes: number; heapUsedBytes: number};
-export type GatewayInspector = {collect(): Promise<GatewayMemory>; close(): Promise<void>};
-type InspectorReply = {id?: number; result?: unknown; error?: {message: string}};
+export type GatewayMemory = {rssBytes: number; heapUsedBytes: number | null};
 
-export function readGatewayPid(path = '.dev/server.pid'): number | undefined {
-  const raw = process.env.SOAK_GATEWAY_PID ?? (existsSync(path) ? readFileSync(path, 'utf8') : '');
-  const pid = Number(raw.trim());
-  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-}
-
-export async function openGatewayInspector(pid: number, port = 9229): Promise<GatewayInspector> {
+export async function openGatewayMemory(gateway: string) {
+  const local = /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(gateway) && existsSync('.dev/server.pid');
+  const pid = Number(process.env.SOAK_GATEWAY_PID ?? (local ? readFileSync('.dev/server.pid', 'utf8') : 'NaN'));
+  const raw = async (): Promise<GatewayMemory> => ({rssBytes: await scrapeProcessRssBytes(gateway), heapUsedBytes: null});
+  if (!(pid > 0)) return {read: raw, close: async () => {}};
   process.kill(pid, 'SIGUSR1');
-  let targets: {webSocketDebuggerUrl: string}[] = [];
-  for (let attempt = 0; attempt < 50 && targets.length === 0; attempt++) {
+  let target: string | undefined;
+  for (let attempt = 0; attempt < 50 && !target; attempt++) {
     await new Promise(r => setTimeout(r, 100));
     // SAFETY: the Node inspector /json/list endpoint returns an array of targets with webSocketDebuggerUrl.
-    targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json() as Promise<{webSocketDebuggerUrl: string}[]>).catch(() => []);
+    target = await fetch('http://127.0.0.1:9229/json/list').then(r => r.json() as Promise<{webSocketDebuggerUrl: string}[]>).then(t => t[0]?.webSocketDebuggerUrl, () => undefined);
   }
-  if (targets.length === 0) throw new Error(`Gateway ${pid} did not open an inspector on ${port}`);
-  const socket = new WebSocket(targets[0].webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, {once: true});
-    socket.addEventListener('error', reject, {once: true});
-  });
-  let next = 0;
-  const pending = new Map<number, (reply: InspectorReply) => void>();
-  socket.on('message', (data, isBinary) => {
-    if (isBinary || !Buffer.isBuffer(data)) return;
-    // SAFETY: Chrome DevTools Protocol text frames are JSON objects with an optional id, result and error.
-    const reply = JSON.parse(data.toString('utf8')) as InspectorReply;
-    const settle = reply.id === undefined ? undefined : pending.get(reply.id);
-    if (settle && reply.id !== undefined) {
-      pending.delete(reply.id);
-      settle(reply);
-    }
-  });
-  const call = (method: string, params: Record<string, unknown> = {}) =>
-    new Promise<unknown>((resolve, reject) => {
-      const id = ++next;
-      pending.set(id, reply => (reply.error ? reject(new Error(`${method}: ${reply.error.message}`)) : resolve(reply.result)));
-      socket.send(JSON.stringify({id, method, params}));
-    });
-  const evaluate = async <T>(expression: string) =>
-    // SAFETY: Runtime.evaluate with returnByValue returns the expression's JSON value under result.value.
-    ((await call('Runtime.evaluate', {expression, returnByValue: true})) as {result: {value: T}}).result.value;
-  const owner = await evaluate<number>('process.pid');
-  if (owner !== pid) {
-    socket.close();
-    throw new Error(`Inspector on ${port} belongs to PID ${owner}, not gateway ${pid}`);
+  if (!target) throw new Error(`Gateway ${pid} did not open an inspector`);
+  const cdp = await connectSignaling(target, 10_000, 'params');
+  const evaluate = async (expression: string) => (await cdp.request('Runtime.evaluate', {expression, returnByValue: true})).result?.result?.value;
+  const close = async () => {
+    cdp.ws.send(JSON.stringify({id: 0, method: 'Runtime.evaluate', params: {expression: "setImmediate(() => process.getBuiltinModule('node:inspector').close())"}}));
+    await new Promise(r => setTimeout(r, 100));
+    cdp.close();
+  };
+  if ((await evaluate('process.pid')) !== pid) {
+    cdp.close();
+    throw new Error(`Inspector on 9229 does not belong to gateway ${pid}`);
   }
-  await call('HeapProfiler.enable');
+  process.once('uncaughtException', error => void close().finally(() => {
+    console.error(error);
+    process.exit(1);
+  }));
   return {
-    async collect() {
-      await call('HeapProfiler.collectGarbage');
-      await call('HeapProfiler.collectGarbage');
-      const usage = await evaluate<{rss: number; heapUsed: number}>('process.memoryUsage()');
+    async read(): Promise<GatewayMemory> {
+      await cdp.request('HeapProfiler.collectGarbage');
+      const usage = await evaluate('process.memoryUsage()');
       return {rssBytes: usage.rss, heapUsedBytes: usage.heapUsed};
     },
-    async close() {
-      await Promise.race([
-        evaluate("process.getBuiltinModule('node:inspector').close()").catch(() => {}),
-        new Promise(r => setTimeout(r, 1000)),
-      ]);
-      socket.close();
-    },
+    close,
   };
 }
 
@@ -315,4 +287,48 @@ export async function joinBrowserMediaPeer(page: Page, url: string, room: string
   await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'joined', {timeout: 15_000});
   await page.locator('#camera').click();
   await page.locator('#mic').click();
+}
+
+export type InboundRow = {consumerId?: unknown; statsId?: unknown; producerId?: unknown; kind?: unknown; framesDecoded?: unknown; packetsReceived?: unknown; totalAudioEnergy?: unknown; active?: unknown};
+
+export async function readInboundStats(page: Page): Promise<InboundRow[]> {
+  return page.evaluate(async () => {
+    const client = 'finch' in window ? window.finch : undefined;
+    if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
+    const rows: unknown = await client.inboundStats();
+    return Array.isArray(rows) ? rows : [];
+  }).catch(() => []);
+}
+
+export async function waitForVideoDecode(pages: Page[], timeoutMs: number) {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await new Promise(r => setTimeout(r, 250))) {
+    const decoding = await Promise.all(pages.map(async p => (await readInboundStats(p)).some(s => s.kind === 'video' && typeof s.framesDecoded === 'number' && s.framesDecoded > 0)));
+    if (decoding.every(Boolean)) return;
+  }
+}
+
+export async function leaveBrowserPeers(pages: Page[]) {
+  await Promise.all(pages.map(p => p.evaluate(async () => {
+    const client = 'finch' in window ? window.finch : undefined;
+    if (typeof client === 'object' && client !== null && 'leave' in client && typeof client.leave === 'function') await client.leave();
+  }).catch(() => {})));
+}
+
+export async function waitForDrain(gateway: string, baselineResources: number) {
+  let health: any;
+  let leaked = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < 20 && !(leaked <= baselineResources && (health?.pipes?.references ?? 0) === 0); i++) {
+    await new Promise(r => setTimeout(r, 500));
+    health = await (await fetch(`${gateway}/health`)).json();
+    leaked = health.workers.reduce((n: number, w: any) => n + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0), 0);
+  }
+  return {health, leaked};
+}
+
+export type PionInput = {q: string; h: string; f: string; screen: string; audio: string};
+
+export async function spawnPionWave(farm: ChildFarm, url: string, room: string, input: PionInput, publishers: number, receivers: number, prefix: string, hold: string) {
+  const pub = farm.spawn('.dev/scale-batch-6/publishers', ['-url', url, '-room', room, '-n', String(publishers), '-screen-publishers', '0', '-q', input.q, '-h', input.h, '-f', input.f, '-screen', input.screen, '-audio', input.audio, '-hold', hold]);
+  await farm.waitFor(pub, `"publishersReady":${publishers}`, 30_000);
+  farm.spawn('.dev/scale-batch-2/receivers', ['-url', url, '-room', room, '-subject-prefix', prefix, '-n', String(receivers), '-burst', '8', '-warmup', '2s', '-hold', hold, '-camera-layer', '0', '-visible-limit', '8']);
 }

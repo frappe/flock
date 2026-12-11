@@ -7,10 +7,16 @@ import {
   connectSignaling,
   createChildFarm,
   joinBrowserMediaPeer,
+  leaveBrowserPeers,
   MEDIA_BROWSER_ARGS,
   mint as mintGrant,
+  readInboundStats,
   readSecret,
+  scrapeProcessRssBytes,
+  spawnPionWave,
   startGrantProxy,
+  waitForDrain,
+  waitForVideoDecode,
   type SignalPeer,
 } from './reliability-harness.js';
 
@@ -52,13 +58,7 @@ async function readBrowserCounters(pages: Page[]) {
     audioActive: Set<string>;
   }[] = [];
   for (const p of pages) {
-    type InboundRow = {consumerId?: unknown; statsId?: unknown; producerId?: unknown; kind?: unknown; framesDecoded?: unknown; packetsReceived?: unknown; totalAudioEnergy?: unknown; active?: unknown};
-    const stats: InboundRow[] = await p.evaluate(async () => {
-      const client = 'finch' in window ? window.finch : undefined;
-      if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
-      const rows: unknown = await client.inboundStats();
-      return Array.isArray(rows) ? rows : [];
-    }).catch(() => []);
+    const stats = await readInboundStats(p);
     const video = new Map<string, number>();
     const audioPackets = new Map<string, number>();
     const audioEnergy = new Map<string, number>();
@@ -83,9 +83,7 @@ async function sampleCapacity(
   beforeCounters: Awaited<ReturnType<typeof readBrowserCounters>>,
 ) {
   const health = await (await fetch(`${gateway}/health`)).json();
-  const metricsText = await (await fetch(`${gateway}/metrics`)).text();
-  const rssMatch = metricsText.match(/^flock_process_resident_memory_bytes (\d+)/m);
-  const gatewayRssMb = rssMatch ? Math.round(Number(rssMatch[1]) / 1024 / 1024) : null;
+  const gatewayRssMb = Math.round((await scrapeProcessRssBytes(gateway)) / 1024 / 1024) || null;
   const afterCounters = await readBrowserCounters(pages);
   let browserVideoDecoders = 0;
   let browserAudioDecoders = 0;
@@ -199,21 +197,7 @@ try {
     pages.push(page);
     await joinBrowserMediaPeer(page, demoUrl, mediaRoom0, `browser-${i}`);
   }
-  const mediaDeadline = Date.now() + 25_000;
-  while (Date.now() < mediaDeadline) {
-    let decoding = 0;
-    for (const p of pages) {
-      const stats = await p.evaluate(async () => {
-        const client = 'finch' in window ? window.finch : undefined;
-        if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
-        const rows: unknown = await client.inboundStats();
-        return Array.isArray(rows) ? rows : [];
-      }).catch(() => []);
-      if (stats.some((s) => typeof s === 'object' && s !== null && 'kind' in s && 'framesDecoded' in s && s.kind === 'video' && typeof s.framesDecoded === 'number' && s.framesDecoded > 0)) decoding++;
-    }
-    if (decoding === pages.length) break;
-    await new Promise(r => setTimeout(r, 250));
-  }
+  await waitForVideoDecode(pages, 25_000);
 
   if (hasNativeMedia) {
     proxy = await startGrantProxy(gateway, secret);
@@ -224,30 +208,7 @@ try {
       {room: 'load-media-2-' + randomUUID().slice(0, 8), pubs: 4, recvs: 16, target: browserPeers + 56},
     ];
     for (const [idx, step] of stepsPlan.entries()) {
-      const pub = farm.spawn('.dev/scale-batch-6/publishers', [
-        '-url', proxy.url,
-        '-room', step.room,
-        '-n', String(step.pubs),
-        '-screen-publishers', '0',
-        '-q', input.q,
-        '-h', input.h,
-        '-f', input.f,
-        '-screen', input.screen,
-        '-audio', input.audio,
-        '-hold', '180s',
-      ]);
-      await farm.waitFor(pub, `"publishersReady":${step.pubs}`, 30_000);
-      farm.spawn('.dev/scale-batch-2/receivers', [
-        '-url', proxy.url,
-        '-room', step.room,
-        '-subject-prefix', `load-r${idx}`,
-        '-n', String(step.recvs),
-        '-burst', '8',
-        '-warmup', '2s',
-        '-hold', '180s',
-        '-camera-layer', '0',
-        '-visible-limit', '8',
-      ]);
+      await spawnPionWave(farm, proxy.url, step.room, input, step.pubs, step.recvs, `load-r${idx}`, '180s');
       const actualAdded = await waitForPeerCount(step.target, baselinePeers, 35_000);
       if (actualAdded < step.target) {
         for (const [ci, c] of farm.children.entries()) {
@@ -307,30 +268,13 @@ try {
       s.close();
     }),
   );
-  for (const p of pages) {
-    await p.evaluate(async () => {
-      const client = 'finch' in window ? window.finch : undefined;
-      if (typeof client === 'object' && client !== null && 'leave' in client && typeof client.leave === 'function') {
-        await client.leave();
-      }
-    }).catch(() => {});
-  }
+  await leaveBrowserPeers(pages);
   await context.close();
   await browser.close();
   proxy?.server.close();
 }
 
-let finalHealth: any;
-let leaked = Number.POSITIVE_INFINITY;
-for (let i = 0; i < 20; i++) {
-  await new Promise(r => setTimeout(r, 500));
-  finalHealth = await (await fetch(`${gateway}/health`)).json();
-  leaked = finalHealth.workers.reduce(
-    (n: number, w: any) => n + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0),
-    0,
-  );
-  if (leaked <= baselineResources && (finalHealth.pipes?.references ?? 0) === 0) break;
-}
+const {health: finalHealth, leaked} = await waitForDrain(gateway, baselineResources);
 
 const report = {
   event: 'load_curve_complete',
