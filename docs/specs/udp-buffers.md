@@ -21,15 +21,9 @@ before comparing it with the request. For example, a reported 8 MiB from an
   `drops`, the observation time and the startup check under `startup`.
   `/health.udp` represents the first Worker. Full on-demand
   `mediaEvidence` (when `detail` is not `'health'`) includes the same
-  socket observations. Missing observations remain null.
-- Recurring observations never spawn a process per poll. A socket's buffer
-  grant cannot change after creation, so the gateway reads it once with
-  `ss -uanme` (batched across ports that appear in the same poll), keyed by
-  port and socket inode, and reuses it. Each poll reads live `drops` for those
-  inodes from `/proc/net/udp` and `/proc/net/udp6` asynchronously. A socket
-  whose inode disappears is re-read; a port `ss` cannot describe is retried
-  after 30 s. Spawning `ss` on the gateway event loop stalled it for
-  100-300 ms per `/health` refresh under the reliability soak.
+  socket observations. Polls reuse the startup grant (sizes never change) and
+  read live drops by inode from `/proc/net/udp{,6}`, never spawning `ss`.
+  Missing observations remain null.
 
 `node scripts/udp-buffer-burst.mjs` compares two isolated owned gateways on
 HTTP 7898 / UDP 50105. Each receives 10000 datagrams of 1200 bytes while its own

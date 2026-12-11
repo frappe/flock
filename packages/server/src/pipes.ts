@@ -1,11 +1,10 @@
-import {udpBuffer,udpObservation} from './udp.js';
+import {udpBuffer} from './udp.js';
 import type {types} from 'mediasoup';
 import type {ExecutionShard} from './execution.js';
 import {bootMs,deadlines,streamDeadlines,deadlineBatch,createAuthorizedStream} from './authority/native.js';
 export type Origin={shard:ExecutionShard;producer:types.Producer;authority:()=>number};
 type Pair={source:types.PipeTransport;destination:types.PipeTransport;entries:number;from:ExecutionShard;to:ExecutionShard};
 type Entry={origin:Origin;destination:ExecutionShard;references:Set<string>;ready:Promise<void>;pair?:Pair;consumer?:types.Consumer;producer?:types.Producer;closed:boolean;detachOrigin?:()=>void};
-type SocketObservation={port:number}&Awaited<ReturnType<typeof udpObservation>>;
 export class RoomPipes{
  private pairs=new Map<string,Promise<Pair>>();
  private claims=new Map<string,number>();
@@ -116,12 +115,12 @@ export class RoomPipes{
   await deadlineBatch(entries.map(entry=>async()=>{await entry.ready;if(!entry.closed)await this.arm(entry);}),32);
  }
  async workers(){
-  const rows=new Map<number,{transports:number;consumers:number;producers:number;references:number;sockets:SocketObservation[]}>();
-  const row=(index:number)=>{if(!rows.has(index))rows.set(index,{transports:0,consumers:0,producers:0,references:0,sockets:[]});return rows.get(index)!;};
-  const pairs=(await Promise.all([...this.pairs.values()].map(pending=>pending.catch(()=>undefined)))).flatMap(p=>p?[p]:[]);
-  const ends=pairs.flatMap(p=>[[p.from,p.source],[p.to,p.destination]] as const);
-  const observed=await Promise.all(ends.map(([,t])=>udpObservation(t.tuple.localPort,this.receive,this.send)));
-  ends.forEach(([shard,t],i)=>{const r=row(shard.index);r.transports++;r.sockets.push({port:t.tuple.localPort,...observed[i]});});
+  const rows=new Map<number,{transports:number;consumers:number;producers:number;references:number}>();
+  const row=(index:number)=>{if(!rows.has(index))rows.set(index,{transports:0,consumers:0,producers:0,references:0});return rows.get(index)!;};
+  for(const pending of this.pairs.values()){
+   const p=await pending.catch(()=>undefined);if(!p)continue;
+   row(p.from.index).transports++;row(p.to.index).transports++;
+  }
   for(const e of this.entries.values()){row(e.origin.shard.index).consumers++;const r=row(e.destination.index);r.producers++;r.references+=e.references.size;}
   return rows;
  }
