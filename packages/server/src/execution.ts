@@ -544,12 +544,8 @@ export class ExecutionPool{
  activeShards(){return [...this.inventory];}
  unretiredCount(){return this.unretired.size;}
  slotStates(){return this.slots.map((s,index)=>({index,epoch:s.epoch,state:s.state,pid:s.worker.pid,available:s.state==='live'&&!s.worker.closed}));}
- async udp(index=0){
-  const slot=this.slots[index];
-  return {...await udpObservation(slot.port,this.options.receive,this.options.send),startup:slot.udpStartup};
- }
  async snapshot(){return Promise.all(this.slots.map(async(s,index)=>{
-  const udp=await this.udp(index);
+  const udp={...await udpObservation(s.port,this.options.receive,this.options.send),startup:s.udpStartup};
   const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,state:s.state,available:s.state==='live'&&!s.worker.closed,udp};
   try{
    const [usage,dumps]=await withChannelTimeout(Promise.all([s.worker.getResourceUsage(),Promise.all(Array.from(this.inventory).flatMap(shard=>shard.worker===s.worker&&!shard.router.closed?[shard.router.dump()]:[]))]),this.channelTimeoutMs,'worker.snapshot',this.pauseGraceMs);

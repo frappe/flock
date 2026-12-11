@@ -159,7 +159,7 @@ type MediaEvidenceReply = {
   observedAt: number;
   connection: string;
   expiresAt: number;
-  udp?: Awaited<ReturnType<ExecutionPool['udp']>>;
+  udp?: WorkerObservation['udp']|null;
   workers?: WorkerObservation[];
   execution: { worker: number; shard: string; generation: string };
   producers: {
@@ -536,8 +536,8 @@ export async function start(
     const rows=await pool.snapshot();
     const pipeRows=await Promise.all([...rooms.values()].map(room=>room.pipes.workers()));
     return rows.map(row=>{
-      const pipes:WorkerPipesStats={transports:0,consumers:0,producers:0,references:0,sockets:[]};
-      for(const room of pipeRows){const p=room.get(row.index);if(p){pipes.transports+=p.transports;pipes.consumers+=p.consumers;pipes.producers+=p.producers;pipes.references+=p.references;pipes.sockets.push(...p.sockets);}}
+      const pipes:WorkerPipesStats={transports:0,consumers:0,producers:0,references:0};
+      for(const room of pipeRows){const p=room.get(row.index);if(p){pipes.transports+=p.transports;pipes.consumers+=p.consumers;pipes.producers+=p.producers;pipes.references+=p.references;}}
       return {...row,pipes,endpointTransports:row.transports===null?null:row.transports-pipes.transports,endpointConsumers:row.consumers===null?null:row.consumers-pipes.consumers};
     });
   }
@@ -650,10 +650,7 @@ export async function start(
         const turnHealth=turn.health();
         const turnAvailable=turnHealth.status!=="unavailable";
         const stuckNativeClosures=countStuckClosures();
-        const [udp,workers]=await Promise.all([
-          withTimeout(pool.udp(),1500,'health.udp').catch(()=>null),
-          withTimeout(workerObservations(),1500,'health.workers').catch(()=>null),
-        ]);
+        const workers=await withTimeout(workerObservations(),1500,'health.workers').catch(()=>null),udp=workers?.[0]?.udp??null;
         const liveWorkers=workers?.filter(worker=>worker.available).length??0;
         const mh=readMeterHealth();
         const status=!pool.authorityAvailable?"authority_unavailable":(liveWorkers===0||!mh.spoolAlive?"degraded":"ok");
@@ -1777,8 +1774,7 @@ export async function start(
                     transports:[...peer.transports.values()].map(t=>({id:t.transport.id,direction:t.direction,ice:t.transport.iceState,dtls:t.transport.dtlsState})),
                   };
                   if(!healthOnly){
-                    evidence.udp=await pool.udp();
-                    evidence.workers=await workerObservations();
+                    evidence.workers=await workerObservations();evidence.udp=evidence.workers[0]?.udp??null;
                   }
                   return evidence;
                 }
