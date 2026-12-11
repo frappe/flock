@@ -7,13 +7,20 @@ import {
   connectSignaling,
   createChildFarm,
   joinBrowserMediaPeer,
+  openGatewayMemory,
+  leaveBrowserPeers,
   linearSlopeMbPerMin,
   MEDIA_BROWSER_ARGS,
   mint as mintGrant,
+  readInboundStats,
   readSecret,
   readWorkerRssBytes,
   scrapeProcessRssBytes,
+  spawnPionWave,
   startGrantProxy,
+  waitForDrain,
+  waitForVideoDecode,
+  type PionInput,
   type SignalPeer,
 } from './reliability-harness.js';
 
@@ -26,6 +33,7 @@ const peersPerRoom = Math.max(2, Number(process.env.SOAK_PEERS_PER_ROOM ?? 10));
 const maxLagP99Ms = Number(process.env.SOAK_MAX_LAG_P99_MS ?? 50);
 const maxLifetimeLagMs = Number(process.env.SOAK_MAX_LIFETIME_LAG_MS ?? 400);
 const maxRssGrowthMb = Number(process.env.SOAK_MAX_RSS_GROWTH_MB ?? 200);
+const maxHeapGrowthMb = Number(process.env.SOAK_MAX_HEAP_GROWTH_MB ?? 32);
 const maxWorkerRssGrowthMb = Number(process.env.SOAK_MAX_WORKER_RSS_GROWTH_MB ?? 100);
 const maxSteadyStateSlopeMbPerMin = Number(process.env.SOAK_MAX_RSS_SLOPE_MB_PER_MIN ?? 5);
 const secret = readSecret();
@@ -84,10 +92,15 @@ const baselineResources = baselineHealth.workers.reduce(
   (acc: number, w: any) => acc + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0),
   0,
 );
-const baselineRss = await scrapeProcessRssBytes(gateway);
+const gatewayMemory = await openGatewayMemory(gateway);
+const baselineMemory = await gatewayMemory.read();
+const postGc = baselineMemory.heapUsedBytes !== null;
+const baselineRss = baselineMemory.rssBytes;
 const baselineWorkerRss = readWorkerRssBytes(baselinePids);
 const startedAt = Date.now();
 const warmupMs = Math.min(30_000, Math.floor(durationSec * 1000 * 0.25));
+const gatewaySampleMs = postGc ? Math.min(60_000, Math.max(10_000, Math.floor((durationSec * 1000) / 10))) : 0;
+let lastGatewaySampleAt = 0;
 const gatewayRssSeries: {tMs: number; bytes: number}[] = [];
 const workerRssSeries: {tMs: number; bytes: number}[] = [];
 console.log(
@@ -160,13 +173,7 @@ const mediaTrackers: BrowserMediaTracker[] = [];
 async function sampleBrowserMediaProgress() {
   for (let i = 0; i < pages.length; i++) {
     const tracker = mediaTrackers[i];
-    type InboundRow = {consumerId?: unknown; statsId?: unknown; producerId?: unknown; kind?: unknown; framesDecoded?: unknown; packetsReceived?: unknown; totalAudioEnergy?: unknown; active?: unknown};
-    const stats: InboundRow[] = await pages[i].evaluate(async () => {
-      const client = 'finch' in window ? window.finch : undefined;
-      if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
-      const rows: unknown = await client.inboundStats();
-      return Array.isArray(rows) ? rows : [];
-    }).catch(() => []);
+    const stats = await readInboundStats(pages[i]);
     let videoDelta = 0;
     let audioPacketsDelta = 0;
     let audioEnergyDelta = 0;
@@ -290,7 +297,7 @@ async function sampleBrowserMediaProgress() {
 
 try {
   let mediaRoom = '';
-  let mediaInput: any;
+  let mediaInput: PionInput | undefined;
   let lastMediaWaveAt = 0;
   let mediaWave = 0;
   async function stopMediaChildren() {
@@ -301,30 +308,7 @@ try {
     mediaWave++;
     lastMediaWaveAt = Date.now();
     const holdArg = `${Math.min(240, durationSec + 60)}s`;
-    const pub = farm.spawn('.dev/scale-batch-6/publishers', [
-      '-url', proxy.url,
-      '-room', mediaRoom,
-      '-n', String(mediaPublishers),
-      '-screen-publishers', '0',
-      '-q', mediaInput.q,
-      '-h', mediaInput.h,
-      '-f', mediaInput.f,
-      '-screen', mediaInput.screen,
-      '-audio', mediaInput.audio,
-      '-hold', holdArg,
-    ]);
-    await farm.waitFor(pub, `"publishersReady":${mediaPublishers}`, 30_000);
-    farm.spawn('.dev/scale-batch-2/receivers', [
-      '-url', proxy.url,
-      '-room', mediaRoom,
-      '-subject-prefix', `soak-w${mediaWave}-rx`,
-      '-n', String(mediaReceivers),
-      '-burst', '8',
-      '-warmup', '2s',
-      '-hold', holdArg,
-      '-camera-layer', '0',
-      '-visible-limit', '8',
-    ]);
+    await spawnPionWave(farm, proxy.url, mediaRoom, mediaInput, mediaPublishers, mediaReceivers, `soak-w${mediaWave}-rx`, holdArg);
   }
   if (runMedia) {
     mediaRoom = 'soak-media-' + randomUUID().slice(0, 8);
@@ -356,21 +340,7 @@ try {
       mediaInput = JSON.parse(readFileSync('.dev/scale-batch-6/inputs.json', 'utf8'));
       await startMediaWave();
     }
-    const decodeWarmupDeadline = Date.now() + 20_000;
-    while (Date.now() < decodeWarmupDeadline) {
-      let ready = 0;
-      for (const p of pages) {
-        const stats = await p.evaluate(async () => {
-          const client = 'finch' in window ? window.finch : undefined;
-          if (typeof client !== 'object' || client === null || !('inboundStats' in client) || typeof client.inboundStats !== 'function') return [];
-          const rows: unknown = await client.inboundStats();
-          return Array.isArray(rows) ? rows : [];
-        }).catch(() => []);
-        if (stats.some((s) => typeof s === 'object' && s !== null && 'kind' in s && 'framesDecoded' in s && s.kind === 'video' && typeof s.framesDecoded === 'number' && s.framesDecoded > 0)) ready++;
-      }
-      if (ready === pages.length) break;
-      await new Promise(r => setTimeout(r, 250));
-    }
+    await waitForVideoDecode(pages, 20_000);
     await sampleBrowserMediaProgress();
   }
 
@@ -434,8 +404,11 @@ try {
     const workerRss = readWorkerRssBytes(baselinePids);
     const nowMs = Date.now();
     if (nowMs - startedAt >= warmupMs) {
-      gatewayRssSeries.push({tMs: nowMs, bytes: rss});
       workerRssSeries.push({tMs: nowMs, bytes: workerRss});
+      if (nowMs - lastGatewaySampleAt >= gatewaySampleMs) {
+        gatewayRssSeries.push({tMs: nowMs, bytes: postGc ? (await gatewayMemory.read()).rssBytes : rss});
+        lastGatewaySampleAt = nowMs;
+      }
     }
     if (pages.length > 0 && nowMs - lastMediaSampleAt >= 5000) {
       await sampleBrowserMediaProgress();
@@ -501,31 +474,17 @@ try {
       leaves++;
     }),
   );
-  for (const p of pages) {
-    await p.evaluate(async () => {
-      const client = 'finch' in window ? window.finch : undefined;
-      if (typeof client === 'object' && client !== null && 'leave' in client && typeof client.leave === 'function') {
-        await client.leave();
-      }
-    }).catch(() => {});
-  }
+  await leaveBrowserPeers(pages);
   if (context) await context.close();
   if (browser) await browser.close();
   proxy?.server.close();
 }
 
-let finalHealth: any;
-let totalLeaked = Number.POSITIVE_INFINITY;
-for (let i = 0; i < 20; i++) {
-  await new Promise(r => setTimeout(r, 500));
-  finalHealth = await scrapeHealth();
-  totalLeaked = finalHealth.workers.reduce(
-    (acc: number, w: any) => acc + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0),
-    0,
-  );
-  if (totalLeaked <= baselineResources && (finalHealth.pipes?.references ?? 0) === 0) break;
-}
-const finalRss = await scrapeProcessRssBytes(gateway);
+const {health: finalHealth, leaked: totalLeaked} = await waitForDrain(gateway, baselineResources);
+const finalMemory = await gatewayMemory.read();
+await gatewayMemory.close();
+const finalRss = finalMemory.rssBytes;
+const heapMb = (m: typeof finalMemory) => (m.heapUsedBytes === null ? null : Math.round(m.heapUsedBytes / 1024 / 1024));
 const finalWorkerRss = readWorkerRssBytes(baselinePids);
 const rssGrowthMb = Math.round((finalRss - baselineRss) / 1024 / 1024);
 const workerRssGrowthMb = Math.round((finalWorkerRss - baselineWorkerRss) / 1024 / 1024);
@@ -550,6 +509,9 @@ const summary = {
   leakedPipes: finalHealth.pipes,
   eventLoopLagMs: finalHealth.eventLoopLagMs,
   maxObservedLagP99Ms: maxLagObserved,
+  memoryMode: postGc ? 'post_gc' : 'raw',
+  baselineHeapMb: heapMb(baselineMemory),
+  finalHeapMb: heapMb(finalMemory),
   baselineRssMb: Math.round(baselineRss / 1024 / 1024),
   peakRssMb: Math.round(maxRssObserved / 1024 / 1024),
   finalRssMb: Math.round(finalRss / 1024 / 1024),
@@ -601,6 +563,7 @@ assert.ok(
   `Event loop lifetimeMax ${finalHealth.eventLoopLagMs.lifetimeMax}ms >= ${maxLifetimeLagMs}ms`,
 );
 assert.ok(rssGrowthMb < maxRssGrowthMb, `RSS grew by ${rssGrowthMb} MiB >= ${maxRssGrowthMb} MiB`);
+if (postGc) assert.ok(heapMb(finalMemory)! - heapMb(baselineMemory)! < maxHeapGrowthMb, `Retained heap grew >= ${maxHeapGrowthMb} MiB`);
 assert.ok(workerRssGrowthMb < maxWorkerRssGrowthMb, `Worker RSS grew by ${workerRssGrowthMb} MiB >= ${maxWorkerRssGrowthMb} MiB`);
 if (durationSec >= 120) {
   assert.ok(
