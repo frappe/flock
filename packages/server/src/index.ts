@@ -1808,7 +1808,7 @@ export async function start(
                   c.appData.ready=true;
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
                   peer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
-                  if (unblocked && c.kind === 'video' && (c.type === 'simulcast' || c.type === 'svc') && !c.currentLayers) {
+                  if (unblocked && c.kind === 'video' && !c.currentLayers) {
                     const timer = setTimeout(() => {
                       if (!c.closed && !c.paused && !c.currentLayers) {
                         void c.requestKeyFrame().catch(() => {});
