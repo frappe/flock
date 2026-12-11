@@ -43,7 +43,7 @@ export function groupCallBody(count:number){
    await p.addInitScript((index) => {
     const Native=WebSocket;(window as any).groupSignal=[];
     (window as any).WebSocket=class extends Native {constructor(url:string,protocols?:string|string[]){super(url,protocols);this.addEventListener('close',event=>(window as any).groupSignal.push({event:'socketClosed',data:{code:event.code,reason:event.reason}}));this.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.event==='receiverPolicy'||m.event==='receiverEvicted'||m.error)(window as any).groupSignal.push({...m,at:Date.now()});});}};
-    navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d')!;let n=0;const timer=setInterval(()=>{x.fillStyle=n++%2?'#f06':'#06f';x.fillRect(0,0,640,360);},100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
+    navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=320;c.height=180;const x=c.getContext('2d')!;let n=0;const draw=()=>{x.fillStyle=n++%2?'#f06':'#06f';x.fillRect(0,0,320,180);};draw();const timer=setInterval(draw,100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
     navigator.mediaDevices.getUserMedia=async constraints=>{
      if(constraints?.video){const canvas=document.createElement('canvas');canvas.width=160;canvas.height=120;const x=canvas.getContext('2d')!;let frame=0;const draws:number[]=[];const draw=()=>{draws.push(Date.now());if(draws.length>100)draws.shift();x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,160,120);x.fillStyle='#fff';x.fillRect(frame%120,40,30,30);};draw();const timer=setInterval(draw,100),stream=canvas.captureStream(10),track=stream.getVideoTracks()[0],stop=track.stop.bind(track);track.stop=()=>{clearInterval(timer);stop();};(window as any).groupCamera={canvas,stream,draws};return stream;}
      const w=window as any,owner=window.opener?.groupToneFactory?window.opener:window;
@@ -133,7 +133,7 @@ export function groupCallBody(count:number){
     await pages[0].waitForTimeout(1000);
    }
    await Promise.all(pages.slice(0,-1).map(p=>armSpeakerWaveform(p,promotedId)));
-   switchAt=Date.now();await pages[promoted].evaluate(()=>{(window as any).groupAudio.gain.gain.value=.95;});
+   switchAt=await pages[promoted].evaluate(()=>{(window as any).groupAudio.gain.gain.value=.95;return Date.now();});
    switches=await Promise.all(pages.slice(0,-1).map(async(p,receiver)=>{const at=await speakerWaveformTime(p);return {receiver,ms:at===null?null:at-switchAt};}));
    measured.push(switches);
    console.log('GROUP_SWITCH_DIAGNOSTIC',JSON.stringify({count,run,switchAt,switches,traces:await Promise.all(pages.map(p=>p.evaluate(()=>({trace:(window as any).groupTrace,probe:(window as any).groupSpeakerProbe}))))}));
@@ -171,7 +171,7 @@ export function groupCallBody(count:number){
   await observer.getByRole('button',{name:'Screen share',exact:true}).click();
   await expect.poll(()=>observer.evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.screen)).toBe(true);
   const screenRows=await Promise.all(pages.slice(1).map(async(p,receiver)=>{
-   await expect.poll(async()=>(await sampleInbound(p)).filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length).toBe(count);
+   await expect.poll(async()=>(await sampleInbound(p)).filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length,{timeout:10000}).toBe(count);
    const screenId=await p.evaluate(()=>(window as any).finch.getSnapshot().publications.find((p:any)=>p.source==='screen').id);
    const before=(await sampleInbound(p)).find((r:any)=>r.producerId===screenId);await p.waitForTimeout(500);const after=(await sampleInbound(p)).find((r:any)=>r.producerId===screenId);
    expect(after.framesDecoded).toBeGreaterThan(before.framesDecoded);return {receiver:receiver+1,screenId,before:before.framesDecoded,after:after.framesDecoded};

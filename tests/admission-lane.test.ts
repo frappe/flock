@@ -9,10 +9,10 @@ import {start} from '../packages/server/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('bounded lane admits concurrent joins through slow control without overload',async(t)=>{
-  const original=process.env.CONTROL_URL;
+  const original=process.env.CONTROL_URL;let inflight=0,peak=0,release=()=>{};const overlap=new Promise<void>(r=>{release=r;setTimeout(r,2000).unref();});
   const proxy=createServer(async(req,res)=>{
     let body='';for await(const c of req)body+=c;
-    if(req.url?.endsWith('/admit'))await new Promise(r=>setTimeout(r,300));
+    if(req.url?.endsWith('/admit')){peak=Math.max(peak,++inflight);if(inflight===4)release();await overlap;inflight--;}
     const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1','content-type':'application/json'},body});
     res.statusCode=response.status;res.end(await response.text());
   });
@@ -27,11 +27,9 @@ test('bounded lane admits concurrent joins through slow control without overload
     const reply=await new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
     return {grant,reply};
   };
-  const began=performance.now();
   const results=await Promise.all(['a','b','c','d'].map(join));
-  const wallMs=performance.now()-began;
   for(const {reply} of results)assert.ok(reply.result,'concurrent join admitted: '+JSON.stringify(reply.error));
-  assert.ok(wallMs<1500,'four 300 ms consumes overlap in the lane, wall '+Math.round(wallMs)+' ms');
+  assert.equal(peak,4,'four held admits overlap in the lane');
   const [first]=results;
   assert.equal(typeof first.reply.result.connection,'string');
   const census=await join('census');
