@@ -1,0 +1,7 @@
+[Unit]
+Description=Flock encrypted MariaDB binlog archive
+After=flock-mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flockctl binlog-archive --flush

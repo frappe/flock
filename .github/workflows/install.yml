@@ -83,6 +83,57 @@ jobs:
         run: |
           sudo /opt/flock/current/deploy/install.sh
           test "$(ls /opt/flock/releases | wc -l)" = 1
+      - name: Backup, off-machine binlog archive, and clean-host restore drill
+        shell: sudo bash -euo pipefail {0}
+        run: |
+          systemctl is-enabled --quiet flock-backup.timer
+          systemctl is-enabled --quiet flock-binlog-archive.timer
+          offhost=$(mktemp -d)
+          chmod 700 "$offhost"
+          upload_cmd="install -d -m 700 \"$offhost/\$(dirname \"\$2\")\" && cp \"\$1\" \"$offhost/\$2\""
+          smoke_secret=$(python3 -c 'import json; print(json.load(open("/var/lib/flock/credentials/smoke.json"))["secret"])')
+          fleet_secret=$(cat /var/lib/flock/data/fleet-secret)
+          db_password=$(python3 -c 'import json; print(json.load(open("/var/lib/flock/control/sites/control.localhost/site_config.json"))["db_password"])')
+          enc_key=$(python3 -c 'import json; print(json.load(open("/var/lib/flock/control/sites/control.localhost/site_config.json"))["encryption_key"])')
+
+          backup_file=$(FLOCK_BACKUP_UPLOAD_CMD="$upload_cmd" flockctl backup)
+          test -f "$offhost/$(basename "$backup_file")"
+
+          flockctl project create after-backup
+          after_secret=$(python3 -c 'import json; print(json.load(open("/var/lib/flock/credentials/after-backup.json"))["secret"])')
+          FLOCK_BACKUP_UPLOAD_CMD="$upload_cmd" flockctl binlog-archive --flush
+          test -n "$(ls -A "$offhost/binlogs")"
+
+          for needle in "$smoke_secret" "$after_secret" "$fleet_secret" "$db_password" "$enc_key" "CREATE TABLE"; do
+            if grep -aFq -- "$needle" "$offhost/$(basename "$backup_file")" "$offhost"/binlogs/*; then
+              echo "Backup artifact leaked plaintext secret or SQL" >&2; exit 1
+            fi
+          done
+
+          systemctl stop flock.target
+          rm -rf /var/lib/flock/mariadb /var/lib/flock/mariadb-binlog /var/lib/flock/data \
+            /var/lib/flock/control/sites /var/lib/flock/credentials /var/lib/flock/backups \
+            /etc/flock/mariadb-root-password
+          /opt/flock/current/deploy/install.sh
+          flockctl restore "$offhost/$(basename "$backup_file")" --binlog-dir "$offhost/binlogs"
+
+          flockctl status
+          flockctl project describe smoke | grep -q '"label": "smoke"'
+          gateway=http://127.0.0.1:7880
+          for s in "$smoke_secret" "$after_secret"; do
+            session=$(curl -fsS -H "Authorization: Bearer $s" -H 'Content-Type: application/json' \
+              --data "{\"room\":\"restored\",\"operation_id\":\"$(cat /proc/sys/kernel/random/uuid)\"}" "$gateway/v1/sessions/ensure")
+            grant=$(python3 - "$session" <<'PY'
+          import json, sys
+          s = json.loads(sys.argv[1])
+          print(json.dumps(dict(room='restored', subject='bob', session=s['session'], incarnation=s['incarnation'])))
+          PY
+          )
+            curl -fsS -H "Authorization: Bearer $s" -H 'Content-Type: application/json' --data "$grant" "$gateway/v1/grants" |
+              python3 -c 'import json,sys; assert json.load(sys.stdin)'
+          done
+          rm -rf "$offhost"
+          echo 'Clean-host restore drill passed'
       - name: Service logs
         if: failure()
         run: sudo journalctl -u 'flock-*' --no-pager -n 300

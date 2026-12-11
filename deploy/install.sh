@@ -104,8 +104,14 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$
 id flock >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin flock
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
 install -d -o root -g flock -m 750 "$STATE" "$STATE/control" "$ETC/tls"
-install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/mariadb" "$STATE/turn" "$STATE/run" \
+install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/turn" "$STATE/run" \
   "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs"
+install -d -o root -g root -m 700 "${FLOCK_BACKUP_DIR:-$STATE/backups}" "${FLOCK_BACKUP_DIR:-$STATE/backups}/binlogs"
+backup_key=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
+if [[ ! -f "$backup_key" ]]; then
+  install -d -m 755 "$(dirname "$backup_key")"
+  (umask 077; openssl rand -hex 32 >"$backup_key")
+fi
 
 fetch() {
   local url=$1 digest=$2 out=$3
@@ -305,6 +311,13 @@ collation-server=utf8mb4_unicode_ci
 innodb-flush-log-at-trx-commit=1
 innodb-buffer-pool-size=$pool
 innodb-buffer-pool-size-max=$pool_max
+server-id=1
+log-bin=$STATE/mariadb-binlog/mariadb-bin
+log-bin-index=$STATE/mariadb-binlog/mariadb-bin.index
+binlog-format=ROW
+sync-binlog=1
+expire-logs-days=7
+max-binlog-size=100M
 
 [client]
 socket=$STATE/run/mariadb.sock
@@ -378,6 +391,7 @@ if ! /usr/local/sbin/flockctl migrate || ! restart_app; then
   die 'install failed; see journalctl -u "flock-*"'
 fi
 systemctl enable flock.target >/dev/null
+systemctl enable --now flock-backup.timer flock-binlog-archive.timer >/dev/null
 echo
 echo "Flock $version is running."
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then echo "Gateway: https://$FLOCK_DOMAIN"; else echo "Gateway: http://127.0.0.1:${SERVER_PORT:-7880} (put a TLS proxy in front)"; fi

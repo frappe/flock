@@ -14,6 +14,10 @@ Usage: flockctl <command>
   project describe <label>     show a project
   project rotate <label>       replace a project's secret
   migrate                      apply control database migrations
+  backup                       write an encrypted database and state backup
+  binlog-archive [--flush]     encrypt and archive closed MariaDB binary logs
+  restore <file> [--binlog-dir DIR]
+                               restore an encrypted backup (and optional binlogs)
   upgrade --ref <git-ref>      build and switch to a tag, branch or commit
   upgrade --source <dir>       build and switch to a local checkout
   rollback                     switch back to the previous release
@@ -55,6 +59,27 @@ set -a
 [[ ! -f "$ETC/flock.env" ]] || source "$ETC/flock.env"
 set +a
 export FLOCK_DATA_DIR=$STATE/data
+BACKUP_DIR=${FLOCK_BACKUP_DIR:-$STATE/backups}
+BACKUP_KEY=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
+BACKUP_RETENTION_DAYS=${FLOCK_BACKUP_RETENTION_DAYS:-35}
+
+db_root() {
+  local password
+  password=$(cat "$ETC/mariadb-root-password")
+  MYSQL_PWD=$password "$PREFIX/vendor/mariadb/bin/$1" --defaults-file="$ETC/mariadb.cnf" --user=root "${@:2}"
+}
+require_backup_key() {
+  [[ -r "$BACKUP_KEY" && -s "$BACKUP_KEY" ]] || { echo "flockctl: missing backup key $BACKUP_KEY" >&2; exit 1; }
+}
+encrypt_stream() { openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY"; }
+decrypt_stream() { openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$BACKUP_KEY"; }
+upload_backup_artifact() {
+  [[ -z "${FLOCK_BACKUP_UPLOAD_CMD:-}" ]] || sh -c "$FLOCK_BACKUP_UPLOAD_CMD" _ "$1" "$2"
+}
+run_migrate() {
+  cli_args=(migrate); frappe_cli >/dev/null
+  cli_args=(execute flock_control.bootstrap.run); frappe_cli FLOCK_BOOTSTRAP_DEMO=0 >/dev/null
+}
 
 frappe_cli() {
   (cd "$STATE/control/sites" && runuser -u flock -- env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$@" \
@@ -95,8 +120,139 @@ case "${1:-}" in
     exit 1
     ;;
   migrate)
-    cli_args=(migrate); frappe_cli >/dev/null
-    cli_args=(execute flock_control.bootstrap.run); frappe_cli FLOCK_BOOTSTRAP_DEMO=0 >/dev/null
+    run_migrate
+    ;;
+  backup)
+    require_backup_key
+    install -d -m 700 "$BACKUP_DIR" "$BACKUP_DIR/binlogs"
+    stage=$(mktemp -d)
+    chmod 700 "$stage"
+    trap 'rm -rf -- "$stage"' EXIT
+    site_cfg=$STATE/control/sites/control.localhost/site_config.json
+    db_name=$(credential_field "$site_cfg" db_name)
+    db_root mariadb-dump --single-transaction --master-data=2 --flush-logs --routines --triggers --events \
+      --databases "$db_name" >"$stage/db.sql"
+    install -d -m 700 "$stage/control-sites/control.localhost" "$stage/data" "$stage/credentials-identity"
+    cp "$site_cfg" "$stage/control-sites/control.localhost/site_config.json"
+    for item in fleet-secret provisioners.json metering-operators.json; do
+      [[ ! -f "$STATE/data/$item" ]] || cp "$STATE/data/$item" "$stage/data/$item"
+    done
+    if [[ -d "$STATE/credentials/.identity" ]]; then
+      cp -a "$STATE/credentials/.identity/." "$stage/credentials-identity/"
+    fi
+    python3 - "$stage/db.sql" "$stage/manifest.json" "$db_name" "$(readlink "$PREFIX/current" 2>/dev/null || echo none)" <<'PY'
+import datetime, json, re, sys
+head = open(sys.argv[1], encoding='utf-8', errors='replace').read(8192)
+match = re.search(r"MASTER_LOG_FILE='([^']+)',\s*MASTER_LOG_POS=(\d+)", head)
+manifest = {
+    'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    'release': sys.argv[4],
+    'db_name': sys.argv[3],
+    'binlog_file': match.group(1) if match else '',
+    'binlog_pos': int(match.group(2)) if match else 0,
+}
+open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(manifest, indent=2) + '\n')
+PY
+    out=$BACKUP_DIR/flock-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.enc
+    (umask 077; tar -C "$stage" -czf - . | encrypt_stream >"$out.tmp")
+    mv -f "$out.tmp" "$out"
+    upload_backup_artifact "$out" "$(basename "$out")"
+    find "$BACKUP_DIR" -maxdepth 1 -name 'flock-backup-*.tar.gz.enc' -mtime +"$BACKUP_RETENTION_DAYS" -delete
+    echo "$out"
+    ;;
+  binlog-archive)
+    require_backup_key
+    install -d -m 700 "$BACKUP_DIR" "$BACKUP_DIR/binlogs"
+    if [[ "${2:-}" == --flush ]]; then
+      db_root mariadb -e 'FLUSH BINARY LOGS'
+    fi
+    index=$STATE/mariadb-binlog/mariadb-bin.index
+    [[ -f "$index" ]] || exit 0
+    mapfile -t logs <"$index"
+    count=${#logs[@]}
+    for ((i = 0; i < count - 1; i++)); do
+      path=${logs[i]}
+      [[ -f "$path" ]] || continue
+      name=$(basename "$path")
+      out=$BACKUP_DIR/binlogs/$name.gz.enc
+      [[ ! -f "$out" ]] || continue
+      (umask 077; gzip -c "$path" | encrypt_stream >"$out.tmp")
+      mv -f "$out.tmp" "$out"
+      upload_backup_artifact "$out" "binlogs/$name.gz.enc"
+    done
+    find "$BACKUP_DIR/binlogs" -maxdepth 1 -name 'mariadb-bin.*.gz.enc' -mtime +"$BACKUP_RETENTION_DAYS" -delete
+    ;;
+  restore)
+    require_backup_key
+    archive=${2:-}
+    [[ -n "$archive" && -r "$archive" ]] || { echo 'Usage: flockctl restore <backup.tar.gz.enc> [--binlog-dir DIR]' >&2; exit 2; }
+    binlog_dir=""
+    if [[ "${3:-}" == --binlog-dir ]]; then
+      binlog_dir=${4:-}
+      [[ -d "$binlog_dir" ]] || { echo "flockctl: binlog directory not found: $binlog_dir" >&2; exit 1; }
+    elif [[ -n "${3:-}" ]]; then
+      usage
+    fi
+    stage=$(mktemp -d)
+    chmod 700 "$stage"
+    trap 'rm -rf -- "$stage"' EXIT
+    decrypt_stream <"$archive" | tar -xzf - -C "$stage"
+    site_cfg=$stage/control-sites/control.localhost/site_config.json
+    [[ -f "$stage/db.sql" && -f "$site_cfg" ]] || { echo 'flockctl: invalid backup archive' >&2; exit 1; }
+    db_name=$(credential_field "$site_cfg" db_name)
+    db_password=$(credential_field "$site_cfg" db_password)
+    [[ "$db_name" =~ ^[A-Za-z0-9_]+$ ]] || { echo "flockctl: invalid db_name $db_name" >&2; exit 1; }
+    binlog_file=$(credential_field "$stage/manifest.json" binlog_file 2>/dev/null || true)
+    binlog_pos=$(credential_field "$stage/manifest.json" binlog_pos 2>/dev/null || echo 0)
+
+    systemctl stop flock-gateway.service flock-turn.service flock-control.service flock-redis.service || true
+    systemctl start flock-mariadb.service
+    for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && break; sleep .2; done
+    db_root mariadb-admin ping >/dev/null
+
+    python3 - "$db_name" "$db_password" <<'PY' | db_root mariadb
+import sys
+name, pwd = sys.argv[1], sys.argv[2].replace('\\', '\\\\').replace("'", "\\'")
+print(f"DROP DATABASE IF EXISTS `{name}`;")
+print(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
+for host in ('localhost', '127.0.0.1'):
+    print(f"CREATE USER IF NOT EXISTS '{name}'@'{host}' IDENTIFIED BY '{pwd}';")
+    print(f"ALTER USER '{name}'@'{host}' IDENTIFIED BY '{pwd}';")
+    print(f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'{host}';")
+print("FLUSH PRIVILEGES;")
+PY
+    db_root mariadb <"$stage/db.sql"
+    if [[ -n "$binlog_dir" && -n "$binlog_file" ]]; then
+      mkdir -p "$stage/binlogs"
+      while IFS= read -r enc; do
+        base=$(basename "$enc" .gz.enc)
+        [[ "$base" < "$binlog_file" ]] && continue
+        decrypt_stream <"$enc" | gunzip -c >"$stage/binlogs/$base"
+        if [[ "$base" == "$binlog_file" && "$binlog_pos" -gt 0 ]]; then
+          "$PREFIX/vendor/mariadb/bin/mariadb-binlog" --database="$db_name" --start-position="$binlog_pos" "$stage/binlogs/$base" | db_root mariadb
+        else
+          "$PREFIX/vendor/mariadb/bin/mariadb-binlog" --database="$db_name" "$stage/binlogs/$base" | db_root mariadb
+        fi
+      done < <(find "$binlog_dir" -maxdepth 1 -name 'mariadb-bin.*.gz.enc' | sort)
+    fi
+
+    install -d -o flock -g flock -m 700 "$STATE/control/sites/control.localhost" "$STATE/data" "$STATE/credentials/.identity"
+    install -o flock -g flock -m 600 "$site_cfg" "$STATE/control/sites/control.localhost/site_config.json"
+    runuser -u flock -- touch "$STATE/control/sites/control.localhost/.flock-installed"
+    for item in fleet-secret provisioners.json metering-operators.json; do
+      [[ ! -f "$stage/data/$item" ]] || install -o flock -g flock -m 600 "$stage/data/$item" "$STATE/data/$item"
+    done
+    rm -rf -- "$STATE/credentials/.identity"
+    install -d -o flock -g flock -m 700 "$STATE/credentials/.identity"
+    if [[ -d "$stage/credentials-identity" ]]; then
+      for idfile in "$stage/credentials-identity"/*; do
+        [[ ! -f "$idfile" ]] || install -o flock -g flock -m 600 "$idfile" "$STATE/credentials/.identity/$(basename "$idfile")"
+      done
+    fi
+    systemctl start flock-redis.service
+    run_migrate
+    systemctl start flock.target
+    exec "$0" wait
     ;;
   project)
     as_flock() { runuser -u flock -- "$@"; }

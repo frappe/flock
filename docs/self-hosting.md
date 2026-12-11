@@ -137,14 +137,20 @@ Run the installer from `/opt/flock/current/deploy/` as above, not from an old ch
 
 ### Backups
 
-Back up the database, `/etc/flock`, `/var/lib/flock/data`, `/var/lib/flock/control/sites` and `/var/lib/flock/credentials`. The dump holds password hashes and credentials, so keep it private:
+`deploy/install.sh` enables MariaDB row-based binary logging, creates a backup encryption key at `/etc/flock/backup-key` (mode `600`), and enables two systemd timers:
+
+- `flock-backup.timer` — runs `flockctl backup` daily at `02:00` UTC (encrypted database dump + control site config + internal service secrets + project identity map; plaintext `/var/lib/flock/credentials/*.json` files are excluded).
+- `flock-binlog-archive.timer` — runs `flockctl binlog-archive --flush` every 5 minutes to encrypt and archive closed MariaDB binary logs.
+
+Set `FLOCK_BACKUP_UPLOAD_CMD` in `/etc/flock/flock.env` to copy encrypted backups and binlogs off the host (for example with `aws s3 cp` or `rclone copyto`). Keep `/etc/flock/backup-key` off the backup destination so backups contain no readable credentials.
+
+To restore onto a clean host, install Flock with `deploy/install.sh`, place `/etc/flock/backup-key` on the host, and run:
 
 ```sh
-(umask 077; sudo sh -c 'MYSQL_PWD=$(cat /etc/flock/mariadb-root-password) /opt/flock/vendor/mariadb/bin/mariadb-dump \
-  --defaults-file=/etc/flock/mariadb.cnf -u root --single-transaction --all-databases' > flock.sql)
+sudo flockctl restore /path/to/flock-backup-YYYYMMDDTHHMMSSZ.tar.gz.enc --binlog-dir /path/to/binlogs
 ```
 
-Restoring onto a new host is not documented or tested yet.
+See [Backup and restore runbook](runbooks/backup-and-restore.md) for the full procedure and verification checklist.
 
 ## Troubleshooting
 
