@@ -302,16 +302,19 @@ export async function readInboundStats(page: Page): Promise<InboundRow[]> {
 
 export async function waitForVideoDecode(pages: Page[], timeoutMs: number) {
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await new Promise(r => setTimeout(r, 250))) {
-    const decoding = await Promise.all(pages.map(async p => (await readInboundStats(p)).some(s => s.kind === 'video' && typeof s.framesDecoded === 'number' && s.framesDecoded > 0)));
-    if (decoding.every(Boolean)) return;
+    let decoding = 0;
+    for (const p of pages) if ((await readInboundStats(p)).some(s => s.kind === 'video' && typeof s.framesDecoded === 'number' && s.framesDecoded > 0)) decoding++;
+    if (decoding === pages.length) return;
   }
 }
 
 export async function leaveBrowserPeers(pages: Page[]) {
-  await Promise.all(pages.map(p => p.evaluate(async () => {
-    const client = 'finch' in window ? window.finch : undefined;
-    if (typeof client === 'object' && client !== null && 'leave' in client && typeof client.leave === 'function') await client.leave();
-  }).catch(() => {})));
+  for (const p of pages) {
+    await p.evaluate(async () => {
+      const client = 'finch' in window ? window.finch : undefined;
+      if (typeof client === 'object' && client !== null && 'leave' in client && typeof client.leave === 'function') await client.leave();
+    }).catch(() => {});
+  }
 }
 
 export async function waitForDrain(gateway: string, baselineResources: number) {
