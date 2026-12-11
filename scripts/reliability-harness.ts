@@ -325,7 +325,8 @@ export async function waitForDrain(gateway: string, baselineResources: number) {
     health = await (await fetch(`${gateway}/health`)).json();
     leaked = health.workers.reduce((n: number, w: any) => n + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0), 0);
   }
-  return {health, leaked};
+  await new Promise(r => setTimeout(r, 10_500));
+  return {health: await (await fetch(`${gateway}/health`)).json(), leaked};
 }
 
 export type PionInput = {q: string; h: string; f: string; screen: string; audio: string};
