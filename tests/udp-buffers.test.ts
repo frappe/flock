@@ -22,16 +22,18 @@ exec "${ss}" "$@"
   try{
    const address=app.server.address();assert.ok(address&&typeof address!=='string');
    const startup=readFileSync(calls,'utf8').trim().split('\n');
-   assert.ok(startup.includes('-uanmp'),'startup checks socket ownership');
-   const health=await (await fetch(`http://127.0.0.1:${address.port}/health`)).json();
-   assert.equal(health.udp.requestedReceive,8388608);
-   assert.equal(health.udp.requestedSend,8388608);
-   assert.ok(health.udp.receive>212992);
-   assert.ok(health.udp.send>212992);
-   assert.equal(typeof health.udp.drops,'number');
+   assert.ok(startup.includes('-uanmpe'),'startup checks socket ownership');
+   for(let i=0;i<2;i++){
+    if(i)await new Promise(r=>setTimeout(r,1100));
+    const health=await (await fetch(`http://127.0.0.1:${address.port}/health`)).json();
+    assert.equal(health.udp.requestedReceive,8388608);
+    assert.equal(health.udp.requestedSend,8388608);
+    assert.ok(health.udp.receive>212992);
+    assert.ok(health.udp.send>212992);
+    assert.equal(typeof health.udp.drops,'number');
+   }
    const recurring=readFileSync(calls,'utf8').trim().split('\n').slice(startup.length);
-   assert.ok(recurring.includes('-uanm'),'health reads live socket counters');
-   assert.ok(!recurring.includes('-uanmp'),'health skips process scanning');
+   assert.deepEqual(recurring,[],'health reads cached socket buffers and live drops without spawning ss');
   }finally{await app.close();}
  }finally{
   process.env.PATH=previousPath;

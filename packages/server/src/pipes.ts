@@ -118,10 +118,10 @@ export class RoomPipes{
  async workers(){
   const rows=new Map<number,{transports:number;consumers:number;producers:number;references:number;sockets:SocketObservation[]}>();
   const row=(index:number)=>{if(!rows.has(index))rows.set(index,{transports:0,consumers:0,producers:0,references:0,sockets:[]});return rows.get(index)!;};
-  for(const pending of this.pairs.values()){
-   const p=await pending.catch(()=>undefined);if(!p)continue;
-   for(const [shard,t]of [[p.from,p.source],[p.to,p.destination]] as const){const r=row(shard.index);r.transports++;r.sockets.push({port:t.tuple.localPort,...await udpObservation(t.tuple.localPort,this.receive,this.send)});}
-  }
+  const pairs=(await Promise.all([...this.pairs.values()].map(pending=>pending.catch(()=>undefined)))).flatMap(p=>p?[p]:[]);
+  const ends=pairs.flatMap(p=>[[p.from,p.source],[p.to,p.destination]] as const);
+  const observed=await Promise.all(ends.map(([,t])=>udpObservation(t.tuple.localPort,this.receive,this.send)));
+  ends.forEach(([shard,t],i)=>{const r=row(shard.index);r.transports++;r.sockets.push({port:t.tuple.localPort,...observed[i]});});
   for(const e of this.entries.values()){row(e.origin.shard.index).consumers++;const r=row(e.destination.index);r.producers++;r.references+=e.references.size;}
   return rows;
  }
