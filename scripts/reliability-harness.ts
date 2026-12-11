@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn, type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {createServer, request as httpRequest, type Server} from 'node:http';
 import {WebSocket} from 'ws';
 import type {Page} from '@playwright/test';
@@ -208,6 +208,74 @@ export async function scrapeProcessRssBytes(gateway: string): Promise<number> {
   const text = await res.text();
   const m = text.match(/^flock_process_resident_memory_bytes (\d+)/m);
   return m ? Number(m[1]) : 0;
+}
+
+export type GatewayMemory = {rssBytes: number; heapUsedBytes: number};
+export type GatewayInspector = {collect(): Promise<GatewayMemory>; close(): Promise<void>};
+type InspectorReply = {id?: number; result?: unknown; error?: {message: string}};
+
+export function readGatewayPid(path = '.dev/server.pid'): number | undefined {
+  const raw = process.env.SOAK_GATEWAY_PID ?? (existsSync(path) ? readFileSync(path, 'utf8') : '');
+  const pid = Number(raw.trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+export async function openGatewayInspector(pid: number, port = 9229): Promise<GatewayInspector> {
+  process.kill(pid, 'SIGUSR1');
+  let targets: {webSocketDebuggerUrl: string}[] = [];
+  for (let attempt = 0; attempt < 50 && targets.length === 0; attempt++) {
+    await new Promise(r => setTimeout(r, 100));
+    // SAFETY: the Node inspector /json/list endpoint returns an array of targets with webSocketDebuggerUrl.
+    targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json() as Promise<{webSocketDebuggerUrl: string}[]>).catch(() => []);
+  }
+  if (targets.length === 0) throw new Error(`Gateway ${pid} did not open an inspector on ${port}`);
+  const socket = new WebSocket(targets[0].webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, {once: true});
+    socket.addEventListener('error', reject, {once: true});
+  });
+  let next = 0;
+  const pending = new Map<number, (reply: InspectorReply) => void>();
+  socket.on('message', (data, isBinary) => {
+    if (isBinary || !Buffer.isBuffer(data)) return;
+    // SAFETY: Chrome DevTools Protocol text frames are JSON objects with an optional id, result and error.
+    const reply = JSON.parse(data.toString('utf8')) as InspectorReply;
+    const settle = reply.id === undefined ? undefined : pending.get(reply.id);
+    if (settle && reply.id !== undefined) {
+      pending.delete(reply.id);
+      settle(reply);
+    }
+  });
+  const call = (method: string, params: Record<string, unknown> = {}) =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = ++next;
+      pending.set(id, reply => (reply.error ? reject(new Error(`${method}: ${reply.error.message}`)) : resolve(reply.result)));
+      socket.send(JSON.stringify({id, method, params}));
+    });
+  const evaluate = async <T>(expression: string) =>
+    // SAFETY: Runtime.evaluate with returnByValue returns the expression's JSON value under result.value.
+    ((await call('Runtime.evaluate', {expression, returnByValue: true})) as {result: {value: T}}).result.value;
+  const owner = await evaluate<number>('process.pid');
+  if (owner !== pid) {
+    socket.close();
+    throw new Error(`Inspector on ${port} belongs to PID ${owner}, not gateway ${pid}`);
+  }
+  await call('HeapProfiler.enable');
+  return {
+    async collect() {
+      await call('HeapProfiler.collectGarbage');
+      await call('HeapProfiler.collectGarbage');
+      const usage = await evaluate<{rss: number; heapUsed: number}>('process.memoryUsage()');
+      return {rssBytes: usage.rss, heapUsedBytes: usage.heapUsed};
+    },
+    async close() {
+      await Promise.race([
+        evaluate("process.getBuiltinModule('node:inspector').close()").catch(() => {}),
+        new Promise(r => setTimeout(r, 1000)),
+      ]);
+      socket.close();
+    },
+  };
 }
 
 export function readWorkerRssBytes(pids: number[]): number {

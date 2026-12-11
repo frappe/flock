@@ -10,10 +10,13 @@ import {
   linearSlopeMbPerMin,
   MEDIA_BROWSER_ARGS,
   mint as mintGrant,
+  openGatewayInspector,
+  readGatewayPid,
   readSecret,
   readWorkerRssBytes,
   scrapeProcessRssBytes,
   startGrantProxy,
+  type GatewayMemory,
   type SignalPeer,
 } from './reliability-harness.js';
 
@@ -26,6 +29,7 @@ const peersPerRoom = Math.max(2, Number(process.env.SOAK_PEERS_PER_ROOM ?? 10));
 const maxLagP99Ms = Number(process.env.SOAK_MAX_LAG_P99_MS ?? 50);
 const maxLifetimeLagMs = Number(process.env.SOAK_MAX_LIFETIME_LAG_MS ?? 400);
 const maxRssGrowthMb = Number(process.env.SOAK_MAX_RSS_GROWTH_MB ?? 200);
+const maxHeapGrowthMb = Number(process.env.SOAK_MAX_HEAP_GROWTH_MB ?? 32);
 const maxWorkerRssGrowthMb = Number(process.env.SOAK_MAX_WORKER_RSS_GROWTH_MB ?? 100);
 const maxSteadyStateSlopeMbPerMin = Number(process.env.SOAK_MAX_RSS_SLOPE_MB_PER_MIN ?? 5);
 const secret = readSecret();
@@ -84,10 +88,18 @@ const baselineResources = baselineHealth.workers.reduce(
   (acc: number, w: any) => acc + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0),
   0,
 );
-const baselineRss = await scrapeProcessRssBytes(gateway);
+const gatewayPid = readGatewayPid();
+const inspector = gatewayPid === undefined ? undefined : await openGatewayInspector(gatewayPid);
+const memoryMode = inspector ? 'post_gc' : 'raw';
+const gatewayMemory = async (): Promise<GatewayMemory> =>
+  inspector ? inspector.collect() : {rssBytes: await scrapeProcessRssBytes(gateway), heapUsedBytes: 0};
+const baselineMemory = await gatewayMemory();
+const baselineRss = baselineMemory.rssBytes;
 const baselineWorkerRss = readWorkerRssBytes(baselinePids);
 const startedAt = Date.now();
 const warmupMs = Math.min(30_000, Math.floor(durationSec * 1000 * 0.25));
+const gatewaySampleMs = inspector ? Math.min(60_000, Math.max(10_000, Math.floor((durationSec * 1000) / 10))) : 0;
+let lastGatewaySampleAt = 0;
 const gatewayRssSeries: {tMs: number; bytes: number}[] = [];
 const workerRssSeries: {tMs: number; bytes: number}[] = [];
 console.log(
@@ -434,8 +446,11 @@ try {
     const workerRss = readWorkerRssBytes(baselinePids);
     const nowMs = Date.now();
     if (nowMs - startedAt >= warmupMs) {
-      gatewayRssSeries.push({tMs: nowMs, bytes: rss});
       workerRssSeries.push({tMs: nowMs, bytes: workerRss});
+      if (nowMs - lastGatewaySampleAt >= gatewaySampleMs) {
+        gatewayRssSeries.push({tMs: nowMs, bytes: inspector ? (await gatewayMemory()).rssBytes : rss});
+        lastGatewaySampleAt = nowMs;
+      }
     }
     if (pages.length > 0 && nowMs - lastMediaSampleAt >= 5000) {
       await sampleBrowserMediaProgress();
@@ -525,7 +540,10 @@ for (let i = 0; i < 20; i++) {
   );
   if (totalLeaked <= baselineResources && (finalHealth.pipes?.references ?? 0) === 0) break;
 }
-const finalRss = await scrapeProcessRssBytes(gateway);
+const finalMemory = await gatewayMemory();
+await inspector?.close();
+const finalRss = finalMemory.rssBytes;
+const heapGrowthMb = Math.round((finalMemory.heapUsedBytes - baselineMemory.heapUsedBytes) / 1024 / 1024);
 const finalWorkerRss = readWorkerRssBytes(baselinePids);
 const rssGrowthMb = Math.round((finalRss - baselineRss) / 1024 / 1024);
 const workerRssGrowthMb = Math.round((finalWorkerRss - baselineWorkerRss) / 1024 / 1024);
@@ -550,6 +568,10 @@ const summary = {
   leakedPipes: finalHealth.pipes,
   eventLoopLagMs: finalHealth.eventLoopLagMs,
   maxObservedLagP99Ms: maxLagObserved,
+  memoryMode,
+  baselineHeapMb: Math.round(baselineMemory.heapUsedBytes / 1024 / 1024),
+  finalHeapMb: Math.round(finalMemory.heapUsedBytes / 1024 / 1024),
+  heapGrowthMb,
   baselineRssMb: Math.round(baselineRss / 1024 / 1024),
   peakRssMb: Math.round(maxRssObserved / 1024 / 1024),
   finalRssMb: Math.round(finalRss / 1024 / 1024),
@@ -601,6 +623,7 @@ assert.ok(
   `Event loop lifetimeMax ${finalHealth.eventLoopLagMs.lifetimeMax}ms >= ${maxLifetimeLagMs}ms`,
 );
 assert.ok(rssGrowthMb < maxRssGrowthMb, `RSS grew by ${rssGrowthMb} MiB >= ${maxRssGrowthMb} MiB`);
+if (inspector) assert.ok(heapGrowthMb < maxHeapGrowthMb, `Retained heap grew by ${heapGrowthMb} MiB >= ${maxHeapGrowthMb} MiB`);
 assert.ok(workerRssGrowthMb < maxWorkerRssGrowthMb, `Worker RSS grew by ${workerRssGrowthMb} MiB >= ${maxWorkerRssGrowthMb} MiB`);
 if (durationSec >= 120) {
   assert.ok(
