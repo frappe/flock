@@ -222,6 +222,51 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
         renewal.join()
 
 
+def _wait(stopping, seconds):
+    if stopping is not None:
+        stopping.wait(seconds)
+    else:
+        time.sleep(seconds)
+
+
+def drain(control, recognizer, *, stats=None, health_file=None, stopping=None,
+          empty_polls=1, poll_interval=1.0, error_delay=2.0, max_errors=None):
+    """Claim and process queued jobs until empty_polls consecutive empty claims or stopping."""
+    empty = 0
+    errors = 0
+    while stopping is None or not stopping.is_set():
+        try:
+            claim = control.call('claim', {})
+            if not claim:
+                errors = 0
+                if stats is not None:
+                    stats['consecutive_errors'] = 0
+                    stats['last_ok_at'] = int(time.time() * 1000)
+                    _write_health(health_file, stats)
+                empty += 1
+                if empty >= empty_polls:
+                    return True
+                _wait(stopping, poll_interval)
+                continue
+            empty = 0
+            process(control, recognizer, claim, stats=stats, health_file=health_file, stopping=stopping)
+            errors = 0
+            if stats is not None:
+                stats['consecutive_errors'] = 0
+                stats['last_ok_at'] = int(time.time() * 1000)
+                _write_health(health_file, stats)
+        except Exception as exc:
+            errors += 1
+            if stats is not None:
+                stats['consecutive_errors'] += 1
+                _write_health(health_file, stats)
+            print(f'Transcription drain error: {type(exc).__name__}', file=sys.stderr, flush=True)
+            if max_errors is not None and errors >= max_errors:
+                return False
+            _wait(stopping, error_delay)
+    return True
+
+
 def main():
     health_file = os.environ.get('FLOCK_TRANSCRIPTION_HEALTH_FILE')
     if sys.argv[1:2] == ["--check-health"]:
@@ -259,22 +304,13 @@ def main():
     print('Transcription worker ready', flush=True)
     if sys.argv[1:] == ["--check-model"]:
         return 0
+    if sys.argv[1:] == ["--drain"]:
+        return 0 if drain(control, recognizer, stats=stats, health_file=health_file, stopping=stopping,
+                          empty_polls=6, poll_interval=1.0, error_delay=2.0, max_errors=3) else 1
     while not stopping.is_set():
-        try:
-            claim = control.call('claim', {})
-            stats['consecutive_errors'] = 0
-            stats['last_ok_at'] = int(time.time() * 1000)
-            if claim:
-                process(control, recognizer, claim, stats=stats, health_file=health_file, stopping=stopping)
-                stats['last_ok_at'] = int(time.time() * 1000)
-                _write_health(health_file, stats)
-            else:
-                _write_health(health_file, stats)
-                stopping.wait(1)
-        except Exception:
-            stats['consecutive_errors'] += 1
-            _write_health(health_file, stats)
-            stopping.wait(2)
+        drain(control, recognizer, stats=stats, health_file=health_file, stopping=stopping,
+              empty_polls=1, poll_interval=1.0, error_delay=2.0, max_errors=None)
+        stopping.wait(1)
     return 0
 
 

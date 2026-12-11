@@ -79,9 +79,10 @@ class TrelisRecognizer:
         generation.forced_decoder_ids = None
         generation.condition_on_prev_tokens = False
         with torch.inference_mode():
+            encoder_outputs = self.model.get_encoder()(inputs.input_features)
             language = int(
                 self.model.detect_language(
-                    input_features=inputs.input_features, generation_config=generation
+                    encoder_outputs=encoder_outputs, generation_config=generation
                 )[0]
             )
         tokenizer = self.processor.tokenizer
@@ -114,7 +115,8 @@ class TrelisRecognizer:
             setattr(generation, key, None)
         with torch.inference_mode():
             output = self.model.generate(
-                **inputs,
+                encoder_outputs=encoder_outputs,
+                attention_mask=inputs.attention_mask,
                 generation_config=generation,
                 decoder_input_ids=torch.tensor([prefix], device=self.model.device),
                 return_timestamps=False,
