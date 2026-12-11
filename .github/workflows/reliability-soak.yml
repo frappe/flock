@@ -38,7 +38,7 @@ jobs:
       - uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
         with:
           enable-cache: false
-      - name: Install control bench, ffmpeg (libvpx/libopus), Pion tools, and start native stack
+      - name: Install control bench, ffmpeg (libvpx/libopus), and Pion tools
         run: |
           corepack enable
           ./scripts/install.sh
@@ -50,7 +50,8 @@ jobs:
           ./scripts/build-scale-receivers.sh
           ./scripts/build-scale-publishers.sh
           python3 scripts/build-scale-inputs.py
-          ./scripts/dev.sh start
+      - name: Start native stack
+        run: ./scripts/dev.sh start
       - name: Run multi-room real-media soak and resource-leak gate
         env:
           SOAK_DURATION_S: ${{ inputs.duration_seconds || '7200' }}
@@ -92,7 +93,7 @@ jobs:
       - uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
         with:
           enable-cache: false
-      - name: Install control bench, ffmpeg (libvpx/libopus), Pion tools, and start native stack
+      - name: Install control bench, ffmpeg (libvpx/libopus), and Pion tools
         run: |
           corepack enable
           ./scripts/install.sh
@@ -104,7 +105,8 @@ jobs:
           ./scripts/build-scale-receivers.sh
           ./scripts/build-scale-publishers.sh
           python3 scripts/build-scale-inputs.py
-          ./scripts/dev.sh start
+      - name: Start native stack
+        run: ./scripts/dev.sh start
       - name: Run capacity load curve gate (real Chromium + Pion WebRTC media)
         env:
           LOAD_REQUIRE_MEDIA: '1'
