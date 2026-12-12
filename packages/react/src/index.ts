@@ -3,6 +3,7 @@ import {
   createElement,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -49,35 +50,51 @@ export function useMeetingSession(): MeetingSession {
 }
 export function useMeetingSelector<T>(
   selector: (snapshot: MeetingSnapshot) => T,
-  equals: (a: T, b: T) => boolean = Object.is,
+  equals: (prev: T, next: T) => boolean = Object.is,
 ): T {
   const session = useMeetingSession();
-  const selectorRef = useRef(selector);
-  const equalsRef = useRef(equals);
-  selectorRef.current = selector;
-  equalsRef.current = equals;
-  const cacheRef = useRef<{
-    snapshot: MeetingSnapshot;
-    selector: (snapshot: MeetingSnapshot) => T;
-    value: T;
-  } | null>(null);
-  const getSelection = () => {
-    const snapshot = session.getSnapshot();
-    const currentSelector = selectorRef.current;
-    const cache = cacheRef.current;
-    if (cache && cache.snapshot === snapshot && cache.selector === currentSelector) {
-      return cache.value;
-    }
-    const next = currentSelector(snapshot);
-    if (cache && equalsRef.current(cache.value, next)) {
-      cache.snapshot = snapshot;
-      cache.selector = currentSelector;
-      return cache.value;
-    }
-    cacheRef.current = { snapshot, selector: currentSelector, value: next };
-    return next;
-  };
-  return useSyncExternalStore(session.subscribe, getSelection, getSelection);
+  const committedRef = useRef<{ hasValue: true; value: T } | { hasValue: false }>({
+    hasValue: false,
+  });
+  const [getSelection, getServerSelection] = useMemo(() => {
+    let hasMemo = false;
+    let memoSnapshot: MeetingSnapshot;
+    let memoSelection: T;
+    const select = (nextSnapshot: MeetingSnapshot): T => {
+      if (!hasMemo) {
+        hasMemo = true;
+        memoSnapshot = nextSnapshot;
+        const nextSelection = selector(nextSnapshot);
+        const committed = committedRef.current;
+        if (committed.hasValue && equals(committed.value, nextSelection)) {
+          memoSelection = committed.value;
+          return memoSelection;
+        }
+        memoSelection = nextSelection;
+        return nextSelection;
+      }
+      if (Object.is(memoSnapshot, nextSnapshot)) {
+        return memoSelection;
+      }
+      const nextSelection = selector(nextSnapshot);
+      if (equals(memoSelection, nextSelection)) {
+        memoSnapshot = nextSnapshot;
+        return memoSelection;
+      }
+      memoSnapshot = nextSnapshot;
+      memoSelection = nextSelection;
+      return nextSelection;
+    };
+    return [
+      () => select(session.getSnapshot()),
+      () => select(session.getSnapshot()),
+    ];
+  }, [session, selector, equals]);
+  const value = useSyncExternalStore(session.subscribe, getSelection, getServerSelection);
+  useEffect(() => {
+    committedRef.current = { hasValue: true, value };
+  }, [value]);
+  return value;
 }
 export function useMeeting() {
   const session = useMeetingSession();

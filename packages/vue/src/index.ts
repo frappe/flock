@@ -1,4 +1,5 @@
 import {
+  computed,
   inject,
   provide,
   shallowRef,
@@ -6,10 +7,10 @@ import {
   onUnmounted,
   onScopeDispose,
   watch,
+  type ComputedRef,
   type InjectionKey,
   type Plugin,
   type Ref,
-  type ShallowRef,
 } from "vue";
 import { MeetingSession, attachTrack, type MeetingSnapshot } from "@frappe/finch";
 export { MeetingSession } from "@frappe/finch";
@@ -53,16 +54,23 @@ export function useMeetingSession(): MeetingSession {
 }
 export function useMeetingSelector<T>(
   selector: (snapshot: MeetingSnapshot) => T,
-  equals: (a: T, b: T) => boolean = Object.is,
-): ShallowRef<T> {
+  equals: (prev: T, next: T) => boolean = Object.is,
+): ComputedRef<T> {
   const session = useMeetingSession();
-  const selected = shallowRef<T>(selector(session.getSnapshot()));
+  const snapshot = shallowRef(session.getSnapshot());
   const stop = session.subscribe(() => {
-    const next = selector(session.getSnapshot());
-    if (!equals(next, selected.value)) selected.value = next;
+    snapshot.value = session.getSnapshot();
   });
   onScopeDispose(stop);
-  return selected;
+  let hasValue = false;
+  let current: T;
+  return computed<T>(() => {
+    const next = selector(snapshot.value);
+    if (hasValue && equals(current, next)) return current;
+    hasValue = true;
+    current = next;
+    return next;
+  });
 }
 export function useMeeting() {
   const session = useMeetingSession();

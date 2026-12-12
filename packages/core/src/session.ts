@@ -13,6 +13,7 @@ export interface RemoteTrack {
   readonly track: MediaStreamTrack;
   readonly connection?: string;
 }
+export type SessionMediaHealthRow = Omit<ReturnType<Call['mediaHealth']>[number], 'packets'>;
 export interface MeetingSnapshot {
   readonly lobbyRevision?:number;
   readonly admission?:import("./index.js").AdmissionState;
@@ -23,7 +24,7 @@ export interface MeetingSnapshot {
   readonly daily:DailyState;
   readonly unreadChat:number;
   readonly recovery?: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
-  readonly mediaHealth: Readonly<ReturnType<Call['mediaHealth']>>;
+  readonly mediaHealth: readonly SessionMediaHealthRow[];
   readonly publications:readonly RemotePublication[];
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
@@ -33,7 +34,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -89,6 +90,19 @@ export class MeetingSession {
       this.speakerId=deviceId;for(const track of tracks)trackSinks.set(track,deviceId);
     });
   }
+  private deviceChangeBound = false;
+  private bindDeviceChange(active: boolean) {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
+    if (active) {
+      if (this.deviceChangeBound) return;
+      navigator.mediaDevices.addEventListener?.("devicechange", this.deviceChange);
+      this.deviceChangeBound = true;
+      return;
+    }
+    if (!this.deviceChangeBound) return;
+    navigator.mediaDevices.removeEventListener?.("devicechange", this.deviceChange);
+    this.deviceChangeBound = false;
+  }
   private deviceChange=()=>{void this.devices().then(async devices=>{
     for(const source of ['mic','camera'] as const){const track=this.snapshot.localTracks[source],id=track?.getSettings().deviceId;if(track&&id&&!devices.some(d=>d.deviceId===id))await this.selectDevice(source,'');}
     if(this.speakerId&&!devices.some(d=>d.kind==='audiooutput'&&d.deviceId===this.speakerId))await this.selectSpeaker('');
@@ -138,11 +152,19 @@ export class MeetingSession {
           );
         })
       ) return;
-      this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
+      this.update({
+        mediaHealth: Object.freeze(
+          mediaHealth.map(({ id, state, attempts, expectedActivity }) =>
+            Object.freeze({ id, state, attempts, expectedActivity }),
+          ),
+        ),
+      });
     };
     call.onStateChange = (state) => {
-      if (state === "closed") {
-        if (typeof navigator !== "undefined") navigator.mediaDevices?.removeEventListener?.("devicechange", this.deviceChange);
+      if (state === "joined") {
+        this.bindDeviceChange(true);
+      } else if (state === "closed") {
+        this.bindDeviceChange(false);
         this.update({
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
@@ -267,8 +289,11 @@ export class MeetingSession {
           );
         }
         await this.call.join(resolvedGrant);
-        if(typeof navigator!=="undefined")navigator.mediaDevices?.addEventListener?.("devicechange",this.deviceChange);
-        if(activation!==this.activation)throw new FinchError("activation_cancelled","Activation was cancelled");
+        if (activation !== this.activation) {
+          this.bindDeviceChange(false);
+          throw new FinchError("activation_cancelled", "Activation was cancelled");
+        }
+        this.bindDeviceChange(true);
         this.update({ visibleCameraLimit: this.visibleCameraLimit, sharedStage: this.call.sharedStage });
       });
     } finally {
@@ -317,13 +342,14 @@ export class MeetingSession {
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
-    if(typeof navigator!=="undefined")navigator.mediaDevices?.removeEventListener?.("devicechange",this.deviceChange);
+    this.bindDeviceChange(false);
     this.activation++;
     this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());
   inboundStats = () => this.call.inboundStats();
+  mediaHealth = () => this.call.mediaHealth?.() ?? [];
 }
 const playbackDocuments = new WeakMap<Document, { add: (resume: (interaction: boolean) => void) => () => void }>();
 function ownPlaybackEvents(document: Document, resume: (interaction: boolean) => void) {

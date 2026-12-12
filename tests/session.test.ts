@@ -122,18 +122,24 @@ test("leaving during pending activation cannot join afterward", async () => {
   assert.equal(session.getSnapshot().state, "closed");
 });
 
-test("onMediaHealth ignores volatile packet increments and notifies on UI-meaningful health changes", () => {
-  const call: any = { state: "joined" };
+test("onMediaHealth omits volatile packets from snapshot while session.mediaHealth() exposes live counters", () => {
+  let live = [{ id: "p1", state: "healthy" as const, attempts: 0, packets: 10, expectedActivity: "active" as const }];
+  const call: any = { state: "joined", mediaHealth: () => live };
   const session = new MeetingSession(call);
   let notifications = 0;
   session.subscribe(() => notifications++);
 
-  call.onMediaHealth([{ id: "p1", state: "healthy", attempts: 0, packets: 10, expectedActivity: "active" }]);
+  call.onMediaHealth(live);
   assert.equal(notifications, 1);
+  assert.equal("packets" in session.getSnapshot().mediaHealth[0], false);
+  assert.equal(session.mediaHealth()[0].packets, 10);
 
-  call.onMediaHealth([{ id: "p1", state: "healthy", attempts: 0, packets: 20, expectedActivity: "active" }]);
-  call.onMediaHealth([{ id: "p1", state: "healthy", attempts: 0, packets: 30, expectedActivity: "active" }]);
+  live = [{ id: "p1", state: "healthy", attempts: 0, packets: 20, expectedActivity: "active" }];
+  call.onMediaHealth(live);
+  live = [{ id: "p1", state: "healthy", attempts: 0, packets: 30, expectedActivity: "active" }];
+  call.onMediaHealth(live);
   assert.equal(notifications, 1);
+  assert.equal(session.mediaHealth()[0].packets, 30);
 
   call.onMediaHealth([{ id: "p1", state: "degraded", attempts: 0, packets: 30, expectedActivity: "active" }]);
   assert.equal(notifications, 2);
@@ -210,6 +216,10 @@ test("remote closure removes the navigator.mediaDevices devicechange listener", 
     await session.join("ws://fake", { token: "t", project: "p", room: "r", session: "s", incarnation: 1 });
     assert.equal(added.get("devicechange")?.size, 1);
     call.onStateChange("closed");
+    assert.equal(added.get("devicechange")?.size, 0);
+    call.onStateChange("joined");
+    assert.equal(added.get("devicechange")?.size, 1);
+    await session.leave();
     assert.equal(added.get("devicechange")?.size, 0);
   } finally {
     if (previousDescriptor) Object.defineProperty(globalThis, "navigator", previousDescriptor);

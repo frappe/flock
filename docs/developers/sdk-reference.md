@@ -151,7 +151,7 @@ The constructor takes `Call` options (or an existing `Call`). `subscribe(listene
 | `localTracks` | `{mic?, camera?, screen?}` |
 | `remoteTracks` | `{id, track, connection?}[]` |
 | `error` | Last error from any action or callback. Errors are also thrown from the failing method |
-| `recovery`, `mediaHealth`, `admission`, `daily`, `unreadChat`, `roomData`, `sharedStage`, `visibleCameraLimit` | As on `Call` |
+| `recovery`, `mediaHealth`, `admission`, `daily`, `unreadChat`, `roomData`, `sharedStage`, `visibleCameraLimit` | As on `Call` (`mediaHealth` omits volatile `packets` counters to avoid per-tick re-renders; call `session.mediaHealth()` for live packet counts) |
 
 Methods mirror `Call`, with these differences:
 
@@ -201,6 +201,8 @@ export const root = (
 
 - `MeetingProvider` owns one session and calls `leave()` when it unmounts. Its `session` prop is read once.
 - `useMeeting()` returns `{session, snapshot}` and re-renders on every snapshot change.
+- `useMeetingSession()` returns the `MeetingSession` without subscribing to snapshot updates.
+- `useMeetingSelector(selector, equals?)` subscribes only to the selected slice and skips re-renders while `equals(prev, next)` holds (default `Object.is`).
 - `useTrack(track)` returns a ref for a `<video>` or `<audio>` element.
 - `@frappe/finch-react/ui` exports `Meeting` (whole meeting view), `ParticipantTile`, `Track`, `Toolbar`, `DeviceChooser`, `Preview`, `DailyPanel` and `Notice`. Pass `strings` to translate labels (`defaultStrings` lists them).
 
@@ -220,6 +222,8 @@ createApp(App).use(createMeetingPlugin(session)).mount("#app");
 
 - `createMeetingPlugin(session)` provides the session app-wide and leaves when the app unmounts. `provideMeeting(session)` does the same for one component subtree.
 - `useMeeting()` returns `{session, snapshot}`, where `snapshot` is a shallow ref.
+- `useMeetingSession()` returns the `MeetingSession` without subscribing to snapshot updates.
+- `useMeetingSelector(selector, equals?)` returns a reactive `ComputedRef` over the selected slice, retaining the previous value while `equals(prev, next)` holds (default `Object.is`).
 - `useTrack(elementRef, trackRef)` attaches a track to an element ref.
 - `@frappe/finch-vue/ui` exports the same components as `@frappe/finch-react/ui`.
 

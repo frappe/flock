@@ -87,7 +87,7 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   consumers(): ReadonlyMap<string, C>;
   receiveTransports(): readonly [StatsSource | undefined, StatsSource | undefined];
   receiveSlot(kind: string): ReceiveSlot;
-  sourceActive(producer: P, advancing?: boolean): boolean;
+  sourceActive(producer: P): boolean;
   policyPaused(producerId: string): boolean;
   tombstoned(producerId: string): boolean;
   subscribe(producer: ProducerEvidence): void;
@@ -157,6 +157,17 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     this.evidenceSnapshot = undefined;
   }
 
+  private resetForHidden() {
+    for (const path of this.paths.values()) {
+      path.flat = 0;
+      path.moving = 0;
+      path.packets = undefined;
+      path.healthySince = undefined;
+      if (path.state !== 'exhausted') path.state = 'unknown';
+    }
+    this.ingress.clear();
+  }
+
   start(generation: number) {
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -170,6 +181,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       try { await this.adapters.measure('health', 'sample', () => this.sample(generation)); }
       catch { }
       if (!current()) return;
+      if (this.adapters.hidden()) this.resetForHidden();
       this.adapters.onUpdate();
       if (!current()) return;
       if (this.adapters.hidden() && this.adapters.onVisible) {
@@ -212,12 +224,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   async sample(generation: number) {
     const {adapters} = this;
     if (adapters.hidden()) {
-      for (const path of this.paths.values()) {
-        path.flat = 0;
-        path.moving = 0;
-        path.packets = undefined;
-        if (path.state !== 'exhausted') path.state = 'unknown';
-      }
+      this.resetForHidden();
       return;
     }
     const consumers = adapters.consumers(), publications = adapters.publications();
@@ -225,19 +232,23 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     let evidence: Evidence | undefined;
     try { evidence = await adapters.evidence(); } catch {}
     if (!adapters.isCurrent(generation)) return;
+    if (adapters.hidden()) {
+      this.resetForHidden();
+      return;
+    }
     this.evidenceSnapshot = evidence;
 
     for (const [source, producer] of publications) {
       const ingress = sourceCounters(evidence?.producers.find(p => p.id === producer.id)?.stats ?? [], 'inbound-rtp').packetsReceived;
       const rows = typeof ingress === 'number' ? [] : await this.readStats(producer);
       if (!adapters.isCurrent(generation)) return;
+      if (adapters.hidden()) {
+        this.resetForHidden();
+        return;
+      }
       const sender = sourceCounters(rows, 'outbound-rtp');
-      const packets = ingress ?? sender.packetsSent;
-      const origin = typeof ingress === 'number' ? 'ingress' : 'sender';
-      const existing = this.paths.get(producer.id);
-      const advancing = typeof packets === 'number' && existing !== undefined && existing.counterOrigin === origin && existing.packets !== undefined && packets > existing.packets;
-      const active = adapters.sourceActive(producer, advancing);
-      const path = this.observeHealth(producer.id, packets, active, origin, 'send');
+      const active = adapters.sourceActive(producer);
+      const path = this.observeHealth(producer.id, ingress ?? sender.packetsSent, active, typeof ingress === 'number' ? 'ingress' : 'sender', 'send');
 
       if (path.flat < (path.confirmed ? (path.attempts === 3 ? 1 : 2) : 6)
         || path.attempts >= 4 || publications.get(source) !== producer) continue;
