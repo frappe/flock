@@ -86,8 +86,8 @@ test('gateway closes denied media before extending deadlines or acknowledging re
     f.consumed.resolve(f.grant);
     await f.closing.done;
     assert.deepEqual(f.events, [
-      'consume', 'assert authority', 'caption authority', 'remote camera closed', 'camera closed',
-      'producer closed camera', 'local receive closed', 'receiver evicted remote', 'barrier',
+      'consume', 'assert authority', 'caption authority', 'remote camera closed', 'producer closed camera',
+      'camera closed', 'local receive closed', 'receiver evicted remote', 'barrier',
     ]);
     assert.equal(f.peer.authority, 5000);
     assert.deepEqual([...f.peer.producers.keys()], ['mic']);
