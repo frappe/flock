@@ -29,7 +29,7 @@ def is_retryable_db_error(error):
     return bool(args and args[0] in (1020, 1205, 1213))
 
 def insert(kind, name, **fields):
-    return frappe.get_doc(dict(doctype=kind, name=name, **fields)).insert(ignore_permissions=True)
+    return frappe.get_doc(dict(doctype=kind, name=name, **fields)).insert(ignore_permissions=True, ignore_links=True)
 
 def lock(project):
     started = perf_counter()

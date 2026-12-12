@@ -135,6 +135,20 @@ def warm_worker():
         _ensure_frappe_session(True)
 
 
+_FLEET_SECRET_CACHE = {'key': None, 'value': None}
+
+
+def _fleet_secret(force=False):
+    path = os.path.join(os.environ['FLOCK_DATA_DIR'], 'fleet-secret')
+    st = os.stat(path)
+    key = (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    if not force and _FLEET_SECRET_CACHE['key'] == key and _FLEET_SECRET_CACHE['value'] is not None:
+        return _FLEET_SECRET_CACHE['value']
+    secret = Path(path).read_text().strip()
+    _FLEET_SECRET_CACHE.update(key=key, value=secret)
+    return secret
+
+
 def application(environ, start_response):
     started = perf_counter()
     lock_ms = 0.0
@@ -158,9 +172,10 @@ def application(environ, start_response):
             from flock_control.metering.quarantine import authenticate
             operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
         elif not authenticated_worker:
-            fleet = Path(os.environ['FLOCK_DATA_DIR'], 'fleet-secret').read_text().strip()
-            if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
-                raise ControlError('invalid_fleet_credentials')
+            auth = environ.get('HTTP_AUTHORIZATION', '')
+            if not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret()):
+                if not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret(force=True)):
+                    raise ControlError('invalid_fleet_credentials')
         protocol = environ.get('HTTP_X_FLOCK_PROTOCOL')
         if protocol != '1':
             raise ControlError('unsupported_protocol')

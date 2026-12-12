@@ -24,6 +24,8 @@ def after_migrate():
         frappe.db.add_unique(doctype, fields)
 
     for doctype, fields in [
+        ('Room', ['has_waiting', 'project']),
+        ('Session', ['status', 'project']),
         ('Session', ['project', 'room', 'incarnation']),
         ('Usage Ledger Entry', ['project', 'session']),
         ('Usage Ledger Entry', ['project', 'period']),
@@ -46,6 +48,7 @@ def after_migrate():
         ('Webhook Event', ['delivered', 'next_at', 'lease_until']),
     ]:
         frappe.db.add_index(doctype, fields)
+    frappe.db.sql("""UPDATE `tabRoom` SET has_waiting=1 WHERE has_waiting=0 AND admission LIKE '%"waiting"%'""")
     Outbox = frappe.qb.DocType('Outbox')
     missing = (
         frappe.qb.from_(Outbox)
