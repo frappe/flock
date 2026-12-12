@@ -1091,6 +1091,7 @@ export async function start(
         initialAvailableOutgoingBitrate: 3_000_000,
         enableUdp: true,
         enableTcp: options.testRtcTcp??false,
+        appData: {participant: true},
       });
       try{await deadlines(t,targetPeer.authority,targetPeer.shard.lease);}catch(error){t.close();throw error;}
       meter.track(t, {project:targetPeer.grant.project,connection:targetPeer.grant.connection,execution_generation:targetPeer.shard.generation,jti:targetPeer.grant.jti,exp:targetPeer.grant.exp});
