@@ -56,20 +56,14 @@ export function useMeetingSelector<T>(
   selector: (snapshot: MeetingSnapshot) => T,
   equals: (prev: T, next: T) => boolean = Object.is,
 ): ComputedRef<T> {
-  const session = useMeetingSession();
-  const snapshot = shallowRef(session.getSnapshot());
-  const stop = session.subscribe(() => {
-    snapshot.value = session.getSnapshot();
-  });
-  onScopeDispose(stop);
-  let hasValue = false;
+  const { snapshot } = useMeeting();
+  let has = false;
   let current: T;
   return computed<T>(() => {
     const next = selector(snapshot.value);
-    if (hasValue && equals(current, next)) return current;
-    hasValue = true;
-    current = next;
-    return next;
+    if (has && equals(current, next)) return current;
+    has = true;
+    return (current = next);
   });
 }
 export function useMeeting() {

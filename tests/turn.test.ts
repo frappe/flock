@@ -127,143 +127,95 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
   }
 });
 
-test('remote TURN credentials use cached async secret without blocking readFileSync', async ({mock}) => {
-  const dir = mkdtempSync(`${tmpdir()}/flock-turn-remote-cache-`);
-  const keys = ['TURN_SECRET_FILE', 'TURN_URLS', 'TURN_HEALTH_URL', 'TURN_HEALTH_FILE'] as const;
-  const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
-  const freePort = () => new Promise<number>(done => {
-    const s = createNetServer().listen(0, '127.0.0.1', () => {
-      const {port} = s.address() as AddressInfo;
-      s.close(() => done(port));
-    });
-  });
-  const until = async (check: () => boolean, ms = 3000) => {
-    const end = Date.now() + ms;
-    while (!check() && Date.now() < end) await setTimeout(25);
-    return check();
-  };
-  let server: ReturnType<typeof createHttpServer> | undefined;
-  try {
-    const secretPath = `${dir}/secret`;
-    writeFileSync(secretPath, 'cached-remote-secret', {mode: 0o600});
-    const port = await freePort();
-    let serverSecret = 'cached-remote-secret';
-    let serveMalformed = false;
-    server = createHttpServer((req, res) => {
-      const nonce = new URL(req.url!, 'http://x').searchParams.get('nonce');
-      const body = serveMalformed
-        ? JSON.stringify({status: 'ready', generation: '', remainingMs: 1500, nonce})
-        : JSON.stringify({status: 'ready', generation: 'remote-cached', remainingMs: 1500, nonce});
-      res.setHeader('X-Flock-Signature', createHmac('sha256', serverSecret).update(body).digest('hex'));
-      res.end(body);
-    }).listen(port, '127.0.0.1');
-
-    process.env.TURN_SECRET_FILE = secretPath;
-    process.env.TURN_URLS = 'turns:turn.example.com:443?transport=tcp';
-    process.env.TURN_HEALTH_FILE = `${dir}/unused`;
-    process.env.TURN_HEALTH_URL = `http://127.0.0.1:${port}/turn-health`;
-
-    const turn = turnAuthority();
-    assert.ok(await until(() => turn.available()), 'remote TURN becomes ready');
-
-    let secretSyncReads = 0;
-    const origRead = fs.readFileSync;
-    const spy = mock.method(fs, 'readFileSync', (...args: Parameters<typeof origRead>) => {
-      if (args[0] === secretPath) secretSyncReads++;
-      return origRead(...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      const grant: Grant = {
-        v: 1, iss: 'flock-local', aud: 'flock-participant', project: 'alpha', room: 'room',
-        subject: 'alice', jti: 'remote-cache-jti', connection: 'c', session: 's', endpoint: 'alice',
-        actions: ['join'], incarnation: 1, exp: Math.floor(Date.now() / 1000) + 60,
-      };
-      const creds = turn.credentials(grant);
-      assert.equal(creds.iceServers.length, 1);
-      const [ice] = creds.iceServers;
-      assert.equal(ice.credential, createHmac('sha1', 'cached-remote-secret').update(ice.username).digest('base64'));
-      assert.equal(secretSyncReads, 0, 'remote credentials() must not call readFileSync on TURN_SECRET_FILE');
-
-      serverSecret = 'rotated-secret';
-      writeFileSync(secretPath, serverSecret, {mode: 0o600});
-      serveMalformed = true;
-      assert.ok(await until(() => !turn.available(), 2000), 'malformed probe withdraws readiness atomically without pairing rotated secret');
-      assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
-    } finally {
-      spy.mock.restore();
-      syncBuiltinESMExports();
-    }
-  } finally {
-    server?.close();
-    for (const k of keys) {
-      if (previous[k] === undefined) delete process.env[k];
-      else process.env[k] = previous[k];
-    }
+const turnEnvKeys = ['TURN_SECRET_FILE', 'TURN_URLS', 'TURN_HEALTH_URL', 'TURN_HEALTH_FILE'] as const;
+const turnGrant = (jti: string): Grant => ({
+  v: 1, iss: 'flock-local', aud: 'flock-participant', project: 'alpha', room: 'room', subject: 'alice', jti,
+  connection: 'c', session: 's', endpoint: 'alice', actions: ['join'], incarnation: 1, exp: Math.floor(Date.now() / 1000) + 60,
+});
+async function withTurnEnv(prefix: string, work: (dir: string) => Promise<void> | void) {
+  const dir = mkdtempSync(`${tmpdir()}/${prefix}`);
+  const previous = Object.fromEntries(turnEnvKeys.map(k => [k, process.env[k]]));
+  try { await work(dir); }
+  finally {
+    for (const k of turnEnvKeys) if (previous[k] === undefined) delete process.env[k]; else process.env[k] = previous[k];
     rmSync(dir, {recursive: true, force: true});
   }
+}
+
+test('remote TURN credentials use cached async secret without blocking readFileSync', async ({mock}) => {
+  await withTurnEnv('flock-turn-remote-cache-', async dir => {
+    const secretPath = `${dir}/secret`;
+    writeFileSync(secretPath, 'cached-remote-secret', {mode: 0o600});
+    let serverSecret = 'cached-remote-secret', serveMalformed = false;
+    const server = createHttpServer((req, res) => {
+      const nonce = new URL(req.url!, 'http://x').searchParams.get('nonce');
+      const body = JSON.stringify({status: 'ready', generation: serveMalformed ? '' : 'remote-cached', remainingMs: 1500, nonce});
+      res.setHeader('X-Flock-Signature', createHmac('sha256', serverSecret).update(body).digest('hex'));
+      res.end(body);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const until = async (check: () => boolean, ms = 3000) => {
+      const end = Date.now() + ms;
+      while (!check() && Date.now() < end) await setTimeout(25);
+      return check();
+    };
+    try {
+      process.env.TURN_SECRET_FILE = secretPath;
+      process.env.TURN_URLS = 'turns:turn.example.com:443?transport=tcp';
+      process.env.TURN_HEALTH_FILE = `${dir}/unused`;
+      process.env.TURN_HEALTH_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/turn-health`;
+      const turn = turnAuthority();
+      assert.ok(await until(() => turn.available()), 'remote TURN becomes ready');
+
+      let secretSyncReads = 0;
+      const origRead = fs.readFileSync;
+      const spy = mock.method(fs, 'readFileSync', (...args: Parameters<typeof origRead>) => {
+        if (args[0] === secretPath) secretSyncReads++;
+        return origRead(...args);
+      });
+      syncBuiltinESMExports();
+      try {
+        const grant = turnGrant('remote-cache-jti');
+        const creds = turn.credentials(grant);
+        assert.equal(creds.iceServers.length, 1);
+        assert.equal(creds.iceServers[0].credential, createHmac('sha1', 'cached-remote-secret').update(creds.iceServers[0].username).digest('base64'));
+        assert.equal(secretSyncReads, 0, 'remote credentials() must not call readFileSync on TURN_SECRET_FILE');
+
+        serverSecret = 'rotated-secret';
+        writeFileSync(secretPath, serverSecret, {mode: 0o600});
+        serveMalformed = true;
+        assert.ok(await until(() => !turn.available(), 2000), 'malformed probe withdraws readiness atomically without pairing rotated secret');
+        assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
+      } finally { spy.mock.restore(); syncBuiltinESMExports(); }
+    } finally { server.close(); }
+  });
 });
 
-test('local TURN caches parsed metadata without caching stale process liveness after scanner death', ({mock}) => {
-  const dir = mkdtempSync(`${tmpdir()}/flock-turn-local-liveness-`);
-  const keys = ['TURN_SECRET_FILE', 'TURN_URLS', 'TURN_HEALTH_URL', 'TURN_HEALTH_FILE'] as const;
-  const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
-  try {
+test('local TURN caches parsed metadata without caching stale process liveness after scanner death', async ({mock}) => {
+  await withTurnEnv('flock-turn-local-liveness-', dir => {
     delete process.env.TURN_HEALTH_URL;
     process.env.TURN_SECRET_FILE = `${dir}/secret`;
     process.env.TURN_URLS = 'turn:example.com:3478?transport=udp';
     process.env.TURN_HEALTH_FILE = `${dir}/health`;
     writeFileSync(`${dir}/secret`, 'local-liveness-secret', {mode: 0o600});
-    const fields = readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ');
-    const me = {pid: process.pid, started: fields[19]};
+    const me = {pid: process.pid, started: readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ')[19]};
     const boot = bootMs();
-    writeFileSync(`${dir}/health`, JSON.stringify({
-      generation: 'live-one', heartbeat: boot, deadline: boot + 1000, processes: [me, me, me],
-    }), {mode: 0o600});
+    writeFileSync(`${dir}/health`, JSON.stringify({generation: 'live-one', heartbeat: boot, deadline: boot + 1000, processes: [me, me, me]}), {mode: 0o600});
 
-    const turn = turnAuthority();
-    const grant: Grant = {
-      v: 1, iss: 'flock-local', aud: 'flock-participant', project: 'alpha', room: 'room',
-      subject: 'alice', jti: 'local-liveness-jti', connection: 'c', session: 's', endpoint: 'alice',
-      actions: ['join'], incarnation: 1, exp: Math.floor(Date.now() / 1000) + 60,
-    };
-
-    let scannerDead = false;
-    let parseCalls = 0;
-    const origParse = JSON.parse;
-    const origRead = fs.readFileSync;
-    const parseSpy = mock.method(JSON, 'parse', (...args: Parameters<typeof origParse>) => {
-      parseCalls++;
-      return origParse(...args);
-    });
+    const turn = turnAuthority(), grant = turnGrant('local-liveness-jti');
+    let scannerDead = false, parseCalls = 0;
+    const origParse = JSON.parse, origRead = fs.readFileSync;
+    const parseSpy = mock.method(JSON, 'parse', (...args: Parameters<typeof origParse>) => { parseCalls++; return origParse(...args); });
     const readSpy = mock.method(fs, 'readFileSync', (...args: Parameters<typeof origRead>) => {
-      if (scannerDead && typeof args[0] === 'string' && args[0].startsWith('/proc/') && args[0].endsWith('/stat')) {
+      if (scannerDead && typeof args[0] === 'string' && args[0].startsWith('/proc/') && args[0].endsWith('/stat'))
         throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'});
-      }
       return origRead(...args);
     });
     syncBuiltinESMExports();
     try {
-      assert.equal(turn.credentials(grant).iceServers.length, 1);
-      assert.equal(turn.credentials(grant).iceServers.length, 1);
-      assert.equal(parseCalls, 1, 'unchanged health file should skip repeated JSON.parse');
-
+      assert.deepEqual([turn.credentials(grant).iceServers.length, turn.credentials(grant).iceServers.length, parseCalls], [1, 1, 1]);
       scannerDead = true;
-      assert.deepEqual(
-        turn.credentials(grant),
-        {iceServers: [], relayUnavailable: true},
-        'process disappearance must immediately withdraw local TURN issuance even with unchanged health file',
-      );
-    } finally {
-      parseSpy.mock.restore();
-      readSpy.mock.restore();
-      syncBuiltinESMExports();
-    }
-  } finally {
-    for (const k of keys) {
-      if (previous[k] === undefined) delete process.env[k];
-      else process.env[k] = previous[k];
-    }
-    rmSync(dir, {recursive: true, force: true});
-  }
+      assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
+    } finally { parseSpy.mock.restore(); readSpy.mock.restore(); syncBuiltinESMExports(); }
+  });
 });

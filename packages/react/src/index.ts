@@ -53,47 +53,22 @@ export function useMeetingSelector<T>(
   equals: (prev: T, next: T) => boolean = Object.is,
 ): T {
   const session = useMeetingSession();
-  const committedRef = useRef<{ hasValue: true; value: T } | { hasValue: false }>({
-    hasValue: false,
-  });
-  const [getSelection, getServerSelection] = useMemo(() => {
-    let hasMemo = false;
-    let memoSnapshot: MeetingSnapshot;
-    let memoSelection: T;
-    const select = (nextSnapshot: MeetingSnapshot): T => {
-      if (!hasMemo) {
-        hasMemo = true;
-        memoSnapshot = nextSnapshot;
-        const nextSelection = selector(nextSnapshot);
-        const committed = committedRef.current;
-        if (committed.hasValue && equals(committed.value, nextSelection)) {
-          memoSelection = committed.value;
-          return memoSelection;
-        }
-        memoSelection = nextSelection;
-        return nextSelection;
-      }
-      if (Object.is(memoSnapshot, nextSnapshot)) {
-        return memoSelection;
-      }
-      const nextSelection = selector(nextSnapshot);
-      if (equals(memoSelection, nextSelection)) {
-        memoSnapshot = nextSnapshot;
-        return memoSelection;
-      }
-      memoSnapshot = nextSnapshot;
-      memoSelection = nextSelection;
-      return nextSelection;
+  const committed = useRef<{ has: true; value: T } | { has: false }>({ has: false });
+  const getSelection = useMemo(() => {
+    let memo: { snapshot: MeetingSnapshot; value: T } | undefined;
+    return () => {
+      const snapshot = session.getSnapshot();
+      if (memo && Object.is(memo.snapshot, snapshot)) return memo.value;
+      const next = selector(snapshot);
+      const value = memo
+        ? (equals(memo.value, next) ? memo.value : next)
+        : committed.current.has && equals(committed.current.value, next) ? committed.current.value : next;
+      memo = { snapshot, value };
+      return value;
     };
-    return [
-      () => select(session.getSnapshot()),
-      () => select(session.getSnapshot()),
-    ];
   }, [session, selector, equals]);
-  const value = useSyncExternalStore(session.subscribe, getSelection, getServerSelection);
-  useEffect(() => {
-    committedRef.current = { hasValue: true, value };
-  }, [value]);
+  const value = useSyncExternalStore(session.subscribe, getSelection, getSelection);
+  useEffect(() => { committed.current = { has: true, value }; }, [value]);
   return value;
 }
 export function useMeeting() {

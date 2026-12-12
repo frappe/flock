@@ -130,23 +130,16 @@ test("onMediaHealth omits volatile packets from snapshot while session.mediaHeal
   session.subscribe(() => notifications++);
 
   call.onMediaHealth(live);
-  assert.equal(notifications, 1);
-  assert.equal("packets" in session.getSnapshot().mediaHealth[0], false);
-  assert.equal(session.mediaHealth()[0].packets, 10);
+  assert.deepEqual([notifications, "packets" in session.getSnapshot().mediaHealth[0], session.mediaHealth()[0].packets], [1, false, 10]);
 
-  live = [{ id: "p1", state: "healthy", attempts: 0, packets: 20, expectedActivity: "active" }];
-  call.onMediaHealth(live);
-  live = [{ id: "p1", state: "healthy", attempts: 0, packets: 30, expectedActivity: "active" }];
-  call.onMediaHealth(live);
-  assert.equal(notifications, 1);
-  assert.equal(session.mediaHealth()[0].packets, 30);
+  call.onMediaHealth(live = [{ id: "p1", state: "healthy", attempts: 0, packets: 20, expectedActivity: "active" }]);
+  call.onMediaHealth(live = [{ id: "p1", state: "healthy", attempts: 0, packets: 30, expectedActivity: "active" }]);
+  assert.deepEqual([notifications, session.mediaHealth()[0].packets], [1, 30]);
 
   call.onMediaHealth([{ id: "p1", state: "degraded", attempts: 0, packets: 30, expectedActivity: "active" }]);
   assert.equal(notifications, 2);
-
   call.onMediaHealth([{ id: "p1", state: "degraded", attempts: 1, packets: 30, expectedActivity: "active" }]);
   assert.equal(notifications, 3);
-
   call.onMediaHealth([{ id: "p1", state: "degraded", attempts: 1, packets: 30, expectedActivity: "unknown" }]);
   assert.equal(notifications, 4);
 });
@@ -161,56 +154,31 @@ test("unrelated snapshot updates preserve strict referential equality on untouch
   call.onPublications([{ id: "pub-1", connection: "c1", kind: "video" }]);
 
   const before = session.getSnapshot();
-  call.onDaily({
-    messages: [{ id: "m1", connection: "c1", subject: "alice", text: "hi", at: 1 }],
-    hands: [],
-    reactions: [],
-    polls: [],
-    pinned: null,
-  });
+  call.onDaily({ messages: [{ id: "m1", connection: "c1", subject: "alice", text: "hi", at: 1 }], hands: [], reactions: [], polls: [], pinned: null });
   call.onCaptions({ status: "on", captions: [] });
   call.onError(new AuthorizationError("forbidden", "Denied"));
 
   const after = session.getSnapshot();
-  assert.equal(after.participants, before.participants);
-  assert.equal(after.localTracks, before.localTracks);
-  assert.equal(after.remoteTracks, before.remoteTracks);
-  assert.equal(after.publications, before.publications);
-  assert.equal(after.unreadChat, 1);
+  assert.deepEqual(
+    [after.participants === before.participants, after.localTracks === before.localTracks, after.remoteTracks === before.remoteTracks, after.publications === before.publications, after.unreadChat],
+    [true, true, true, true, 1],
+  );
 });
 
 test("remote closure removes the navigator.mediaDevices devicechange listener", async () => {
   const added = new Map<string, Set<EventListenerOrEventListenerObject>>();
   const mediaDevices = {
-    addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-      const set = added.get(type) ?? new Set();
-      set.add(listener);
-      added.set(type, set);
-    },
-    removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-      added.get(type)?.delete(listener);
-    },
+    addEventListener(type: string, fn: EventListenerOrEventListenerObject) { (added.get(type) ?? added.set(type, new Set()).get(type)!).add(fn); },
+    removeEventListener(type: string, fn: EventListenerOrEventListenerObject) { added.get(type)?.delete(fn); },
   };
   const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    value: { mediaDevices },
-  });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices } });
   try {
     const call: any = {
       state: "idle",
-      async connect() {
-        this.state = "connected";
-        this.onStateChange(this.state);
-      },
-      async join() {
-        this.state = "joined";
-        this.onStateChange(this.state);
-      },
-      async leave() {
-        this.state = "closed";
-        this.onStateChange(this.state);
-      },
+      async connect() { this.onStateChange(this.state = "connected"); },
+      async join() { this.onStateChange(this.state = "joined"); },
+      async leave() { this.onStateChange(this.state = "closed"); },
     };
     const session = new MeetingSession(call);
     await session.join("ws://fake", { token: "t", project: "p", room: "r", session: "s", incarnation: 1 });

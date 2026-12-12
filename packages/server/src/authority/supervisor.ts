@@ -57,156 +57,86 @@ type Registration = {arm: (deadline: number) => Promise<void>};
 type HeapEntry<K> = {deadline: number; key: K};
 type DumpableWorker = Pick<types.Worker, 'dump'>;
 type CloseConfirmWorker = Pick<types.Worker, 'closed' | 'dump'>;
-type DumpState = {
-  active?: Promise<void>;
-  queued?: Promise<void>;
-};
 
-const workerDumps = new WeakMap<DumpableWorker, DumpState>();
+const workerDumps = new WeakMap<DumpableWorker, {active?: Promise<void>; queued?: Promise<void>}>();
 
 export function coalescedWorkerDump(worker: DumpableWorker, timeoutMs: number): Promise<void> {
   let state = workerDumps.get(worker);
-  if (!state) {
-    state = {};
-    workerDumps.set(worker, state);
-  }
-  const currentState = state;
-  const invokeDump = () => {
-    try {
-      return Promise.resolve(worker.dump()).then(() => {});
-    } catch (error) {
-      return Promise.reject(error);
-    }
+  if (!state) workerDumps.set(worker, state = {});
+  const cur = state;
+  const start = (): Promise<void> => {
+    let raw: Promise<unknown>;
+    try { raw = Promise.resolve(worker.dump()); }
+    catch (error) { raw = Promise.reject(error); }
+    const clear = () => { if (cur.active === run) cur.active = undefined; };
+    const run = raw.then(clear, error => { clear(); throw error; });
+    void run.catch(() => {});
+    return cur.active = run;
   };
-  const startDump = (): Promise<void> => {
-    const trackedRun = invokeDump().then(
-      () => {
-        if (currentState.active === trackedRun) currentState.active = undefined;
-      },
-      error => {
-        if (currentState.active === trackedRun) currentState.active = undefined;
-        throw error;
-      },
-    );
-    void trackedRun.catch(() => {});
-    currentState.active = trackedRun;
-    return trackedRun;
-  };
-  let target: Promise<void>;
-  if (!currentState.active && !currentState.queued) {
-    target = startDump();
-  } else {
-    if (!currentState.queued) {
-      const previous = currentState.active!;
-      const queued = previous.catch(() => {}).then(() => {
-        if (currentState.queued === queued) currentState.queued = undefined;
-        return startDump();
-      });
-      void queued.catch(() => {});
-      currentState.queued = queued;
-    }
-    target = currentState.queued;
-  }
+  const target = !cur.active && !cur.queued
+    ? start()
+    : (cur.queued ??= (() => {
+        const queued = cur.active!.catch(() => {}).then(() => {
+          if (cur.queued === queued) cur.queued = undefined;
+          return start();
+        });
+        void queued.catch(() => {});
+        return queued;
+      })());
   return withTimeout(target, timeoutMs, 'worker.dump');
 }
 
 export class DeadlineTracker<K> {
   private deadlines = new Map<K, number>();
   private heap: HeapEntry<K>[] = [];
-
-  get size() {
-    return this.deadlines.size;
-  }
-
-  has(key: K) {
-    return this.deadlines.has(key);
-  }
-
-  get(key: K) {
-    return this.deadlines.get(key);
-  }
-
+  get size() { return this.deadlines.size; }
+  has(key: K) { return this.deadlines.has(key); }
   set(key: K, deadline: number) {
     if (this.deadlines.get(key) === deadline) return;
     this.deadlines.set(key, deadline);
-    this.push({deadline, key});
-    if (this.heap.length > Math.max(64, this.deadlines.size * 4)) {
-      this.compact();
+    let i = this.heap.length;
+    const entry = {deadline, key};
+    this.heap.push(entry);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (this.heap[p]!.deadline <= deadline) break;
+      this.heap[i] = this.heap[p]!;
+      i = p;
     }
+    this.heap[i] = entry;
+    this.maybeCompact();
   }
-
   delete(key: K) {
-    const deleted = this.deadlines.delete(key);
-    if (!deleted) return false;
-    if (this.deadlines.size === 0) {
-      this.heap.length = 0;
-    } else if (this.heap.length > Math.max(64, this.deadlines.size * 4)) {
-      this.compact();
-    }
+    if (!this.deadlines.delete(key)) return false;
+    if (!this.deadlines.size) this.heap.length = 0;
+    else this.maybeCompact();
     return true;
   }
-
   min(): number | null {
-    while (this.heap.length > 0) {
+    while (this.heap.length) {
       const top = this.heap[0]!;
-      if (this.deadlines.get(top.key) === top.deadline) {
-        return top.deadline;
-      }
-      this.pop();
+      if (this.deadlines.get(top.key) === top.deadline) return top.deadline;
+      const last = this.heap.pop()!;
+      if (this.heap.length) { this.heap[0] = last; this.siftDown(0); }
     }
     return null;
   }
-
-  private push(entry: HeapEntry<K>) {
-    const heap = this.heap;
-    let index = heap.length;
-    heap.push(entry);
-    while (index > 0) {
-      const parent = (index - 1) >> 1;
-      if (heap[parent]!.deadline <= entry.deadline) break;
-      heap[index] = heap[parent]!;
-      index = parent;
-    }
-    heap[index] = entry;
+  private maybeCompact() {
+    if (this.heap.length <= Math.max(64, this.deadlines.size * 4)) return;
+    this.heap = Array.from(this.deadlines, ([key, deadline]) => ({deadline, key}));
+    for (let i = (this.heap.length >> 1) - 1; i >= 0; i--) this.siftDown(i);
   }
-
-  private pop() {
-    const heap = this.heap;
-    const last = heap.pop();
-    if (heap.length === 0 || last === undefined) return;
-    heap[0] = last;
-    this.siftDown(0);
-  }
-
-  private compact() {
-    const entries: HeapEntry<K>[] = [];
-    for (const [key, deadline] of this.deadlines) {
-      entries.push({deadline, key});
-    }
-    this.heap = entries;
-    for (let i = (entries.length >> 1) - 1; i >= 0; i--) {
-      this.siftDown(i);
-    }
-  }
-
-  private siftDown(start: number) {
-    const heap = this.heap;
-    const len = heap.length;
-    const entry = heap[start]!;
-    let index = start;
+  private siftDown(i: number) {
+    const h = this.heap, len = h.length, entry = h[i]!;
     while (true) {
-      const left = (index << 1) + 1;
-      if (left >= len) break;
-      const right = left + 1;
-      let child = left;
-      if (right < len && heap[right]!.deadline < heap[left]!.deadline) {
-        child = right;
-      }
-      if (entry.deadline <= heap[child]!.deadline) break;
-      heap[index] = heap[child]!;
-      index = child;
+      let c = (i << 1) + 1;
+      if (c >= len) break;
+      if (c + 1 < len && h[c + 1]!.deadline < h[c]!.deadline) c++;
+      if (entry.deadline <= h[c]!.deadline) break;
+      h[i] = h[c]!;
+      i = c;
     }
-    heap[index] = entry;
+    h[i] = entry;
   }
 }
 
@@ -216,7 +146,6 @@ export class CloseConfirmer<K> {
   private dumping = false;
   private failures = 0;
   private retryTimer?: NodeJS.Timeout;
-
   constructor(
     private worker: CloseConfirmWorker,
     private deadlines: DeadlineTracker<K>,
@@ -224,33 +153,18 @@ export class CloseConfirmer<K> {
     private dumpTimeoutMs = confirmDumpTimeoutMs,
     private retryDelayMs = confirmRetryDelayMs,
   ) {}
-
   confirm(key: K) {
     if (!this.deadlines.has(key) || this.worker.closed) return;
     this.closed.add(key);
     this.scheduleImmediate();
   }
-
   private scheduleImmediate() {
-    if (this.scheduled || this.dumping || this.retryTimer || this.worker.closed || this.closed.size === 0) return;
+    if (this.scheduled || this.dumping || this.retryTimer || this.worker.closed || !this.closed.size) return;
     this.scheduled = true;
-    setImmediate(() => {
-      this.scheduled = false;
-      this.flush();
-    });
+    setImmediate(() => { this.scheduled = false; this.flush(); });
   }
-
-  private scheduleRetry() {
-    if (this.retryTimer || this.worker.closed || this.closed.size === 0) return;
-    const delayMs = Math.min(confirmRetryMaxDelayMs, this.retryDelayMs * (2 ** Math.min(this.failures - 1, 6)));
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = undefined;
-      this.flush();
-    }, delayMs).unref();
-  }
-
   private flush() {
-    if (this.dumping || this.worker.closed || this.closed.size === 0) return;
+    if (this.dumping || this.worker.closed || !this.closed.size) return;
     this.dumping = true;
     const closing = [...this.closed];
     this.closed.clear();
@@ -258,25 +172,20 @@ export class CloseConfirmer<K> {
       () => {
         this.dumping = false;
         this.failures = 0;
-        if (this.worker.closed) {
-          this.closed.clear();
-          return;
-        }
+        if (this.worker.closed) { this.closed.clear(); return; }
         for (const key of closing) this.deadlines.delete(key);
         void this.publish().catch(() => {});
-        if (this.closed.size > 0) this.scheduleImmediate();
+        if (this.closed.size) this.scheduleImmediate();
       },
       () => {
         this.dumping = false;
         this.failures++;
-        if (this.worker.closed) {
-          this.closed.clear();
-          return;
+        if (this.worker.closed) { this.closed.clear(); return; }
+        for (const key of closing) if (this.deadlines.has(key)) this.closed.add(key);
+        if (this.closed.size && !this.retryTimer) {
+          const delayMs = Math.min(confirmRetryMaxDelayMs, this.retryDelayMs * (2 ** Math.min(this.failures - 1, 6)));
+          this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.flush(); }, delayMs).unref();
         }
-        for (const key of closing) {
-          if (this.deadlines.has(key)) this.closed.add(key);
-        }
-        if (this.closed.size > 0) this.scheduleRetry();
       },
     );
   }
