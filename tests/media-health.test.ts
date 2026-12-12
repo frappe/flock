@@ -255,3 +255,143 @@ test('recreation from a superseded activation leaves the new Consumer repair bud
   await f.step();
   assert.deepEqual(f.wire, ['request_keyframe', 'recreate_consumer', 'request_keyframe']);
 });
+
+test('sourceActive receives advancing=true when sender packets advance and advancing=false when flat', async () => {
+  let ingressPackets = 100;
+  const seenAdvancing: (boolean | undefined)[] = [];
+  const publications = new Map<string, {id: string; track: object; getStats: () => Promise<RTCStatsReport>}>();
+  const producer = {
+    id: 'sender-1',
+    track: {},
+    getStats: async () => report({type: 'outbound-rtp', packetsSent: ingressPackets}),
+  };
+  publications.set('camera', producer);
+  const health = new MediaHealth({
+    isCurrent: () => true,
+    isJoined: () => true,
+    hidden: () => false,
+    evidence: async () => ({
+      connection: 'local',
+      producers: [{id: producer.id, connection: 'local', kind: 'video', stats: [{type: 'inbound-rtp', packetsReceived: ingressPackets}]}],
+      consumers: [],
+    }),
+    publications: () => publications,
+    consumers: () => new Map(),
+    receiveTransports: () => [undefined, undefined],
+    receiveSlot: () => 'recv',
+    sourceActive: (_p, advancing) => {
+      seenAdvancing.push(advancing);
+      return true;
+    },
+    policyPaused: () => false,
+    tombstoned: () => false,
+    subscribe: () => {},
+    closeConsumer: async () => {},
+    repairSender: async () => undefined,
+    repairReceiver: async () => undefined,
+    finishSample: () => {},
+    measure: (_id, _phase, work) => work(),
+    observeStats: () => {},
+    onUpdate: () => {},
+    record: () => {},
+    exhausted: () => {},
+  });
+
+  await health.sample(1);
+  ingressPackets = 120;
+  await health.sample(1);
+  ingressPackets = 120;
+  await health.sample(1);
+  ingressPackets = 140;
+  await health.sample(1);
+
+  assert.deepEqual(seenAdvancing, [false, true, false, true]);
+});
+
+test('MediaHealth.start pauses polling while hidden and resumes immediately when onVisible fires', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let hidden = false;
+  let samples = 0;
+  let updates = 0;
+  let visibleListener: (() => void) | undefined;
+  let visibleRegistrations = 0;
+  let visibleCleanups = 0;
+  const publications = new Map<string, {id: string; track: object; getStats: () => Promise<RTCStatsReport>}>();
+  publications.set('camera', {
+    id: 'sender-1',
+    track: {},
+    getStats: async () => report({type: 'outbound-rtp', packetsSent: 10}),
+  });
+  const health = new MediaHealth({
+    isCurrent: () => true,
+    isJoined: () => true,
+    hidden: () => hidden,
+    onVisible: resume => {
+      visibleRegistrations++;
+      visibleListener = resume;
+      return () => {
+        visibleCleanups++;
+        if (visibleListener === resume) visibleListener = undefined;
+      };
+    },
+    evidence: async () => {
+      samples++;
+      return {
+        connection: 'local',
+        producers: [{id: 'sender-1', connection: 'local', kind: 'video', stats: [{type: 'inbound-rtp', packetsReceived: samples * 10}]}],
+        consumers: [],
+      };
+    },
+    publications: () => publications,
+    consumers: () => new Map(),
+    receiveTransports: () => [undefined, undefined],
+    receiveSlot: () => 'recv',
+    sourceActive: () => true,
+    policyPaused: () => false,
+    tombstoned: () => false,
+    subscribe: () => {},
+    closeConsumer: async () => {},
+    repairSender: async () => undefined,
+    repairReceiver: async () => undefined,
+    finishSample: () => {},
+    measure: (_id, _phase, work) => work(),
+    observeStats: () => {},
+    onUpdate: () => { updates++; },
+    record: () => {},
+    exhausted: () => {},
+  });
+
+  health.start(1);
+  t.mock.timers.tick(500);
+  await yieldTurn();
+  assert.equal(samples, 1);
+  assert.equal(updates, 1);
+
+  hidden = true;
+  t.mock.timers.tick(500);
+  await yieldTurn();
+  assert.equal(samples, 1);
+  assert.equal(updates, 2);
+  assert.equal(health.snapshot()[0].state, 'unknown');
+  assert.equal(visibleRegistrations, 1);
+  assert.ok(visibleListener);
+
+  t.mock.timers.tick(5000);
+  await yieldTurn();
+  assert.equal(samples, 1);
+  assert.equal(updates, 2);
+
+  hidden = false;
+  visibleListener!();
+  await yieldTurn();
+  assert.equal(visibleCleanups, 1);
+  assert.equal(samples, 2);
+  assert.equal(updates, 3);
+
+  t.mock.timers.tick(500);
+  await yieldTurn();
+  assert.equal(samples, 3);
+  assert.equal(updates, 4);
+
+  health.reset();
+});

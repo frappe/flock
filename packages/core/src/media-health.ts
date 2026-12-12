@@ -81,12 +81,13 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   isCurrent(generation: number): boolean;
   isJoined(): boolean;
   hidden(): boolean;
+  onVisible?: (resume: () => void) => () => void;
   evidence(): Promise<Evidence>;
   publications(): ReadonlyMap<Source, P>;
   consumers(): ReadonlyMap<string, C>;
   receiveTransports(): readonly [StatsSource | undefined, StatsSource | undefined];
   receiveSlot(kind: string): ReceiveSlot;
-  sourceActive(producer: P): boolean;
+  sourceActive(producer: P, advancing?: boolean): boolean;
   policyPaused(producerId: string): boolean;
   tombstoned(producerId: string): boolean;
   subscribe(producer: ProducerEvidence): void;
@@ -113,6 +114,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   private reads = new WeakMap<StatsSource, Promise<StatsRow[]>>();
   private evidenceSnapshot?: Evidence;
   private timer?: ReturnType<typeof setTimeout>;
+  private stopVisible?: () => void;
   private epoch = 0;
 
   constructor(private readonly adapters: Adapters<Source, P, C>) {}
@@ -146,6 +148,9 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   reset() {
     ++this.epoch;
     clearTimeout(this.timer);
+    this.timer = undefined;
+    this.stopVisible?.();
+    this.stopVisible = undefined;
     this.paths.clear();
     this.seen.clear();
     this.ingress.clear();
@@ -154,6 +159,9 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
 
   start(generation: number) {
     clearTimeout(this.timer);
+    this.timer = undefined;
+    this.stopVisible?.();
+    this.stopVisible = undefined;
     const epoch = ++this.epoch;
     const current = () => epoch === this.epoch && this.adapters.isCurrent(generation);
     const tick = async () => {
@@ -161,8 +169,24 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       const started = performance.now();
       try { await this.adapters.measure('health', 'sample', () => this.sample(generation)); }
       catch { }
-      if (current()) this.adapters.onUpdate();
-      if (current()) this.timer = setTimeout(tick, Math.max(0, 500 - (performance.now() - started)));
+      if (!current()) return;
+      this.adapters.onUpdate();
+      if (!current()) return;
+      if (this.adapters.hidden() && this.adapters.onVisible) {
+        this.stopVisible?.();
+        let active = true;
+        const stop = this.adapters.onVisible(() => {
+          if (!active || this.adapters.hidden()) return;
+          active = false;
+          this.stopVisible?.();
+          this.stopVisible = undefined;
+          if (current()) void tick();
+        });
+        if (active) this.stopVisible = stop;
+        else stop();
+        return;
+      }
+      this.timer = setTimeout(tick, Math.max(0, 500 - (performance.now() - started)));
     };
     this.timer = setTimeout(tick, 500);
   }
@@ -208,8 +232,12 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       const rows = typeof ingress === 'number' ? [] : await this.readStats(producer);
       if (!adapters.isCurrent(generation)) return;
       const sender = sourceCounters(rows, 'outbound-rtp');
-      const active = adapters.sourceActive(producer);
-      const path = this.observeHealth(producer.id, ingress ?? sender.packetsSent, active, typeof ingress === 'number' ? 'ingress' : 'sender', 'send');
+      const packets = ingress ?? sender.packetsSent;
+      const origin = typeof ingress === 'number' ? 'ingress' : 'sender';
+      const existing = this.paths.get(producer.id);
+      const advancing = typeof packets === 'number' && existing !== undefined && existing.counterOrigin === origin && existing.packets !== undefined && packets > existing.packets;
+      const active = adapters.sourceActive(producer, advancing);
+      const path = this.observeHealth(producer.id, packets, active, origin, 'send');
 
       if (path.flat < (path.confirmed ? (path.attempts === 3 ? 1 : 2) : 6)
         || path.attempts >= 4 || publications.get(source) !== producer) continue;

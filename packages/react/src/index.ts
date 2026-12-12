@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { MeetingSession, attachTrack } from "@frappe/finch";
+import { MeetingSession, attachTrack, type MeetingSnapshot } from "@frappe/finch";
 export { MeetingSession } from "@frappe/finch";
 export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@frappe/finch";
 export type {
@@ -42,9 +42,45 @@ export function MeetingProvider({
   );
   return createElement(Context.Provider, { value: session }, children);
 }
-export function useMeeting() {
+export function useMeetingSession(): MeetingSession {
   const session = useContext(Context);
   if (!session) throw new Error("MeetingProvider is required");
+  return session;
+}
+export function useMeetingSelector<T>(
+  selector: (snapshot: MeetingSnapshot) => T,
+  equals: (a: T, b: T) => boolean = Object.is,
+): T {
+  const session = useMeetingSession();
+  const selectorRef = useRef(selector);
+  const equalsRef = useRef(equals);
+  selectorRef.current = selector;
+  equalsRef.current = equals;
+  const cacheRef = useRef<{
+    snapshot: MeetingSnapshot;
+    selector: (snapshot: MeetingSnapshot) => T;
+    value: T;
+  } | null>(null);
+  const getSelection = () => {
+    const snapshot = session.getSnapshot();
+    const currentSelector = selectorRef.current;
+    const cache = cacheRef.current;
+    if (cache && cache.snapshot === snapshot && cache.selector === currentSelector) {
+      return cache.value;
+    }
+    const next = currentSelector(snapshot);
+    if (cache && equalsRef.current(cache.value, next)) {
+      cache.snapshot = snapshot;
+      cache.selector = currentSelector;
+      return cache.value;
+    }
+    cacheRef.current = { snapshot, selector: currentSelector, value: next };
+    return next;
+  };
+  return useSyncExternalStore(session.subscribe, getSelection, getSelection);
+}
+export function useMeeting() {
+  const session = useMeetingSession();
   const snapshot = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,

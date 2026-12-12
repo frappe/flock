@@ -415,6 +415,7 @@ export class Call {
       }
       try{if(producer)await producer.replaceTrack({track});else this.previews.set(source,track);}
       catch(error){this.releaseProcessing(source,false);if(old)this.processing.set(source,old);throw error;}
+      if(producer)this.releaseActivityMeters(producer.id);
       if(old){this.disposeProcessor(source,old);if(old.track!==raw && old.track!==track)old.track.stop();}
       if(!candidate)this.processing.delete(source);
       this.emitLocalTracks();
@@ -587,12 +588,18 @@ export class Call {
     isCurrent:generation=>generation===this.generation,
     isJoined:()=>this.state==='joined',
     hidden:()=>typeof document!=="undefined" && document.visibilityState==="hidden",
+    onVisible:resume=>{
+      if(typeof document==="undefined")return ()=>{};
+      const onChange=()=>{if(document.visibilityState!=="hidden")resume();};
+      document.addEventListener("visibilitychange",onChange);
+      return ()=>document.removeEventListener("visibilitychange",onChange);
+    },
     evidence:()=>this.request<Evidence>("mediaEvidence",{detail:'health'}),
     publications:()=>this.publications,
     consumers:()=>this.consumers,
     receiveTransports:()=>{const [,recv,audio]=this.transports.all();return [recv,audio];},
     receiveSlot:kind=>this.transports.receiveSlot(kind),
-    sourceActive:producer=>this.sourceActive(producer),
+    sourceActive:(producer,advancing)=>this.sourceActive(producer,advancing),
     policyPaused:id=>this.policyPaused.has(id),
     tombstoned:id=>this.tombstones.has(id),
     subscribe:producer=>this.subscribe(producer.id,producer.connection,producer.kind),
@@ -686,9 +693,19 @@ export class Call {
     }
     this.reportMedia=this.reportMedia.slice(-64);
   }
-  private sourceActive(p:types.Producer): boolean {
+  private releaseActivityMeters(id:string) {
+    const video=this.videoMeters.get(id);
+    if(video){video.video.pause();video.video.srcObject=null;this.videoMeters.delete(id);}
+    const audio=this.meters.get(id);
+    if(audio){void audio.context.close();this.meters.delete(id);}
+  }
+  private sourceActive(p:types.Producer, advancing?:boolean): boolean {
     const track=p.track;
     if(!track || track.readyState!=="live" || !track.enabled || track.muted)return false;
+    if(advancing===true){
+      this.releaseActivityMeters(p.id);
+      return true;
+    }
     if(p.kind==="video"){
       let meter=this.videoMeters.get(p.id);
       if(!meter){

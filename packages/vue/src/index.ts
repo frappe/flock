@@ -9,8 +9,9 @@ import {
   type InjectionKey,
   type Plugin,
   type Ref,
+  type ShallowRef,
 } from "vue";
-import { MeetingSession, attachTrack } from "@frappe/finch";
+import { MeetingSession, attachTrack, type MeetingSnapshot } from "@frappe/finch";
 export { MeetingSession } from "@frappe/finch";
 export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@frappe/finch";
 export type {
@@ -45,9 +46,26 @@ export function provideMeeting(session = new MeetingSession()) {
   });
   return session;
 }
-export function useMeeting() {
+export function useMeetingSession(): MeetingSession {
   const session = inject(key);
   if (!session) throw new Error("Meeting plugin or provideMeeting is required");
+  return session;
+}
+export function useMeetingSelector<T>(
+  selector: (snapshot: MeetingSnapshot) => T,
+  equals: (a: T, b: T) => boolean = Object.is,
+): ShallowRef<T> {
+  const session = useMeetingSession();
+  const selected = shallowRef<T>(selector(session.getSnapshot()));
+  const stop = session.subscribe(() => {
+    const next = selector(session.getSnapshot());
+    if (!equals(next, selected.value)) selected.value = next;
+  });
+  onScopeDispose(stop);
+  return selected;
+}
+export function useMeeting() {
+  const session = useMeetingSession();
   const snapshot = shallowRef(session.getSnapshot());
   const stop = session.subscribe(
     () => (snapshot.value = session.getSnapshot()),

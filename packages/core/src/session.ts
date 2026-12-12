@@ -116,7 +116,12 @@ export class MeetingSession {
     call.onProcessorError=processorError=>this.update({processorError});
     call.onLobbyChanged=()=>this.update({lobbyRevision:(this.snapshot.lobbyRevision??0)+1});
     call.onAdmission=admission=>this.update({admission});
-    call.onDaily=daily=>{const previous=this.snapshot.daily.messages;const added=daily.messages.filter(m=>!previous.some(p=>p.id===m.id)).length;this.update({daily,unreadChat:daily.messages.length?(this.chatOpen?0:this.snapshot.unreadChat+added):0});};
+    call.onDaily = daily => {
+      const previousIds = new Set(this.snapshot.daily.messages.map(p => p.id));
+      let added = 0;
+      for (const m of daily.messages) if (!previousIds.has(m.id)) added++;
+      this.update({daily, unreadChat: daily.messages.length ? (this.chatOpen ? 0 : this.snapshot.unreadChat + added) : 0});
+    };
     call.onRecoveryChange = recovery => this.update({recovery});
     call.onLocalTracks = localTracks => this.update({localTracks});
     call.onMediaHealth = mediaHealth => {
@@ -124,15 +129,20 @@ export class MeetingSession {
       if (
         prev.length === mediaHealth.length &&
         prev.every((row, i) => {
-          const next = Object.entries(mediaHealth[i]);
-          const cur = Object.entries(row);
-          return cur.length === next.length && cur.every(([k, v], j) => next[j][0] === k && next[j][1] === v);
+          const next = mediaHealth[i];
+          return (
+            row.id === next.id &&
+            row.state === next.state &&
+            row.attempts === next.attempts &&
+            row.expectedActivity === next.expectedActivity
+          );
         })
       ) return;
       this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
     };
     call.onStateChange = (state) => {
       if (state === "closed") {
+        if (typeof navigator !== "undefined") navigator.mediaDevices?.removeEventListener?.("devicechange", this.deviceChange);
         this.update({
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
@@ -173,16 +183,18 @@ export class MeetingSession {
     this.snapshot = Object.freeze({
       ...this.snapshot,
       ...patch,
-      publications:patch.publications?Object.freeze(patch.publications.map(p=>Object.freeze({...p}))):this.snapshot.publications,
-      participants: Object.freeze([
-        ...(patch.participants ?? this.snapshot.participants),
-      ]),
-      localTracks: Object.freeze({
-        ...(patch.localTracks ?? this.snapshot.localTracks),
-      }),
-      remoteTracks: Object.freeze([
-        ...(patch.remoteTracks ?? this.snapshot.remoteTracks),
-      ]),
+      publications: patch.publications !== undefined
+        ? Object.freeze(patch.publications.map(p => Object.freeze({ ...p })))
+        : this.snapshot.publications,
+      participants: patch.participants !== undefined
+        ? Object.freeze([...patch.participants])
+        : this.snapshot.participants,
+      localTracks: patch.localTracks !== undefined
+        ? Object.freeze({ ...patch.localTracks })
+        : this.snapshot.localTracks,
+      remoteTracks: patch.remoteTracks !== undefined
+        ? Object.freeze([...patch.remoteTracks])
+        : this.snapshot.remoteTracks,
       visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
       sharedStage: "sharedStage" in patch ? patch.sharedStage : this.snapshot.sharedStage,
     });
@@ -270,9 +282,11 @@ export class MeetingSession {
     return this.action(async () => {
       if (!enabled) {
         await this.call.unpublish(source);
-        const tracks = { ...this.snapshot.localTracks };
-        delete tracks[source];
-        this.update({ localTracks: tracks });
+        if (this.snapshot.localTracks[source] !== undefined) {
+          const tracks = { ...this.snapshot.localTracks };
+          delete tracks[source];
+          this.update({ localTracks: tracks });
+        }
         return;
       }
       const activation=this.activation;
@@ -289,9 +303,11 @@ export class MeetingSession {
         },
         { once: true },
       );
-      this.update({
-        localTracks: { ...this.snapshot.localTracks, [source]: track },
-      });
+      if (this.snapshot.localTracks[source] !== track) {
+        this.update({
+          localTracks: { ...this.snapshot.localTracks, [source]: track },
+        });
+      }
     });
   }
   async selectDevice(source: "mic" | "camera", deviceId: string) {
