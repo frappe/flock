@@ -64,9 +64,11 @@ type Peer = {
   authority: number;
   captionRevoked?:boolean;
   captionOutputOverloaded?:boolean;
+  announced?:boolean;
+  defaultVideos?:Set<string>;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot };
 type StartOptions = { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number };
 type ServerHandle = {
   server: ReturnType<typeof createServer>;
@@ -348,17 +350,18 @@ export async function start(
     room.rosterTimer.unref?.();
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
-  const videoDefaults=(room:Room,peer:Peer)=>(()=>{
-    if(room.peers.size>sharedStageThreshold){
+  const videoDefaults=(room:Room,peer:Peer)=>{
+    const stage=room.stageSent;
+    if(stage.active){
       const ids:string[]=[];
-      for(const id of room.stage.members()){const owner=room.videos.get(id);if(owner&&owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length>=maxVisibleCameras)break;}}
+      for(const id of stage.members){const owner=room.videos.get(id);if(owner&&owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length>=maxVisibleCameras)break;}}
       return ids;
     }
-    const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)&&owner.producers.get(id)?.appData.source!=='screen'){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;})();
+    const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)&&owner.producers.get(id)?.appData.source!=='screen'){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;};
   const isScreenVideo=(room:Room,id:string)=>{const owner=room.videos.get(id);const p=owner?.producers.get(id);return !!owner&&!!p&&!p.closed&&p.kind==='video'&&p.appData?.source==='screen';};
   const isCameraVideo=(room:Room,id:string,owner:Peer)=>{const p=owner.producers.get(id);return !!p&&!p.closed&&p.kind==='video'&&p.appData?.source!=='screen';};
   const stageView=(room:Room):SharedStageSnapshot=>{const active=room.peers.size>sharedStageThreshold;return {active,version:room.stage.version,epoch:room.stage.epoch,members:active?room.stage.members():[],spotlight:active?room.stageSpotlight:null};};
-  function recomputeStage(room:Room){
+  function stageChange(room:Room,trigger:'tick'|'change',announcing?:string):(()=>void)|undefined{
     const active=room.peers.size>sharedStageThreshold;
     let moderator:string|null=null;
     if(active&&room.spotlightSubject){
@@ -387,10 +390,48 @@ export async function start(
     }else if(room.stageSpotlight!==null||room.stage.members().length){
       room.stageSpotlight=null;
     }
-    const view=stageView(room),encoded=JSON.stringify(view);
-    if(encoded!==room.stageSent){room.stageSent=encoded;for(const peer of room.peers)send(peer.ws,{event:'sharedStage',data:view});}
+    const previous=room.stageSent;
+    const view=stageView(room);
+    const moved=view.active!==previous.active||view.spotlight!==previous.spotlight||view.version!==previous.version||view.epoch!==previous.epoch;
+    const reselected=view.active!==previous.active||view.members.join()!==previous.members.join();
+    if(moved){
+      if(view.epoch===previous.epoch&&view.version===previous.version)view.epoch=++room.stage.epoch;
+      room.stageSent=view;
+    }else if(trigger==='tick')return undefined;
+    return ()=>{
+      if(moved)for(const peer of room.peers)if(peer.announced)send(peer.ws,{event:'sharedStage',data:view});
+      const granted=syncDefaultVideos(room,announcing);
+      if((reselected||granted)&&announcing===undefined)reconcileVideo(room);
+    };
+  }
+  function recomputeStage(room:Room,trigger:'tick'|'change'='change'){stageChange(room,trigger)?.();}
+  function syncDefaultVideos(room:Room,announcing?:string){
+    let changed=false;
+    for(const peer of room.peers){
+      const held=peer.defaultVideos;
+      if(!held)continue;
+      if(peer.demand.revision!==0||!peer.grant.actions.includes('subscribe')){peer.defaultVideos=undefined;continue;}
+      const next=new Set(videoDefaults(room,peer));
+      for(const producerId of held){
+        if(next.has(producerId)||!room.videos.has(producerId))continue;
+        changed=true;
+        for(const consumer of peer.consumers.values())if(consumer.producerId===producerId)consumer.close();
+        send(peer.ws,{event:'receiverPolicy',data:{producerId,selected:false}});
+      }
+      for(const producerId of next){
+        if(held.has(producerId)||producerId===announcing)continue;
+        const owner=room.videos.get(producerId);
+        if(!owner)continue;
+        changed=true;
+        send(peer.ws,{event:'receiverPolicy',data:{producerId,connection:owner.grant.connection,selected:true}});
+      }
+      peer.defaultVideos=next;
+    }
+    return changed;
   }
   const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&(isScreenVideo(room,id)||peer.demand.allows(id,kind,()=>videoDefaults(room,peer))));
+  const publicationsFor=(room:Room,peer:Peer)=>Array.from(room.peers).flatMap(p=>p===peer?[]:Array.from(p.producers.values()).flatMap(producer=>producer.closed?[]:[{...describePublication(producer,p),expected:selected(room,peer,producer.id,producer.kind)}]));
+  const defaultRecord=(room:Room,peer:Peer)=>peer.grant.actions.includes('subscribe')&&peer.demand.revision===0?new Set(videoDefaults(room,peer)):undefined;
   function reconcileVideo(room:Room){
     const maximum=new Map<string,number>();
     for(const receiver of room.peers)if(receiver.grant.actions.includes('subscribe')){
@@ -456,7 +497,7 @@ export async function start(
     clearTimeout(peer.timer);
     for (const p of peer.producers.values()) {
       for (const other of room.peers)
-        send(other.ws, { event: "producerClosed", data: { id: p.id } });
+        if (other.announced) send(other.ws, { event: "producerClosed", data: { id: p.id } });
     }
     for (const { transport } of peer.transports.values()) transport.close();
     const drained = peer.drained().catch(() => {});
@@ -1031,9 +1072,8 @@ export async function start(
     });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
-    fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
-    fresh.stageSent=JSON.stringify(stageView(fresh));
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null}};
+    fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh,'tick');},200);fresh.audioTimer.unref();
     return fresh;
   };
   const teardownEmptyRoom=(laneKey:string,room:Room)=>{
@@ -1119,6 +1159,7 @@ export async function start(
           let opId: string | undefined;
           let opKey: string | undefined;
           let opSignaling: SignalingContinuity | undefined;
+          let announceJoin: (() => void) | undefined;
           let opResolve: ((value: unknown) => void) | undefined;
           let opReject: ((error: unknown) => void) | undefined;
           let opPromise: Promise<unknown> | undefined;
@@ -1319,16 +1360,12 @@ export async function start(
                   transcription:room.transcription.state,daily:room.daily.snapshot(),session:g.session,incarnation:g.incarnation,
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
-                  maxVisibleCameras,sharedStage:stageView(room),
+                  maxVisibleCameras,sharedStage:room.stageSent,
                   memberCount:room.peers.size,
                   ...relay,
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
-                  producers: Array.from(room.peers).flatMap((p) =>
-                    p === peer
-                      ? []
-                      : Array.from(p.producers.values()).flatMap(producer=>producer.closed?[]:[{...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}]),
-                  ),
+                  producers: publicationsFor(room,peer),
                   expires_at: g.exp,
                   actions: g.actions,
                   connection: g.connection,
@@ -1382,6 +1419,15 @@ export async function start(
                       }
                     }
                   }
+                }
+                if (joinReply && peer && room) {
+                  const reply = joinReply, joined = peer, joinedRoom = room;
+                  announceJoin = () => {
+                    reply.sharedStage = joinedRoom.stageSent;
+                    reply.producers = publicationsFor(joinedRoom, joined);
+                    joined.announced = true;
+                    joined.defaultVideos = defaultRecord(joinedRoom, joined);
+                  };
                 }
                 return joinReply;
               }catch(e) {
@@ -1521,7 +1567,7 @@ export async function start(
                       if(demoted)room!.captions.remove(connection);
                       room!.captions.authorityChanged(connection);
                     },
-                    producerClosed:(receiver,id)=>send(receiver.ws,{event:'producerClosed',data:{id}}),
+                    producerClosed:(receiver,id)=>{if(receiver.announced)send(receiver.ws,{event:'producerClosed',data:{id}});},
                     receiverEvicted:producerId=>send(ws,{event:'receiverEvicted',data:{producerId}}),
                     barrier:()=>pool.barrier(),
                     reconcile:()=>{reconcileAudio(room!);reconcileVideo(room!);recomputeStage(room!);},
@@ -1532,11 +1578,12 @@ export async function start(
                     expire:()=>expire(peer!,room!,"grant_expired"),
                   });
                   connectionLog("authority_renewed", peer);
+                  peer.defaultVideos=defaultRecord(room,peer);
                   const renewResult:RenewReply = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,
-                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:stageView(room!),
+                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:room.stageSent,
                     memberCount:room.peers.size,
-                    producers:Array.from(room.peers).flatMap(p=>p===peer?[]:Array.from(p.producers.values()).flatMap(producer=>producer.closed?[]:[{...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}])),
+                    producers:publicationsFor(room,peer),
                   };
                   if (receive332) renewResult.separateReceiveKinds = true;
                   return renewResult;
@@ -1566,13 +1613,15 @@ export async function start(
                       throw new AuthError("scope_mismatch", "Transport not owned by connection");
                     return {};
                   }
+                  const closing = owned.direction === "send" ? [...peer.producers].flatMap(([id,p])=>p.closed?[]:[id]) : [];
+                  for(const id of closing) for(const other of room.peers) if(other!==peer&&other.announced) send(other.ws,{event:"producerClosed",data:{id}});
                   owned.transport.close();
                   await pool.barrier();
                   peer.transports.delete(b.transportId);
                   for (const [id,p] of peer.producers) if(p.closed) {
                     peer.signaling?.invalidateResultId("produce", id);
                     peer.producers.delete(id);
-                    for(const other of room.peers) if(other!==peer) send(other.ws,{event:"producerClosed",data:{id}});
+                    if(!closing.includes(id)) for(const other of room.peers) if(other!==peer&&other.announced) send(other.ws,{event:"producerClosed",data:{id}});
                   }
                   for(const [id,c] of peer.consumers) if(c.closed) peer.consumers.delete(id);
                   return {};
@@ -1608,14 +1657,15 @@ export async function start(
                   const publicationRoom=room;
                   p.observer.on('close',()=>{if(p.kind==='audio'){publicationRoom.captions.reconcile();publicationRoom.transcription.reconcile();}publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
                   if(p.kind==='audio'){room.captions.reconcile();room.transcription.reconcile();await peer.shard.observer.addProducer({producerId:p.id});reconcileAudio(room);}
+                  const announceStage=stageChange(room,'change',p.id);
                   for (const other of room.peers)
-                    if (other !== peer)
+                    if (other !== peer && other.announced)
                       send(other.ws, {
                         event: "producer",
                         data: {...describePublication(p,peer),expected:selected(room,other,p.id,p.kind)},
                       });
+                  announceStage?.();
                   reconcileVideo(room);
-                  recomputeStage(room);
                   return { id: p.id };
                 }
                 case "setReceiverDemand": {
@@ -1825,15 +1875,15 @@ export async function start(
                   const p = peer.producers.get(b.producerId);
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
-                  p.close();
-                  peer.signaling?.invalidateResultId("produce", p.id);
-                  peer.producers.delete(p.id);room.audio.remove(p.id);room.publisherDemand.remove(p.id);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                   for (const other of room.peers)
-                    if (other !== peer)
+                    if (other !== peer && other.announced)
                       send(other.ws, {
                         event: "producerClosed",
                         data: { id: p.id },
                       });
+                  p.close();
+                  peer.signaling?.invalidateResultId("produce", p.id);
+                  peer.producers.delete(p.id);room.audio.remove(p.id);room.publisherDemand.remove(p.id);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                   return {};
                 }
                 case "leave":
@@ -1844,6 +1894,7 @@ export async function start(
               }
             }
             })();
+            announceJoin?.();
             if (opId && opKey && opSignaling && opPromise) {
               opSignaling.setReply(opId, opKey, result);
               opSignaling.clearInflight(opId, opPromise);

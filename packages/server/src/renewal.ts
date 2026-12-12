@@ -100,10 +100,10 @@ function closeDeniedMedia<Peer extends Receiver>(
         if (consumer.producerId === id) consumer.close();
       }
     }
+    for (const other of peers) if (other !== publisher) producerClosed(other, id);
     producer.close();
     peer.producers.delete(id);
     stopped = true;
-    for (const other of peers) if (other !== publisher) producerClosed(other, id);
   }
   if (!actions.includes('subscribe')) {
     for (const [id, consumer] of peer.consumers) {
