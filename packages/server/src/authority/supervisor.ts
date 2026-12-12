@@ -24,6 +24,7 @@ const defaultHeartbeatTimeoutMs = 1000;
 const defaultCloseMarginMs = 500;
 const stopMarginMs = 20;
 const confirmDumpTimeoutMs = 2500;
+const confirmRetryDelayMs = 50;
 const expired = () => new Error('flock_deadline_expired');
 
 function configuredMs(name: string, fallback: number, min: number, max: number) {
@@ -52,6 +53,225 @@ type TrackedTarget = Resource | ReservationToken;
 type WorkerControlMessage = {pid: number; started: string} | {pid: number; deadline: number | null};
 type Reply = {resolve: () => void; reject: (error: Error) => void};
 type Registration = {arm: (deadline: number) => Promise<void>};
+type HeapEntry<K> = {deadline: number; key: K};
+type DumpableWorker = Pick<types.Worker, 'dump'>;
+type CloseConfirmWorker = Pick<types.Worker, 'closed' | 'dump'>;
+type DumpState = {
+  active?: Promise<void>;
+  queued?: Promise<void>;
+};
+
+const workerDumps = new WeakMap<DumpableWorker, DumpState>();
+
+export function coalescedWorkerDump(worker: DumpableWorker, timeoutMs: number): Promise<void> {
+  let state = workerDumps.get(worker);
+  if (!state) {
+    state = {};
+    workerDumps.set(worker, state);
+  }
+  const currentState = state;
+  const invokeDump = () => {
+    try {
+      return worker.dump();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  const startDump = (): Promise<void> => {
+    const run = withTimeout(invokeDump(), timeoutMs, 'worker.dump').then(() => {});
+    const trackedRun = run.then(
+      () => {
+        if (currentState.active === trackedRun) currentState.active = undefined;
+      },
+      error => {
+        if (currentState.active === trackedRun) currentState.active = undefined;
+        throw error;
+      },
+    );
+    currentState.active = trackedRun;
+    return trackedRun;
+  };
+  if (!currentState.active && !currentState.queued) {
+    return startDump();
+  }
+  if (!currentState.queued) {
+    const previous = currentState.active!;
+    const queued = previous.catch(() => {}).then(() => {
+      if (currentState.queued === queued) currentState.queued = undefined;
+      return startDump();
+    });
+    currentState.queued = queued;
+  }
+  return currentState.queued;
+}
+
+export class DeadlineTracker<K> {
+  private deadlines = new Map<K, number>();
+  private heap: HeapEntry<K>[] = [];
+
+  get size() {
+    return this.deadlines.size;
+  }
+
+  has(key: K) {
+    return this.deadlines.has(key);
+  }
+
+  get(key: K) {
+    return this.deadlines.get(key);
+  }
+
+  set(key: K, deadline: number) {
+    if (this.deadlines.get(key) === deadline) return;
+    this.deadlines.set(key, deadline);
+    this.push({deadline, key});
+    if (this.heap.length > Math.max(64, this.deadlines.size * 4)) {
+      this.compact();
+    }
+  }
+
+  delete(key: K) {
+    const deleted = this.deadlines.delete(key);
+    if (!deleted) return false;
+    if (this.deadlines.size === 0) {
+      this.heap.length = 0;
+    } else if (this.heap.length > Math.max(64, this.deadlines.size * 4)) {
+      this.compact();
+    }
+    return true;
+  }
+
+  min(): number | null {
+    while (this.heap.length > 0) {
+      const top = this.heap[0]!;
+      if (this.deadlines.get(top.key) === top.deadline) {
+        return top.deadline;
+      }
+      this.pop();
+    }
+    return null;
+  }
+
+  private push(entry: HeapEntry<K>) {
+    const heap = this.heap;
+    let index = heap.length;
+    heap.push(entry);
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+      if (heap[parent]!.deadline <= entry.deadline) break;
+      heap[index] = heap[parent]!;
+      index = parent;
+    }
+    heap[index] = entry;
+  }
+
+  private pop() {
+    const heap = this.heap;
+    const last = heap.pop();
+    if (heap.length === 0 || last === undefined) return;
+    heap[0] = last;
+    this.siftDown(0);
+  }
+
+  private compact() {
+    const entries: HeapEntry<K>[] = [];
+    for (const [key, deadline] of this.deadlines) {
+      entries.push({deadline, key});
+    }
+    this.heap = entries;
+    for (let i = (entries.length >> 1) - 1; i >= 0; i--) {
+      this.siftDown(i);
+    }
+  }
+
+  private siftDown(start: number) {
+    const heap = this.heap;
+    const len = heap.length;
+    const entry = heap[start]!;
+    let index = start;
+    while (true) {
+      const left = (index << 1) + 1;
+      if (left >= len) break;
+      const right = left + 1;
+      let child = left;
+      if (right < len && heap[right]!.deadline < heap[left]!.deadline) {
+        child = right;
+      }
+      if (entry.deadline <= heap[child]!.deadline) break;
+      heap[index] = heap[child]!;
+      index = child;
+    }
+    heap[index] = entry;
+  }
+}
+
+export class CloseConfirmer<K> {
+  private closed = new Set<K>();
+  private scheduled = false;
+  private dumping = false;
+  private retryTimer?: NodeJS.Timeout;
+
+  constructor(
+    private worker: CloseConfirmWorker,
+    private deadlines: DeadlineTracker<K>,
+    private publish: () => Promise<void>,
+    private dumpTimeoutMs = confirmDumpTimeoutMs,
+    private retryDelayMs = confirmRetryDelayMs,
+  ) {}
+
+  confirm(key: K) {
+    if (!this.deadlines.has(key) || this.worker.closed) return;
+    this.closed.add(key);
+    this.scheduleImmediate();
+  }
+
+  private scheduleImmediate() {
+    if (this.scheduled || this.dumping || this.retryTimer || this.worker.closed || this.closed.size === 0) return;
+    this.scheduled = true;
+    setImmediate(() => {
+      this.scheduled = false;
+      this.flush();
+    });
+  }
+
+  private scheduleRetry() {
+    if (this.retryTimer || this.worker.closed || this.closed.size === 0) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.flush();
+    }, this.retryDelayMs).unref();
+  }
+
+  private flush() {
+    if (this.dumping || this.worker.closed || this.closed.size === 0) return;
+    this.dumping = true;
+    const closing = [...this.closed];
+    this.closed.clear();
+    void coalescedWorkerDump(this.worker, this.dumpTimeoutMs).then(
+      () => {
+        this.dumping = false;
+        if (this.worker.closed) {
+          this.closed.clear();
+          return;
+        }
+        for (const key of closing) this.deadlines.delete(key);
+        void this.publish().catch(() => {});
+        if (this.closed.size > 0) this.scheduleImmediate();
+      },
+      () => {
+        this.dumping = false;
+        if (this.worker.closed) {
+          this.closed.clear();
+          return;
+        }
+        for (const key of closing) {
+          if (this.deadlines.has(key)) this.closed.add(key);
+        }
+        if (this.closed.size > 0) this.scheduleRetry();
+      },
+    );
+  }
+}
 const tracked = new WeakMap<types.Transport, {
   resources: Map<string, Registration>;
   reserve: <T extends Resource>(deadline: number, create: () => Promise<T>) => Promise<T>;
@@ -136,15 +356,11 @@ export class AuthoritySupervisor {
     });
     await this.request({pid, started});
 
-    const deadlines = new Map<TrackedTarget, number>();
-    const closed = new Set<TrackedTarget>();
+    const deadlines = new DeadlineTracker<TrackedTarget>();
     let first: number | null = null;
     let acknowledged = Promise.resolve();
-    let confirming = false;
     const publish = () => {
-      let next = Infinity;
-      for (const deadline of deadlines.values()) next = Math.min(next, deadline);
-      const deadline = Number.isFinite(next) ? next : null;
+      const deadline = deadlines.min();
       if (deadline !== first) {
         first = deadline;
         acknowledged = this.request({pid, deadline});
@@ -154,21 +370,8 @@ export class AuthoritySupervisor {
     const configuredCloseMargin = configuredMs('FLOCK_RESOURCE_CLOSE_MARGIN_MS', defaultCloseMarginMs, 75, 5000);
     const adaptiveCloseMargin = (remaining: number) =>
       remaining > 150 ? Math.min(configuredCloseMargin, Math.max(75, Math.floor(remaining * 0.5))) : 75;
-    function confirmClose(key: TrackedTarget) {
-      if (!deadlines.has(key) || worker.closed) return;
-      closed.add(key);
-      if (confirming) return;
-      confirming = true;
-      setImmediate(() => {
-        confirming = false;
-        const closing = [...closed];
-        closed.clear();
-        void withTimeout(worker.dump(), confirmDumpTimeoutMs, 'worker.dump').then(() => {
-          for (const key of closing) deadlines.delete(key);
-          return publish();
-        }).catch(() => {});
-      });
-    }
+    const confirmer = new CloseConfirmer(worker, deadlines, publish);
+    const confirmClose = (key: TrackedTarget) => confirmer.confirm(key);
 
     function watch(resources: Map<string, Registration>, resource: Resource) {
       let timer: NodeJS.Timeout | undefined;

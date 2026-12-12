@@ -126,3 +126,129 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
     rmSync(dir,{recursive:true,force:true});
   }
 });
+
+test('remote TURN credentials use cached async secret without blocking readFileSync', async ({mock}) => {
+  const dir = mkdtempSync(`${tmpdir()}/flock-turn-remote-cache-`);
+  const keys = ['TURN_SECRET_FILE', 'TURN_URLS', 'TURN_HEALTH_URL', 'TURN_HEALTH_FILE'] as const;
+  const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  const freePort = () => new Promise<number>(done => {
+    const s = createNetServer().listen(0, '127.0.0.1', () => {
+      const {port} = s.address() as AddressInfo;
+      s.close(() => done(port));
+    });
+  });
+  const until = async (check: () => boolean, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!check() && Date.now() < end) await setTimeout(25);
+    return check();
+  };
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  try {
+    const secretPath = `${dir}/secret`;
+    writeFileSync(secretPath, 'cached-remote-secret', {mode: 0o600});
+    const port = await freePort();
+    server = createHttpServer((req, res) => {
+      const nonce = new URL(req.url!, 'http://x').searchParams.get('nonce');
+      const body = JSON.stringify({status: 'ready', generation: 'remote-cached', remainingMs: 1500, nonce});
+      res.setHeader('X-Flock-Signature', createHmac('sha256', 'cached-remote-secret').update(body).digest('hex'));
+      res.end(body);
+    }).listen(port, '127.0.0.1');
+
+    process.env.TURN_SECRET_FILE = secretPath;
+    process.env.TURN_URLS = 'turns:turn.example.com:443?transport=tcp';
+    process.env.TURN_HEALTH_FILE = `${dir}/unused`;
+    process.env.TURN_HEALTH_URL = `http://127.0.0.1:${port}/turn-health`;
+
+    const turn = turnAuthority();
+    assert.ok(await until(() => turn.available()), 'remote TURN becomes ready');
+
+    let secretSyncReads = 0;
+    const origRead = fs.readFileSync;
+    const spy = mock.method(fs, 'readFileSync', (...args: Parameters<typeof origRead>) => {
+      if (args[0] === secretPath) secretSyncReads++;
+      return origRead(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const grant: Grant = {
+        v: 1, iss: 'flock-local', aud: 'flock-participant', project: 'alpha', room: 'room',
+        subject: 'alice', jti: 'remote-cache-jti', connection: 'c', session: 's', endpoint: 'alice',
+        actions: ['join'], incarnation: 1, exp: Math.floor(Date.now() / 1000) + 60,
+      };
+      const creds = turn.credentials(grant);
+      assert.equal(creds.iceServers.length, 1);
+      const [ice] = creds.iceServers;
+      assert.equal(ice.credential, createHmac('sha1', 'cached-remote-secret').update(ice.username).digest('base64'));
+      assert.equal(secretSyncReads, 0, 'remote credentials() must not call readFileSync on TURN_SECRET_FILE');
+    } finally {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    }
+  } finally {
+    server?.close();
+    for (const k of keys) {
+      if (previous[k] === undefined) delete process.env[k];
+      else process.env[k] = previous[k];
+    }
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('local TURN burst reuses processAlive cache within 20ms and detects immediate health file changes', ({mock}) => {
+  const dir = mkdtempSync(`${tmpdir()}/flock-turn-local-burst-`);
+  const keys = ['TURN_SECRET_FILE', 'TURN_URLS', 'TURN_HEALTH_URL', 'TURN_HEALTH_FILE'] as const;
+  const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  try {
+    delete process.env.TURN_HEALTH_URL;
+    process.env.TURN_SECRET_FILE = `${dir}/secret`;
+    process.env.TURN_URLS = 'turn:example.com:3478?transport=udp';
+    process.env.TURN_HEALTH_FILE = `${dir}/health`;
+    writeFileSync(`${dir}/secret`, 'local-burst-secret', {mode: 0o600});
+    const fields = readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ');
+    const me = {pid: process.pid, started: fields[19]};
+    const writeHealth = (generation: string, alive = true) => {
+      const boot = bootMs();
+      const proc = alive ? me : {...me, started: '0'};
+      writeFileSync(`${dir}/health`, JSON.stringify({
+        generation, heartbeat: boot, deadline: boot + 1000, processes: [me, proc, me],
+      }), {mode: 0o600});
+    };
+
+    const turn = turnAuthority();
+    const grant: Grant = {
+      v: 1, iss: 'flock-local', aud: 'flock-participant', project: 'alpha', room: 'room',
+      subject: 'alice', jti: 'local-burst-jti', connection: 'c', session: 's', endpoint: 'alice',
+      actions: ['join'], incarnation: 1, exp: Math.floor(Date.now() / 1000) + 60,
+    };
+
+    writeHealth('burst-one', true);
+    let procStatReads = 0;
+    const origRead = fs.readFileSync;
+    const spy = mock.method(fs, 'readFileSync', (...args: Parameters<typeof origRead>) => {
+      if (typeof args[0] === 'string' && args[0].startsWith('/proc/') && args[0].endsWith('/stat')) {
+        procStatReads++;
+      }
+      return origRead(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      for (let i = 0; i < 10; i++) {
+        assert.equal(turn.credentials(grant).iceServers.length, 1);
+      }
+      assert.equal(procStatReads, 3, 'burst with unchanged health file should only probe /proc/<pid>/stat once (3 processes)');
+
+      writeHealth('burst-one', false);
+      assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
+      assert.ok(procStatReads > 3, 'changing health file content must immediately re-check processes');
+    } finally {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    }
+  } finally {
+    for (const k of keys) {
+      if (previous[k] === undefined) delete process.env[k];
+      else process.env[k] = previous[k];
+    }
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
