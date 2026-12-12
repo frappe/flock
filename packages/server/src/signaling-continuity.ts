@@ -25,7 +25,7 @@ export type InflightLookup =
   | {conflict: true}
   | undefined;
 
-export type ContinuityMessage = {event: string; data?: unknown};
+export type ContinuityMessage = {event: string; data?: unknown; seq?: never};
 
 export type PreEncodedBroadcast = {
   encoded: string;
@@ -33,6 +33,7 @@ export type PreEncodedBroadcast = {
 };
 
 export function prepareBroadcast(message: ContinuityMessage): PreEncodedBroadcast {
+  if (Object.hasOwn(message, 'seq')) throw new Error('Continuity message cannot include top-level seq');
   const encoded = JSON.stringify(message);
   return {
     encoded,

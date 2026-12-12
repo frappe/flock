@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {SignalingContinuity, prepareBroadcast, type ContinuityMessage} from '../packages/server/src/signaling-continuity.js';
 import {Daily} from '../packages/server/src/daily.js';
+import {start} from '../packages/server/src/index.js';
 import type {Grant} from '../packages/server/src/auth.js';
 
 function makeGrant(subject: string, role: Grant['role'] = 'member'): Grant {
@@ -47,6 +48,11 @@ test('SignalingContinuity recordPreEncoded produces byte-identical frames and re
   for (let cursor = 0; cursor <= messages.length; cursor++) {
     assert.deepEqual(preEncoded.replay(cursor), direct.replay(cursor));
   }
+
+  assert.throws(
+    () => prepareBroadcast(JSON.parse('{"event":"bad","seq":1}')),
+    /top-level seq/,
+  );
 });
 
 test('Daily incremental poll tallies stay accurate across votes, vote switching, and close', () => {
@@ -92,4 +98,17 @@ test('Daily incremental poll tallies stay accurate across votes, vote switching,
   const snapshotAfterClose = daily.snapshot();
   assert.deepEqual(snapshotAfterClose.polls[0].tallies, [1, 2, 0]);
   assert.equal(snapshotAfterClose.polls[0].closed, true);
+});
+
+test('start rejects invalid FLOCK_WS_PING_MS bounds before opening resources', async () => {
+  const previous = process.env.FLOCK_WS_PING_MS;
+  try {
+    for (const invalid of ['-1', '500', '999', '2147483648', 'abc']) {
+      process.env.FLOCK_WS_PING_MS = invalid;
+      await assert.rejects(() => start(), /FLOCK_WS_PING_MS/);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.FLOCK_WS_PING_MS;
+    else process.env.FLOCK_WS_PING_MS = previous;
+  }
 });

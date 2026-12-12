@@ -25,6 +25,7 @@ const defaultCloseMarginMs = 500;
 const stopMarginMs = 20;
 const confirmDumpTimeoutMs = 2500;
 const confirmRetryDelayMs = 50;
+const confirmRetryMaxDelayMs = 1000;
 const expired = () => new Error('flock_deadline_expired');
 
 function configuredMs(name: string, fallback: number, min: number, max: number) {
@@ -72,14 +73,13 @@ export function coalescedWorkerDump(worker: DumpableWorker, timeoutMs: number): 
   const currentState = state;
   const invokeDump = () => {
     try {
-      return worker.dump();
+      return Promise.resolve(worker.dump()).then(() => {});
     } catch (error) {
       return Promise.reject(error);
     }
   };
   const startDump = (): Promise<void> => {
-    const run = withTimeout(invokeDump(), timeoutMs, 'worker.dump').then(() => {});
-    const trackedRun = run.then(
+    const trackedRun = invokeDump().then(
       () => {
         if (currentState.active === trackedRun) currentState.active = undefined;
       },
@@ -88,21 +88,26 @@ export function coalescedWorkerDump(worker: DumpableWorker, timeoutMs: number): 
         throw error;
       },
     );
+    void trackedRun.catch(() => {});
     currentState.active = trackedRun;
     return trackedRun;
   };
+  let target: Promise<void>;
   if (!currentState.active && !currentState.queued) {
-    return startDump();
+    target = startDump();
+  } else {
+    if (!currentState.queued) {
+      const previous = currentState.active!;
+      const queued = previous.catch(() => {}).then(() => {
+        if (currentState.queued === queued) currentState.queued = undefined;
+        return startDump();
+      });
+      void queued.catch(() => {});
+      currentState.queued = queued;
+    }
+    target = currentState.queued;
   }
-  if (!currentState.queued) {
-    const previous = currentState.active!;
-    const queued = previous.catch(() => {}).then(() => {
-      if (currentState.queued === queued) currentState.queued = undefined;
-      return startDump();
-    });
-    currentState.queued = queued;
-  }
-  return currentState.queued;
+  return withTimeout(target, timeoutMs, 'worker.dump');
 }
 
 export class DeadlineTracker<K> {
@@ -209,6 +214,7 @@ export class CloseConfirmer<K> {
   private closed = new Set<K>();
   private scheduled = false;
   private dumping = false;
+  private failures = 0;
   private retryTimer?: NodeJS.Timeout;
 
   constructor(
@@ -236,10 +242,11 @@ export class CloseConfirmer<K> {
 
   private scheduleRetry() {
     if (this.retryTimer || this.worker.closed || this.closed.size === 0) return;
+    const delayMs = Math.min(confirmRetryMaxDelayMs, this.retryDelayMs * (2 ** Math.min(this.failures - 1, 6)));
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       this.flush();
-    }, this.retryDelayMs).unref();
+    }, delayMs).unref();
   }
 
   private flush() {
@@ -250,6 +257,7 @@ export class CloseConfirmer<K> {
     void coalescedWorkerDump(this.worker, this.dumpTimeoutMs).then(
       () => {
         this.dumping = false;
+        this.failures = 0;
         if (this.worker.closed) {
           this.closed.clear();
           return;
@@ -260,6 +268,7 @@ export class CloseConfirmer<K> {
       },
       () => {
         this.dumping = false;
+        this.failures++;
         if (this.worker.closed) {
           this.closed.clear();
           return;

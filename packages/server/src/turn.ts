@@ -10,7 +10,6 @@ const credentialLifetimeSeconds = 300;
 const remoteProbeMs = 250;
 const remoteTimeoutMs = 1000;
 const remoteMaxValidityMs = 2000;
-const localProcessCacheMs = 20;
 
 function processAlive({pid, started}: {pid: number; started: string}) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || typeof started !== "string") return false;
@@ -24,9 +23,14 @@ export function turnAuthority() {
   const healthFile = process.env.TURN_HEALTH_FILE ?? resolve(repoRoot, ".dev/turn-health.json");
   const urls = (process.env.TURN_URLS ?? "turn:127.0.0.1:3478?transport=udp").split(",");
   const remoteUrl = process.env.TURN_HEALTH_URL;
-  let remote: {generation: string; deadline: number} | undefined;
-  let cachedRemoteSecret: string | undefined;
-  let localCache: {raw: string; generation: string; heartbeat: number; deadline: number; checkedAt: number; alive: boolean} | undefined;
+  let remote: {generation: string; deadline: number; secret: string} | undefined;
+  let localParsed: {
+    raw: string;
+    generation: string;
+    heartbeat: number;
+    deadline: number;
+    processes: {pid: number; started: string}[];
+  } | undefined;
   async function probe(url: string, secretPath: string) {
     const nonce = randomBytes(16).toString("hex");
     const sent = bootMs();
@@ -34,7 +38,6 @@ export function turnAuthority() {
       const response = await fetch(`${url}?nonce=${nonce}`, {signal: AbortSignal.timeout(remoteTimeoutMs)});
       const body = Buffer.from(await response.arrayBuffer());
       const secret = (await readFile(secretPath, "utf8")).trim();
-      cachedRemoteSecret = secret;
       const expected = createHmac("sha256", secret).update(body).digest();
       const signature = Buffer.from(response.headers.get("x-flock-signature") ?? "", "hex");
       if (response.status !== 200 || signature.length !== expected.length || !timingSafeEqual(signature, expected)) {
@@ -44,7 +47,7 @@ export function turnAuthority() {
       const state = JSON.parse(body.toString("utf8"));
       remote = state.nonce === nonce && state.status === "ready" && typeof state.generation === "string" &&
         state.generation && Number.isSafeInteger(state.remainingMs) && state.remainingMs > 0
-        ? {generation: state.generation, deadline: sent + Math.min(state.remainingMs, remoteMaxValidityMs)}
+        ? {generation: state.generation, deadline: sent + Math.min(state.remainingMs, remoteMaxValidityMs), secret}
         : undefined;
     } catch {
     }
@@ -58,34 +61,33 @@ export function turnAuthority() {
     if (remoteUrl) return remote && bootMs() < remote.deadline ? {status: "ready", generation: remote.generation} : {status: "unavailable"};
     try {
       const raw = readFileSync(healthFile, "ascii");
-      const now = bootMs();
-      if (localCache && localCache.raw === raw && now - localCache.checkedAt < localProcessCacheMs) {
-        if (localCache.alive && localCache.heartbeat <= now + 9 && now + 10 < localCache.deadline) {
-          return {status: "ready", generation: localCache.generation};
+      let parsed = localParsed;
+      if (!parsed || parsed.raw !== raw) {
+        const state = JSON.parse(raw);
+        if (typeof state.generation === "string" && state.generation &&
+            Number.isSafeInteger(state.heartbeat) && Number.isSafeInteger(state.deadline) &&
+            Array.isArray(state.processes) && state.processes.length === 3) {
+          parsed = {
+            raw,
+            generation: state.generation,
+            heartbeat: state.heartbeat,
+            deadline: state.deadline,
+            processes: state.processes,
+          };
+          localParsed = parsed;
+        } else {
+          localParsed = undefined;
+          return {status: "unavailable"};
         }
-        return {status: "unavailable"};
       }
-      const state = JSON.parse(raw);
-      if (typeof state.generation === "string" && state.generation &&
-          Number.isSafeInteger(state.heartbeat) && Number.isSafeInteger(state.deadline) &&
-          state.processes?.length === 3) {
-        const alive = state.processes.every(processAlive);
-        localCache = {
-          raw,
-          generation: state.generation,
-          heartbeat: state.heartbeat,
-          deadline: state.deadline,
-          checkedAt: now,
-          alive,
-        };
-        if (alive && state.heartbeat <= now + 9 && now + 10 < state.deadline) {
-          return {status: "ready", generation: state.generation};
+      if (parsed.processes.every(processAlive)) {
+        const now = bootMs();
+        if (parsed.heartbeat <= now + 9 && now + 10 < parsed.deadline) {
+          return {status: "ready", generation: parsed.generation};
         }
-      } else {
-        localCache = undefined;
       }
     } catch {
-      localCache = undefined;
+      localParsed = undefined;
     }
     return {status: "unavailable"};
   }
@@ -101,29 +103,22 @@ export function turnAuthority() {
       const end = Math.min(grant.exp, now + credentialLifetimeSeconds);
       if (end <= now) throw new AuthError("authority_expired", "TURN credential deadline passed");
       const unavailable = {iceServers: [], relayUnavailable: true};
-      let secret: string;
-      if (remoteUrl) {
-        if (!available()) return unavailable;
-        if (cachedRemoteSecret !== undefined) {
-          secret = cachedRemoteSecret;
-        } else {
-          try {
-            secret = readFileSync(secretFile, "utf8").trim();
-          } catch {
-            return unavailable;
-          }
-        }
-      } else {
-        try {
-          secret = readFileSync(secretFile, "utf8").trim();
-        } catch {
-          return unavailable;
-        }
-        if (!available()) return unavailable;
-      }
       const username = `${end}:${grant.project}:${grant.subject}:${grant.jti}`;
+      if (remoteUrl) {
+        const current = remote;
+        if (!current || bootMs() >= current.deadline) return unavailable;
+        const credential = createHmac("sha1", current.secret).update(username).digest("base64");
+        if (remote !== current || bootMs() >= current.deadline) return unavailable;
+        return {iceServers: [{urls, username, credential}]};
+      }
+      let secret: string;
+      try {
+        secret = readFileSync(secretFile, "utf8").trim();
+      } catch {
+        return unavailable;
+      }
       const credential = createHmac("sha1", secret).update(username).digest("base64");
-      if (remoteUrl && !available()) return unavailable;
+      if (!available()) return unavailable;
       return {iceServers: [{urls, username, credential}]};
     },
   };

@@ -147,10 +147,14 @@ test('remote TURN credentials use cached async secret without blocking readFileS
     const secretPath = `${dir}/secret`;
     writeFileSync(secretPath, 'cached-remote-secret', {mode: 0o600});
     const port = await freePort();
+    let serverSecret = 'cached-remote-secret';
+    let serveMalformed = false;
     server = createHttpServer((req, res) => {
       const nonce = new URL(req.url!, 'http://x').searchParams.get('nonce');
-      const body = JSON.stringify({status: 'ready', generation: 'remote-cached', remainingMs: 1500, nonce});
-      res.setHeader('X-Flock-Signature', createHmac('sha256', 'cached-remote-secret').update(body).digest('hex'));
+      const body = serveMalformed
+        ? JSON.stringify({status: 'ready', generation: '', remainingMs: 1500, nonce})
+        : JSON.stringify({status: 'ready', generation: 'remote-cached', remainingMs: 1500, nonce});
+      res.setHeader('X-Flock-Signature', createHmac('sha256', serverSecret).update(body).digest('hex'));
       res.end(body);
     }).listen(port, '127.0.0.1');
 
@@ -180,6 +184,12 @@ test('remote TURN credentials use cached async secret without blocking readFileS
       const [ice] = creds.iceServers;
       assert.equal(ice.credential, createHmac('sha1', 'cached-remote-secret').update(ice.username).digest('base64'));
       assert.equal(secretSyncReads, 0, 'remote credentials() must not call readFileSync on TURN_SECRET_FILE');
+
+      serverSecret = 'rotated-secret';
+      writeFileSync(secretPath, serverSecret, {mode: 0o600});
+      serveMalformed = true;
+      assert.ok(await until(() => !turn.available(), 2000), 'malformed probe withdraws readiness atomically without pairing rotated secret');
+      assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
     } finally {
       spy.mock.restore();
       syncBuiltinESMExports();
@@ -194,8 +204,8 @@ test('remote TURN credentials use cached async secret without blocking readFileS
   }
 });
 
-test('local TURN burst reuses processAlive cache within 20ms and detects immediate health file changes', ({mock}) => {
-  const dir = mkdtempSync(`${tmpdir()}/flock-turn-local-burst-`);
+test('local TURN caches parsed metadata without caching stale process liveness after scanner death', ({mock}) => {
+  const dir = mkdtempSync(`${tmpdir()}/flock-turn-local-liveness-`);
   const keys = ['TURN_SECRET_FILE', 'TURN_URLS', 'TURN_HEALTH_URL', 'TURN_HEALTH_FILE'] as const;
   const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   try {
@@ -203,45 +213,50 @@ test('local TURN burst reuses processAlive cache within 20ms and detects immedia
     process.env.TURN_SECRET_FILE = `${dir}/secret`;
     process.env.TURN_URLS = 'turn:example.com:3478?transport=udp';
     process.env.TURN_HEALTH_FILE = `${dir}/health`;
-    writeFileSync(`${dir}/secret`, 'local-burst-secret', {mode: 0o600});
+    writeFileSync(`${dir}/secret`, 'local-liveness-secret', {mode: 0o600});
     const fields = readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ');
     const me = {pid: process.pid, started: fields[19]};
-    const writeHealth = (generation: string, alive = true) => {
-      const boot = bootMs();
-      const proc = alive ? me : {...me, started: '0'};
-      writeFileSync(`${dir}/health`, JSON.stringify({
-        generation, heartbeat: boot, deadline: boot + 1000, processes: [me, proc, me],
-      }), {mode: 0o600});
-    };
+    const boot = bootMs();
+    writeFileSync(`${dir}/health`, JSON.stringify({
+      generation: 'live-one', heartbeat: boot, deadline: boot + 1000, processes: [me, me, me],
+    }), {mode: 0o600});
 
     const turn = turnAuthority();
     const grant: Grant = {
       v: 1, iss: 'flock-local', aud: 'flock-participant', project: 'alpha', room: 'room',
-      subject: 'alice', jti: 'local-burst-jti', connection: 'c', session: 's', endpoint: 'alice',
+      subject: 'alice', jti: 'local-liveness-jti', connection: 'c', session: 's', endpoint: 'alice',
       actions: ['join'], incarnation: 1, exp: Math.floor(Date.now() / 1000) + 60,
     };
 
-    writeHealth('burst-one', true);
-    let procStatReads = 0;
+    let scannerDead = false;
+    let parseCalls = 0;
+    const origParse = JSON.parse;
     const origRead = fs.readFileSync;
-    const spy = mock.method(fs, 'readFileSync', (...args: Parameters<typeof origRead>) => {
-      if (typeof args[0] === 'string' && args[0].startsWith('/proc/') && args[0].endsWith('/stat')) {
-        procStatReads++;
+    const parseSpy = mock.method(JSON, 'parse', (...args: Parameters<typeof origParse>) => {
+      parseCalls++;
+      return origParse(...args);
+    });
+    const readSpy = mock.method(fs, 'readFileSync', (...args: Parameters<typeof origRead>) => {
+      if (scannerDead && typeof args[0] === 'string' && args[0].startsWith('/proc/') && args[0].endsWith('/stat')) {
+        throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'});
       }
       return origRead(...args);
     });
     syncBuiltinESMExports();
     try {
-      for (let i = 0; i < 10; i++) {
-        assert.equal(turn.credentials(grant).iceServers.length, 1);
-      }
-      assert.equal(procStatReads, 3, 'burst with unchanged health file should only probe /proc/<pid>/stat once (3 processes)');
+      assert.equal(turn.credentials(grant).iceServers.length, 1);
+      assert.equal(turn.credentials(grant).iceServers.length, 1);
+      assert.equal(parseCalls, 1, 'unchanged health file should skip repeated JSON.parse');
 
-      writeHealth('burst-one', false);
-      assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
-      assert.ok(procStatReads > 3, 'changing health file content must immediately re-check processes');
+      scannerDead = true;
+      assert.deepEqual(
+        turn.credentials(grant),
+        {iceServers: [], relayUnavailable: true},
+        'process disappearance must immediately withdraw local TURN issuance even with unchanged health file',
+      );
     } finally {
-      spy.mock.restore();
+      parseSpy.mock.restore();
+      readSpy.mock.restore();
       syncBuiltinESMExports();
     }
   } finally {

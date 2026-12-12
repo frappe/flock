@@ -274,3 +274,78 @@ test('coalescedWorkerDump isolates rejection of active dump from queued callers 
   await coalescedWorkerDump(worker, 2000);
   assert.equal(calls, 4);
 });
+
+test('coalescedWorkerDump enforces independent caller deadlines while preserving native serialization', async () => {
+  let calls = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const gates = [deferred(), deferred()];
+
+  const worker = {
+    async dump() {
+      const idx = calls++;
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {
+        await gates[idx]!.promise;
+        return emptyDump();
+      } finally {
+        inFlight--;
+      }
+    },
+  };
+
+  const first = coalescedWorkerDump(worker, 2000);
+  const startedShort = performance.now();
+  const shortQueued = coalescedWorkerDump(worker, 15);
+  const longQueued = coalescedWorkerDump(worker, 2000);
+
+  await assert.rejects(shortQueued, /timed out after 15ms/);
+  assert.ok(performance.now() - startedShort < 120);
+  assert.equal(calls, 1);
+  assert.equal(maxInFlight, 1);
+
+  const thirdWhileActiveHung = coalescedWorkerDump(worker, 15);
+  await assert.rejects(thirdWhileActiveHung, /timed out after 15ms/);
+  assert.equal(calls, 1);
+  assert.equal(maxInFlight, 1);
+
+  gates[0]!.resolve();
+  await first;
+  await delay(5);
+  assert.equal(calls, 2);
+  assert.equal(maxInFlight, 1);
+
+  gates[1]!.resolve();
+  await longQueued;
+  assert.equal(maxInFlight, 1);
+});
+
+test('CloseConfirmer backs off retries exponentially on repeated failures and resets on success', async () => {
+  const deadlines = new DeadlineTracker<string>();
+  const timestamps: number[] = [];
+  let attempts = 0;
+  const worker = {
+    closed: false,
+    async dump() {
+      timestamps.push(performance.now());
+      attempts++;
+      if (attempts <= 3) throw new Error('still busy');
+      return emptyDump();
+    },
+  };
+  const confirmer = new CloseConfirmer(worker, deadlines, async () => {}, 500, 15);
+  deadlines.set('r1', 1000);
+  confirmer.confirm('r1');
+
+  const end = performance.now() + 1000;
+  while (deadlines.has('r1') && performance.now() < end) {
+    await delay(10);
+  }
+  assert.equal(deadlines.has('r1'), false);
+  assert.equal(attempts, 4);
+  const gap1 = timestamps[1]! - timestamps[0]!;
+  const gap2 = timestamps[2]! - timestamps[1]!;
+  const gap3 = timestamps[3]! - timestamps[2]!;
+  assert.ok(gap3 > gap1, `expected backoff (${gap3}ms > ${gap1}ms, gap2=${gap2}ms)`);
+});
