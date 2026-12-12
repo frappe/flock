@@ -1167,17 +1167,17 @@ export class Call {
     }
     const inventory = await this.sendSignalRequest<MediaInventory>("mediaInventory", {}, timeoutMs);
     if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
-    const ownedProducers = new Set([
-      ...[...this.publications.values()].map(p => p.id),
-      ...protectedProducers,
-    ]);
+    const ownedProducer = (producerId: string) =>
+      protectedProducers.has(producerId) || [...this.publications.values()].some(p => p.id === producerId);
     const liveProducers = new Set<string>(inventory.producers.map(p => p.id));
     for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers])) {
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
-      if (!ownedProducers.has(producerId) && liveProducers.has(producerId)) {
+      if (!ownedProducer(producerId) && liveProducers.has(producerId)) {
         if (this.pendingProducerCloses.has(producerId) || this.sourceTails.size === 0) {
-          await this.sendSignalRequest("closeProducer", {producerId}, timeoutMs).catch(() => {});
-          this.pendingProducerCloses.delete(producerId);
+          try {
+            await this.sendSignalRequest("closeProducer", {producerId}, timeoutMs);
+            this.pendingProducerCloses.delete(producerId);
+          } catch {}
         } else {
           this.deferredPhantomReconcile = true;
         }
@@ -1185,22 +1185,26 @@ export class Call {
         this.pendingProducerCloses.delete(producerId);
       }
     }
-    const ownedConsumers = new Set([
-      ...[...this.consumers.values()].map(c => c.id),
-      ...this.retiredAudio.keys(),
-      ...protectedConsumers,
-    ]);
+    const ownedConsumer = (consumerId: string) => protectedConsumers.has(consumerId) || this.retiredAudio.has(consumerId) ||
+      [...this.consumers.values()].some(c => c.id === consumerId);
     const liveConsumers = new Map<string, string>(
       inventory.consumers.map(c => [c.id, c.producerId]),
     );
     for (const consumerId of new Set([...this.pendingConsumerCloses, ...liveConsumers.keys()])) {
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
       const producerId = liveConsumers.get(consumerId);
+      const queued = this.pendingConsumerCloses.has(consumerId);
       const inFlightSub = producerId !== undefined && this.pendingSubscriptions.has(producerId);
-      if (!ownedConsumers.has(consumerId) && liveConsumers.has(consumerId) && !inFlightSub) {
-        await this.sendSignalRequest("closeConsumer", {consumerId}, timeoutMs).catch(() => {});
+      if (!liveConsumers.has(consumerId) || ownedConsumer(consumerId)) {
+        this.pendingConsumerCloses.delete(consumerId);
+      } else if (queued || !inFlightSub) {
+        try {
+          await this.sendSignalRequest("closeConsumer", {consumerId}, timeoutMs);
+          this.pendingConsumerCloses.delete(consumerId);
+        } catch {
+          if (!queued && epoch === this.recoveryEpoch && this.resumeKey) this.pendingConsumerCloses.add(consumerId);
+        }
       }
-      this.pendingConsumerCloses.delete(consumerId);
     }
     const creatingTransport = [...this.pending.values()].some(p => p.method === "createTransport")
       || this.deferredIdempotent.some(p => p.method === "createTransport");
@@ -1794,7 +1798,7 @@ export class Call {
                   await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
                 } catch (error) {
                   if (generation === this.generation) {
-                    if (this.resumingSignal || (this.resumeKey && error instanceof FinchError && (error.code === 'not_connected' || error.code === 'connection_closed'))) {
+                    if (this.resumingSignal || (this.resumeKey && error instanceof FinchError && (error.code === 'not_connected' || error.code === 'connection_closed' || error.code === 'request_timeout'))) {
                       if (serverId) this.pendingConsumerCloses.add(serverId);
                     } else {
                       this.socket?.close(); this.dispose(); this.reportError(error);
@@ -1978,8 +1982,16 @@ export class Call {
               if(old.readyState==='live'&&!this.retained.has(source))this.retained.set(source,old);
               producer.close();this.emitLocalTracks();
               this.reportError(rollbackError);
-              try {await this.request('closeProducer',{producerId:producer.id});}
-              catch {this.socket?.close();this.dispose();}
+              if(this.resumeKey)this.pendingProducerCloses.add(producer.id);
+              try {await this.request('closeProducer',{producerId:producer.id});this.pendingProducerCloses.delete(producer.id);}
+              catch(closeError){
+                if(generation===this.generation){
+                  if(closeError instanceof AuthorizationError&&closeError.code==='scope_mismatch')this.pendingProducerCloses.delete(producer.id);
+                  else if(!this.resumingSignal&&!(this.resumeKey&&closeError instanceof FinchError&&['not_connected','connection_closed','request_timeout'].includes(closeError.code))){
+                    this.pendingProducerCloses.delete(producer.id);this.socket?.close();this.dispose();
+                  }
+                }
+              }
             }
             throw rollbackError;
           }
