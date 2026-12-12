@@ -104,13 +104,13 @@ export class Spool {
     this.stmt('DELETE FROM restart_tails WHERE identity=?').run(identity);
    }
    if(ownTransaction)this.db.exec('COMMIT'); return body;
-  } catch(e) { if(ownTransaction){this.db.exec('ROLLBACK');this.cursorCount=undefined;}throw e; }
+  } catch(e) { if(ownTransaction){this.cursorCount=undefined;this.db.exec('ROLLBACK');}throw e; }
  }
  appendMany(samples:MeteringSample[]){
   if(!samples.length)return [];
   this.db.exec('BEGIN IMMEDIATE');this.batching=true;
   try{const rows=samples.map(sample=>this.append(sample));this.db.exec('COMMIT');return rows;}
-  catch(error){this.db.exec('ROLLBACK');this.cursorCount=undefined;throw error;}
+  catch(error){this.cursorCount=undefined;this.db.exec('ROLLBACK');throw error;}
   finally{this.batching=false;}
  }
  complete(sample:MeteringSample){
@@ -195,7 +195,7 @@ export class Spool {
      this.stmt('DELETE FROM deferred WHERE id=?').run(row.id);applied++;
     }
     this.db.exec('COMMIT');
-   }catch(error){this.db.exec('ROLLBACK');this.cursorCount=undefined;throw error;}
+   }catch(error){this.cursorCount=undefined;this.db.exec('ROLLBACK');throw error;}
    finally{this.batching=false;}
    if(blocked){this.deferredBlocked=true;return applied;}
    if(rows.length<limit){this.deferredBlocked=false;return applied;}
@@ -270,7 +270,7 @@ export class Spool {
     if(this.cursorCount!==undefined)this.cursorCount-=Number(result.changes);
    }
    this.db.exec('COMMIT');
-  }catch(error){this.db.exec('ROLLBACK');this.cursorCount=undefined;throw error;}
+  }catch(error){this.cursorCount=undefined;this.db.exec('ROLLBACK');throw error;}
  }
  async flushBatch(send:FlushBatchSender, maxBatch=128, keepGoing=()=>true) {
   let keep=false;
@@ -319,7 +319,7 @@ export class Spool {
   this.commitRetirement(candidates,result.retired);
  }
  private drainRestartTails(){
-  while(this.drainDeferred()>0 && !this.deferredBlocked){}
+  this.drainDeferred(8192);
   if(this.stmt('SELECT 1 FROM deferred LIMIT 1').get())return;
   const rows=this.rows<{body:string}>('SELECT body FROM restart_tails');
   if(!rows.length)return;
@@ -330,7 +330,7 @@ export class Spool {
     catch(error){if(error instanceof Error&&error.message==='metering_spool_full')break;throw error;}
    }
    this.db.exec('COMMIT');
-  }catch(error){this.db.exec('ROLLBACK');this.cursorCount=undefined;throw error;}
+  }catch(error){this.cursorCount=undefined;this.db.exec('ROLLBACK');throw error;}
   finally{this.batching=false;}
  }
  finish(source:string){

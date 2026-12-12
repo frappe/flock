@@ -86,7 +86,7 @@ def issue(project, b):
         claims.update(sessions.caption_policy(sid))
         if 'caption_title' in b:
             claims['caption_title'] = sessions.caption_title(b['caption_title'])
-        insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
+        insert('Grant', jti, ignore_links=True, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], UTC).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
@@ -97,7 +97,7 @@ def issue(project, b):
     operation_id = b.get('operation_id', str(uuid.uuid4()))
     expected = b.get('expected_resource_version')
     if expected is None:
-        return execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply)
+        return execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply, ignore_links=True)
     return execute(project, operation_id, dict(kind='issue_grant', payload=b), expected, apply)
 
 def consume(b):
@@ -152,7 +152,7 @@ def consume(b):
             claims['connection'] = previous
             claims['turn_allocated'] = bool(old.turn_allocated)
             return claims
-        insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
+        insert('Connection Intent', claims['connection'], ignore_links=True, project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='intended', expires_at=grant.expires_at,
                turn_allocated=1 if turn_requested else 0)
@@ -161,7 +161,7 @@ def consume(b):
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
         return claims
-    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply)
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply, ignore_links=True)
 
 def admit(b):
     """Single-transaction join admission: consume-grant plus activation.
@@ -222,7 +222,7 @@ def admit(b):
             raise ControlError('authority_expired')
         limits.check_join(grant.project, grant.session, grant.subject, grant.endpoint, turn_requested=turn_requested, policy=policy)
         frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(UTC).replace(tzinfo=None))
-        insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
+        insert('Connection Intent', claims['connection'], ignore_links=True, project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='active', generation=generation,
                expires_at=grant.expires_at, turn_allocated=1 if turn_requested else 0)
@@ -230,7 +230,7 @@ def admit(b):
         from .webhooks import participant
         participant(claims,'participant_joined')
         return claims
-    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence)
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence, ignore_links=True)
 
 def release(b):
     project = name(b.get('project'))
@@ -262,4 +262,4 @@ def release(b):
             participant(leave_claims, 'participant_left')
         frappe.db.set_value('Connection Intent', cid, 'status', 'released')
         return dict(released=True)
-    return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply)
+    return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply, ignore_links=True)

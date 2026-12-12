@@ -4,6 +4,7 @@ import hmac
 import ipaddress
 import json
 import os
+import socket
 import time
 import uuid
 from datetime import datetime, UTC
@@ -22,30 +23,61 @@ def _block_private_webhooks():
 
 def _max_attempts():
     try:
-        return max(1, int(os.environ.get('FLOCK_WEBHOOK_MAX_ATTEMPTS') or 12))
+        return max(1, int(os.environ.get('FLOCK_WEBHOOK_MAX_ATTEMPTS') or 288))
     except ValueError:
-        return 12
+        return 288
+
+
+def _parse_ip_literal(host):
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except OSError:
+        return None
+
+
+def _embedded_ipv4(ip):
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip.teredo is not None:
+        return ip.teredo[1]
+    raw = int(ip)
+    if (raw >> 32) == 0x0064_FF9B_0000_0000_0000_0000 or ((raw >> 32) == 0 and raw > 1):
+        return ipaddress.IPv4Address(raw & 0xFFFFFFFF)
+    return None
+
+
+def _is_always_blocked(ip):
+    if isinstance(ip, ipaddress.IPv4Address):
+        return ip.packed[0] == 0 or ip.is_link_local or ip.is_multicast or ip.packed[0] >= 240
+    if ip.is_unspecified or ip.is_link_local or ip.is_multicast or (int(ip) >> 118) == 0x3FB:
+        return True
+    embedded = _embedded_ipv4(ip)
+    return embedded is not None and _is_always_blocked(embedded)
 
 
 def _validate_webhook_url(url):
     parsed = urlparse(url) if isinstance(url, str) else None
     if not parsed or parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
         raise ControlError('invalid_webhook')
-    if os.environ.get('FLOCK_WEBHOOK_ALLOW_PRIVATE') == '1':
-        return
     host = parsed.hostname.rstrip('.').lower()
     block_private = _block_private_webhooks()
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        if block_private and (host == 'localhost' or host.endswith(('.localhost', '.local', '.internal'))):
-            raise ControlError('invalid_webhook') from None
+    ip = _parse_ip_literal(host)
+    if ip is None:
+        if block_private and ('.' not in host or host in ('localhost', 'localhost.localdomain') or host.endswith(('.localhost', '.local', '.internal'))):
+            raise ControlError('invalid_webhook')
         return
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    if ip.is_unspecified or ip.is_link_local or ip.is_multicast or (ip.is_reserved and not ip.is_loopback):
+    if _is_always_blocked(ip):
         raise ControlError('invalid_webhook')
-    if block_private and not ip.is_global:
+    embedded = _embedded_ipv4(ip)
+    if block_private and (not ip.is_global or (embedded is not None and not embedded.is_global)):
         raise ControlError('invalid_webhook')
 
 
@@ -104,7 +136,7 @@ def participant(claims,kind):
 
 
 def claim(b):
-    if (b or {}).get('housekeeping', True):
+    if (b or {}).get('housekeeping', True) is not False:
         from . import sessions, enforcement, limits
         from .lobby import finish_waiters
         enforcement.reconcile(dict(webhooks=True))
@@ -146,15 +178,13 @@ def claim(b):
 
 
 def ack(b):
-    rows=frappe.db.sql('select name,attempts,lease_token from `tabWebhook Event` where name=%s for update',b.get('id'),as_dict=True)
+    rows=frappe.db.sql('select name,project,attempts,lease_token from `tabWebhook Event` where name=%s for update',b.get('id'),as_dict=True)
     if not rows or rows[0].lease_token!=b.get('token'): raise ControlError('stale_delivery')
     row=rows[0];attempts=row.attempts+1
-    if b.get('ok') is True:
-        delivered=1
-    elif attempts>=_max_attempts() or b.get('dead_letter') is True:
-        delivered=2
-    else:
-        delivered=0
-    frappe.db.set_value('Webhook Event',row.name,dict(delivered=delivered,
+    ok=b.get('ok') is True
+    dead=not ok and attempts>=_max_attempts()
+    frappe.db.set_value('Webhook Event',row.name,dict(delivered=1 if (ok or dead) else 0,dead_lettered=1 if dead else 0,
       attempts=attempts,next_at=time.time()+min(300,2**min(attempts,9)),lease_until=0,lease_token=''))
+    if dead:
+        print(json.dumps(dict(event='webhook_dead_lettered',id=row.name,project=row.project,attempts=attempts)),flush=True)
     return dict(accepted=True)

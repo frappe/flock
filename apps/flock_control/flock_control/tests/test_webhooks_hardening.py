@@ -31,16 +31,28 @@ def test_configure_ssrf_guard(control_site, monkeypatch):
     monkeypatch.delenv('FLOCK_WEBHOOK_ALLOW_PRIVATE', raising=False)
     monkeypatch.delenv('FLOCK_WEBHOOK_BLOCK_PRIVATE', raising=False)
 
-    for blocked in (
+    always_blocked = (
         'http://169.254.169.254/latest/meta-data/',
+        'http://2852039166/latest/meta-data/',
         'http://0.0.0.0/hook',
+        'http://0.1.2.3/hook',
         'http://[fe80::1]/hook',
+        'http://[fec0::1]/hook',
         'http://[::ffff:169.254.169.254]/hook',
-    ):
-        with pytest.raises(ControlError) as exc:
-            webhooks.configure(project, dict(url=blocked, secret=secret))
-        assert exc.value.code == 'invalid_webhook'
+        'http://[64:ff9b::169.254.169.254]/hook',
+        'http://[2002:a9fe:a9fe::]/hook',
+    )
+    for allow_val in (None, '1'):
+        if allow_val is None:
+            monkeypatch.delenv('FLOCK_WEBHOOK_ALLOW_PRIVATE', raising=False)
+        else:
+            monkeypatch.setenv('FLOCK_WEBHOOK_ALLOW_PRIVATE', allow_val)
+        for blocked in always_blocked:
+            with pytest.raises(ControlError) as exc:
+                webhooks.configure(project, dict(url=blocked, secret=secret))
+            assert exc.value.code == 'invalid_webhook'
 
+    monkeypatch.delenv('FLOCK_WEBHOOK_ALLOW_PRIVATE', raising=False)
     assert webhooks.configure(project, dict(url='http://127.0.0.1:9999/hook', secret=secret))['configured'] is True
     assert webhooks.configure(project, dict(url='http://[::1]:9999/hook', secret=secret))['configured'] is True
     assert webhooks.configure(project, dict(url='https://example.invalid/hook', secret=secret))['configured'] is True
@@ -48,11 +60,17 @@ def test_configure_ssrf_guard(control_site, monkeypatch):
     monkeypatch.setenv('FLOCK_WEBHOOK_BLOCK_PRIVATE', '1')
     for blocked in (
         'http://127.0.0.1:9999/hook',
+        'http://2130706433/hook',
+        'http://0x7f.1/hook',
         'http://localhost:9999/hook',
+        'http://localhost.localdomain/hook',
+        'http://metadata/hook',
         'http://app.internal/hook',
         'http://10.0.0.1/hook',
         'http://100.64.0.1/hook',
         'http://[::1]/hook',
+        'http://[64:ff9b::127.0.0.1]/hook',
+        'http://[2002:7f00:1::]/hook',
     ):
         with pytest.raises(ControlError) as exc:
             webhooks.configure(project, dict(url=blocked, secret=secret))
@@ -80,7 +98,8 @@ def test_ack_dead_letters_and_unblocks_room(control_site, monkeypatch):
     claimed2 = [e for e in webhooks.claim(dict(housekeeping=False))['events'] if e['id'] in (ev1, ev2)]
     assert [e['id'] for e in claimed2] == [ev1]
     webhooks.ack(dict(id=ev1, token=claimed2[0]['token'], ok=False))
-    assert frappe.db.get_value('Webhook Event', ev1, 'delivered') == 2
+    dlq = frappe.db.get_value('Webhook Event', ev1, ['delivered', 'dead_lettered'], as_dict=True)
+    assert (dlq.delivered, dlq.dead_lettered) == (1, 1)
 
     claimed3 = [e for e in webhooks.claim(dict(housekeeping=False))['events'] if e['id'] in (ev1, ev2)]
     assert [e['id'] for e in claimed3] == [ev2]

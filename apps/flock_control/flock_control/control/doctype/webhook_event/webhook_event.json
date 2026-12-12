@@ -49,6 +49,12 @@
       "fieldname": "delivered",
       "label": "delivered",
       "fieldtype": "Check"
+    },
+    {
+      "fieldname": "dead_lettered",
+      "label": "dead_lettered",
+      "fieldtype": "Check",
+      "default": "0"
     }
   ],
   "permissions": [],

@@ -105,6 +105,32 @@ def test_bind_and_finish_waiters_skip_unchanged_saves(monkeypatch):
     assert webhooks == [('u2', 'lobby_left')]
     assert json.loads(saves[0])['entries']['k2']['status'] == 'left'
 
+    saves.clear()
+    monkeypatch.setattr(
+        frappe.db,
+        'sql',
+        lambda query, params=None, as_dict=False: [
+            frappe._dict(admission=json.dumps(dict(entries={'k1': dict(status='admitted')})), has_waiting=1)
+        ],
+    )
+    lobby.finish_waiters('p1', 'r1', expired=True)
+    assert len(saves) == 1
+
+
+def test_warm_worker_tolerates_db_failure(monkeypatch):
+    monkeypatch.setenv('FLOCK_CONTROL_REUSE_SESSION', '1')
+    monkeypatch.setattr(frappe.local, '_flock_session_ready', True, raising=False)
+    calls = []
+
+    def fail(reuse):
+        calls.append(reuse)
+        raise RuntimeError('db down')
+
+    monkeypatch.setattr(api, '_ensure_frappe_session', fail)
+    api.warm_worker()
+    assert calls == [True]
+    assert frappe.local._flock_session_ready is False
+
 
 def test_fleet_secret_cache_and_rotation(tmp_path, monkeypatch):
     secret_file = tmp_path / 'fleet-secret'
@@ -128,6 +154,7 @@ def test_fleet_secret_cache_and_rotation(tmp_path, monkeypatch):
     assert len(reads) == 1
 
     st = os.stat(secret_file)
+    time.sleep(0.015)
     secret_file.write_text('secret-two\n')
     os.utime(secret_file, ns=(st.st_atime_ns, st.st_mtime_ns))
 
@@ -148,12 +175,16 @@ def test_fleet_secret_cache_and_rotation(tmp_path, monkeypatch):
         body = b''.join(api.application(environ, start_response))
         return captured['status'], json.loads(body)
 
+    status, payload = call_app('secret-one')
+    assert (status, payload['code']) == ('403 Forbidden', 'invalid_fleet_credentials')
+    assert len(reads) == 3
+
     status, payload = call_app('secret-two')
     assert status == '403 Forbidden'
     assert payload['code'] == 'unsupported_protocol'
-    assert len(reads) == 2
+    assert len(reads) == 3
     assert api._fleet_secret() == 'secret-two'
-    assert len(reads) == 2
+    assert len(reads) == 3
 
     status, payload = call_app('wrong-secret')
     assert status == '403 Forbidden'
