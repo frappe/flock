@@ -108,7 +108,7 @@ export function turnAuthority() {
         const current = remote;
         if (!current || bootMs() >= current.deadline) return unavailable;
         const credential = createHmac("sha1", current.secret).update(username).digest("base64");
-        if (remote !== current || bootMs() >= current.deadline) return unavailable;
+        if (bootMs() >= current.deadline) return unavailable;
         return {iceServers: [{urls, username, credential}]};
       }
       let secret: string;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {SignalingContinuity, prepareBroadcast, type ContinuityMessage} from '../packages/server/src/signaling-continuity.js';
 import {Daily} from '../packages/server/src/daily.js';
 import {start} from '../packages/server/src/index.js';
+import {createProducerStatsCache, type MediaStatRow} from '../packages/server/src/producer-stats-cache.js';
 import type {Grant} from '../packages/server/src/auth.js';
 
 function makeGrant(subject: string, role: Grant['role'] = 'member'): Grant {
@@ -111,4 +112,62 @@ test('start rejects invalid FLOCK_WS_PING_MS bounds before opening resources', a
     if (previous === undefined) delete process.env.FLOCK_WS_PING_MS;
     else process.env.FLOCK_WS_PING_MS = previous;
   }
+});
+
+test('createProducerStatsCache retains native ownership past caller timeouts and applies post-completion TTL', async () => {
+  let clock = 1000;
+  let calls = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let releaseNative!: (rows: MediaStatRow[]) => void;
+
+  const producer = {
+    getStats() {
+      calls++;
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      return new Promise<MediaStatRow[]>(resolve => {
+        releaseNative = rows => {
+          inFlight--;
+          resolve(rows);
+        };
+      });
+    },
+  };
+
+  const cache = createProducerStatsCache(250, 20, () => clock);
+
+  const first = cache.read(producer, true);
+  const second = cache.read(producer, true);
+  assert.equal(calls, 1);
+
+  assert.deepEqual(await first, []);
+  assert.deepEqual(await second, []);
+  assert.equal(calls, 1);
+  assert.equal(inFlight, 1);
+
+  const thirdWhilePending = cache.read(producer, true);
+  assert.equal(calls, 1);
+  assert.equal(maxInFlight, 1);
+
+  clock = 1600;
+  releaseNative([{type: 'inbound-rtp', packetCount: 42, byteCount: 1200, score: 10}]);
+  const thirdResult = await thirdWhilePending;
+  assert.deepEqual(thirdResult, [{type: 'inbound-rtp', packetsReceived: 42, bytesReceived: 1200, score: 10}]);
+
+  clock = 1800;
+  const cachedHit = await cache.read(producer, true);
+  assert.equal(calls, 1);
+  assert.deepEqual(cachedHit, thirdResult);
+
+  clock = 1851;
+  const refreshed = cache.read(producer, true);
+  assert.equal(calls, 2);
+  releaseNative([{type: 'inbound-rtp', packetCount: 60, byteCount: 1800, score: 10}]);
+  assert.deepEqual(await refreshed, [{type: 'inbound-rtp', packetsReceived: 60, bytesReceived: 1800, score: 10}]);
+
+  const uncached = cache.read(producer, false);
+  assert.equal(calls, 3);
+  releaseNative([{type: 'inbound-rtp', packetCount: 70, byteCount: 2100, score: 10}]);
+  assert.deepEqual(await uncached, [{type: 'inbound-rtp', packetsReceived: 70, bytesReceived: 2100, score: 10}]);
 });

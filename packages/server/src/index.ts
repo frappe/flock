@@ -40,6 +40,7 @@ import {
 } from "./auth.js";
 import { turnAuthority } from "./turn.js";
 import { bootMs, coalescedWorkerDump, deadlines, streamDeadlines, deadlineBatch, verifyNative } from "./authority/native.js";
+import { createProducerStatsCache, type MediaStatSummary } from "./producer-stats-cache.js";
 import { metering } from "./metering/gateway.js";
 import { openStallTrace } from "./stall-trace.js";
 type Transport = mediasoup.types.WebRtcTransport;
@@ -104,13 +105,6 @@ type LobbyEnterReply = { status: string; expires_at?: unknown };
 type ScaleTiming = { queueMs: number; admit?: unknown };
 type RoomManageReply = { project: string; subject?: string; role?: Grant['role'] };
 type RoomSummary = { project: string; id: string };
-type MediaStatRow = { type?: unknown; packetCount?: unknown; byteCount?: unknown; score?: unknown };
-type MediaStatSummary = { type: unknown; packetsReceived: unknown; bytesReceived: unknown; score: unknown };
-type ProducerHealthStatsCacheEntry = {
-  inflight?: Promise<MediaStatSummary[]>;
-  value?: MediaStatSummary[];
-  expiresAt: number;
-};
 type RosterMemberInput = Parameters<Roster['change']>[0];
 type JoinReply = {
   transcription: TranscriptionCapture['state'];
@@ -268,55 +262,10 @@ export async function start(
   const rooms = new Map<string, Room>();
   const cameraIngress = new WeakMap<mediasoup.types.Producer, NonNullable<ReturnType<typeof VideoAllocation.watchFirefoxCamera>>>();
   const consumerOrigins = new WeakMap<mediasoup.types.Consumer, Peer>();
-  const producerHealthStatsCache = new WeakMap<mediasoup.types.Producer, ProducerHealthStatsCacheEntry>();
-  const PRODUCER_HEALTH_STATS_TTL_MS = 250;
-  const readCounters = async (media: { getStats(): Promise<MediaStatRow[]> }): Promise<MediaStatSummary[]> => {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const stats: MediaStatRow[] = await Promise.race([
-        media.getStats(),
-        new Promise<MediaStatRow[]>(r => { timer = setTimeout(() => r([]), 1500); }),
-      ]);
-      return stats.map(s => ({ type: s.type, packetsReceived: s.packetCount, bytesReceived: s.byteCount, score: s.score }));
-    } catch {
-      return [];
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  const readProducerCounters = (producer: mediasoup.types.Producer, cached: boolean): Promise<MediaStatSummary[]> => {
-    if (!cached) return readCounters(producer);
-    const now = performance.now();
-    let entry = producerHealthStatsCache.get(producer);
-    if (entry?.inflight) return entry.inflight;
-    if (entry?.value && entry.expiresAt > now) return Promise.resolve(entry.value);
-    if (!entry) {
-      entry = { expiresAt: 0 };
-      producerHealthStatsCache.set(producer, entry);
-    }
-    const current = entry;
-    const inflight = readCounters(producer).then(
-      result => {
-        if (current.inflight === inflight) current.inflight = undefined;
-        if (result.length > 0) {
-          current.value = result;
-          current.expiresAt = performance.now() + PRODUCER_HEALTH_STATS_TTL_MS;
-        } else {
-          current.value = undefined;
-          current.expiresAt = 0;
-        }
-        return result;
-      },
-      error => {
-        if (current.inflight === inflight) current.inflight = undefined;
-        current.value = undefined;
-        current.expiresAt = 0;
-        throw error;
-      },
-    );
-    current.inflight = inflight;
-    return inflight;
-  };
+  const statsCache = createProducerStatsCache(250, 1500);
+  const readCounters = statsCache.readUncached;
+  const readProducerCounters = (producer: mediasoup.types.Producer, cached: boolean): Promise<MediaStatSummary[]> =>
+    statsCache.read(producer, cached);
   const registerProducer = (room: Room, peer: Peer, producer: mediasoup.types.Producer) => {
     peer.producers.set(producer.id, producer);
     room.producersById.set(producer.id, { peer, producer });
@@ -617,8 +566,13 @@ export async function start(
     if(!preserve && !preserveHands && room.daily.forget(peer.grant))dailyBroadcast(room,'hands',room.daily.snapshot().hands);
     peer.releaseHome();
     room.audio.forget(peer.grant.connection);room.audioSlots.delete(peer.grant.connection);
-    for(const [id,entry] of room.producersById)if(entry.peer===peer){room.producersById.delete(id);if(room.videos.get(id)===peer)room.videos.delete(id);room.audio.remove(id);room.publisherDemand.remove(id);}
-    for(const id of peer.producers.keys()){room.audio.remove(id);room.publisherDemand.remove(id);if(room.videos.get(id)===peer)room.videos.delete(id);}
+    for(const id of peer.producers.keys()){
+      const entry=room.producersById.get(id);
+      if(entry&&entry.peer===peer)room.producersById.delete(id);
+      if(room.videos.get(id)===peer)room.videos.delete(id);
+      room.audio.remove(id);
+      room.publisherDemand.remove(id);
+    }
     notifyParticipants(room,peer,true);
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     for(const key of testBlackholes.keys())if(key.startsWith(peer.grant.connection+":"))testBlackholes.delete(key);
@@ -1717,6 +1671,7 @@ export async function start(
                 case "rosterSnapshot": return readRoster!(b);
                 case "rosterDeltas": return room.roster.deltas(b.cursor,Math.max(1,Math.min(64,Number.isSafeInteger(b.limit)?b.limit:64)));
                 case "renew": {
+                  const priorProducers = [...peer.producers.keys()];
                   const {grant:g,relay}=await renewParticipantConnection(peer,room.peers,b.token,{
                     nowBoot:bootMs,nowWall:Date.now,
                     consumeGrant:request=>store.call<Grant>("consume-grant",request),
@@ -1729,7 +1684,7 @@ export async function start(
                     receiverEvicted:producerId=>send(ws,{event:'receiverEvicted',data:{producerId}}),
                     barrier:()=>pool.barrier(),
                     reconcile:()=>{
-                      for(const [id,entry] of room!.producersById)if(entry.peer===peer!&&!peer!.producers.has(id))room!.producersById.delete(id);
+                      for(const id of priorProducers)if(!peer!.producers.has(id)&&room!.producersById.get(id)?.peer===peer!)room!.producersById.delete(id);
                       reconcileAudio(room!);reconcileVideo(room!);recomputeStage(room!);
                     },
                     deadline:deadlines,
@@ -1816,14 +1771,18 @@ export async function start(
                     rtpParameters: b.rtpParameters,
                     appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
                   });
-                  if (!room.peers.has(peer) || peer.transports.get(t.transport.id) !== t || t.transport.closed || p.closed) {
+                  const stillOwned = () => room!.peers.has(peer!) && peer!.transports.get(t.transport.id) === t && !t.transport.closed && !p.closed;
+                  try {
+                    if (!stillOwned()) throw new AuthError("invalid_state", "Connection closed during produce");
+                    if (stallTrace) await stallTrace.watch(p, peer.shard.worker.pid);
+                    if (!stillOwned()) throw new AuthError("invalid_state", "Connection closed during produce");
+                    if (p.kind === 'audio') {
+                      await peer.shard.observer.addProducer({ producerId: p.id });
+                      if (!stillOwned()) throw new AuthError("invalid_state", "Connection closed during produce");
+                    }
+                  } catch (error) {
                     p.close();
-                    throw new AuthError("invalid_state", "Connection closed during produce");
-                  }
-                  if (stallTrace) await stallTrace.watch(p, peer.shard.worker.pid);
-                  if (!room.peers.has(peer) || peer.transports.get(t.transport.id) !== t || t.transport.closed || p.closed) {
-                    p.close();
-                    throw new AuthError("invalid_state", "Connection closed during produce");
+                    throw error;
                   }
                   const ingress = VideoAllocation.watchFirefoxCamera(p, firefoxCamera);
                   if (ingress) cameraIngress.set(p, ingress);
@@ -1833,16 +1792,6 @@ export async function start(
                   p.observer.on('close',()=>{if(p.kind==='audio'){publicationRoom.captions.reconcile();publicationRoom.transcription.reconcile();}publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
                   if(p.kind==='audio'){
                     room.captions.reconcile();room.transcription.reconcile();
-                    try{
-                      await peer.shard.observer.addProducer({producerId:p.id});
-                      if(!room.peers.has(peer)||peer.transports.get(t.transport.id)!==t||t.transport.closed||p.closed)throw new AuthError("invalid_state","Connection closed during produce");
-                    }catch(error){
-                      unregisterProducer(room,peer,p.id,p);
-                      p.close();
-                      room.captions.reconcile();room.transcription.reconcile();
-                      reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
-                      throw error;
-                    }
                     reconcileAudio(room);
                   }
                   const announceStage=stageChange(room,'change',p.id);

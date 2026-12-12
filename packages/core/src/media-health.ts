@@ -269,6 +269,10 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         recvAudio ? this.readStats(recvAudio) : [],
       ]);
       if (!adapters.isCurrent(generation)) return;
+      if (adapters.hidden()) {
+        this.resetForHidden();
+        return;
+      }
       for (const producer of evidence.producers) {
         if (producer.connection === evidence.connection || adapters.policyPaused(producer.id)) continue;
         if (producer.expected === false) {
@@ -287,6 +291,10 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         const rows = receiveRows.length ? receiveRows.filter(row => row.type === 'inbound-rtp'
           && ((row.ssrc !== undefined && ssrcs.has(row.ssrc)) || row.trackIdentifier === consumer.track.id)) : await this.readStats(consumer);
         if (!adapters.isCurrent(generation)) return;
+        if (adapters.hidden()) {
+          this.resetForHidden();
+          return;
+        }
         const rtp = rows.find(row => row.type === 'inbound-rtp');
         const minIngressPackets = consumer.kind === 'video' ? 2 : 5;
         const eligible = !producer.paused && typeof packets === 'number' && typeof previous === 'number' && packets - previous > minIngressPackets;

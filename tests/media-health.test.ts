@@ -386,6 +386,88 @@ test('hiding the document mid-evidence resets baselines before parking on onVisi
   health.reset();
 });
 
+test('hiding the document during receiver stats await suppresses receiver repair and resets baselines', async () => {
+  let hidden = false;
+  let ingressPackets = 0;
+  let statsGate: ReturnType<typeof pending<void>> | undefined;
+  const repairs: string[] = [];
+  const consumers = new Map<string, {
+    id: string;
+    kind: string;
+    track: {id: string; muted: boolean};
+    rtpParameters: {encodings: {ssrc: number}[]};
+    getStats: () => Promise<RTCStatsReport>;
+  }>();
+  consumers.set('remote-video', {
+    id: 'consumer-1',
+    kind: 'video',
+    track: {id: 'track-1', muted: false},
+    rtpParameters: {encodings: [{ssrc: 77}]},
+    getStats: async () => report({type: 'inbound-rtp', ssrc: 77, framesDecoded: 4}),
+  });
+  const recvTransport = {
+    id: 'recv-1',
+    getStats: async () => {
+      if (statsGate) await statsGate.promise;
+      return report({type: 'inbound-rtp', ssrc: 77, framesDecoded: 4});
+    },
+  };
+  const health = new MediaHealth({
+    isCurrent: () => true,
+    isJoined: () => true,
+    hidden: () => hidden,
+    evidence: async () => ({
+      connection: 'local',
+      producers: [{
+        id: 'remote-video',
+        connection: 'remote',
+        kind: 'video',
+        expected: true,
+        paused: false,
+        stats: [{type: 'inbound-rtp', packetsReceived: ingressPackets += 10}],
+      }],
+      consumers: [{id: 'consumer-1', paused: false}],
+    }),
+    publications: () => new Map(),
+    consumers: () => consumers,
+    receiveTransports: () => [recvTransport, undefined],
+    receiveSlot: () => 'recv',
+    sourceActive: () => true,
+    policyPaused: () => false,
+    tombstoned: () => false,
+    subscribe: () => {},
+    closeConsumer: async () => {},
+    repairSender: async () => undefined,
+    repairReceiver: async action => {
+      repairs.push(action);
+      return undefined;
+    },
+    finishSample: () => {},
+    measure: (_id, _phase, work) => work(),
+    observeStats: () => {},
+    onUpdate: () => {},
+    record: () => {},
+    exhausted: () => {},
+  });
+  health.noteSubscription('remote-video');
+
+  for (let i = 0; i < 6; i++) await health.sample(1);
+  assert.deepEqual(repairs, []);
+  assert.equal(health.snapshot()[0].state, 'degraded');
+
+  statsGate = pending<void>();
+  const seventh = health.sample(1);
+  await yieldTurn();
+  hidden = true;
+  statsGate.resolve();
+  statsGate = undefined;
+  await seventh;
+
+  assert.deepEqual(repairs, []);
+  assert.equal(health.snapshot()[0].state, 'unknown');
+  assert.equal(health.snapshot()[0].packets, undefined);
+});
+
 test('MediaHealth.start pauses polling while hidden and resumes immediately when onVisible fires', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
   let hidden = false;
