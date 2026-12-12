@@ -874,6 +874,13 @@ export class Call {
   private exhaustedSubscriptions=new Set<string>();
   private policySelection=new Map<string,boolean>();
   private policyPaused=new Set<string>();
+  private policyEvents=0;
+  private policyStamps=new Map<string,number>();
+  private renewReplyPolicy?:number;
+  private forgetPolicyUntil(stamp:number){
+    for(const id of this.policySelection.keys())if((this.policyStamps.get(id)??0)<=stamp){this.policySelection.delete(id);this.policyStamps.delete(id);}
+    for(const id of this.policyPaused)if(this.policySelection.get(id)!==false)this.policyPaused.delete(id);
+  }
   private demandRevision=0;
   private nextDemandRevision=0;
   private demandConfigured=false;
@@ -940,7 +947,10 @@ export class Call {
               ? new AuthorizationError(m.error.code, m.error.message)
               : new FinchError(m.error.code, m.error.message),
           );
-        else p.resolve(m.result);
+        else {
+          if(p.method==='renew')this.renewReplyPolicy=this.policyEvents;
+          p.resolve(m.result);
+        }
       } else if (m.event === "authorityClosed") {
         const reason = (m.data?.reason ? closureCodes.get(m.data.reason) : undefined) ?? "authority_closed";
         if (reason !== "replacement_unavailable") this.failAuthority(new AuthorizationError(reason, "Participant Connection closed"));
@@ -955,6 +965,7 @@ export class Call {
         const {producerId,selected,connection}=m.data;
         this.clearEvictionTimer(producerId);
         this.policySelection.set(producerId,selected);
+        this.policyStamps.set(producerId,++this.policyEvents);
         if(selected){
           this.policyPaused.delete(producerId);
           const c=this.consumers.get(producerId);
@@ -1002,7 +1013,7 @@ export class Call {
         this.syncDecoderLayer(m.data);
       } else if (m.event === "producerClosed") {
         this.closeRetiredAudio(m.data.id);
-        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);this.subscriptionEvictions.delete(m.data.id);this.clearEvictionTimer(m.data.id);
+        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyStamps.delete(m.data.id);this.policyPaused.delete(m.data.id);this.subscriptionEvictions.delete(m.data.id);this.clearEvictionTimer(m.data.id);
         if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
@@ -1478,6 +1489,7 @@ export class Call {
         const grant = await this.options.recovery.freshGrant("renew");
         if (generation !== this.generation) return;
         this.validateRecoveryGrant(grant);
+        this.renewReplyPolicy=undefined;
         renewed = await this.request<MediaRenewalReply>("renew", {token:grant.token});
         break;
       } catch (error) {
@@ -1489,6 +1501,8 @@ export class Call {
       }
     }
     if (generation !== this.generation) return;
+    const replyPolicy=this.renewReplyPolicy??this.policyEvents;
+    this.renewReplyPolicy=undefined;
     this.authorityExpires = renewed.expires_at;
     this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();
     await renewMedia(renewed,{
@@ -1500,12 +1514,13 @@ export class Call {
       restartIce:transportId=>this.request<types.IceParameters>('restartIce',{transportId}),
       selectionFailed:()=>new FinchError('ice_refresh_failed','Fresh relay path not selected'),
       expand:reply=>this.transports.expand(reply,this.actions,generation,async()=>{
-        this.health.clearSubscriptions();this.registerPublications(reply.producers??[]);
-        for(const p of reply.producers??[])this.queuePublication(p);
+        this.health.clearSubscriptions();this.forgetPolicyUntil(replyPolicy);this.registerPublications(reply.producers??[]);
+        const listed=new Set((reply.producers??[]).map(p=>p.id)),waiting=this.buffered.filter(p=>!listed.has(p.id));this.buffered=[];
+        for(const p of [...(reply.producers??[]),...waiting])this.queuePublication(p);
         await this.subscriptions;
       }),
       restoreSubscriptions:async reply=>{
-        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();
+        this.forgetPolicyUntil(replyPolicy);this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();
         this.registerPublications(reply.producers??[]);
         for(const p of reply.producers??[])this.queuePublication(p);
         await this.subscriptions;
@@ -1537,7 +1552,7 @@ export class Call {
       if(source!=='screen')this.releaseProcessing(source);
     }
     if (!this.actions.has("subscribe")) {
-      this.buffered=[];
+      this.buffered=[];this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();
       for(const [id,c] of this.consumers){c.close();this.onTrackClosed?.(id);}
       this.consumers.clear();this.closeRetiredAudio();this.clearEvictionTimers();
     }
@@ -2223,7 +2238,7 @@ export class Call {
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.lobbyWake?.();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
