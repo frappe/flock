@@ -13,6 +13,13 @@ type SlotState='spawning'|'live'|'evicting'|'dead';
 class ChannelTimeoutError extends Error{}
 const nodeIdentity=process.env.FLOCK_NODE_ID||(hostname()||'local').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,64)||'local';
 
+function configuredCount(name:string,fallback:number){
+ const raw=process.env[name];
+ if(raw===undefined||raw==='')return fallback;
+ const value=Number(raw);
+ if(!Number.isSafeInteger(value)||value<1)throw new Error(`${name} must be a positive integer`);
+ return value;
+}
 function configuredMs(name:string,fallback:number,min:number,max:number){
  const raw=process.env[name];
  if(raw===undefined||raw==='')return fallback;
@@ -66,7 +73,8 @@ const videoStartBitrate = Math.max(300, Math.min(5000, Number(process.env.FLOCK_
 const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2},{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':videoStartBitrate}}];
 const placementSampleMs=250;
 type PlacementCpu={previous?:{at:number;total:number};smoothed?:number;reading?:boolean;busy:boolean};
-type PlacementMetrics={videoConsumers?:(index:number)=>number;cpuPercent?:(index:number)=>number};
+type RoomConsumption={transports:number;video:number};
+type PlacementMetrics={videoConsumers?:(index:number)=>number;cpuPercent?:(index:number)=>number;roomConsumption?:(index:number,room:string)=>RoomConsumption|undefined};
 export type SupervisorLike={available:boolean;close():Promise<void>};
 export type PoolDeps={
  startSupervisor:(onFailure:()=>void)=>Promise<SupervisorLike>;
@@ -79,6 +87,7 @@ export type PoolDeps={
 };
 type PoolOptions={
  base:number;count?:number;roomWorkerParticipantLimit?:number;placementMetrics?:PlacementMetrics;
+ workerVideoBudget?:number;placementAssumedTiles?:number;
  fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;
  channelTimeoutMs?:number;supervisorRestartMs?:number;pauseGraceMs?:number;retryBaseMs?:number;
  onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void;
@@ -86,7 +95,7 @@ type PoolOptions={
 };
 type Slot={
  epoch:number;state:SlotState;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;
- load:number;videoConsumers:number;placementCpu:PlacementCpu;port:number;started:string;
+ load:number;videoConsumers:number;rooms:Map<string,RoomConsumption>;placementCpu:PlacementCpu;port:number;started:string;
  udpStartup:Awaited<ReturnType<typeof verifyUdpGrant>>;consecutiveChannelTimeouts:number;
  probeFlight?:Promise<void>;
 };
@@ -139,7 +148,7 @@ export class ExecutionPool{
  private supervisorRestartMs:number;
  private pauseGraceMs:number;
  private retryBaseMs:number;
- private constructor(private store:Store,private options:PoolOptions & {busyCpuPercent:number;udpPolicy:ReturnType<typeof udpGrantPolicy>}){
+ private constructor(private store:Store,private options:PoolOptions & {busyCpuPercent:number;workerVideoBudget:number;placementAssumedTiles:number;udpPolicy:ReturnType<typeof udpGrantPolicy>}){
   this.deps={...defaultDeps,...options.deps};
   this.channelTimeoutMs=options.channelTimeoutMs??configuredMs('FLOCK_WORKER_CHANNEL_TIMEOUT_MS',2500,500,15000);
   this.supervisorRestartMs=options.supervisorRestartMs??configuredMs('FLOCK_SUPERVISOR_RESTART_MS',2000,0,60000);
@@ -152,8 +161,13 @@ export class ExecutionPool{
   const busyCpuPercent=Number(process.env.FLOCK_WORKER_BUSY_CPU_PERCENT??70);
   if(!Number.isFinite(busyCpuPercent)||busyCpuPercent<=0||busyCpuPercent>100)
    throw Error('FLOCK_WORKER_BUSY_CPU_PERCENT must be a number greater than 0 and at most 100');
+  const workerVideoBudget=options.workerVideoBudget??configuredCount('FLOCK_WORKER_VIDEO_CONSUMER_BUDGET',300);
+  const placementAssumedTiles=options.placementAssumedTiles??configuredCount('FLOCK_PLACEMENT_ASSUMED_TILES',12);
+  if(!Number.isSafeInteger(workerVideoBudget)||workerVideoBudget<1)throw Error('Worker video budget must be a positive safe integer');
+  if(!Number.isSafeInteger(placementAssumedTiles)||placementAssumedTiles<1)throw Error('Placement assumed tiles must be a positive safe integer');
+  if(placementAssumedTiles>workerVideoBudget)throw Error('FLOCK_PLACEMENT_ASSUMED_TILES must not exceed FLOCK_WORKER_VIDEO_CONSUMER_BUDGET');
   const udpPolicy=udpGrantPolicy(options.receive,options.send);
-  const pool=new ExecutionPool(store,{...options,roomWorkerParticipantLimit:limit,busyCpuPercent,udpPolicy});
+  const pool=new ExecutionPool(store,{...options,roomWorkerParticipantLimit:limit,busyCpuPercent,workerVideoBudget,placementAssumedTiles,udpPolicy});
   const count=options.count??Math.max(1,availableParallelism()-1);
   const ports=workerPortPlan(options.base,count,!options.fixture);
   const health=await store.call<{execution_protocols?:number[];execution_cohorts?:boolean}>('health',{});
@@ -344,21 +358,36 @@ export class ExecutionPool{
    const rtc=await worker.createWebRtcServer({listenInfos:[...(this.options.tcp?[{protocol:'tcp' as const,ip:'127.0.0.1',port}]:[]),{protocol:'udp',ip:process.env.RTC_LISTEN_IP??'127.0.0.1',announcedAddress:process.env.RTC_ANNOUNCED_IP??'127.0.0.1',port,recvBufferSize:this.options.receive,sendBufferSize:this.options.send}]});
    const udpStartup=await this.deps.verifyUdp(port,worker.pid,this.options.receive,this.options.send,this.options.udpPolicy);
    if(worker.closed)throw Error('Worker closed before UDP listener qualification');
-   const slot:Slot={epoch,state:'live',worker,rtc,port,load:0,videoConsumers:0,placementCpu:{busy:false},started,udpStartup,consecutiveChannelTimeouts:0};
+   const slot:Slot={epoch,state:'live',worker,rtc,port,load:0,videoConsumers:0,rooms:new Map(),placementCpu:{busy:false},started,udpStartup,consecutiveChannelTimeouts:0};
    worker.observer.on('newrouter',router=>{
+    const room=typeof router.appData?.room==='string'?router.appData.room:undefined;
     router.observer.on('newtransport',transport=>{
+     const endpoint=room!==undefined&&transport.appData?.participant===true;
+     let transportVideo=0;
+     const consumption=(change:number)=>{
+      if(!endpoint)return;
+      const entry=slot.rooms.get(room)??{transports:0,video:0};
+      const before=transportVideo;
+      transportVideo+=change;
+      entry.video+=change;
+      if(!before&&transportVideo)entry.transports++;
+      if(before&&!transportVideo)entry.transports--;
+      if(entry.transports||entry.video)slot.rooms.set(room,entry);else slot.rooms.delete(room);
+     };
      transport.observer.on('newconsumer',consumer=>{
       if(consumer.kind!=='video')return;
-      let active=!consumer.closed&&!consumer.paused&&!consumer.producerPaused;
-      if(active)slot.videoConsumers++;
+      let closed=consumer.closed;
+      let active=!closed&&!consumer.paused&&!consumer.producerPaused;
+      if(active){slot.videoConsumers++;consumption(1);}
       const setActive=(next:boolean)=>{
-       if(active===next)return;
+       if(active===next||(next&&closed))return;
        active=next;
        slot.videoConsumers+=next?1:-1;
+       consumption(next?1:-1);
       };
       consumer.observer.on('pause',()=>setActive(false));
       consumer.observer.on('resume',()=>setActive(true));
-      consumer.observer.once('close',()=>setActive(false));
+      consumer.observer.once('close',()=>{setActive(false);closed=true;});
      });
     });
    });
@@ -463,25 +492,85 @@ export class ExecutionPool{
   const roomKey=JSON.stringify([project,session]);
   let loads=this.roomLoads.get(roomKey);
   if(!loads){loads=new Map();this.roomLoads.set(roomKey,loads);}
-  const least=candidates.reduce((best,current)=>current.s.load<best.s.load?current:best);
-  const eligibleHomes=candidates.filter(({index})=>(loads!.get(index)??0)>0);
-  const home=eligibleHomes.reduce<typeof eligibleHomes[number]|undefined>((best,current)=>!best||(loads!.get(current.index)??0)>(loads!.get(best.index)??0)?current:best,undefined);
-  const videoLoad=({s,index}:typeof least)=>this.options.placementMetrics?.videoConsumers?.(index)??s.videoConsumers;
-  const byVideo=(best:typeof least,current:typeof least)=>{
-   const difference=videoLoad(current)-videoLoad(best);
-   return difference<0||(difference===0&&current.s.load<best.s.load)?current:best;
-  };
   const readCpu=this.options.placementMetrics?.cpuPercent;
   if(readCpu)for(const {s,index} of healthy)this.updatePlacementCpu(s.placementCpu,readCpu(index));
   const nonBusy=candidates.filter(({s})=>!s.placementCpu.busy);
-  const hasRouter=({index}:typeof least)=>this.shards.has(JSON.stringify([project,session,index]));
-  const existing=candidates.filter(hasRouter);
-  const nonBusyHomes=nonBusy.filter(hasRouter);
-  const primary=home??existing[0];
-  let selected=home??least;
-  if(!loads.size&&!existing.length)selected=candidates.reduce(byVideo);
-  else if(nonBusy.length){
-   selected=primary&&!primary.s.placementCpu.busy?primary:(nonBusyHomes.length?nonBusyHomes:nonBusy).reduce(byVideo);
+  const eligible=nonBusy.length?nonBusy:candidates;
+  type Candidate=typeof eligible[number];
+  const {workerVideoBudget:budget,placementAssumedTiles:assumed}=this.options;
+  const consumption=(index:number,room:string):RoomConsumption=>
+   this.options.placementMetrics?.roomConsumption?.(index,room)??this.slots[index].rooms.get(room)??{transports:0,video:0};
+  const roomSize=(room:string)=>{
+   let size=0;
+   const rooms=this.roomLoads.get(room);
+   if(rooms)for(const {index} of healthy)size+=rooms.get(index)??0;
+   return size;
+  };
+  const floorTiles=(room:string)=>Math.min(assumed,2*Math.max(1,roomSize(room)-1));
+  const costs=new Map<string,number>();
+  const joinerCost=(room:string)=>{
+   let cost=costs.get(room);
+   if(cost===undefined){
+    let transports=0,video=0;
+    for(const {index} of healthy){const c=consumption(index,room);transports+=c.transports;video+=c.video;}
+    cost=Math.max(assumed,transports?Math.ceil(video/transports):0);
+    costs.set(room,cost);
+   }
+   return cost;
+  };
+  const roomLoad=({index}:Candidate)=>loads.get(index)??0;
+  const videoLoad=({s,index}:Candidate)=>this.options.placementMetrics?.videoConsumers?.(index)??s.videoConsumers;
+  const effective=new Map<number,number>();
+  const effectiveLoad=(worker:Candidate)=>{
+   let load=effective.get(worker.index);
+   if(load===undefined){
+    let endpointVideo=0,floored=0,reserved=0;
+    for(const [room,rooms] of this.roomLoads){
+     const participants=rooms.get(worker.index)??0;
+     if(!participants)continue;
+     const c=consumption(worker.index,room);
+     endpointVideo+=c.video;
+     floored+=Math.max(c.video,c.transports*floorTiles(room));
+     reserved+=Math.max(0,participants-c.transports)*joinerCost(room);
+    }
+    load=Math.max(0,videoLoad(worker)-endpointVideo)+floored+reserved;
+    effective.set(worker.index,load);
+   }
+   return load;
+  };
+  const lightest=(best:Candidate,current:Candidate)=>{
+   const difference=effectiveLoad(current)-effectiveLoad(best)||videoLoad(current)-videoLoad(best)||current.s.load-best.s.load;
+   return difference<0?current:best;
+  };
+  const cost=joinerCost(roomKey);
+  const fit=eligible.filter(worker=>effectiveLoad(worker)+cost<=budget);
+  const roomHomes=eligible.filter(worker=>roomLoad(worker)>0);
+  const smallHome=2*roomSize(roomKey)<assumed&&roomHomes.length===1&&effectiveLoad(roomHomes[0])<=budget?roomHomes[0]:undefined;
+  let selected:Candidate;
+  if(smallHome&&!fit.includes(smallHome)){
+   selected=smallHome;
+  }else if(fit.length){
+   const homes=fit.filter(worker=>roomLoad(worker)>0);
+   if(homes.length){
+    selected=homes.reduce((best,current)=>{
+     const difference=roomLoad(current)-roomLoad(best);
+     if(difference===0)return lightest(best,current);
+     return difference>0?current:best;
+    });
+   }else{
+    const routers=fit.filter(({index})=>this.shards.has(JSON.stringify([project,session,index])));
+    selected=(routers.length?routers:fit).reduce(lightest);
+   }
+  }else{
+   const lowest=Math.min(...eligible.map(effectiveLoad));
+   const homes=eligible.filter(worker=>roomLoad(worker)>0&&effectiveLoad(worker)<=lowest+cost);
+   selected=homes.length
+    ?homes.reduce(lightest)
+    :eligible.reduce((best,current)=>{
+     const difference=effectiveLoad(current)-effectiveLoad(best)||roomLoad(current)-roomLoad(best);
+     if(difference===0)return lightest(best,current);
+     return difference<0?current:best;
+    });
   }
   const index=selected.index;
   loads.set(index,(loads.get(index)??0)+1);
@@ -492,7 +581,7 @@ export class ExecutionPool{
   let pending=this.shards.get(key);
   if(!pending){
    pending=(async()=>{
-    const router=await slot.worker.createRouter({mediaCodecs:codecs});
+    const router=await slot.worker.createRouter({mediaCodecs:codecs,appData:{room:roomKey}});
     try{
      const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
      const shard:ExecutionShard={id:String(index),generation:randomUUID(),project,session,worker:slot.worker,rtc:slot.rtc,router,observer,lease:0,index,participants:0};
@@ -542,11 +631,12 @@ export class ExecutionPool{
   }
  }
  activeShards(){return [...this.inventory];}
+ placementLoad(){return this.slots.map(s=>({videoConsumers:s.videoConsumers,rooms:Object.fromEntries([...s.rooms].map(([room,c])=>[room,{...c}]))}));}
  unretiredCount(){return this.unretired.size;}
  slotStates(){return this.slots.map((s,index)=>({index,epoch:s.epoch,state:s.state,pid:s.worker.pid,available:s.state==='live'&&!s.worker.closed}));}
  async snapshot(){return Promise.all(this.slots.map(async(s,index)=>{
   const udp={...await udpObservation(s.port,this.options.receive,this.options.send),startup:s.udpStartup};
-  const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,state:s.state,available:s.state==='live'&&!s.worker.closed,udp};
+  const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,videoConsumers:s.videoConsumers,placementBusy:s.placementCpu.busy,state:s.state,available:s.state==='live'&&!s.worker.closed,udp};
   try{
    const [usage,dumps]=await withChannelTimeout(Promise.all([s.worker.getResourceUsage(),Promise.all(Array.from(this.inventory).flatMap(shard=>shard.worker===s.worker&&!shard.router.closed?[shard.router.dump()]:[]))]),this.channelTimeoutMs,'worker.snapshot',this.pauseGraceMs);
    s.consecutiveChannelTimeouts=0;
