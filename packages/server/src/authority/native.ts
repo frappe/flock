@@ -7,7 +7,7 @@ import * as mediasoup from 'mediasoup';
 import {armResource, AuthoritySupervisor} from './supervisor.js';
 import type { types } from 'mediasoup';
 
-export {bootMs, createAuthorizedStream} from './supervisor.js';
+export {bootMs, coalescedWorkerDump, createAuthorizedStream} from './supervisor.js';
 const require = createRequire(import.meta.url);
 const library = dirname(require.resolve('mediasoup'));
 const { verifyMediasoupBindings }: { verifyMediasoupBindings(directory: string): void } =

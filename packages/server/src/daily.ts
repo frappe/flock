@@ -16,11 +16,11 @@ export class Daily {
  private messages:{id:string;connection:string;subject:string;time:number;text:string}[]=[];
  private rates=new Map<string,number[]>();
  private hands=new Map<string,{subject:string;endpoint:string;connection:string;time:number;order:number}>();
- private polls=new Map<string,{id:string;question:string;options:string[];subject:string;connection:string;time:number;closed:boolean;votes:Map<string,number>}>();
+ private polls=new Map<string,{id:string;question:string;options:string[];subject:string;connection:string;time:number;closed:boolean;votes:Map<string,number>;tallies:number[]}>();
  private pinned:typeof this.messages[number]|null=null;
  private order=0;
  private host(g:Grant){if(g.role_policy?!['host','cohost'].includes(g.role??''):!g.actions.includes('moderate_hands'))throw new AuthError('action_denied','Host or cohost required');}
- private pollView(p:NonNullable<ReturnType<typeof this.polls.get>>){const {votes,...view}=p;return {...view,options:[...p.options],tallies:p.options.map((_,i)=>[...votes.values()].filter(v=>v===i).length)};}
+ private pollView(p:NonNullable<ReturnType<typeof this.polls.get>>){const {votes:_votes,...view}=p;return {...view,options:[...p.options],tallies:[...p.tallies]};}
  createPoll(g:Grant,raw:unknown){
   this.host(g);
   const b=inputEntries(raw,'invalid_poll','Provide a question and 2–10 distinct options');
@@ -37,7 +37,7 @@ export class Daily {
   if(!question || !question.trim() || Buffer.byteLength(question)>1024 || options.length<2 || options.length>10 || new Set(options).size!==options.length)throw new AuthError('invalid_poll','Provide a question and 2–10 distinct options');
   this.limit(g,'poll',3,10000);
   if(this.polls.size>=20){const closed=[...this.polls.values()].find(p=>p.closed);if(!closed)throw new AuthError('poll_limit','Close a poll first');this.polls.delete(closed.id);}
-  const poll={id:randomUUID(),question,options,subject:g.subject,connection:g.connection,time:Date.now(),closed:false,votes:new Map<string,number>()};
+  const poll={id:randomUUID(),question,options,subject:g.subject,connection:g.connection,time:Date.now(),closed:false,votes:new Map<string,number>(),tallies:options.map(()=>0)};
   this.polls.set(poll.id,poll);return this.pollView(poll);
  }
  votePoll(g:Grant,raw:unknown){
@@ -48,7 +48,12 @@ export class Daily {
   if(poll.closed)throw new AuthError('poll_closed','Poll is closed');
   const option=b.get('option');
   if(typeof option!=='number'||!Number.isInteger(option)||option<0||option>=poll.options.length)throw new AuthError('invalid_option','Unknown option');
-  this.limit(g,'vote',10,10000);poll.votes.set(g.subject,option);return this.pollView(poll);
+  this.limit(g,'vote',10,10000);
+  const previous=poll.votes.get(g.subject);
+  if(previous!==undefined)poll.tallies[previous]--;
+  poll.votes.set(g.subject,option);
+  poll.tallies[option]++;
+  return this.pollView(poll);
  }
  closePoll(g:Grant,raw:unknown){this.host(g);const b=inputEntries(raw,'invalid_poll','Unknown fields');rejectUnknownKeys(b,new Set(['poll']),'invalid_poll','Unknown fields');const pollId=stringField(b,'poll');const poll=pollId?this.polls.get(pollId):undefined;if(!poll)throw new AuthError('invalid_poll','Unknown poll');this.limit(g,'close_poll',10,10000);poll.closed=true;return this.pollView(poll);}
  pinChat(g:Grant,raw:unknown){this.host(g);const b=inputEntries(raw,'invalid_message','Unknown fields');rejectUnknownKeys(b,new Set(['message']),'invalid_message','Unknown fields');const messageId=stringField(b,'message');const message=b.get('message')===null?null:messageId?this.messages.find(m=>m.id===messageId):undefined;if(message===undefined)throw new AuthError('invalid_message','Unknown message');this.limit(g,'pin',10,10000);this.pinned=message;return message;}

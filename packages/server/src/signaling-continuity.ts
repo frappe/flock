@@ -27,6 +27,19 @@ export type InflightLookup =
 
 export type ContinuityMessage = {event: string; data?: unknown};
 
+export type PreEncodedBroadcast = {
+  encoded: string;
+  prefix: string;
+};
+
+export function prepareBroadcast(message: ContinuityMessage): PreEncodedBroadcast {
+  const encoded = JSON.stringify(message);
+  return {
+    encoded,
+    prefix: encoded.slice(0, -1),
+  };
+}
+
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return '[' + value.map(item => canonicalJson(item)).join(',') + ']';
@@ -53,9 +66,7 @@ export class SignalingContinuity {
   timer?: ReturnType<typeof setTimeout>;
   rebinding = false;
 
-  record(message: ContinuityMessage): string {
-    const seq = ++this.cursor;
-    const frame = JSON.stringify({...message, seq});
+  private pushFrame(seq: number, frame: string): string {
     const bytes = Buffer.byteLength(frame);
     this.frames.push({seq, frame, bytes});
     this.bytes += bytes;
@@ -63,6 +74,16 @@ export class SignalingContinuity {
     while (this.bytes > replayBudget) this.bytes -= this.frames[dropped++].bytes;
     if (dropped) this.frames.splice(0, dropped);
     return frame;
+  }
+
+  record(message: ContinuityMessage): string {
+    const seq = ++this.cursor;
+    return this.pushFrame(seq, JSON.stringify({...message, seq}));
+  }
+
+  recordPreEncoded(prefixWithoutClosingBrace: string): string {
+    const seq = ++this.cursor;
+    return this.pushFrame(seq, `${prefixWithoutClosingBrace},"seq":${seq}}`);
   }
 
   replay(cursor: unknown): string[] | undefined {
