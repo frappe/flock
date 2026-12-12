@@ -14,6 +14,8 @@ type CallInternals = {
     transports: Record<string, unknown>;
   };
   request: (method: string, data?: unknown) => Promise<unknown>;
+  policySelection: Map<string, boolean>;
+  policyPaused: Set<string>;
   consumers: Map<string, {id: string; kind?: string; closed?: boolean; rtpParameters?: unknown}>;
   exhaustedSubscriptions: Set<string>;
   subscriptions: Promise<void>;
@@ -71,7 +73,7 @@ function signaled(f: ReturnType<typeof joinedCall>) {
   const socket: SignalSocket = {readyState: 1, close() {}};
   Reflect.set(f.call, 'socket', socket);
   internals(f.call).bindSignalMessages.call(f.call, socket);
-  return (event: 'receiverEvicted' | 'receiverPolicy' | 'producerClosed', data: {producerId?: string; id?: string; selected?: boolean; connection?: string}) => socket.onmessage?.({data: JSON.stringify({event, data})});
+  return (event: 'receiverEvicted' | 'receiverPolicy' | 'producerClosed' | 'producer', data: {producerId?: string; id?: string; selected?: boolean; connection?: string; kind?: string; expected?: boolean}) => socket.onmessage?.({data: JSON.stringify({event, data})});
 }
 
 test('a policy eviction before resume leaves the startup barrier and resubscribes outside it', async t => {
@@ -235,6 +237,182 @@ test('a routine renewal keeps a delayed eviction resubscription', async t => {
   await settle();
   assert.equal(f.requests.filter(m => m === 'consume').length, 4, 'the speaker is subscribed again after the backoff');
   assert.equal(f.consumers().has('speaker'), true);
+});
+
+test('a stage selection that arrives while a subscribe-granting renewal restarts ICE survives the restore', async t => {
+  const f = joinedCall(t, () => ({}));
+  const signal = signaled(f);
+  Reflect.set(f.call, 'actions', new Set());
+  const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
+  Reflect.set(f.call, 'authorityRoute', route);
+  Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
+  Object.assign(internals(f.call).transports.transports, {recv: {id: 'recv', closed: false,
+    getStats: async () => new Map(), updateIceServers: async () => {}, restartIce: async () => {}}});
+  let iceRestarting!: () => void, releaseIce!: () => void, releaseConsume!: () => void;
+  const restarting = new Promise<void>(resolve => { iceRestarting = resolve; });
+  const ice = new Promise<void>(resolve => { releaseIce = resolve; });
+  const consumeGate = new Promise<void>(resolve => { releaseConsume = resolve; });
+  const request = internals(f.call).request;
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) => {
+    if (method === 'renew') return {actions: ['subscribe'], expires_at: expires, iceServers: [],
+      producers: [{id: 'cam', connection: 'remote', kind: 'video', expected: false}]};
+    if (method === 'restartIce') { iceRestarting(); await ice; return {}; }
+    if (method === 'consume') await consumeGate;
+    return request.call(f.call, method, data);
+  }) as never);
+  const renewal = f.call.renew();
+  await restarting;
+  signal('receiverPolicy', {producerId: 'cam', selected: true, connection: 'remote'});
+  await settle();
+  releaseIce();
+  await settle();
+  releaseConsume();
+  await renewal;
+  clearTimeout(internals(f.call).renewalTimer);
+  await internals(f.call).subscriptions;
+  assert.equal(f.consumers().has('cam'), true, 'the camera granted after the renew reply is consumed');
+});
+
+test('a stage selection from before the renew reply yields to the reply', async t => {
+  const f = joinedCall(t, () => ({}));
+  const signal = signaled(f);
+  Reflect.set(f.call, 'actions', new Set());
+  const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
+  Reflect.set(f.call, 'authorityRoute', route);
+  Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
+  Object.assign(internals(f.call).transports.transports, {recv: {id: 'recv', closed: false}});
+  signal('receiverPolicy', {producerId: 'cam', selected: true, connection: 'remote'});
+  const request = internals(f.call).request;
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) =>
+    method === 'renew' ? {actions: ['subscribe'], expires_at: expires, relayUnavailable: true,
+      producers: [{id: 'cam', connection: 'remote', kind: 'video', expected: false}]} : request.call(f.call, method, data)) as never);
+  await f.call.renew();
+  clearTimeout(internals(f.call).renewalTimer);
+  await internals(f.call).subscriptions;
+  assert.equal(f.requests.includes('consume'), false, 'the reply supersedes the earlier selection');
+});
+
+function renewingCall(t: import('node:test').TestContext, producers: unknown[], held: string[] = []) {
+  const f = joinedCall(t, () => ({}));
+  const signal = signaled(f);
+  Reflect.set(f.call, 'actions', new Set(held));
+  const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
+  Reflect.set(f.call, 'authorityRoute', route);
+  Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
+  Object.assign(internals(f.call).transports.transports, {recv: {id: 'recv', closed: false,
+    getStats: async () => new Map(), updateIceServers: async () => {}, restartIce: async () => {}}});
+  let iceRestarting!: () => void, releaseIce!: () => void;
+  const restarting = new Promise<void>(resolve => { iceRestarting = resolve; });
+  const ice = new Promise<void>(resolve => { releaseIce = resolve; });
+  const request = internals(f.call).request;
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) => {
+    if (method === 'renew') return {actions: ['subscribe'], expires_at: expires, iceServers: [], producers};
+    if (method === 'restartIce') { iceRestarting(); await ice; return {}; }
+    return request.call(f.call, method, data);
+  }) as never);
+  const finish = async (renewal: Promise<void>) => {
+    await renewal;
+    clearTimeout(internals(f.call).renewalTimer);
+    await internals(f.call).subscriptions;
+  };
+  return {f, signal, restarting, releaseIce, finish};
+}
+
+test('a stage deselection that arrives during a renewal\'s ICE restart survives the restore', async t => {
+  const {f, signal, restarting, releaseIce, finish} = renewingCall(t, [{id: 'cam', connection: 'remote', kind: 'video', expected: true}]);
+  const renewal = f.call.renew();
+  await restarting;
+  signal('receiverPolicy', {producerId: 'cam', selected: false, connection: 'remote'});
+  releaseIce();
+  await finish(renewal);
+  assert.equal(f.requests.includes('consume'), false, 'the later deselection wins over the reply');
+});
+
+test('a stage deselection from before the renew reply yields to the reply', async t => {
+  const {f, signal, releaseIce, finish} = renewingCall(t, [{id: 'cam', connection: 'remote', kind: 'video', expected: true}]);
+  signal('receiverPolicy', {producerId: 'cam', selected: false, connection: 'remote'});
+  releaseIce();
+  await finish(f.call.renew());
+  assert.equal(f.consumers().has('cam'), true, 'the reply selects the camera');
+});
+
+test('adding a receive transport on renewal follows the reply and replays later publications', async t => {
+  const f = joinedCall(t, () => ({}));
+  const signal = signaled(f);
+  const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
+  Reflect.set(f.call, 'authorityRoute', route);
+  Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
+  const lifecycle = internals(f.call).transports;
+  const recv = lifecycle.receive();
+  let ready = false;
+  t.mock.method(lifecycle, 'receive', () => (ready ? recv : undefined) as never);
+  t.mock.method(lifecycle as never, 'expand' as never, (async (_reply: unknown, _actions: unknown, _generation: number, added: () => Promise<void>) => {
+    signal('producer', {id: 'late', connection: 'remote', kind: 'video', expected: true});
+    ready = true;
+    await added();
+  }) as never);
+  signal('receiverPolicy', {producerId: 'cam', selected: true, connection: 'remote'});
+  const request = internals(f.call).request;
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) =>
+    method === 'renew' ? {actions: ['subscribe'], expires_at: expires, relayUnavailable: true,
+      producers: [{id: 'cam', connection: 'remote', kind: 'video', expected: false}]} : request.call(f.call, method, data)) as never);
+  await f.call.renew();
+  clearTimeout(internals(f.call).renewalTimer);
+  await internals(f.call).subscriptions;
+  assert.equal(f.consumers().has('cam'), false, 'the reply supersedes the earlier buffered selection');
+  assert.equal(f.consumers().has('late'), true, 'a publication announced after the reply is consumed');
+});
+
+test('a stage selection sent right behind the renew reply on the socket survives the restore', async t => {
+  const f = joinedCall(t, () => ({}));
+  const sent: {id: number; method: string}[] = [];
+  const socket = {readyState: 1, close() {}, send(raw: string) { sent.push(JSON.parse(raw)); }, onmessage: undefined as SignalSocket['onmessage']};
+  Reflect.set(f.call, 'socket', socket);
+  internals(f.call).bindSignalMessages.call(f.call, socket);
+  Reflect.set(f.call, 'actions', new Set());
+  const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
+  Reflect.set(f.call, 'authorityRoute', route);
+  Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
+  Object.assign(internals(f.call).transports.transports, {recv: {id: 'recv', closed: false}});
+  const request = internals(f.call).request;
+  const original = internals(Call.prototype).request;
+  t.mock.method(f.call as never, 'request' as never, ((method: string, data?: unknown) =>
+    method === 'renew' ? original.call(f.call, method, data) : request.call(f.call, method, data)) as never);
+  const renewal = f.call.renew();
+  for (let i = 0; i < 50 && !sent.some(m => m.method === 'renew'); i++) await new Promise(resolve => setImmediate(resolve));
+  const renew = sent.find(m => m.method === 'renew');
+  assert.ok(renew, 'the renew request reached the socket');
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  socket.onmessage?.({data: JSON.stringify({id: renew.id, result: {actions: ['subscribe'], expires_at: expires, relayUnavailable: true,
+    producers: [{id: 'cam', connection: 'remote', kind: 'video', expected: false}]}})});
+  socket.onmessage?.({data: JSON.stringify({event: 'receiverPolicy', data: {producerId: 'cam', selected: true, connection: 'remote'}})});
+  await renewal;
+  clearTimeout(internals(f.call).renewalTimer);
+  await internals(f.call).subscriptions;
+  assert.equal(f.consumers().has('cam'), true, 'a grant in the same turn as the reply is newer than the reply');
+});
+
+test('revoking subscribe forgets every stage selection', async t => {
+  const f = joinedCall(t, () => ({}));
+  const signal = signaled(f);
+  signal('receiverPolicy', {producerId: 'shown', selected: true, connection: 'remote'});
+  signal('receiverPolicy', {producerId: 'hidden', selected: false, connection: 'remote'});
+  const route = {project: 'p', room: 'r', session: 's', incarnation: 1};
+  Reflect.set(f.call, 'authorityRoute', route);
+  Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
+  Object.assign(internals(f.call).transports.transports, {recv: {id: 'recv', closed: false}});
+  const request = internals(f.call).request;
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) =>
+    method === 'renew' ? {actions: [], expires_at: expires, relayUnavailable: true} : request.call(f.call, method, data)) as never);
+  await f.call.renew();
+  clearTimeout(internals(f.call).renewalTimer);
+  assert.equal(internals(f.call).policySelection.size, 0);
+  assert.equal(internals(f.call).policyPaused.size, 0);
 });
 
 test('a superseded eviction backoff cannot bypass the next one', async t => {
