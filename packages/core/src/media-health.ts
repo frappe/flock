@@ -81,6 +81,7 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   isCurrent(generation: number): boolean;
   isJoined(): boolean;
   hidden(): boolean;
+  onVisible?: (resume: () => void) => () => void;
   evidence(): Promise<Evidence>;
   publications(): ReadonlyMap<Source, P>;
   consumers(): ReadonlyMap<string, C>;
@@ -113,6 +114,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   private reads = new WeakMap<StatsSource, Promise<StatsRow[]>>();
   private evidenceSnapshot?: Evidence;
   private timer?: ReturnType<typeof setTimeout>;
+  private stopVisible?: () => void;
   private epoch = 0;
 
   constructor(private readonly adapters: Adapters<Source, P, C>) {}
@@ -143,17 +145,35 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     else if (selected) this.seen.delete(producerId);
   }
 
+  private stopSchedule() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.stopVisible?.();
+    this.stopVisible = undefined;
+  }
+
   reset() {
     ++this.epoch;
-    clearTimeout(this.timer);
+    this.stopSchedule();
     this.paths.clear();
     this.seen.clear();
     this.ingress.clear();
     this.evidenceSnapshot = undefined;
   }
 
+  private resetIfHidden() {
+    if (!this.adapters.hidden()) return false;
+    for (const path of this.paths.values()) {
+      path.flat = path.moving = 0;
+      path.packets = path.healthySince = undefined;
+      if (path.state !== 'exhausted') path.state = 'unknown';
+    }
+    this.ingress.clear();
+    return true;
+  }
+
   start(generation: number) {
-    clearTimeout(this.timer);
+    this.stopSchedule();
     const epoch = ++this.epoch;
     const current = () => epoch === this.epoch && this.adapters.isCurrent(generation);
     const tick = async () => {
@@ -161,8 +181,24 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       const started = performance.now();
       try { await this.adapters.measure('health', 'sample', () => this.sample(generation)); }
       catch { }
-      if (current()) this.adapters.onUpdate();
-      if (current()) this.timer = setTimeout(tick, Math.max(0, 500 - (performance.now() - started)));
+      if (!current()) return;
+      this.resetIfHidden();
+      this.adapters.onUpdate();
+      if (!current()) return;
+      if (this.adapters.hidden() && this.adapters.onVisible) {
+        this.stopVisible?.();
+        let active = true;
+        const stop = this.adapters.onVisible(() => {
+          if (!active || this.adapters.hidden()) return;
+          active = false;
+          this.stopSchedule();
+          if (current()) void tick();
+        });
+        if (active) this.stopVisible = stop;
+        else stop();
+        return;
+      }
+      this.timer = setTimeout(tick, Math.max(0, 500 - (performance.now() - started)));
     };
     this.timer = setTimeout(tick, 500);
   }
@@ -187,26 +223,18 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
 
   async sample(generation: number) {
     const {adapters} = this;
-    if (adapters.hidden()) {
-      for (const path of this.paths.values()) {
-        path.flat = 0;
-        path.moving = 0;
-        path.packets = undefined;
-        if (path.state !== 'exhausted') path.state = 'unknown';
-      }
-      return;
-    }
+    if (this.resetIfHidden()) return;
     const consumers = adapters.consumers(), publications = adapters.publications();
     const inventory = [...consumers];
     let evidence: Evidence | undefined;
     try { evidence = await adapters.evidence(); } catch {}
-    if (!adapters.isCurrent(generation)) return;
+    if (!adapters.isCurrent(generation) || this.resetIfHidden()) return;
     this.evidenceSnapshot = evidence;
 
     for (const [source, producer] of publications) {
       const ingress = sourceCounters(evidence?.producers.find(p => p.id === producer.id)?.stats ?? [], 'inbound-rtp').packetsReceived;
       const rows = typeof ingress === 'number' ? [] : await this.readStats(producer);
-      if (!adapters.isCurrent(generation)) return;
+      if (!adapters.isCurrent(generation) || this.resetIfHidden()) return;
       const sender = sourceCounters(rows, 'outbound-rtp');
       const active = adapters.sourceActive(producer);
       const path = this.observeHealth(producer.id, ingress ?? sender.packetsSent, active, typeof ingress === 'number' ? 'ingress' : 'sender', 'send');
@@ -229,7 +257,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         recv ? this.readStats(recv) : [],
         recvAudio ? this.readStats(recvAudio) : [],
       ]);
-      if (!adapters.isCurrent(generation)) return;
+      if (!adapters.isCurrent(generation) || this.resetIfHidden()) return;
       for (const producer of evidence.producers) {
         if (producer.connection === evidence.connection || adapters.policyPaused(producer.id)) continue;
         if (producer.expected === false) {
@@ -247,7 +275,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         const receiveRows = adapters.receiveSlot(consumer.kind) === 'recv-audio' ? audioRows : videoRows;
         const rows = receiveRows.length ? receiveRows.filter(row => row.type === 'inbound-rtp'
           && ((row.ssrc !== undefined && ssrcs.has(row.ssrc)) || row.trackIdentifier === consumer.track.id)) : await this.readStats(consumer);
-        if (!adapters.isCurrent(generation)) return;
+        if (!adapters.isCurrent(generation) || this.resetIfHidden()) return;
         const rtp = rows.find(row => row.type === 'inbound-rtp');
         const minIngressPackets = consumer.kind === 'video' ? 2 : 5;
         const eligible = !producer.paused && typeof packets === 'number' && typeof previous === 'number' && packets - previous > minIngressPackets;

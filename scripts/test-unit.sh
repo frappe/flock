@@ -10,6 +10,7 @@ exec tsx --test --test-reporter=tap \
   tests/async-spool.test.ts \
   tests/auth.test.ts \
   tests/authority-fencing.test.ts \
+  tests/authority-supervisor.test.ts \
   tests/caption-config.test.ts \
   tests/caption-processor.test.ts \
   tests/caption-room.test.ts \
@@ -43,6 +44,7 @@ exec tsx --test --test-reporter=tap \
   tests/sdk-resilience.test.ts \
   tests/selection-levels.test.ts \
   tests/session.test.ts \
+  tests/sfu-hotpaths.test.ts \
   tests/shared-stage-sdk.test.ts \
   tests/publish-transport-replacement.test.ts \
   tests/subscription-race.test.ts \

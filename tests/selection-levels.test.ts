@@ -62,3 +62,28 @@ test('observed windows retire a missing source on the unchanged ordinary-room de
  assert.deepEqual(selection.select('receiver',ids,300),['a','b','quiet']);
  assert.deepEqual(selection.select('receiver',ids,1100),[],'unknown retention remains bounded');
 });
+
+test('multi-shard observe does not starve cross-shard challengers under 200ms challengerHoldMs',()=>{
+ const selection=new AudioSelection(200,6,800);
+ const ids=['a1','a2','a3','b1'];
+ selection.observe([{id:'a1',db:-10},{id:'a2',db:-20},{id:'a3',db:-30}],0,'shard-a');
+ selection.observe([{id:'b1',db:-60}],0,'shard-b');
+ assert.deepEqual(selection.select('receiver',ids,0),['a1','a2','a3']);
+ selection.observe([{id:'b1',db:-15}],100,'shard-b');
+ assert.deepEqual(selection.select('receiver',ids,100),['a1','a2','a3']);
+ selection.observe([{id:'a1',db:-10},{id:'a2',db:-20},{id:'a3',db:-30}],200,'shard-a');
+ assert.deepEqual(selection.select('receiver',ids,200),['a1','a2','a3']);
+ selection.observe([{id:'a1',db:-10},{id:'a2',db:-20},{id:'a3',db:-30}],300,'shard-a');
+ assert.deepEqual(selection.select('receiver',ids,300),['a1','a2','b1'],'shard-a ticks must not reset shard-b challenger hold progress');
+});
+
+test('multi-shard freshness tracks each shard clock independently while staying bounded',()=>{
+ const selection=new AudioSelection(0,3,300);
+ const ids=['a1','a2','a3','b1'];
+ selection.observe([{id:'a1',db:-10},{id:'a2',db:-20},{id:'a3',db:-30}],0,'shard-a');
+ selection.observe([{id:'b1',db:-60}],0,'shard-b');
+ assert.deepEqual(selection.select('receiver',ids,0),['a1','a2','a3']);
+ selection.observe([{id:'b1',db:-60}],350,'shard-b');
+ assert.deepEqual(selection.select('receiver',ids,350),['a1','a2','a3'],'shard-b ticks do not prematurely age out shard-a speakers');
+ assert.deepEqual(selection.select('receiver',ids,850),['b1'],'unreported shard-a speakers still expire at the absolute freshness bound');
+});

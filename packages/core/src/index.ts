@@ -415,6 +415,7 @@ export class Call {
       }
       try{if(producer)await producer.replaceTrack({track});else this.previews.set(source,track);}
       catch(error){this.releaseProcessing(source,false);if(old)this.processing.set(source,old);throw error;}
+      if(producer)this.releaseActivityMeters(producer.id);
       if(old){this.disposeProcessor(source,old);if(old.track!==raw && old.track!==track)old.track.stop();}
       if(!candidate)this.processing.delete(source);
       this.emitLocalTracks();
@@ -587,6 +588,12 @@ export class Call {
     isCurrent:generation=>generation===this.generation,
     isJoined:()=>this.state==='joined',
     hidden:()=>typeof document!=="undefined" && document.visibilityState==="hidden",
+    onVisible:resume=>{
+      if(typeof document==="undefined")return ()=>{};
+      const onChange=()=>{if(document.visibilityState!=="hidden")resume();};
+      document.addEventListener("visibilitychange",onChange);
+      return ()=>document.removeEventListener("visibilitychange",onChange);
+    },
     evidence:()=>this.request<Evidence>("mediaEvidence",{detail:'health'}),
     publications:()=>this.publications,
     consumers:()=>this.consumers,
@@ -607,7 +614,7 @@ export class Call {
     record:(id,action)=>this.recordHealth(id,action),
     exhausted:()=>this.reportError(new FinchError("media_recovery_exhausted","Media recovery exhausted")),
   });
-  private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
+  private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;ctx?:CanvasRenderingContext2D|null;pixels?:Uint8ClampedArray}>();
   private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
   private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
   private healthPhases: {at:number;endedAt:number;ms:number;activation:number;id:string;phase:string}[] = [];
@@ -686,6 +693,12 @@ export class Call {
     }
     this.reportMedia=this.reportMedia.slice(-64);
   }
+  private releaseActivityMeters(id:string) {
+    const video=this.videoMeters.get(id);
+    if(video){video.video.pause();video.video.srcObject=null;this.videoMeters.delete(id);}
+    const audio=this.meters.get(id);
+    if(audio){void audio.context.close();this.meters.delete(id);}
+  }
   private sourceActive(p:types.Producer): boolean {
     const track=p.track;
     if(!track || track.readyState!=="live" || !track.enabled || track.muted)return false;
@@ -694,15 +707,19 @@ export class Call {
       if(!meter){
         const video=document.createElement("video"),canvas=document.createElement("canvas");
         video.muted=true;video.playsInline=true;video.srcObject=new MediaStream([track]);
-        canvas.width=16;canvas.height=16;meter={video,canvas};this.videoMeters.set(p.id,meter);
+        canvas.width=16;canvas.height=16;meter={video,canvas,ctx:canvas.getContext("2d",{willReadFrequently:true})};this.videoMeters.set(p.id,meter);
         void video.play().catch(()=>{});return false;
       }
       if(meter.video.readyState<2)return false;
       try{
-        const ctx=meter.canvas.getContext("2d",{willReadFrequently:true});if(!ctx)return false;
+        const ctx=meter.ctx??(meter.ctx=meter.canvas.getContext("2d",{willReadFrequently:true}));if(!ctx)return false;
         ctx.drawImage(meter.video,0,0,16,16);
         const pixels=ctx.getImageData(0,0,16,16).data,old=meter.pixels;meter.pixels=pixels;
-        return !!old && pixels.some((v,i)=>i%4!==3 && Math.abs(v-old[i])>12);
+        if(!old)return false;
+        for(let i=0;i<pixels.length;i+=4){
+          if(Math.abs(pixels[i]-old[i])>12 || Math.abs(pixels[i+1]-old[i+1])>12 || Math.abs(pixels[i+2]-old[i+2])>12)return true;
+        }
+        return false;
       }catch{return false;}
     }
     let meter=this.meters.get(p.id);
@@ -713,7 +730,9 @@ export class Call {
     }
     if(meter.context.state!=="running"){void meter.context.resume().catch(()=>{});return false;}
     meter.analyser.getFloatTimeDomainData(meter.values);
-    return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
+    let energy=0;
+    for(let i=0;i<meter.values.length;i++){const v=meter.values[i];energy+=v*v;}
+    return energy/meter.values.length>0.00001;
   }
   private senderRepairs=new Map<types.Producer,{done:Promise<void>;renewed:boolean}>();
   private async repairHealthSender(action:SenderRepair,source:Source,p:types.Producer,track:MediaStreamTrack,generation:number) {
@@ -2314,6 +2333,6 @@ export class Call {
 }
 
 export {MeetingSession, attachTrack} from "./session.js";
-export type {MeetingSnapshot, Participant, RemoteTrack, SessionCall} from "./session.js";
+export type {MeetingSnapshot, Participant, RemoteTrack, SessionCall, SessionMediaHealthRow} from "./session.js";
 
 export type CallOptions = NonNullable<ConstructorParameters<typeof Call>[0]>;

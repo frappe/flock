@@ -121,3 +121,76 @@ test("leaving during pending activation cannot join afterward", async () => {
   assert.equal(joins, 0);
   assert.equal(session.getSnapshot().state, "closed");
 });
+
+test("onMediaHealth omits volatile packets from snapshot while session.mediaHealth() exposes live counters", () => {
+  let live = [{ id: "p1", state: "healthy" as const, attempts: 0, packets: 10, expectedActivity: "active" as const }];
+  const call: any = { state: "joined", mediaHealth: () => live };
+  const session = new MeetingSession(call);
+  let notifications = 0;
+  session.subscribe(() => notifications++);
+
+  call.onMediaHealth(live);
+  assert.deepEqual([notifications, "packets" in session.getSnapshot().mediaHealth[0], session.mediaHealth()[0].packets], [1, false, 10]);
+
+  call.onMediaHealth(live = [{ id: "p1", state: "healthy", attempts: 0, packets: 20, expectedActivity: "active" }]);
+  call.onMediaHealth(live = [{ id: "p1", state: "healthy", attempts: 0, packets: 30, expectedActivity: "active" }]);
+  assert.deepEqual([notifications, session.mediaHealth()[0].packets], [1, 30]);
+
+  call.onMediaHealth([{ id: "p1", state: "degraded", attempts: 0, packets: 30, expectedActivity: "active" }]);
+  assert.equal(notifications, 2);
+  call.onMediaHealth([{ id: "p1", state: "degraded", attempts: 1, packets: 30, expectedActivity: "active" }]);
+  assert.equal(notifications, 3);
+  call.onMediaHealth([{ id: "p1", state: "degraded", attempts: 1, packets: 30, expectedActivity: "unknown" }]);
+  assert.equal(notifications, 4);
+});
+
+test("unrelated snapshot updates preserve strict referential equality on untouched slices", () => {
+  const track = Object.assign(new EventTarget(), { kind: "video" });
+  const call: any = { state: "joined" };
+  const session = new MeetingSession(call);
+  call.onParticipants([{ connection: "c1", subject: "alice" }]);
+  call.onLocalTracks({ camera: track });
+  call.onTrack(track, "pub-1", "c1");
+  call.onPublications([{ id: "pub-1", connection: "c1", kind: "video" }]);
+
+  const before = session.getSnapshot();
+  call.onDaily({ messages: [{ id: "m1", connection: "c1", subject: "alice", text: "hi", at: 1 }], hands: [], reactions: [], polls: [], pinned: null });
+  call.onCaptions({ status: "on", captions: [] });
+  call.onError(new AuthorizationError("forbidden", "Denied"));
+
+  const after = session.getSnapshot();
+  assert.deepEqual(
+    [after.participants === before.participants, after.localTracks === before.localTracks, after.remoteTracks === before.remoteTracks, after.publications === before.publications, after.unreadChat],
+    [true, true, true, true, 1],
+  );
+});
+
+test("remote closure removes the navigator.mediaDevices devicechange listener", async () => {
+  const added = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  const mediaDevices = {
+    addEventListener(type: string, fn: EventListenerOrEventListenerObject) { (added.get(type) ?? added.set(type, new Set()).get(type)!).add(fn); },
+    removeEventListener(type: string, fn: EventListenerOrEventListenerObject) { added.get(type)?.delete(fn); },
+  };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices } });
+  try {
+    const call: any = {
+      state: "idle",
+      async connect() { this.onStateChange(this.state = "connected"); },
+      async join() { this.onStateChange(this.state = "joined"); },
+      async leave() { this.onStateChange(this.state = "closed"); },
+    };
+    const session = new MeetingSession(call);
+    await session.join("ws://fake", { token: "t", project: "p", room: "r", session: "s", incarnation: 1 });
+    assert.equal(added.get("devicechange")?.size, 1);
+    call.onStateChange("closed");
+    assert.equal(added.get("devicechange")?.size, 0);
+    call.onStateChange("joined");
+    assert.equal(added.get("devicechange")?.size, 1);
+    await session.leave();
+    assert.equal(added.get("devicechange")?.size, 0);
+  } finally {
+    if (previousDescriptor) Object.defineProperty(globalThis, "navigator", previousDescriptor);
+    else delete (globalThis as Record<string, unknown>).navigator;
+  }
+});

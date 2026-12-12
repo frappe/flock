@@ -13,6 +13,7 @@ export interface RemoteTrack {
   readonly track: MediaStreamTrack;
   readonly connection?: string;
 }
+export type SessionMediaHealthRow = Omit<ReturnType<Call['mediaHealth']>[number], 'packets'>;
 export interface MeetingSnapshot {
   readonly lobbyRevision?:number;
   readonly admission?:import("./index.js").AdmissionState;
@@ -23,7 +24,7 @@ export interface MeetingSnapshot {
   readonly daily:DailyState;
   readonly unreadChat:number;
   readonly recovery?: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
-  readonly mediaHealth: Readonly<ReturnType<Call['mediaHealth']>>;
+  readonly mediaHealth: readonly SessionMediaHealthRow[];
   readonly publications:readonly RemotePublication[];
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
@@ -33,7 +34,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -89,6 +90,12 @@ export class MeetingSession {
       this.speakerId=deviceId;for(const track of tracks)trackSinks.set(track,deviceId);
     });
   }
+  private deviceChangeBound = false;
+  private bindDeviceChange(active: boolean) {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices || this.deviceChangeBound === active) return;
+    navigator.mediaDevices[active ? "addEventListener" : "removeEventListener"]?.("devicechange", this.deviceChange);
+    this.deviceChangeBound = active;
+  }
   private deviceChange=()=>{void this.devices().then(async devices=>{
     for(const source of ['mic','camera'] as const){const track=this.snapshot.localTracks[source],id=track?.getSettings().deviceId;if(track&&id&&!devices.some(d=>d.deviceId===id))await this.selectDevice(source,'');}
     if(this.speakerId&&!devices.some(d=>d.kind==='audiooutput'&&d.deviceId===this.speakerId))await this.selectSpeaker('');
@@ -116,23 +123,26 @@ export class MeetingSession {
     call.onProcessorError=processorError=>this.update({processorError});
     call.onLobbyChanged=()=>this.update({lobbyRevision:(this.snapshot.lobbyRevision??0)+1});
     call.onAdmission=admission=>this.update({admission});
-    call.onDaily=daily=>{const previous=this.snapshot.daily.messages;const added=daily.messages.filter(m=>!previous.some(p=>p.id===m.id)).length;this.update({daily,unreadChat:daily.messages.length?(this.chatOpen?0:this.snapshot.unreadChat+added):0});};
+    call.onDaily = daily => {
+      const previousIds = new Set(this.snapshot.daily.messages.map(p => p.id));
+      let added = 0; for (const m of daily.messages) if (!previousIds.has(m.id)) added++;
+      this.update({daily, unreadChat: daily.messages.length ? (this.chatOpen ? 0 : this.snapshot.unreadChat + added) : 0});
+    };
     call.onRecoveryChange = recovery => this.update({recovery});
     call.onLocalTracks = localTracks => this.update({localTracks});
     call.onMediaHealth = mediaHealth => {
       const prev = this.snapshot.mediaHealth;
-      if (
-        prev.length === mediaHealth.length &&
-        prev.every((row, i) => {
-          const next = Object.entries(mediaHealth[i]);
-          const cur = Object.entries(row);
-          return cur.length === next.length && cur.every(([k, v], j) => next[j][0] === k && next[j][1] === v);
-        })
-      ) return;
-      this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
+      if (prev.length === mediaHealth.length && prev.every((r, i) => {
+        const n = mediaHealth[i];
+        return r.id === n.id && r.state === n.state && r.attempts === n.attempts && r.expectedActivity === n.expectedActivity;
+      })) return;
+      this.update({mediaHealth: Object.freeze(mediaHealth.map(({id, state, attempts, expectedActivity}) => Object.freeze({id, state, attempts, expectedActivity})))});
     };
     call.onStateChange = (state) => {
-      if (state === "closed") {
+      if (state === "joined") {
+        this.bindDeviceChange(true);
+      } else if (state === "closed") {
+        this.bindDeviceChange(false);
         this.update({
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
@@ -173,16 +183,10 @@ export class MeetingSession {
     this.snapshot = Object.freeze({
       ...this.snapshot,
       ...patch,
-      publications:patch.publications?Object.freeze(patch.publications.map(p=>Object.freeze({...p}))):this.snapshot.publications,
-      participants: Object.freeze([
-        ...(patch.participants ?? this.snapshot.participants),
-      ]),
-      localTracks: Object.freeze({
-        ...(patch.localTracks ?? this.snapshot.localTracks),
-      }),
-      remoteTracks: Object.freeze([
-        ...(patch.remoteTracks ?? this.snapshot.remoteTracks),
-      ]),
+      publications: patch.publications ? Object.freeze(patch.publications.map(p => Object.freeze({ ...p }))) : this.snapshot.publications,
+      participants: patch.participants ? Object.freeze([...patch.participants]) : this.snapshot.participants,
+      localTracks: patch.localTracks ? Object.freeze({ ...patch.localTracks }) : this.snapshot.localTracks,
+      remoteTracks: patch.remoteTracks ? Object.freeze([...patch.remoteTracks]) : this.snapshot.remoteTracks,
       visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
       sharedStage: "sharedStage" in patch ? patch.sharedStage : this.snapshot.sharedStage,
     });
@@ -255,8 +259,8 @@ export class MeetingSession {
           );
         }
         await this.call.join(resolvedGrant);
-        if(typeof navigator!=="undefined")navigator.mediaDevices?.addEventListener?.("devicechange",this.deviceChange);
-        if(activation!==this.activation)throw new FinchError("activation_cancelled","Activation was cancelled");
+        if (activation !== this.activation) { this.bindDeviceChange(false); throw new FinchError("activation_cancelled", "Activation was cancelled"); }
+        this.bindDeviceChange(true);
         this.update({ visibleCameraLimit: this.visibleCameraLimit, sharedStage: this.call.sharedStage });
       });
     } finally {
@@ -270,9 +274,11 @@ export class MeetingSession {
     return this.action(async () => {
       if (!enabled) {
         await this.call.unpublish(source);
-        const tracks = { ...this.snapshot.localTracks };
-        delete tracks[source];
-        this.update({ localTracks: tracks });
+        if (this.snapshot.localTracks[source] !== undefined) {
+          const tracks = { ...this.snapshot.localTracks };
+          delete tracks[source];
+          this.update({ localTracks: tracks });
+        }
         return;
       }
       const activation=this.activation;
@@ -289,9 +295,11 @@ export class MeetingSession {
         },
         { once: true },
       );
-      this.update({
-        localTracks: { ...this.snapshot.localTracks, [source]: track },
-      });
+      if (this.snapshot.localTracks[source] !== track) {
+        this.update({
+          localTracks: { ...this.snapshot.localTracks, [source]: track },
+        });
+      }
     });
   }
   async selectDevice(source: "mic" | "camera", deviceId: string) {
@@ -301,13 +309,14 @@ export class MeetingSession {
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
-    if(typeof navigator!=="undefined")navigator.mediaDevices?.removeEventListener?.("devicechange",this.deviceChange);
+    this.bindDeviceChange(false);
     this.activation++;
     this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());
   inboundStats = () => this.call.inboundStats();
+  mediaHealth = () => this.call.mediaHealth?.() ?? [];
 }
 const playbackDocuments = new WeakMap<Document, { add: (resume: (interaction: boolean) => void) => () => void }>();
 function ownPlaybackEvents(document: Document, resume: (interaction: boolean) => void) {

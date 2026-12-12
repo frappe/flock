@@ -19,7 +19,15 @@ function fixture() {
   let captureActive = true;
   let sampleIngress = true;
   let hidden = false;
+  let senderIngress = 100;
   let nativeSenderReads = 0;
+  let evidenceCalls = 0;
+  let updates = 0;
+  let sourceActiveCalls = 0;
+  let visibleListener: (() => void) | undefined;
+  let visibleRegs = 0;
+  let visibleCleanups = 0;
+  let waitForReceiveStats: (() => Promise<void>) | undefined;
   const actions: [string, string][] = [];
   const errors: Error[] = [];
   const wire: string[] = [];
@@ -48,14 +56,17 @@ function fixture() {
   }
   const primary = {
     id: 'primary-transport',
-    getStats: async () => report({type: 'inbound-rtp', ssrc: 43, framesDecoded: 80}, {type: 'inbound-rtp', ssrc: 42, framesDecoded: 4}),
+    getStats: async () => {
+      if (waitForReceiveStats) await waitForReceiveStats();
+      return report({type: 'inbound-rtp', ssrc: 43, framesDecoded: 80}, {type: 'inbound-rtp', ssrc: 42, framesDecoded: 4});
+    },
   };
   const evidence = () => ({
     connection: 'local',
     producers: [
       ...[...publications.values()].map((p): ProducerEvidence => ({
         id: p.id, connection: 'local', kind: 'video',
-        stats: sampleIngress ? [{type: 'inbound-rtp', packetsReceived: 100}] : [],
+        stats: sampleIngress ? [{type: 'inbound-rtp', packetsReceived: senderIngress}] : [],
       })),
       ...[...consumers.keys()].map((id): ProducerEvidence => ({
         id, connection: 'remote', kind: 'video', expected: selected, paused,
@@ -70,12 +81,17 @@ function fixture() {
     isCurrent: candidate => candidate === generation,
     isJoined: () => true,
     hidden: () => hidden,
-    evidence: () => readEvidence(),
+    onVisible: resume => {
+      visibleRegs++;
+      visibleListener = resume;
+      return () => { visibleCleanups++; if (visibleListener === resume) visibleListener = undefined; };
+    },
+    evidence: () => { evidenceCalls++; return readEvidence(); },
     publications: () => publications,
     consumers: () => consumers,
     receiveTransports: () => [primary, undefined],
     receiveSlot: () => 'recv',
-    sourceActive: () => captureActive,
+    sourceActive: () => { sourceActiveCalls++; return captureActive; },
     policyPaused: () => policyPaused,
     tombstoned: () => false,
     subscribe: p => {wire.push('subscribe ' + p.id); health.noteSubscription(p.id);},
@@ -102,7 +118,7 @@ function fixture() {
     finishSample: () => {},
     measure: (_id, _phase, work) => work(),
     observeStats: () => {},
-    onUpdate: () => {},
+    onUpdate: () => { updates++; },
     record: (id, action) => actions.push([id, action]),
     exhausted: () => {errors.push(Object.assign(Error('Media recovery exhausted'), {code: 'media_recovery_exhausted'}));},
   });
@@ -111,6 +127,10 @@ function fixture() {
     startSender: () => publications.set('camera', sender()),
     startReceiver: (id?: string) => {paused = false; consumers.set('remote-publication', receiver(id)); health.noteSubscription('remote-publication');},
     waitForRecreation: (wait: typeof waitForRecreation) => {waitForRecreation = wait;},
+    waitForReceiveStats: (wait?: () => Promise<void>) => {waitForReceiveStats = wait;},
+    senderIngress: (n: number) => {senderIngress = n;},
+    visible: () => ({listener: visibleListener, regs: visibleRegs, cleanups: visibleCleanups}),
+    counts: () => ({evidence: evidenceCalls, updates, sourceActive: sourceActiveCalls}),
     step: async (n = 1) => {for (let i = 0; i < n; i++) await health.sample(generation);},
     ingress: (value: boolean) => {sampleIngress = value;},
     busy: () => {busy = true;},
@@ -254,4 +274,83 @@ test('recreation from a superseded activation leaves the new Consumer repair bud
   assert.equal(f.health.snapshot()[0].attempts, 0);
   await f.step();
   assert.deepEqual(f.wire, ['request_keyframe', 'recreate_consumer', 'request_keyframe']);
+});
+
+test('advancing sender packets alone never establish capture activity when sourceActive is false', async () => {
+  const f = fixture();
+  f.startSender();
+  f.activity(false);
+  for (let i = 1; i <= 4; i++) {
+    f.senderIngress(100 + i);
+    await f.step();
+    assert.deepEqual([f.health.snapshot()[0].state, f.health.snapshot()[0].expectedActivity], ['unknown', 'unknown']);
+  }
+  assert.equal(f.counts().sourceActive, 4);
+});
+
+test('hiding the document mid-evidence resets baselines before parking on onVisible', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const f = fixture();
+  f.startSender();
+  f.health.start(1);
+  for (let i = 0; i < 6; i++) { t.mock.timers.tick(500); await yieldTurn(); }
+  assert.deepEqual([f.wire, f.health.snapshot()[0].state], [[], 'degraded']);
+
+  const gate = pending<void>();
+  f.receiveEvidence(async () => { await gate.promise; return f.evidence(); });
+  t.mock.timers.tick(500); await yieldTurn();
+  f.visibility(false);
+  f.receiveEvidence(async () => f.evidence());
+  gate.resolve(); await yieldTurn();
+
+  assert.deepEqual([f.health.snapshot()[0].state, f.health.snapshot()[0].packets, f.wire], ['unknown', undefined, []]);
+  assert.ok(f.visible().listener);
+
+  f.visibility(true);
+  f.visible().listener!(); await yieldTurn();
+  assert.deepEqual(f.wire, []);
+  f.health.reset();
+});
+
+test('hiding the document during receiver stats await suppresses receiver repair and resets baselines', async () => {
+  const f = fixture();
+  f.startReceiver();
+  await f.step(6);
+  assert.deepEqual([f.wire, f.health.snapshot()[0].state], [[], 'degraded']);
+
+  const gate = pending<void>();
+  f.waitForReceiveStats(() => gate.promise);
+  const seventh = f.step();
+  await yieldTurn();
+  f.visibility(false);
+  f.waitForReceiveStats(undefined);
+  gate.resolve(); await seventh;
+
+  assert.deepEqual([f.wire, f.health.snapshot()[0].state, f.health.snapshot()[0].packets], [[], 'unknown', undefined]);
+});
+
+test('MediaHealth.start pauses polling while hidden and resumes immediately when onVisible fires', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const f = fixture();
+  f.startSender();
+  f.receiveEvidence(async () => { f.senderIngress(f.counts().evidence * 10); return f.evidence(); });
+  f.health.start(1);
+  t.mock.timers.tick(500); await yieldTurn();
+  assert.deepEqual([f.counts().evidence, f.counts().updates], [1, 1]);
+
+  f.visibility(false);
+  t.mock.timers.tick(500); await yieldTurn();
+  assert.deepEqual([f.counts().evidence, f.counts().updates, f.health.snapshot()[0].state, f.visible().regs], [1, 2, 'unknown', 1]);
+  assert.ok(f.visible().listener);
+
+  t.mock.timers.tick(5000); await yieldTurn();
+  assert.deepEqual([f.counts().evidence, f.counts().updates], [1, 2]);
+
+  f.visibility(true);
+  f.visible().listener!(); await yieldTurn();
+  assert.deepEqual([f.visible().cleanups, f.counts().evidence, f.counts().updates], [1, 2, 3]);
+
+  t.mock.timers.tick(500); await yieldTurn();
+  assert.deepEqual([f.counts().evidence, f.counts().updates], [3, 4]);
+  f.health.reset();
 });
