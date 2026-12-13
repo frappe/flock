@@ -7,7 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tsc = resolve(root, 'node_modules/.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
 
 const tiers = [
-  ['packages/processing-protocol', 'packages/core', 'workers/recording'],
+  ['packages/processing-protocol', 'packages/core', 'packages/server-sdk', 'workers/recording'],
   ['packages/live-speech', 'packages/react', 'packages/vue'],
   ['packages/server'],
 ];

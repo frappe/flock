@@ -99,11 +99,6 @@ case "${1:-status}" in
       echo "$PUBLIC_ORIGIN" >.dev/public-url
     elif [[ "$FLOCK_PROFILE" == public ]]; then
       CLOUD="${CLOUDFLARED_BIN:-$(command -v cloudflared || true)}"
-      if [[ -z "$CLOUD" ]]; then
-        for candidate in "$HOME"/.t3/tools/cloudflared/*/linux-x64/cloudflared; do
-          [[ ! -x "$candidate" ]] || CLOUD="$candidate"
-        done
-      fi
       [[ -x "$CLOUD" ]] || { echo 'Set CLOUDFLARED_BIN to a cloudflared executable'; stop; exit 1; }
       setsid nohup "$CLOUD" tunnel --url "http://127.0.0.1:$DEMO_PORT" --no-autoupdate --metrics "127.0.0.1:${TUNNEL_METRICS_PORT:-7890}" >.dev/tunnel.log 2>&1 < /dev/null & echo $! >.dev/tunnel.pid
       for _ in {1..200}; do

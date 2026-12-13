@@ -1,0 +1,7 @@
+[Unit]
+Description=Flock metering retention sweep
+After=flock-mariadb.service flock-redis.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flockctl retention

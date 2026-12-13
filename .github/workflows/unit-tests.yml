@@ -47,6 +47,7 @@ jobs:
           - run: yarn typecheck
           - run: yarn knip
           - run: yarn test:unit
+          - run: python3 -m unittest discover -s sdks/python
 
   service-tests:
     name: ${{ matrix.suite }} tests${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}

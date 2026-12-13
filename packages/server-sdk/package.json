@@ -1,0 +1,28 @@
+{
+  "name": "@frappe/finch-server",
+  "version": "0.1.0",
+  "description": "Typed server-side client and webhook verifier for Flock",
+  "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frappe/flock.git",
+    "directory": "packages/server-sdk"
+  },
+  "homepage": "https://github.com/frappe/flock/tree/main/docs/developers",
+  "bugs": "https://github.com/frappe/flock/issues",
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  }
+}

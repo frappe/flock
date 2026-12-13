@@ -5,9 +5,48 @@ ROOT="$PWD"
 BENCH="$ROOT/.dev/control-bench"
 export FLOCK_DATA_DIR="${FLOCK_DATA_DIR:-$ROOT/.dev/data}"
 export CONTROL_DB_PORT="${CONTROL_DB_PORT:-3320}" CONTROL_REDIS_PORT="${CONTROL_REDIS_PORT:-13320}" CONTROL_PORT="${CONTROL_PORT:-8020}"
-MDB="${CONTROL_MARIADB_HOME:-$HOME/projects/exp/fc-bench/vendor/mariadb-11.8.6-linux-systemd-x86_64}"
-export PATH="$MDB/bin:$BENCH/env/bin:$PATH"
-export LD_LIBRARY_PATH="${CONTROL_REDIS_LIBS:-$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+MDB=""
+MARIADBD_BIN=""
+MARIADB_INSTALL_DB_BIN=""
+MARIADB_ADMIN_BIN=""
+MARIADB_CLIENT_BIN=""
+resolve_mariadb() {
+  if [[ -n "${CONTROL_MARIADB_HOME:-}" ]]; then
+    MDB="$CONTROL_MARIADB_HOME"
+  elif command -v mariadbd >/dev/null 2>&1; then
+    local found
+    found=$(readlink -f "$(command -v mariadbd)")
+    MDB=$(dirname "$(dirname "$found")")
+  elif [[ -x /usr/sbin/mariadbd ]]; then
+    MDB=/usr
+  elif [[ -x /opt/flock/vendor/mariadb/bin/mariadbd ]]; then
+    MDB=/opt/flock/vendor/mariadb
+  fi
+  if [[ -n "$MDB" ]]; then
+    if [[ -x "$MDB/bin/mariadbd" ]]; then MARIADBD_BIN="$MDB/bin/mariadbd"
+    elif [[ -x "$MDB/sbin/mariadbd" ]]; then MARIADBD_BIN="$MDB/sbin/mariadbd"; fi
+    if [[ -x "$MDB/scripts/mariadb-install-db" ]]; then MARIADB_INSTALL_DB_BIN="$MDB/scripts/mariadb-install-db"
+    elif [[ -x "$MDB/bin/mariadb-install-db" ]]; then MARIADB_INSTALL_DB_BIN="$MDB/bin/mariadb-install-db"; fi
+    if [[ -x "$MDB/bin/mariadb-admin" ]]; then MARIADB_ADMIN_BIN="$MDB/bin/mariadb-admin"; fi
+    if [[ -x "$MDB/bin/mariadb" ]]; then MARIADB_CLIENT_BIN="$MDB/bin/mariadb"; fi
+  fi
+}
+require_mariadb() {
+  if [[ -z "$MARIADBD_BIN" || -z "$MARIADB_INSTALL_DB_BIN" || -z "$MARIADB_ADMIN_BIN" || -z "$MARIADB_CLIENT_BIN" ]]; then
+    echo 'MariaDB not found; install mariadb-server or set CONTROL_MARIADB_HOME' >&2
+    exit 1
+  fi
+}
+resolve_mariadb
+export PATH="${MDB:+$MDB/bin:}$BENCH/env/bin:$PATH"
+if [[ -n "${CONTROL_REDIS_LIBS:-}" ]]; then
+  export LD_LIBRARY_PATH="$CONTROL_REDIS_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+elif command -v redis-server >/dev/null 2>&1; then
+  redis_prefix=$(dirname "$(dirname "$(readlink -f "$(command -v redis-server)")")")
+  if [[ "$redis_prefix" != /usr && "$redis_prefix" != / && -d "$redis_prefix/lib/x86_64-linux-gnu" ]]; then
+    export LD_LIBRARY_PATH="$redis_prefix/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
+fi
 if [[ -f "$BENCH/root-password" ]]; then
   MYSQL_PWD="$(cat "$BENCH/root-password")"
   export MYSQL_PWD
@@ -91,6 +130,7 @@ if [[ "${1:-status}" == start && "${FLOCK_CONTROL_SERVICE:-0}" != 1 ]]; then
   exec systemd-run --user --quiet --collect --unit="$control_unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=15s env "${control_env[@]}" "$ROOT/scripts/control-bench.sh" start
 fi
 services() {
+  require_mariadb
   mkdir -p "$BENCH/mariadb" "$BENCH/logs" "$BENCH/config"
   # Keep the local qualification cache budget explicit and persistent. The
   # default fits small development hosts; larger retained ledgers need a sized
@@ -102,13 +142,13 @@ services() {
     chmod 600 "$BENCH/config/mariadb-memory.cnf"
   fi
   if [[ ! -d "$BENCH/mariadb/mysql" ]]; then
-    "$MDB/scripts/mariadb-install-db" --no-defaults --basedir="$MDB" --datadir="$BENCH/mariadb" --auth-root-authentication-method=normal >"$BENCH/logs/db-init.log" 2>&1
+    "$MARIADB_INSTALL_DB_BIN" --no-defaults --basedir="$MDB" --datadir="$BENCH/mariadb" --auth-root-authentication-method=normal >"$BENCH/logs/db-init.log" 2>&1
   fi
   if ! alive mariadb; then
-    (cd "$BENCH"; exec setsid nohup "$MDB/bin/mariadbd" --defaults-file="$BENCH/config/mariadb-memory.cnf" --basedir="$MDB" --datadir="$BENCH/mariadb" --socket="$BENCH/mariadb.sock" --port="$CONTROL_DB_PORT" --bind-address=127.0.0.1 --pid-file="$BENCH/mariadb.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-flush-log-at-trx-commit=1) >"$BENCH/logs/mariadb.log" 2>&1 < /dev/null &
+    (cd "$BENCH"; exec setsid nohup "$MARIADBD_BIN" --defaults-file="$BENCH/config/mariadb-memory.cnf" --basedir="$MDB" --datadir="$BENCH/mariadb" --socket="$BENCH/mariadb.sock" --port="$CONTROL_DB_PORT" --bind-address=127.0.0.1 --pid-file="$BENCH/mariadb.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-flush-log-at-trx-commit=1) >"$BENCH/logs/mariadb.log" 2>&1 < /dev/null &
   fi
-  for _ in {1..100}; do "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
-  "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null
+  for _ in {1..100}; do "$MARIADB_ADMIN_BIN" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
+  "$MARIADB_ADMIN_BIN" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null
   if ! alive redis; then
     rm -f "$BENCH/redis.pid"
     (cd "$BENCH"; exec setsid nohup redis-server --bind 127.0.0.1 --port "$CONTROL_REDIS_PORT" --save '' --appendonly no --pidfile "$BENCH/redis.pid") >"$BENCH/logs/redis.log" 2>&1 < /dev/null &
@@ -162,7 +202,7 @@ PY
   services
   if [[ ! -f "$BENCH/root-password" ]]; then
     openssl rand -hex 32 > "$BENCH/root-password"
-    "$MDB/bin/mariadb" --no-defaults --socket="$BENCH/mariadb.sock" -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '$(cat "$BENCH/root-password")'"
+    "$MARIADB_CLIENT_BIN" --no-defaults --socket="$BENCH/mariadb.sock" -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '$(cat "$BENCH/root-password")'"
   fi
   MYSQL_PWD="$(cat "$BENCH/root-password")"
   export MYSQL_PWD

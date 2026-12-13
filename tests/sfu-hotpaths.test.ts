@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {SignalingContinuity, prepareBroadcast, type ContinuityMessage} from '../packages/server/src/signaling-continuity.js';
 import {Daily} from '../packages/server/src/daily.js';
-import {start} from '../packages/server/src/index.js';
+import {formatWorkerMetrics, httpStatusForErrorCode, start} from '../packages/server/src/index.js';
 import {createProducerStatsCache, type MediaStatRow} from '../packages/server/src/producer-stats-cache.js';
 import type {Grant} from '../packages/server/src/auth.js';
 
@@ -100,4 +100,38 @@ test('createProducerStatsCache retains native ownership past caller timeouts and
   assert.equal(calls, 3);
   releaseNative([{type: 'inbound-rtp', packetCount: 70, byteCount: 2100, score: 10}]);
   assert.deepEqual(await uncached, [{type: 'inbound-rtp', packetsReceived: 70, bytesReceived: 2100, score: 10}]);
+});
+
+test('httpStatusForErrorCode maps limits and capacity codes while preserving 403 defaults', () => {
+  assert.equal(httpStatusForErrorCode('not_found'), 404);
+  assert.equal(httpStatusForErrorCode('e2ee_unsupported'), 422);
+  for (const code of ['project_room_limit', 'project_connection_limit', 'project_turn_limit', 'project_budget_exceeded', 'project_recording_limit'])
+    assert.equal(httpStatusForErrorCode(code), 429, code);
+  for (const code of ['control_unavailable', 'recording_capacity', 'recording_storage_limit', 'capture_busy', 'capture_capacity', 'capture_storage_limit', 'processing_busy', 'processing_capacity', 'replacement_unavailable'])
+    assert.equal(httpStatusForErrorCode(code), 503, code);
+  for (const code of ['invalid_credentials', 'scope_mismatch', 'action_denied', 'project_suspended', 'provisioning_busy', 'unknown_code'])
+    assert.equal(httpStatusForErrorCode(code), 403, code);
+});
+
+test('formatWorkerMetrics emits valid single-header Prometheus families and skips null/non-finite samples', () => {
+  assert.deepEqual(formatWorkerMetrics([]), []);
+  const lines = formatWorkerMetrics([
+    {
+      index: 0, available: true, participants: 3, videoConsumers: 5, transports: 6, producers: 4, consumers: 8,
+      cpu: { percent: 12.5 }, maxRssKiB: 100,
+    },
+    {
+      index: 1, available: false, participants: 0, videoConsumers: 0, transports: null, producers: null, consumers: null,
+      cpu: { percent: Number.NaN }, maxRssKiB: null,
+    },
+  ]);
+  assert.equal(lines.filter(l => l.startsWith('# HELP flock_worker_available ')).length, 1);
+  assert.equal(lines.filter(l => l.startsWith('# TYPE flock_worker_available ')).length, 1);
+  assert.ok(lines.includes('flock_worker_available{worker="0"} 1'));
+  assert.ok(lines.includes('flock_worker_available{worker="1"} 0'));
+  assert.ok(lines.includes('flock_worker_cpu_percent{worker="0"} 12.5'));
+  assert.ok(!lines.some(l => l.includes('flock_worker_cpu_percent{worker="1"}')));
+  assert.ok(lines.includes('flock_worker_max_rss_bytes{worker="0"} 102400'));
+  assert.ok(!lines.some(l => l.includes('flock_worker_max_rss_bytes{worker="1"}')));
+  assert.ok(!lines.some(l => l.includes('flock_worker_transports{worker="1"}')));
 });
