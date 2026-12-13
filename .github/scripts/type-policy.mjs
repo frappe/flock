@@ -12,6 +12,7 @@ const SOURCE_ROOTS = [
   'packages/processing-protocol/src',
   'packages/react/src',
   'packages/server/src',
+  'packages/server-sdk/src',
   'packages/vue/src',
   'workers/recording',
   'examples/two-person/src',
