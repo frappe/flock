@@ -18,20 +18,11 @@ def name(value):
 
 def backend(header):
     secret = (header or '').removeprefix('Bearer ')
-    rows = frappe.db.sql(
-        'SELECT c.project, c.status, p.status AS project_status '
-        'FROM `tabBackend Credential` c LEFT JOIN `tabProject` p ON p.name = c.project '
-        'WHERE c.name = %s',
-        hashlib.sha256(secret.encode()).hexdigest(),
-        as_dict=True,
-    )
+    rows = frappe.db.sql('SELECT c.project, c.status, p.status AS project_status FROM `tabBackend Credential` c LEFT JOIN `tabProject` p ON p.name = c.project WHERE c.name = %s', hashlib.sha256(secret.encode()).hexdigest(), as_dict=True)
     row = rows[0] if rows else None
-    if not row or row.status not in ('active', 'rotating'):
-        raise ControlError('invalid_credentials')
-    if row.project_status == 'suspended':
-        raise ControlError('project_suspended')
-    if row.project_status != 'active':
-        raise ControlError('invalid_credentials')
+    if not row or row.status not in ('active', 'rotating'): raise ControlError('invalid_credentials')
+    if row.project_status == 'suspended': raise ControlError('project_suspended')
+    if row.project_status != 'active': raise ControlError('invalid_credentials')
     return row.project
 
 def allowed(project, room, subject):
@@ -107,11 +98,8 @@ def consume(b):
     turn_requested = b.get('turn_requested', True)
     if type(turn_requested) is not bool:
         raise ControlError('invalid_request')
-    grant_meta = frappe.db.get_value(
-        'Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True
-    )
-    if not grant_meta:
-        raise ControlError('invalid_grant')
+    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True)
+    if not grant_meta: raise ControlError('invalid_grant')
     gid = grant_meta.name
     policy = limits.get_limits(grant_meta.project) if not b.get('renew_connection') else None
     if policy and limits.requires_project_lock(policy):
@@ -179,11 +167,8 @@ def admit(b):
     if type(turn_requested) is not bool:
         raise ControlError('invalid_request')
     generation = name(b.get('generation'))
-    grant_meta = frappe.db.get_value(
-        'Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True
-    )
-    if not grant_meta:
-        raise ControlError('invalid_grant')
+    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True)
+    if not grant_meta: raise ControlError('invalid_grant')
     gid = grant_meta.name
     policy = limits.get_limits(grant_meta.project)
     if limits.requires_project_lock(policy):
@@ -237,23 +222,12 @@ def release(b):
     cid = b.get('connection')
     if not isinstance(cid, str):
         raise ControlError('scope_mismatch')
-    initial = frappe.db.sql(
-        'SELECT i.`grant`, g.claims FROM `tabConnection Intent` i JOIN `tabGrant` g ON g.name = i.`grant` WHERE i.name = %s',
-        cid,
-        as_dict=True,
-    )
-    if not initial:
-        raise ControlError('scope_mismatch')
-    initial_grant_id = initial[0].grant
-    claims = json.loads(initial[0].claims)
+    initial = frappe.db.sql('SELECT i.`grant`, g.claims FROM `tabConnection Intent` i JOIN `tabGrant` g ON g.name = i.`grant` WHERE i.name = %s', cid, as_dict=True)
+    if not initial: raise ControlError('scope_mismatch')
+    initial_grant_id, claims = initial[0].grant, json.loads(initial[0].claims)
     sessions.room_lock(project, claims['room'])
-    rows = frappe.db.sql(
-        'SELECT project, status, `grant` FROM `tabConnection Intent` WHERE name=%s FOR UPDATE',
-        cid,
-        as_dict=True,
-    )
-    if not rows or rows[0].project != project:
-        raise ControlError('scope_mismatch')
+    rows = frappe.db.sql('SELECT project, status, `grant` FROM `tabConnection Intent` WHERE name=%s FOR UPDATE', cid, as_dict=True)
+    if not rows or rows[0].project != project: raise ControlError('scope_mismatch')
     locked = rows[0]
     def apply():
         if locked.status == 'active':

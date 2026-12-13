@@ -247,10 +247,9 @@ def reconcile_candidates(b):
     candidates = []
     for item in rows[:RECONCILE_BATCH_LIMIT]:
         raw = frappe.db.get_value('Grant', item.grant, 'claims')
-        if not raw:
-            continue
-        claims = json.loads(raw)
-        candidates.append((digest([item.project, claims['room']]), item.name, item, claims))
+        if raw:
+            claims = json.loads(raw)
+            candidates.append((digest([item.project, claims['room']]), item.name, item, claims))
     candidates.sort(key=lambda entry: (entry[0], entry[1]))
     return now, candidates
 
@@ -258,18 +257,15 @@ def reconcile_candidates(b):
 def apply_reconcile_item(item, claims, now):
     sessions.room_lock(item.project, claims['room'])
     intent = frappe.get_doc('Connection Intent', item.name, for_update=True)
-    if intent.status not in ('intended', 'active') or get_datetime(intent.expires_at) > now:
-        return
+    if intent.status not in ('intended', 'active') or get_datetime(intent.expires_at) > now: return
     from .webhooks import participant
-    if intent.status == 'active':
-        participant(claims, 'participant_left')
+    if intent.status == 'active': participant(claims, 'participant_left')
     frappe.db.set_value('Connection Intent', item.name, 'status', 'expired')
 
 
 def reconcile(b):
     now, candidates = reconcile_candidates(b)
-    for _room_name, _intent_name, item, claims in candidates:
-        apply_reconcile_item(item, claims, now)
+    for _room_name, _intent_name, item, claims in candidates: apply_reconcile_item(item, claims, now)
     return dict(reconciled=True)
 
 def retire(b):

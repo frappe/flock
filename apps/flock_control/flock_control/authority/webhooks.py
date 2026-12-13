@@ -16,38 +16,26 @@ from .operations import ControlError, digest, insert, execute_fast
 
 def _block_private_webhooks():
     allow = os.environ.get('FLOCK_WEBHOOK_ALLOW_PRIVATE')
-    if allow == '1':
-        return False
-    return os.environ.get('FLOCK_WEBHOOK_BLOCK_PRIVATE') == '1' or allow == '0'
+    return allow != '1' and (os.environ.get('FLOCK_WEBHOOK_BLOCK_PRIVATE') == '1' or allow == '0')
 
 
 def _max_attempts():
-    try:
-        return max(1, int(os.environ.get('FLOCK_WEBHOOK_MAX_ATTEMPTS') or 288))
-    except ValueError:
-        return 288
+    try: return max(1, int(os.environ.get('FLOCK_WEBHOOK_MAX_ATTEMPTS') or 288))
+    except ValueError: return 288
 
 
 def _parse_ip_literal(host):
-    try:
-        return ipaddress.ip_address(host)
+    try: return ipaddress.ip_address(host)
     except ValueError:
-        pass
-    try:
-        return ipaddress.IPv4Address(socket.inet_aton(host))
-    except OSError:
-        return None
+        try: return ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError: return None
 
 
 def _embedded_ipv4(ip):
-    if not isinstance(ip, ipaddress.IPv6Address):
-        return None
-    if ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped
-    if ip.sixtofour is not None:
-        return ip.sixtofour
-    if ip.teredo is not None:
-        return ip.teredo[1]
+    if not isinstance(ip, ipaddress.IPv6Address): return None
+    if ip.ipv4_mapped is not None: return ip.ipv4_mapped
+    if ip.sixtofour is not None: return ip.sixtofour
+    if ip.teredo is not None: return ip.teredo[1]
     raw = int(ip)
     top96 = raw >> 32
     if top96 in (0x0064_FF9B_0000_0000_0000_0000, 0x0000_0000_0000_0000_FFFF_0000) or (top96 == 0 and raw > 1) or (raw >> 80) == 0x0064_FF9B_0001:
@@ -56,10 +44,8 @@ def _embedded_ipv4(ip):
 
 
 def _is_always_blocked(ip):
-    if isinstance(ip, ipaddress.IPv4Address):
-        return ip.packed[0] == 0 or ip.is_link_local or ip.is_multicast or ip.packed[0] >= 240
-    if ip.is_unspecified or ip.is_link_local or ip.is_multicast or (int(ip) >> 118) == 0x3FB:
-        return True
+    if isinstance(ip, ipaddress.IPv4Address): return ip.packed[0] == 0 or ip.is_link_local or ip.is_multicast or ip.packed[0] >= 240
+    if ip.is_unspecified or ip.is_link_local or ip.is_multicast or (int(ip) >> 118) == 0x3FB: return True
     embedded = _embedded_ipv4(ip)
     return embedded is not None and _is_always_blocked(embedded)
 
@@ -68,17 +54,14 @@ def _validate_webhook_url(url):
     parsed = urlparse(url) if isinstance(url, str) else None
     if not parsed or parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
         raise ControlError('invalid_webhook')
-    host = parsed.hostname.rstrip('.').lower()
-    block_private = _block_private_webhooks()
+    host, block_private = parsed.hostname.rstrip('.').lower(), _block_private_webhooks()
     ip = _parse_ip_literal(host)
     if ip is None:
         if block_private and ('.' not in host or host in ('localhost', 'localhost.localdomain') or host.endswith(('.localhost', '.local', '.internal'))):
             raise ControlError('invalid_webhook')
         return
-    if _is_always_blocked(ip):
-        raise ControlError('invalid_webhook')
     embedded = _embedded_ipv4(ip)
-    if block_private and (not ip.is_global or (embedded is not None and not embedded.is_global)):
+    if _is_always_blocked(ip) or (block_private and (not ip.is_global or (embedded is not None and not embedded.is_global))):
         raise ControlError('invalid_webhook')
 
 
@@ -136,17 +119,12 @@ def participant(claims,kind):
     emit(claims['project'],claims['room'],kind,{k:claims.get(k) for k in ('session','subject','connection','role')} | dict(guest=claims.get('role')=='guest'),digest([claims['project'],claims.get('presence',claims.get('connection')) if kind.startswith('lobby_') else claims.get('connection'),kind]) if kind.startswith(('participant_','lobby_')) else None)
 
 
-WAITING_SWEEP_LIMIT = 100
-ENDING_SWEEP_LIMIT = 20
-_waiting_cursor = ''
-_ending_cursor = ''
+WAITING_SWEEP_LIMIT, ENDING_SWEEP_LIMIT, _waiting_cursor, _ending_cursor = 100, 20, '', ''
 
 
 def _sweep_rooms(query, cursor, limit):
     rows = frappe.db.sql(query, (cursor, limit), as_dict=True)
-    if not rows and cursor:
-        cursor = ''
-        rows = frappe.db.sql(query, ('', limit), as_dict=True)
+    if not rows and cursor: rows = frappe.db.sql(query, ('', limit), as_dict=True)
     return rows, (rows[-1].room_name if len(rows) == limit else '')
 
 
@@ -156,32 +134,19 @@ def claim(b):
         from . import sessions, enforcement, limits
         from .lobby import finish_waiters
         reconcile_now, intents = enforcement.reconcile_candidates(dict(webhooks=True))
-        waiting, _waiting_cursor = _sweep_rooms(
-            "select r.name as room_name,r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.has_waiting=1 and r.name>%s order by r.name limit %s",
-            _waiting_cursor,
-            WAITING_SWEEP_LIMIT,
+        waiting, _waiting_cursor = _sweep_rooms("select r.name as room_name,r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.has_waiting=1 and r.name>%s order by r.name limit %s", _waiting_cursor, WAITING_SWEEP_LIMIT)
+        ending, _ending_cursor = _sweep_rooms("select distinct r.name as room_name,s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room join `tabWebhook Subscription` w on w.project=s.project where s.status='ending' and w.url!='' and r.name>%s order by r.name limit %s", _ending_cursor, ENDING_SWEEP_LIMIT)
+        tasks = sorted(
+            [(rn, 0, iname, (item, claims)) for rn, iname, item, claims in intents]
+            + [(r.room_name, 1, '', r) for r in waiting]
+            + [(r.room_name, 2, '', r) for r in ending],
+            key=lambda e: (e[0], e[1], e[2]),
         )
-        ending, _ending_cursor = _sweep_rooms(
-            "select distinct r.name as room_name,s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room join `tabWebhook Subscription` w on w.project=s.project where s.status='ending' and w.url!='' and r.name>%s order by r.name limit %s",
-            _ending_cursor,
-            ENDING_SWEEP_LIMIT,
-        )
-        tasks = [
-            (room_name, 0, intent_name, (item, claims))
-            for room_name, intent_name, item, claims in intents
-        ]
-        tasks.extend((item.room_name, 1, '', item) for item in waiting)
-        tasks.extend((item.room_name, 2, '', item) for item in ending)
-        tasks.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
-        for _room_name, phase, _key, target in tasks:
-            if phase == 0:
-                enforcement.apply_reconcile_item(target[0], target[1], reconcile_now)
-            elif phase == 1:
-                sessions.room_lock(target.project, target.room_id)
-                finish_waiters(target.project, target.room_id, expired=True)
+        for _rn, phase, _k, target in tasks:
+            if phase == 0: enforcement.apply_reconcile_item(target[0], target[1], reconcile_now)
             else:
                 sessions.room_lock(target.project, target.room_id)
-                sessions.current(target.project, target.room_id)
+                finish_waiters(target.project, target.room_id, expired=True) if phase == 1 else sessions.current(target.project, target.room_id)
         limits.sweep_budget_alerts()
     now=time.time()
     rows=frappe.db.sql('''select e.name, e.project, e.payload from `tabWebhook Event` e
@@ -191,18 +156,13 @@ def claim(b):
     subs={}
     if rows:
         projects=list({row.project for row in rows})
-        placeholders=','.join(['%s']*len(projects))
-        for sub in frappe.db.sql(f'select name, url, secret, key_id from `tabWebhook Subscription` where name in ({placeholders})',tuple(projects),as_dict=True):
+        for sub in frappe.db.sql(f"select name, url, secret, key_id from `tabWebhook Subscription` where name in ({','.join(['%s']*len(projects))})",tuple(projects),as_dict=True):
             subs[sub.name]=(sub.url,decrypt(sub.secret).encode() if sub.url and sub.secret else b'',sub.key_id)
-    result=[]
-    timestamp=str(int(now))
+    result=[]; timestamp=str(int(now))
     for row in rows:
         sub=subs.get(row.project)
-        if not sub or not sub[0]:
-            frappe.db.set_value('Webhook Event',row.name,'delivered',1)
-            continue
-        url,secret_bytes,key_id=sub
-        token=uuid.uuid4().hex
+        if not sub or not sub[0]: frappe.db.set_value('Webhook Event',row.name,'delivered',1); continue
+        url,secret_bytes,key_id=sub; token=uuid.uuid4().hex
         frappe.db.set_value('Webhook Event',row.name,dict(lease_until=now+30,lease_token=token))
         signature=hmac.new(secret_bytes,(timestamp+'.'+row.payload).encode(),hashlib.sha256).hexdigest()
         result.append(dict(id=row.name,token=token,url=url,body=row.payload,headers={
@@ -214,11 +174,8 @@ def claim(b):
 def ack(b):
     rows=frappe.db.sql('select name,project,attempts,lease_token from `tabWebhook Event` where name=%s for update',b.get('id'),as_dict=True)
     if not rows or rows[0].lease_token!=b.get('token'): raise ControlError('stale_delivery')
-    row=rows[0];attempts=row.attempts+1
-    ok=b.get('ok') is True
-    dead=not ok and attempts>=_max_attempts()
+    row=rows[0]; attempts=row.attempts+1; ok=b.get('ok') is True; dead=not ok and attempts>=_max_attempts()
     frappe.db.set_value('Webhook Event',row.name,dict(delivered=1 if (ok or dead) else 0,dead_lettered=1 if dead else 0,
       attempts=attempts,next_at=time.time()+min(300,2**min(attempts,9)),lease_until=0,lease_token=''))
-    if dead:
-        print(json.dumps(dict(event='webhook_dead_lettered',id=row.name,project=row.project,attempts=attempts)),flush=True)
+    if dead: print(json.dumps(dict(event='webhook_dead_lettered',id=row.name,project=row.project,attempts=attempts)),flush=True)
     return dict(accepted=True)

@@ -76,18 +76,11 @@ def bind(project, room, subject, b, session=None, endpoint=None):
     dirty = False
     if 'meeting_type' in b:
         if assigned != 'host' or b['meeting_type'] not in ('open', 'restricted'): raise ControlError('action_denied')
-        if state['meeting_type'] != b['meeting_type']:
-            state['meeting_type'] = b['meeting_type']
-            dirty = True
+        if state['meeting_type'] != b['meeting_type']: state['meeting_type'] = b['meeting_type']; dirty = True
     if role=='host' and any(r=='host' for s,r in state['roles'].items() if s!=subject): raise ControlError('action_denied')
-    if subject not in state['roles']:
-        state['roles'][subject] = role
-        dirty = True
-    if b.get('approved') is True and assigned=='member' and subject not in state['approved']:
-        state['approved'].append(subject)
-        dirty = True
-    if dirty:
-        save(project, room, state)
+    if subject not in state['roles']: state['roles'][subject] = role; dirty = True
+    if b.get('approved') is True and assigned=='member' and subject not in state['approved']: state['approved'].append(subject); dirty = True
+    if dirty: save(project, room, state)
     if session is not None and endpoint is not None:
         current = state['entries'].get(digest([session, subject, endpoint]))
         admitted = _evaluate_admission(state, subject, assigned, current) == 'admitted'
@@ -111,8 +104,7 @@ def status(claims, state):
     return decision
 
 def require_admitted(claims, state=None):
-    if state is None:
-        state = load(claims['project'], claims['room'])
+    if state is None: state = load(claims['project'], claims['room'])
     if status(claims, state) != 'admitted': raise ControlError('lobby_waiting')
     claims['role'] = role(claims, state)
 
@@ -273,5 +265,4 @@ def finish_waiters(project,room,subject=None,session=None,expired=False,endpoint
         participant(dict(entry,project=project,room=room),'lobby_left')
         entry['status']='left'
         changed = True
-    if changed or (row.get('has_waiting') and not any(e.get('status')=='waiting' for e in entries.values())):
-        save(project,room,state)
+    if changed or (row.get('has_waiting') and not any(e.get('status')=='waiting' for e in entries.values())): save(project,room,state)

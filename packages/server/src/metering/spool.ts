@@ -12,9 +12,7 @@ export class Spool {
  private lastBatch:{records:number;requestMs:number;ackMs:number}|undefined;
  private deliveryStarted=Date.now();
  private cursorCount?:number;
- private cursorsCount(){
-  return (this.cursorCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM cursors')?.n??0);
- }
+ private cursorsCount(){return (this.cursorCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM cursors')?.n??0);}
  private stmt(sql: string) {
   let statement = this.stmts.get(sql);
   if (!statement) {
@@ -151,11 +149,7 @@ export class Spool {
     if(force || (duration&&(body.observations?.length??0)>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
      const {checkpoint_start:_checkpointStart,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
     }
-    if(!prior){
-     obsCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM observations')?.n??0;
-     if(obsCount>=(this.limits.maxActive??10000))throw Error('metering_active_full');
-     obsCount++;
-    }
+    if(!prior){if((obsCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM observations')?.n??0)>=(this.limits.maxActive??10000))throw Error('metering_active_full');obsCount++;}
     this.stmt('INSERT INTO observations VALUES(?,?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body,emitted=excluded.emitted').run(identity,JSON.stringify(body),emitted);
    }
    this.db.exec('COMMIT');
@@ -184,9 +178,8 @@ export class Spool {
  private drainDeferred(maxRows=2048){
   let applied=0,blocked=false;
   while(applied<maxRows){
-   const limit=Math.min(256,maxRows-applied);
-   const rows=this.rows<{id:number;body:string}>('SELECT id,body FROM deferred ORDER BY id LIMIT ?',limit);
-   if(!rows.length){this.deferredBlocked=false;return applied;}
+   const limit=Math.min(256,maxRows-applied),rows=this.rows<{id:number;body:string}>('SELECT id,body FROM deferred ORDER BY id LIMIT ?',limit);
+   if(!rows.length)break;
    this.db.exec('BEGIN IMMEDIATE');this.batching=true;
    try{
     for(const row of rows){
@@ -197,10 +190,9 @@ export class Spool {
     this.db.exec('COMMIT');
    }catch(error){this.cursorCount=undefined;this.db.exec('ROLLBACK');throw error;}
    finally{this.batching=false;}
-   if(blocked){this.deferredBlocked=true;return applied;}
-   if(rows.length<limit){this.deferredBlocked=false;return applied;}
+   if(blocked||rows.length<limit)break;
   }
-  this.deferredBlocked=false;
+  this.deferredBlocked=blocked;
   return applied;
  }
  async flush(send:(body:MeteringCheckpoint)=>Promise<{accepted:boolean}>) {
@@ -223,13 +215,11 @@ export class Spool {
     return null;
    }
    const ids:number[]=[],checkpoints:MeteringCheckpoint[]=[];
-   let project:string|undefined;
-   let bytes=Buffer.byteLength('{"checkpoints":[]}');
+   let project:string|undefined,bytes=Buffer.byteLength('{"checkpoints":[]}');
    for(const row of pending){
     if(ids.length===maxBatch)break;
     const checkpoint=this.parseCheckpoint(row.body);
-    project??=checkpoint.project;
-    if(checkpoint.project!==project)break;
+    if((project??=checkpoint.project)!==checkpoint.project)break;
     const added=Buffer.byteLength(row.body)+(ids.length?1:0);
     if(bytes+added>131072)break;
     bytes+=added;ids.push(row.id);checkpoints.push(checkpoint);
@@ -266,8 +256,8 @@ export class Spool {
     const current=this.row<{sequence:string}>('SELECT sequence FROM cursors WHERE identity=?',row.identity);
     if(current?.sequence!==row.sequence || this.referenced(row.identity))continue;
     this.stmt('INSERT OR IGNORE INTO retired_sources VALUES(?)').run(row.identity);
-    const result=this.stmt('DELETE FROM cursors WHERE identity=? AND sequence=?').run(row.identity,row.sequence);
-    if(this.cursorCount!==undefined)this.cursorCount-=Number(result.changes);
+    const {changes}=this.stmt('DELETE FROM cursors WHERE identity=? AND sequence=?').run(row.identity,row.sequence);
+    if(this.cursorCount!==undefined)this.cursorCount-=Number(changes);
    }
    this.db.exec('COMMIT');
   }catch(error){this.cursorCount=undefined;this.db.exec('ROLLBACK');throw error;}
