@@ -6,6 +6,7 @@ export function supports332Receive(version: string): boolean {
 }
 
 const settleMs = 450;
+const svcStartMs = 80;
 const cooldownMs = 1000;
 export const firefoxCameraKeyFrameDelayMs = 250;
 
@@ -122,6 +123,9 @@ export class VideoAllocation {
     const preferred = consumer.preferredLayers?.spatialLayer;
     if (consumer.type === 'simulcast' && preferred !== undefined) {
       this.trackUpshift(consumer, observation, preferred);
+    } else if (consumer.type === 'svc' && !observation.forwarded &&
+      this.eligible(consumer, observation) && observation.scores.some(score => score > 0)) {
+      this.enqueueIdle(consumer, observation, { due: this.clock.now() + svcStartMs, followUp: false });
     }
     if (observation.fallback) this.dispatchFallback(consumer, observation);
   }
@@ -235,8 +239,11 @@ export class VideoAllocation {
     }
 
     const current = consumer.currentLayers?.spatialLayer ?? -1;
-    if (observation.forwarded && current === -1 && !previous.some(score => score > 0)) {
-      this.enqueueIdle(consumer, observation, { due: this.clock.now() + settleMs, followUp: false });
+    if (current === -1 && !previous.some(score => score > 0) && (observation.forwarded || consumer.type === 'svc')) {
+      this.enqueueIdle(consumer, observation, {
+        due: this.clock.now() + (observation.forwarded ? settleMs : svcStartMs),
+        followUp: false,
+      });
     }
 
     const preferred = observation.upshift;

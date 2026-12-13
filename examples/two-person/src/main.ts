@@ -19,7 +19,13 @@ const $button = (id: string) => {
 };
 const turnParam = params.get("turn");
 const turnTransport = turnParam === "udp" || turnParam === "tcp" || turnParam === "tls" ? turnParam : undefined;
+const codecParam = params.get("videoCodec");
+const videoCodec =
+  codecParam === "auto" || codecParam === "vp9" || codecParam === "av1" || codecParam === "h264" || codecParam === "vp8"
+    ? codecParam
+    : undefined;
 const call = new Call({
+  videoCodec,
   requestTimeoutMs: Number.isSafeInteger(requestTimeout) && requestTimeout > 0 ? requestTimeout : undefined,
   recovery: params.has("recovery") ? {
     recapture: true,

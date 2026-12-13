@@ -5,7 +5,9 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
   const context = await browser.newContext({
     permissions: browser.browserType().name() === 'firefox' ? [] : ['camera', 'microphone'],
   });
-  const demo = process.env.SEAMLESS_DEMO ?? demoOrigin;
+  const demoUrl = new URL(process.env.SEAMLESS_DEMO ?? demoOrigin);
+  demoUrl.searchParams.set('videoCodec', 'vp8');
+  const demo = demoUrl.href;
   const room = 'simulcast-fallback-' + Date.now();
   try {
     const sender = await context.newPage();

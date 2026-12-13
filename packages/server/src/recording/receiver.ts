@@ -27,12 +27,19 @@ export function recorderIceAddress(listenIp=process.env.RTC_LISTEN_IP):string{
  return listenIp;
 }
 
+export type RecorderHooks={
+ onAttach?:(grant:Grant)=>void;
+ onCapabilities?:(grant:Grant,rtpCapabilities:types.RtpCapabilities)=>void;
+ onClose?:(grant:Grant)=>void;
+};
+
 export function acceptRecorder(
  ws:WebSocket,
  authorize:(action:'attach'|'verify')=>Promise<Grant>,
  project:(grant:Grant)=>Projection|undefined,
+ hooks?:RecorderHooks,
 ){
- let grant:Grant|undefined, expires=0, refreshing=false, closed=false;
+ let grant:Grant|undefined, expires=0, refreshing=false, closed=false, attached=false;
  let revision=0;
  const transports=new Map<string,{transport:types.WebRtcTransport;shard:ExecutionShard}>();
  const consumers=new Map<string,{consumer:types.Consumer;transport:types.WebRtcTransport}>();
@@ -43,6 +50,7 @@ export function acceptRecorder(
   for(const {transport} of transports.values())transport.close();
   transports.clear();
   consumers.clear();
+  if(attached&&grant)hooks?.onClose?.(grant);
   ws.close();
  };
  ws.once('close',close);
@@ -62,6 +70,7 @@ export function acceptRecorder(
   grant=result;
   expires=began+result.remaining_ms-50;
   const view=current();
+  if(action==='attach'&&!attached){attached=true;hooks?.onAttach?.(result);}
   const feeds=new Map(view.publications.map(p=>[p.producer.id,p]));
   await Promise.all([...transports.values()].map(({transport,shard})=>deadlines(transport,expires,shard.lease)));
   await Promise.all([...consumers.values()].map(async({consumer,transport})=>{
@@ -86,6 +95,7 @@ export function acceptRecorder(
   const view=current();
   switch(method){
    case 'snapshot':
+    if(b.rtpCapabilities&&grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
     return {version:1,revision:++revision,observedMs:Date.now(),members:view.members,spotlight:view.spotlight,
      activeSpeaker:view.activeSpeaker,stage:view.stage,publications:view.publications.map(({producer,connection,shard})=>({
       id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
@@ -122,6 +132,9 @@ export function acceptRecorder(
     const source=view.publications.find(p=>p.producer.id===b.publication);
     if(!b.rtpCapabilities||!owned||source?.shard!==owned.shard||consumers.size>=100
        ||[...consumers.values()].some(c=>c.consumer.producerId===b.publication))throw reject();
+    if(grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
+    if(!owned.shard.router.canConsume({producerId:source.producer.id,rtpCapabilities:b.rtpCapabilities}))
+     throw new AuthError('codec_unsupported','Recorder cannot decode producer codec');
     const consumer=await owned.transport.consume({producerId:source.producer.id,rtpCapabilities:b.rtpCapabilities,paused:true});
     try{
      if(!current().publications.some(p=>p.producer.id===source.producer.id))throw reject();

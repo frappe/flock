@@ -203,7 +203,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
           socket.send(raw);
         });
       });
-      await page.goto(demo+'?recovery=1'+(process.env.SEAMLESS_ICE==='relay'?'&ice=relay&turn='+relayProtocol:''));
+      await page.goto(demo+'?recovery=1'+(process.env.SEAMLESS_ICE==='relay'?'&ice=relay&turn='+relayProtocol:'')+(layerFault?'&videoCodec=vp8':''));
     }
     for (const [i, page] of pages.entries()) {
       await page.locator('#room').fill(room);await page.locator('#subject').fill('p'+i);await page.locator('#join').click();

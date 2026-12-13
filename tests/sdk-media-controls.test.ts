@@ -3,30 +3,34 @@ import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 import {TransportLifecycle} from '../packages/core/src/transport-lifecycle.js';
+import {applySvcSenderDemand, isSpatialSvcProducer, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
 class FakeTrack extends EventTarget {
   readyState = 'live'; enabled = true; stops = 0; contentHint = '';
   constructor(readonly kind: 'audio' | 'video', readonly deviceId = 'dev-1') { super(); }
   stop() { this.stops++; this.readyState = 'ended'; }
   getSettings() { return {deviceId: this.deviceId}; }
 }
-type FakeProducer = {id: string; kind: 'audio' | 'video'; track: FakeTrack; paused: boolean; closed: boolean; pause(): void; resume(): void; close(): void; replaceTrack(o: {track: FakeTrack}): Promise<void>; on(): void};
+type FakeProducer = {id: string; kind: 'audio' | 'video'; track: FakeTrack; paused: boolean; closed: boolean; rtpParameters: {codecs?: Array<{mimeType: string}>; encodings?: Array<{scalabilityMode?: string}>}; rtpSender?: {getParameters(): RTCRtpSendParameters; setParameters(p: RTCRtpSendParameters): Promise<void>}; pause(): void; resume(): void; close(): void; replaceTrack(o: {track: FakeTrack}): Promise<void>; on(): void};
 type CallInternals = {
-  generation: number; recovering: boolean; dirtyMute: Set<string>; publications: Map<string, FakeProducer>; subscriptions: Promise<void>;
+  generation: number; recovering: boolean; screenSimulcastActive: boolean; dirtyMute: Set<string>; publications: Map<string, FakeProducer>; retained: Map<string, FakeTrack>; codecSwitches: Set<string>; subscriptions: Promise<void>;
   subscribe(id: string, connection: string, kind: string): void; registerPublications(rows: unknown[], replace?: boolean): void; reconcileInventory(...args: unknown[]): Promise<void>; dispose(reason?: Error): void;
-  createMediaDevice: () => Promise<{load(): Promise<void>; createSendTransport(): unknown}>; transports: {prepare: (...args: unknown[]) => Promise<void>; receive: () => unknown; rtpCapabilities: unknown};
+  applyRoomCodecs(codecs: unknown, generation: number, reconcile: boolean): void;
+  createMediaDevice: () => Promise<{load(): Promise<void>; createSendTransport(): unknown; sendRtpCapabilities?: unknown}>; transports: {prepare: (...args: unknown[]) => Promise<void>; receive: () => unknown; rtpCapabilities: unknown};
 };
 const internals = (call: Call): CallInternals => call as never;
-async function attachSend(call: Call, onProduce?: (opts: {encodings?: unknown[]; trackEnabledAtCall: boolean}) => void, id = 'p') {
+async function attachSend(call: Call, onProduce?: (opts: {encodings?: unknown[]; codec?: {mimeType?: string}; trackEnabledAtCall: boolean; contentHint: string}) => void, id = 'p', sendRtpCapabilities?: unknown, onSetParams?: (params: RTCRtpSendParameters) => void) {
   let seq = 0;
   const send = Object.assign(new EventEmitter(), {
     id: 'send', direction: 'send', closed: false, observer: new EventEmitter(), close() { this.closed = true; this.observer.emit('close'); },
-    produce: async (opts: {track: FakeTrack; encodings?: unknown[]; appData?: Record<string, unknown>}): Promise<FakeProducer> => {
-      onProduce?.({encodings: opts.encodings, trackEnabledAtCall: opts.track.enabled});
+    produce: async (opts: {track: FakeTrack; encodings?: Array<{scalabilityMode?: string}>; codec?: {mimeType?: string}; appData?: Record<string, unknown>}): Promise<FakeProducer> => {
+      onProduce?.({encodings: opts.encodings, codec: opts.codec, trackEnabledAtCall: opts.track.enabled, contentHint: opts.track.contentHint});
       const reply = await new Promise<{id?: string}>((resolve, reject) => send.listenerCount('produce') ? send.emit('produce', {kind: opts.track.kind, rtpParameters: {}, appData: opts.appData ?? {}}, resolve, reject) : resolve({id: `${id}-${++seq}`}));
-      const p: FakeProducer = {id: reply?.id || `${id}-${++seq}`, kind: opts.track.kind, track: opts.track, paused: false, closed: false, pause() { p.paused = true; }, resume() { p.paused = false; }, close() { p.closed = true; }, async replaceTrack({track: next}) { p.track = next; }, on() {}}; return p;
+      const senderParams: RTCRtpSendParameters = {transactionId: '1', codecs: [], headerExtensions: [], rtcp: {}, encodings: (opts.encodings ?? [{}]).map(e => ({active: true, ...e}))};
+      const mimeType = opts.codec?.mimeType ?? (opts.track.kind === 'video' ? 'video/VP8' : 'audio/opus');
+      const p: FakeProducer = {id: reply?.id || `${id}-${++seq}`, kind: opts.track.kind, track: opts.track, paused: false, closed: false, rtpParameters: {codecs: [{mimeType}], encodings: opts.encodings}, rtpSender: {getParameters: () => senderParams, setParameters: async next => { Object.assign(senderParams, next); onSetParams?.(next); }}, pause() { p.paused = true; }, resume() { p.paused = false; }, close() { p.closed = true; }, async replaceTrack({track: next}) { p.track = next; }, on() {}}; return p;
     },
   });
-  internals(call).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => send});
+  internals(call).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => send, sendRtpCapabilities});
   await internals(call).transports.prepare({rtpCapabilities: {}}, new Set(['publish_audio', 'publish_video', 'publish_screen']), {iceServers: []}, internals(call).generation);
 }
 test('setMuted soft-mutes, serializes overlapping toggles, replays dirty mute, publishes paused, and preserves across recovery', async t => {
@@ -111,4 +115,64 @@ test('registerPublications, resume batching, preloadMedia cap, in-flight lobbyWa
     await assert.rejects(lifecycle.prepare({rtpCapabilities: {}}, new Set(['publish_audio', 'subscribe']), {iceServers: []}, 1), shouldFail ? /load_failed/ : /obsolete/); assert.deepEqual(closed.sort(), ['tx-1', 'tx-2']);
   }
   await slow.leave(); await cold.leave(); await call.leave();
+});
+test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade H2/H3/H4, M2, and setReceiveCapabilities', async t => {
+  assert.throws(() => new Call({videoCodec: 'hevc' as never}), RangeError);
+  const cap = (mimeType: string, preferredPayloadType: number, parameters: Record<string, number> = {}) => ({kind: 'video' as const, mimeType, clockRate: 90000, preferredPayloadType, parameters});
+  const sendCaps = {codecs: [cap('video/VP8', 96), cap('video/rtx', 97, {apt: 96}), cap('video/VP9', 98, {'profile-id': 2}), cap('video/VP9', 99, {'profile-id': 0}), cap('video/H264', 100, {'packetization-mode': 0}), cap('video/H264', 101, {'packetization-mode': 1}), cap('video/AV1', 102)]};
+  const all = ['video/VP8', 'video/H264', 'video/VP9', 'video/AV1'];
+  for (const [source, preference, roomVideoCodecs, caps, handlerName, screenSimulcast, expected] of [
+    ['camera', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L3T3_KEY']], ['camera', 'auto', undefined, undefined, 'Chrome111', false, ['video/VP8', undefined, 3, 'L1T3']],
+    ['camera', 'vp8', all, sendCaps, 'Chrome111', false, ['video/VP8', 96, 3, 'L1T3']], ['camera', 'av1', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L3T3_KEY']],
+    ['camera', 'auto', all, sendCaps, 'Safari12', false, ['video/H264', 101, 3, undefined]], ['camera', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP8', 96, 3, undefined]],
+    ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
+    ['screen', 'auto', all, sendCaps, 'Firefox120', true, ['video/VP8', 96, 2, undefined]], ['camera', 'auto', ['video/H264'], sendCaps, 'Chrome111', false, ['video/H264', 101, 3, 'L1T3']],
+  ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
+  assert.deepEqual(['camera:L3T3_KEY', 'screen:L2T2_KEY', 'screen:L3T3_KEY'].map(s => { const [source, scalabilityMode] = s.split(':'); return isSpatialSvcProducer({kind: 'video', appData: {source}, rtpParameters: {encodings: [{scalabilityMode}]}} as never); }), [true, false, false]);
+  const applied: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}> = []; let rejectMode = false;
+  const svcProducer = {kind: 'video', rtpParameters: {encodings: [{scalabilityMode: 'L3T3_KEY'}]}, rtpSender: {getParameters: () => ({encodings: [{active: true, scalabilityMode: 'L3T3_KEY'}]}), setParameters: async (p: {encodings: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}>}) => { if (rejectMode && p.encodings[0]!.scalabilityMode !== 'L3T3_KEY') throw new Error('mode rejected'); applied.push({...p.encodings[0]!}); }}};
+  await applySvcSenderDemand(svcProducer as never, 0); rejectMode = true; await applySvcSenderDemand(svcProducer as never, 1);
+  assert.deepEqual(applied, [{active: true, scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000}, {active: true, scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 500_000}]);
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!, prevMs = Object.getOwnPropertyDescriptor(globalThis, 'MediaStream');
+  let gumCalls = 0, prodSeq = 0, failProduce = false, holdProduce: (() => void) | undefined;
+  const gumConstraints: MediaStreamConstraints[] = [], produced: Array<{codec?: {mimeType?: string}; encodings?: unknown[]; contentHint: string}> = [], closedProducers: string[] = [], degradationPrefs: Array<string | undefined> = [], roomCodecEvents: Array<readonly string[]> = [];
+  Object.defineProperty(globalThis, 'MediaStream', {configurable: true, value: class { constructor(private readonly tracks: FakeTrack[]) {} getTracks() { return this.tracks; } }});
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {mediaDevices: {getUserMedia: async (c: MediaStreamConstraints) => (++gumCalls, gumConstraints.push(c), {getTracks: () => [new FakeTrack('video', `cam-${gumCalls}`)]}), getDisplayMedia: async () => ({getTracks: () => [new FakeTrack('video', 'scr-1')]})}}});
+  const call = new Call(); call.onRoomCodecs = codecs => { roomCodecEvents.push(codecs); };
+  t.after(async () => { Object.defineProperty(globalThis, 'navigator', prevNav); if (prevMs) Object.defineProperty(globalThis, 'MediaStream', prevMs); else Reflect.deleteProperty(globalThis, 'MediaStream'); await call.leave(); });
+  Reflect.set(call, 'state', 'joined'); Reflect.set(call, 'detectedHandlerName', 'Chrome111');
+  t.mock.method(call as never, 'request' as never, (async (m: string, d: unknown) => {
+    if (m === 'produce') { if (holdProduce) await new Promise<void>(r => { const prev = holdProduce; holdProduce = () => { prev?.(); r(); }; }); if (failProduce) throw new Error('produce_failed'); return {id: `cam-${++prodSeq}`}; }
+    if (m === 'closeProducer') closedProducers.push((d as {producerId: string}).producerId); return {};
+  }) as never);
+  await attachSend(call, opts => produced.push({codec: opts.codec, encodings: opts.encodings, contentHint: opts.contentHint}), 'cam', sendCaps, params => degradationPrefs.push(params.degradationPreference));
+  const wait = async (cond: () => boolean) => { for (let i = 0; i < 40 && !cond(); i++) await new Promise(r => setTimeout(r, 10)); };
+  internals(call).applyRoomCodecs(['video/AV1'], internals(call).generation, false); const track = await call.publish('camera');
+  assert.deepEqual([gumCalls, produced[0]?.codec?.mimeType, produced[0]?.contentHint, degradationPrefs.length], [1, 'video/AV1', 'motion', 0]);
+  holdProduce = () => {}; internals(call).applyRoomCodecs(['video/VP9', 'video/VP8'], internals(call).generation, true);
+  await wait(() => produced.length === 2); internals(call).applyRoomCodecs(['video/VP8'], internals(call).generation, true);
+  holdProduce(); holdProduce = undefined; await wait(() => produced.length === 3 && internals(call).codecSwitches.size === 0);
+  const downgraded = internals(call).publications.get('camera');
+  assert.deepEqual([gumCalls, closedProducers, produced.map(p => p.codec?.mimeType), (produced[2]?.encodings as unknown[])?.length, Object.is(downgraded?.track, track), roomCodecEvents.at(-1)], [1, ['cam-1', 'cam-2'], ['video/AV1', 'video/VP9', 'video/VP8'], 3, true, ['video/VP8']]);
+  failProduce = true; internals(call).applyRoomCodecs(['video/H264'], internals(call).generation, true);
+  await wait(() => internals(call).codecSwitches.size === 0 && !internals(call).publications.has('camera'));
+  assert.deepEqual([downgraded!.track.stops, internals(call).retained.size, internals(call).publications.size], [1, 0, 0]);
+  failProduce = false; const stale = new FakeTrack('video', 'cam-stale'); internals(call).retained.set('camera', stale);
+  const explicitTrack = await call.publish('camera', 'cam-explicit');
+  assert.deepEqual([stale.stops, Object.is(explicitTrack, stale), (gumConstraints.at(-1)?.video as MediaTrackConstraints)?.deviceId], [1, false, {exact: 'cam-explicit'}]);
+  await call.unpublish('camera'); internals(call).applyRoomCodecs(['video/VP9', 'video/VP8'], internals(call).generation, false);
+  await call.publish('screen', {simulcast: true}); assert.equal(degradationPrefs.at(-1), 'maintain-resolution'); const screenStart = produced.length;
+  internals(call).applyRoomCodecs(['video/VP8'], internals(call).generation, true);
+  await wait(() => produced.length > screenStart && internals(call).codecSwitches.size === 0);
+  const screenPub = internals(call).publications.get('screen');
+  assert.deepEqual([screenPub?.rtpParameters.codecs?.[0]?.mimeType, screenPub?.rtpParameters.encodings?.length], ['video/VP8', 2]);
+  internals(call).recovering = true; internals(call).dispose(); assert.equal(internals(call).screenSimulcastActive, true);
+  internals(call).recovering = false; internals(call).dispose(); assert.equal(internals(call).screenSimulcastActive, false);
+  const sync = new Call(); const rpcs: Array<[string, Record<string, unknown>]> = [];
+  Reflect.set(sync, 'state', 'connected'); t.mock.method(sync, 'preloadMedia', (async () => {}) as never);
+  internals(sync).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => ({}), createRecvTransport: () => Object.assign(new EventEmitter(), {id: 'recv', direction: 'recv', closed: false, observer: new EventEmitter(), close() {}}), rtpCapabilities: {codecs: [{mimeType: 'video/VP9'}]}} as never);
+  t.mock.method(sync as never, 'request' as never, (async (m: string, d: Record<string, unknown>) => (rpcs.push([m, d]), m === 'join' ? {connection: 'me', expires_at: 9999999999, rtpCapabilities: {codecs: [{mimeType: 'video/VP9'}]}, actions: ['subscribe'], session: 's', incarnation: 1} : m === 'createTransport' ? {id: 'recv', iceParameters: {}, iceCandidates: [], dtlsParameters: {}} : {})) as never);
+  await sync.join({token: 't', project: 'p', room: 'r', session: 's', incarnation: 1});
+  assert.deepEqual([rpcs.find(([m]) => m === 'join')?.[1]?.codecNegotiation, 'recvRtpCapabilities' in (rpcs.find(([m]) => m === 'join')?.[1] ?? {}), rpcs.some(([m]) => m === 'setReceiveCapabilities')], [1, false, true]);
+  await sync.leave();
 });
