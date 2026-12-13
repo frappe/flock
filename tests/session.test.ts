@@ -225,3 +225,9 @@ test("setMuted updates mutedSources with structural sharing, clears on unpublish
   await session.leave();
   assert.deepEqual(session.getSnapshot().mutedSources, {});
 });
+
+test("setMuted throws unsupported when call.setMuted is absent", async () => {
+  const session = new MeetingSession({ state: "joined" } as never);
+  await assert.rejects(session.setMuted("mic", true), { code: "unsupported" });
+  assert.deepEqual(session.getSnapshot().mutedSources, {});
+});

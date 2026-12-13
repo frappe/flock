@@ -131,7 +131,10 @@ export class MeetingSession {
       this.update({daily, unreadChat: daily.messages.length ? (this.chatOpen ? 0 : this.snapshot.unreadChat + added) : 0});
     };
     call.onRecoveryChange = recovery => this.update({recovery});
-    call.onLocalTracks = localTracks => this.update({localTracks});
+    call.onLocalTracks = localTracks => {
+      const mutedSources = this.syncMutedSources();
+      this.update(mutedSources ? {localTracks, mutedSources} : {localTracks});
+    };
     call.onMediaHealth = mediaHealth => {
       const prev = this.snapshot.mediaHealth;
       if (prev.length === mediaHealth.length && prev.every((r, i) => {
@@ -143,6 +146,9 @@ export class MeetingSession {
     call.onStateChange = (state) => {
       if (state === "joined") {
         this.bindDeviceChange(true);
+        const mutedSources = this.syncMutedSources();
+        this.update(mutedSources ? { state, mutedSources } : { state });
+        return;
       } else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
@@ -273,9 +279,23 @@ export class MeetingSession {
   setProcessor(...args:Parameters<Call["setProcessor"]>){return this.action(()=>this.call.setProcessor(...args));}
   preview(source:"mic"|"camera",deviceId?:string){return this.action(()=>this.call.preview(source,deviceId));}
   releasePreview(){this.call.releasePreview();}
+  private syncMutedSources(): Partial<Record<"mic" | "camera", boolean>> | undefined {
+    if (!this.call.isMuted) return undefined;
+    const prev = this.snapshot.mutedSources;
+    let changed = false;
+    const next: Partial<Record<"mic" | "camera", boolean>> = {};
+    for (const source of ["mic", "camera"] as const) {
+      const muted = this.call.isMuted(source);
+      if (muted) next[source] = true;
+      else if (prev[source] === false) next[source] = false;
+      if (prev[source] !== next[source]) changed = true;
+    }
+    return changed ? next : undefined;
+  }
   async setMuted(source: "mic" | "camera", muted: boolean) {
     return this.action(async () => {
-      const result = this.call.setMuted ? await this.call.setMuted(source, muted) : muted;
+      if (!this.call.setMuted) throw new FinchError("unsupported", "Soft-mute is not supported by this call implementation");
+      const result = await this.call.setMuted(source, muted);
       const next = Boolean(result);
       if (this.snapshot.mutedSources[source] !== next) {
         this.update({ mutedSources: { ...this.snapshot.mutedSources, [source]: next } });

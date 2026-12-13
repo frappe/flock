@@ -20,12 +20,12 @@ Each release takes a few GB under `/opt/flock/releases`. Old releases stay until
 | --- | --- | --- |
 | 80 | TCP | Let's Encrypt certificate checks and the redirect to HTTPS |
 | 443 | TCP | The gateway over HTTPS and WebSocket, and TURN over TLS when `FLOCK_TURN_DOMAIN` is set |
-| `RTC_PORT` and up (default 50000), one per media worker | UDP | Media between browsers and the gateway |
+| `RTC_PORT` and up (default 50000), one per media worker | UDP and TCP | Media between browsers and the gateway (TCP can be disabled with `FLOCK_RTC_TCP=0`) |
 | `TURN_PORT` (default 3478) | UDP and TCP | TURN |
 | `TURN_TLS_PORT` (default 5349) | TCP | TURN over TLS when `FLOCK_TURN_DOMAIN` is not set |
 | `TURN_MIN_PORT` to `TURN_MAX_PORT` (default 20000–32000) | UDP | TURN relays |
 
-Media workers default to one fewer than the CPU count, at least 1 and at most 32. On a server with more than 33 CPUs, set `FLOCK_WORKERS` to 32 or less, or the gateway will not start. Open that many UDP ports from `RTC_PORT`. Worker ports may not fall in 20000–32000 or 50090–50478.
+Media workers default to one fewer than the CPU count, at least 1 and at most 32. On a server with more than 33 CPUs, set `FLOCK_WORKERS` to 32 or less, or the gateway will not start. Open that many UDP and TCP ports from `RTC_PORT` (or UDP only when `FLOCK_RTC_TCP=0`). Worker ports may not fall in 20000–32000 or 50090–50478.
 
 Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER_PORT`, default 7880), the control app (8020), MariaDB (3320), Redis and TURN's admin port (5766). When `FLOCK_TURN_DOMAIN` is set, coturn still listens on `TURN_TLS_PORT` on every address; keep that port closed in your firewall.
 

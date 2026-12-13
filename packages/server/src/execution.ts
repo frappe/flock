@@ -81,16 +81,12 @@ export function buildListenInfos(port:number,recv:number,send:number,enableTcp:b
  const ip4=env.RTC_LISTEN_IP??'127.0.0.1';
  const announced4=env.RTC_ANNOUNCED_IP??'127.0.0.1';
  const infos:mediasoup.types.TransportListenInfo[]=[{protocol:'udp',ip:ip4,announcedAddress:announced4,port,recvBufferSize:recv,sendBufferSize:send}];
- if(enableTcp)infos.push({protocol:'tcp',ip:ip4,announcedAddress:announced4,port});
+ if(enableTcp)infos.push({protocol:'tcp',ip:ip4,announcedAddress:announced4,port,recvBufferSize:recv,sendBufferSize:send});
  if(env.RTC_LISTEN_IP6){
-  const udp6:mediasoup.types.TransportListenInfo={protocol:'udp',ip:env.RTC_LISTEN_IP6,port,recvBufferSize:recv,sendBufferSize:send};
-  if(env.RTC_ANNOUNCED_IP6)udp6.announcedAddress=env.RTC_ANNOUNCED_IP6;
-  infos.push(udp6);
-  if(enableTcp){
-   const tcp6:mediasoup.types.TransportListenInfo={protocol:'tcp',ip:env.RTC_LISTEN_IP6,port};
-   if(env.RTC_ANNOUNCED_IP6)tcp6.announcedAddress=env.RTC_ANNOUNCED_IP6;
-   infos.push(tcp6);
-  }
+  const announced6=env.RTC_ANNOUNCED_IP6?.trim();
+  if(!announced6)throw new Error('RTC_ANNOUNCED_IP6 is required when RTC_LISTEN_IP6 is set');
+  infos.push({protocol:'udp',ip:env.RTC_LISTEN_IP6,announcedAddress:announced6,port,recvBufferSize:recv,sendBufferSize:send});
+  if(enableTcp)infos.push({protocol:'tcp',ip:env.RTC_LISTEN_IP6,announcedAddress:announced6,port,recvBufferSize:recv,sendBufferSize:send});
  }
  return infos;
 }
