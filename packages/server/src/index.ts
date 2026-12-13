@@ -46,6 +46,62 @@ import { openStallTrace } from "./stall-trace.js";
 import { FALLBACK_VIDEO_CODECS, hasRtpCodecs, intersectRoomVideoCodecs, routerVideoCodecs, sameCodecList, supportedVideoCodecs } from "./codecs.js";
 type Transport = mediasoup.types.WebRtcTransport;
 
+const HTTP_429_CODES = new Set([
+  "project_room_limit",
+  "project_connection_limit",
+  "project_turn_limit",
+  "project_budget_exceeded",
+  "project_recording_limit",
+]);
+const HTTP_503_CODES = new Set([
+  "control_unavailable",
+  "recording_capacity",
+  "recording_storage_limit",
+  "capture_busy",
+  "capture_capacity",
+  "capture_storage_limit",
+  "processing_busy",
+  "processing_capacity",
+  "replacement_unavailable",
+]);
+
+export function httpStatusForErrorCode(code: string): number {
+  if (code === "not_found") return 404;
+  if (code === "e2ee_unsupported") return 422;
+  if (HTTP_429_CODES.has(code)) return 429;
+  if (HTTP_503_CODES.has(code)) return 503;
+  return 403;
+}
+
+type WorkerMetricSample = Pick<
+  WorkerObservation,
+  'index' | 'available' | 'participants' | 'videoConsumers' | 'transports' | 'producers' | 'consumers' | 'maxRssKiB'
+> & { cpu: { percent: number | null } };
+
+const WORKER_METRIC_FAMILIES: ReadonlyArray<readonly [string, string, (w: WorkerMetricSample) => number | null]> = [
+  ['flock_worker_available', '1 when the mediasoup worker slot is live', w => (w.available ? 1 : 0)],
+  ['flock_worker_participants', 'Active participants assigned to this mediasoup worker slot', w => w.participants],
+  ['flock_worker_video_consumers', 'Active video consumers on this mediasoup worker slot', w => w.videoConsumers],
+  ['flock_worker_transports', 'Open mediasoup transports on this worker slot', w => w.transports],
+  ['flock_worker_producers', 'Open mediasoup producers on this worker slot', w => w.producers],
+  ['flock_worker_consumers', 'Open mediasoup consumers on this worker slot', w => w.consumers],
+  ['flock_worker_cpu_percent', 'Observed CPU utilization percent for this mediasoup worker slot', w => w.cpu.percent],
+  ['flock_worker_max_rss_bytes', 'Maximum resident set size in bytes for this mediasoup worker slot', w => (w.maxRssKiB === null ? null : w.maxRssKiB * 1024)],
+];
+
+export function formatWorkerMetrics(workers: readonly WorkerMetricSample[]): string[] {
+  const out: string[] = [];
+  for (const [name, help, read] of WORKER_METRIC_FAMILIES) {
+    const samples: string[] = [];
+    for (const w of workers) {
+      const value = read(w);
+      if (value !== null && Number.isFinite(value)) samples.push(`${name}{worker="${w.index}"} ${value}`);
+    }
+    if (samples.length) out.push(`# HELP ${name} ${help}`, `# TYPE ${name} gauge`, ...samples);
+  }
+  return out;
+}
+
 const receive332 = supports332Receive(mediasoup.version);
 const INLINE_ROSTER_LIMIT = 64;
 const captionMaxSpeakers = (() => {
@@ -904,6 +960,7 @@ export async function start(
           '# TYPE flock_process_resident_memory_bytes gauge',
           `flock_process_resident_memory_bytes ${rss}`,
         ];
+        lines.push(...formatWorkerMetrics(workers));
         if (transcriptionMetrics) {
           lines.push(
             '# TYPE flock_transcription_queued_jobs gauge',
@@ -1035,9 +1092,7 @@ export async function start(
       res.end(JSON.stringify({ code: "not_found" }));
     } catch (e) {
       if (res.headersSent) { res.destroy(); return; }
-      if (e instanceof AuthError && e.code === "e2ee_unsupported") res.statusCode = 422;
-      else if (e instanceof AuthError && e.code === "control_unavailable") res.statusCode = 503;
-      else res.statusCode = e instanceof AuthError ? (e.code === "not_found" ? 404 : 403) : 400;
+      res.statusCode = e instanceof AuthError ? httpStatusForErrorCode(e.code) : 400;
       res.end(
         JSON.stringify({
           code: e instanceof AuthError ? e.code : "invalid_request",

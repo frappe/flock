@@ -13,6 +13,39 @@ from flock_control.authority.operations import ControlError, digest, is_retryabl
 from flock_control.metering import ledger
 
 
+_RATE_LIMIT_CODES = frozenset({
+    'project_room_limit',
+    'project_connection_limit',
+    'project_turn_limit',
+    'project_budget_exceeded',
+    'project_recording_limit',
+})
+
+_UNAVAILABLE_CODES = frozenset({
+    'control_unavailable',
+    'recording_capacity',
+    'recording_storage_limit',
+    'capture_busy',
+    'capture_capacity',
+    'capture_storage_limit',
+    'processing_busy',
+    'processing_capacity',
+    'replacement_unavailable',
+})
+
+
+def _error_status(code: str) -> str:
+    if code == 'not_found':
+        return '404 Not Found'
+    if code == 'e2ee_unsupported':
+        return '422 Unprocessable Entity'
+    if code in _RATE_LIMIT_CODES:
+        return '429 Too Many Requests'
+    if code in _UNAVAILABLE_CODES:
+        return '503 Service Unavailable'
+    return '403 Forbidden'
+
+
 def _call_app(fn, action, b):
     return fn(action, grants.backend(b.get('backend_authorization')), b['request'])
 
@@ -240,7 +273,7 @@ def application(environ, start_response):
     except ControlError as e:
         if session_started and getattr(frappe.local, 'db', None):
             frappe.db.rollback()
-        status = '404 Not Found' if e.code == 'not_found' else '403 Forbidden'
+        status = _error_status(e.code)
         result = dict(code=e.code, message=str(e))
     except Exception as error:
         if session_started and getattr(frappe.local, 'db', None):
