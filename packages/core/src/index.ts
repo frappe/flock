@@ -325,6 +325,7 @@ export class Call {
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
     videoCodec?: VideoCodecPreference;
+    audioPtime?: 20 | 40;
     requestTimeoutMs?: number;
     recovery?: {
       reconnectBudgetMs?: number;
@@ -338,6 +339,7 @@ export class Call {
     if (options.requestTimeoutMs !== undefined && (!Number.isSafeInteger(options.requestTimeoutMs) || options.requestTimeoutMs < 1 || options.requestTimeoutMs > 2147483647))
       throw new RangeError("requestTimeoutMs must be a positive timer duration");
     if (options.videoCodec !== undefined && !VIDEO_CODEC_PREFERENCES.includes(options.videoCodec)) throw new RangeError("videoCodec must be one of: auto, vp9, av1, h264, vp8");
+    if (options.audioPtime !== undefined && options.audioPtime !== 20 && options.audioPtime !== 40) throw new RangeError("audioPtime must be 20 or 40");
   }
   onRoomCodecs?: (codecs: readonly string[]) => void;
   private negotiatedVideoCodecs?: string[];
@@ -2160,6 +2162,7 @@ export class Call {
       if (source === "screen") this.screenSimulcastActive = Boolean(screenOpts?.simulcast);
       const codecsVersionAtPlan = this.roomCodecsVersion;
       const produceOpts: types.ProducerOptions = {track, stopTracks: false, appData: muted ? {source, paused: true} : {source}};
+      if (source === "mic") produceOpts.codecOptions = {opusPtime: this.options.audioPtime ?? 40};
       if (source === "camera" || source === "screen") {
         const plan = selectVideoPublishPlan({source, preference: this.options.videoCodec ?? "auto", roomVideoCodecs: this.negotiatedVideoCodecs, sendCaps: this.transports.sendRtpCapabilities, handlerName: this.detectedHandlerName, screenSimulcast: Boolean(screenOpts?.simulcast)});
         produceOpts.encodings = plan.encodings; if (plan.codec) produceOpts.codec = plan.codec;

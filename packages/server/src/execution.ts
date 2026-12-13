@@ -8,7 +8,9 @@ import {bootMs,createAuthorityWorker} from './authority/native.js';
 import {AuthoritySupervisor} from './authority/supervisor.js';
 import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
 type Store={call<T=unknown>(method:string,body:unknown):Promise<T>};
-export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:mediasoup.types.AudioLevelObserver;lease:number;index:number;participants:number};
+type VolumeListener=(rows:mediasoup.types.AudioLevelObserverVolume[])=>void;
+export type AudioLevelObserverHandle={on(event:'volumes',listener:VolumeListener):void;off(event:'volumes',listener:VolumeListener):void;addProducer(options:{producerId:string}):Promise<void>};
+export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:AudioLevelObserverHandle;lease:number;index:number;participants:number};
 type SlotState='spawning'|'live'|'evicting'|'dead';
 class ChannelTimeoutError extends Error{}
 const nodeIdentity=process.env.FLOCK_NODE_ID||(hostname()||'local').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,64)||'local';
@@ -60,6 +62,36 @@ function withChannelTimeout<T>(work:Promise<T>,ms:number,label:string,pauseGrace
  });
 }
 
+const AUDIO_OBSERVER_INTERVAL_MS=460;
+const AUDIO_OBSERVER_STAGGER_MS=230;
+
+async function createStaggeredAudioObserver(router:mediasoup.types.Router):Promise<AudioLevelObserverHandle>{
+ const primary=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:AUDIO_OBSERVER_INTERVAL_MS});
+ const listeners=new Set<VolumeListener>();
+ const producers=new Set<string>();
+ let secondary:mediasoup.types.AudioLevelObserver|undefined;
+ const timer=setTimeout(()=>{
+  if(router.closed)return;
+  void router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:AUDIO_OBSERVER_INTERVAL_MS}).then(obs=>{
+   if(router.closed){obs.close();return;}
+   secondary=obs;
+   for(const listener of listeners)obs.on('volumes',listener);
+   for(const producerId of producers)void obs.addProducer({producerId}).catch(()=>{});
+  }).catch(()=>{});
+ },AUDIO_OBSERVER_STAGGER_MS);
+ timer.unref();
+ router.observer?.once('close',()=>clearTimeout(timer));
+ return {
+  on(event,listener){listeners.add(listener);primary.on(event,listener);secondary?.on(event,listener);},
+  off(event,listener){listeners.delete(listener);primary.off(event,listener);secondary?.off(event,listener);},
+  async addProducer(options){
+   producers.add(options.producerId);
+   await primary.addProducer(options);
+   if(secondary)await secondary.addProducer(options).catch(()=>{});
+  },
+ };
+}
+
 export function workerPortPlan(base:number,count:number,production=true){
  if(!Number.isSafeInteger(count)||count<1||count>32)throw Error('Worker count must be an integer from 1 to 32');
  const ports=Array.from({length:count},(_,i)=>base+i);
@@ -72,7 +104,7 @@ export function workerPortPlan(base:number,count:number,production=true){
 const videoStartBitrate = Math.max(300, Math.min(5000, Number(process.env.FLOCK_VIDEO_START_BITRATE ?? 1500) || 1500));
 type RouterCodec=NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>[number];
 const video=(mimeType:string,parameters?:Record<string,string|number>):RouterCodec=>({kind:'video',mimeType,clockRate:90000,parameters:{...parameters,'x-google-start-bitrate':videoStartBitrate}});
-export const routerCodecs:RouterCodec[]=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2,parameters:{useinbandfec:1,usedtx:1}},video('video/VP8'),video('video/H264',{'packetization-mode':1,'profile-level-id':'42e01f','level-asymmetry-allowed':1}),video('video/VP9',{'profile-id':0}),video('video/AV1')];
+export const routerCodecs:RouterCodec[]=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2,parameters:{useinbandfec:1,usedtx:1,ptime:40}},video('video/VP8'),video('video/H264',{'packetization-mode':1,'profile-level-id':'42e01f','level-asymmetry-allowed':1}),video('video/VP9',{'profile-id':0}),video('video/AV1')];
 export function buildListenInfos(port:number,recvBufferSize:number,sendBufferSize:number,enableTcp:boolean,env:NodeJS.ProcessEnv=process.env):mediasoup.types.TransportListenInfo[]{
  const protos:('udp'|'tcp')[]=enableTcp?['udp','tcp']:['udp'];
  const pair=(ip:string,announcedAddress:string)=>protos.map(protocol=>({protocol,ip,announcedAddress,port,recvBufferSize,sendBufferSize}));
@@ -594,7 +626,7 @@ export class ExecutionPool{
    pending=(async()=>{
     const router=await slot.worker.createRouter({mediaCodecs:routerCodecs,appData:{room:roomKey}});
     try{
-     const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
+     const observer=await createStaggeredAudioObserver(router);
      const shard:ExecutionShard={id:String(index),generation:randomUUID(),project,session,worker:slot.worker,rtc:slot.rtc,router,observer,lease:0,index,participants:0};
      await this.renew(shard);this.inventory.add(shard);this.unretired.set(shard.generation,{shard,pid:slot.worker.pid,started:slot.started});return shard;
     }catch(error){router.close();throw error;}

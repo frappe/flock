@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import { buildListenInfos, routerCodecs } from '../packages/server/src/execution.js';
 import { etagMatches } from '../packages/server/src/index.js';
 
-test('routerCodecs enables Opus FEC+DTX without audio/red and keeps VP8 first before H264/VP9/AV1', () => {
+test('routerCodecs enables Opus FEC+DTX+ptime=40 without audio/red and keeps VP8 first before H264/VP9/AV1', () => {
   assert.equal(routerCodecs.some(c => c.mimeType === 'audio/red'), false);
-  assert.deepEqual(routerCodecs.find(c => c.mimeType === 'audio/opus')?.parameters, { useinbandfec: 1, usedtx: 1 });
+  assert.deepEqual(routerCodecs.find(c => c.mimeType === 'audio/opus')?.parameters, { useinbandfec: 1, usedtx: 1, ptime: 40 });
   assert.deepEqual(routerCodecs.filter(c => c.kind === 'video').map(c => c.mimeType), ['video/VP8', 'video/H264', 'video/VP9', 'video/AV1']);
   assert.equal(routerCodecs.find(c => c.mimeType === 'video/H264')?.parameters?.['profile-level-id'], '42e01f');
   assert.equal(routerCodecs.find(c => c.mimeType === 'video/VP9')?.parameters?.['profile-id'], 0);
