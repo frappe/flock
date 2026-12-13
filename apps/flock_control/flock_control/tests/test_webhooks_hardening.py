@@ -39,7 +39,9 @@ def test_configure_ssrf_guard(control_site, monkeypatch):
         'http://[fe80::1]/hook',
         'http://[fec0::1]/hook',
         'http://[::ffff:169.254.169.254]/hook',
+        'http://[::ffff:0:169.254.169.254]/hook',
         'http://[64:ff9b::169.254.169.254]/hook',
+        'http://[64:ff9b:1::169.254.169.254]/hook',
         'http://[2002:a9fe:a9fe::]/hook',
     )
     for allow_val in (None, '1'):
@@ -69,6 +71,7 @@ def test_configure_ssrf_guard(control_site, monkeypatch):
         'http://10.0.0.1/hook',
         'http://100.64.0.1/hook',
         'http://[::1]/hook',
+        'http://[::ffff:0:127.0.0.1]/hook',
         'http://[64:ff9b::127.0.0.1]/hook',
         'http://[2002:7f00:1::]/hook',
     ):
@@ -112,7 +115,7 @@ def test_claim_skips_housekeeping_when_disabled(control_site, monkeypatch):
     webhooks.emit(project, 'room-1', 'room_started', dict(session='s1'), event_id=ev)
 
     calls = []
-    monkeypatch.setattr(enforcement, 'reconcile', lambda *a, **kw: calls.append('reconcile'))
+    monkeypatch.setattr(enforcement, 'reconcile_candidates', lambda *a, **kw: calls.append('reconcile'))
     monkeypatch.setattr(limits, 'sweep_budget_alerts', lambda *a, **kw: calls.append('budget'))
 
     claimed = [e for e in webhooks.claim(dict(housekeeping=False))['events'] if e['id'] == ev]

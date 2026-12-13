@@ -209,7 +209,7 @@ def _scoped_reconcile_sql(now, unique_scopes, limit):
     return sql, tuple(params)
 
 
-def reconcile(b):
+def reconcile_candidates(b):
     now = datetime.now(UTC).replace(tzinfo=None)
     selected = b.get('sessions')
     if selected is not None and (not isinstance(selected,list) or len(selected)>1024): raise ControlError('invalid_request')
@@ -244,14 +244,32 @@ def reconcile(b):
             unique_scopes = list(dict.fromkeys((s['project'], s['session']) for s in scopes))
             sql, params = _scoped_reconcile_sql(now, unique_scopes, RECONCILE_BATCH_LIMIT)
             rows = frappe.db.sql(sql, params, as_dict=True)
-    for item in sorted(rows[:RECONCILE_BATCH_LIMIT], key=lambda item: (item.project, item.session, item.name)):
-        claims=json.loads(frappe.db.get_value('Grant',item.grant,'claims'))
-        sessions.room_lock(item.project,claims['room'])
-        intent=frappe.get_doc('Connection Intent',item.name,for_update=True)
-        if intent.status not in ('intended','active') or get_datetime(intent.expires_at)>now: continue
-        from .webhooks import participant
-        if intent.status=='active': participant(claims,'participant_left')
-        frappe.db.set_value('Connection Intent',item.name,'status','expired')
+    candidates = []
+    for item in rows[:RECONCILE_BATCH_LIMIT]:
+        raw = frappe.db.get_value('Grant', item.grant, 'claims')
+        if not raw:
+            continue
+        claims = json.loads(raw)
+        candidates.append((digest([item.project, claims['room']]), item.name, item, claims))
+    candidates.sort(key=lambda entry: (entry[0], entry[1]))
+    return now, candidates
+
+
+def apply_reconcile_item(item, claims, now):
+    sessions.room_lock(item.project, claims['room'])
+    intent = frappe.get_doc('Connection Intent', item.name, for_update=True)
+    if intent.status not in ('intended', 'active') or get_datetime(intent.expires_at) > now:
+        return
+    from .webhooks import participant
+    if intent.status == 'active':
+        participant(claims, 'participant_left')
+    frappe.db.set_value('Connection Intent', item.name, 'status', 'expired')
+
+
+def reconcile(b):
+    now, candidates = reconcile_candidates(b)
+    for _room_name, _intent_name, item, claims in candidates:
+        apply_reconcile_item(item, claims, now)
     return dict(reconciled=True)
 
 def retire(b):

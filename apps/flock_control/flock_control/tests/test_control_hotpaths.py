@@ -4,12 +4,13 @@ import json
 import os
 from pathlib import Path
 import time
+from types import SimpleNamespace
 
 import frappe
 import pytest
 
 from flock_control import api
-from flock_control.authority import lobby
+from flock_control.authority import enforcement, limits, lobby, sessions, webhooks
 from flock_control.authority.operations import ControlError
 
 
@@ -41,7 +42,7 @@ def test_actor_utc_expiry_under_non_utc_timezone(monkeypatch):
                 return json.dumps(claims)
             raise AssertionError(f'unexpected lookup: {doctype}')
 
-        monkeypatch.setattr(frappe.db, 'get_value', fake_get_value)
+        monkeypatch.setattr(frappe.local, 'db', SimpleNamespace(get_value=fake_get_value), raising=False)
 
         got_claims, got_state = lobby.actor(dict(connection='c1'))
         assert got_claims['subject'] == 'u1'
@@ -88,33 +89,122 @@ def test_bind_and_finish_waiters_skip_unchanged_saves(monkeypatch):
         }
     )
     monkeypatch.setattr(
-        frappe.db,
-        'sql',
-        lambda query, params=None, as_dict=False: [frappe._dict(admission=json.dumps(room_state))],
+        frappe.local,
+        'db',
+        SimpleNamespace(sql=lambda query, params=None, as_dict=False: [frappe._dict(admission=json.dumps(room_state))]),
+        raising=False,
     )
-    webhooks = []
-    monkeypatch.setattr('flock_control.authority.webhooks.participant', lambda entry, event: webhooks.append((entry['subject'], event)))
+    hook_calls = []
+    monkeypatch.setattr('flock_control.authority.webhooks.participant', lambda entry, event: hook_calls.append((entry['subject'], event)))
 
     saves.clear()
     lobby.finish_waiters('p1', 'r1', subject='u1')
     assert saves == []
-    assert webhooks == []
+    assert hook_calls == []
 
     lobby.finish_waiters('p1', 'r1', subject='u2')
     assert len(saves) == 1
-    assert webhooks == [('u2', 'lobby_left')]
+    assert hook_calls == [('u2', 'lobby_left')]
     assert json.loads(saves[0])['entries']['k2']['status'] == 'left'
 
     saves.clear()
     monkeypatch.setattr(
-        frappe.db,
-        'sql',
-        lambda query, params=None, as_dict=False: [
-            frappe._dict(admission=json.dumps(dict(entries={'k1': dict(status='admitted')})), has_waiting=1)
-        ],
+        frappe.local,
+        'db',
+        SimpleNamespace(
+            sql=lambda query, params=None, as_dict=False: [
+                frappe._dict(admission=json.dumps(dict(entries={'k1': dict(status='admitted')})), has_waiting=1)
+            ]
+        ),
+        raising=False,
     )
     lobby.finish_waiters('p1', 'r1', expired=True)
     assert len(saves) == 1
+
+
+def test_claim_housekeeping_room_lock_order_and_cursors(monkeypatch):
+    waiting_rooms = [
+        frappe._dict(room_name='r2', project='p1', room_id='room-2'),
+        frappe._dict(room_name='r3', project='p1', room_id='room-3'),
+        frappe._dict(room_name='r4', project='p1', room_id='room-4'),
+    ]
+    ending_rooms = [
+        frappe._dict(room_name='r1', project='p1', room_id='room-1'),
+        frappe._dict(room_name='r3', project='p1', room_id='room-3'),
+    ]
+
+    def fake_sql(query, params=None, as_dict=False):
+        if 'r.has_waiting=1' in query:
+            cursor, limit = params
+            return [r for r in waiting_rooms if r.room_name > cursor][:limit]
+        if "s.status='ending'" in query:
+            cursor, limit = params
+            return [r for r in ending_rooms if r.room_name > cursor][:limit]
+        return []
+
+    monkeypatch.setattr(frappe.local, 'db', SimpleNamespace(sql=fake_sql), raising=False)
+    monkeypatch.setattr(webhooks, 'WAITING_SWEEP_LIMIT', 2)
+    monkeypatch.setattr(webhooks, 'ENDING_SWEEP_LIMIT', 1)
+    monkeypatch.setattr(webhooks, '_waiting_cursor', '')
+    monkeypatch.setattr(webhooks, '_ending_cursor', '')
+    monkeypatch.setattr(limits, 'sweep_budget_alerts', lambda: None)
+
+    events = []
+    monkeypatch.setattr(
+        enforcement,
+        'reconcile_candidates',
+        lambda b: (
+            datetime.now(UTC).replace(tzinfo=None),
+            [
+                ('r1', 'i1', frappe._dict(project='p1', name='i1'), dict(room='room-1')),
+                ('r4', 'i4', frappe._dict(project='p1', name='i4'), dict(room='room-4')),
+            ],
+        ),
+    )
+    monkeypatch.setattr(
+        enforcement,
+        'apply_reconcile_item',
+        lambda item, claims, now: events.append(('reconcile', claims['room'])),
+    )
+    monkeypatch.setattr(sessions, 'room_lock', lambda project, room: events.append(('lock', room)))
+    monkeypatch.setattr(lobby, 'finish_waiters', lambda project, room, expired=False: events.append(('waiters', room)))
+    monkeypatch.setattr(sessions, 'current', lambda project, room: events.append(('ending', room)))
+
+    webhooks.claim({})
+    assert events == [
+        ('reconcile', 'room-1'),
+        ('lock', 'room-1'),
+        ('ending', 'room-1'),
+        ('lock', 'room-2'),
+        ('waiters', 'room-2'),
+        ('lock', 'room-3'),
+        ('waiters', 'room-3'),
+        ('reconcile', 'room-4'),
+    ]
+    assert (webhooks._waiting_cursor, webhooks._ending_cursor) == ('r3', 'r1')
+
+    events.clear()
+    monkeypatch.setattr(enforcement, 'reconcile_candidates', lambda b: (datetime.now(UTC).replace(tzinfo=None), []))
+    webhooks.claim({})
+    assert events == [
+        ('lock', 'room-3'),
+        ('ending', 'room-3'),
+        ('lock', 'room-4'),
+        ('waiters', 'room-4'),
+    ]
+    assert (webhooks._waiting_cursor, webhooks._ending_cursor) == ('', 'r3')
+
+    events.clear()
+    webhooks.claim({})
+    assert events == [
+        ('lock', 'room-1'),
+        ('ending', 'room-1'),
+        ('lock', 'room-2'),
+        ('waiters', 'room-2'),
+        ('lock', 'room-3'),
+        ('waiters', 'room-3'),
+    ]
+    assert (webhooks._waiting_cursor, webhooks._ending_cursor) == ('r3', 'r1')
 
 
 def test_warm_worker_tolerates_db_failure(monkeypatch):

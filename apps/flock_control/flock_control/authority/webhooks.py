@@ -49,7 +49,8 @@ def _embedded_ipv4(ip):
     if ip.teredo is not None:
         return ip.teredo[1]
     raw = int(ip)
-    if (raw >> 32) == 0x0064_FF9B_0000_0000_0000_0000 or ((raw >> 32) == 0 and raw > 1):
+    top96 = raw >> 32
+    if top96 in (0x0064_FF9B_0000_0000_0000_0000, 0x0000_0000_0000_0000_FFFF_0000) or (top96 == 0 and raw > 1) or (raw >> 80) == 0x0064_FF9B_0001:
         return ipaddress.IPv4Address(raw & 0xFFFFFFFF)
     return None
 
@@ -135,19 +136,52 @@ def participant(claims,kind):
     emit(claims['project'],claims['room'],kind,{k:claims.get(k) for k in ('session','subject','connection','role')} | dict(guest=claims.get('role')=='guest'),digest([claims['project'],claims.get('presence',claims.get('connection')) if kind.startswith('lobby_') else claims.get('connection'),kind]) if kind.startswith(('participant_','lobby_')) else None)
 
 
+WAITING_SWEEP_LIMIT = 100
+ENDING_SWEEP_LIMIT = 20
+_waiting_cursor = ''
+_ending_cursor = ''
+
+
+def _sweep_rooms(query, cursor, limit):
+    rows = frappe.db.sql(query, (cursor, limit), as_dict=True)
+    if not rows and cursor:
+        cursor = ''
+        rows = frappe.db.sql(query, ('', limit), as_dict=True)
+    return rows, (rows[-1].room_name if len(rows) == limit else '')
+
+
 def claim(b):
+    global _waiting_cursor, _ending_cursor
     if (b or {}).get('housekeeping', True) is not False:
         from . import sessions, enforcement, limits
         from .lobby import finish_waiters
-        enforcement.reconcile(dict(webhooks=True))
-        waiting=frappe.db.sql("select r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.has_waiting=1 order by r.name limit 100",as_dict=True)
-        for item in waiting:
-            sessions.room_lock(item.project,item.room_id)
-            finish_waiters(item.project,item.room_id,expired=True)
-        ending=frappe.db.sql("select s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room join `tabWebhook Subscription` w on w.project=s.project where s.status='ending' and w.url!='' order by r.name limit 20",as_dict=True)
-        for item in ending:
-            sessions.room_lock(item.project,item.room_id)
-            sessions.current(item.project,item.room_id)
+        reconcile_now, intents = enforcement.reconcile_candidates(dict(webhooks=True))
+        waiting, _waiting_cursor = _sweep_rooms(
+            "select r.name as room_name,r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.has_waiting=1 and r.name>%s order by r.name limit %s",
+            _waiting_cursor,
+            WAITING_SWEEP_LIMIT,
+        )
+        ending, _ending_cursor = _sweep_rooms(
+            "select distinct r.name as room_name,s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room join `tabWebhook Subscription` w on w.project=s.project where s.status='ending' and w.url!='' and r.name>%s order by r.name limit %s",
+            _ending_cursor,
+            ENDING_SWEEP_LIMIT,
+        )
+        tasks = [
+            (room_name, 0, intent_name, (item, claims))
+            for room_name, intent_name, item, claims in intents
+        ]
+        tasks.extend((item.room_name, 1, '', item) for item in waiting)
+        tasks.extend((item.room_name, 2, '', item) for item in ending)
+        tasks.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        for _room_name, phase, _key, target in tasks:
+            if phase == 0:
+                enforcement.apply_reconcile_item(target[0], target[1], reconcile_now)
+            elif phase == 1:
+                sessions.room_lock(target.project, target.room_id)
+                finish_waiters(target.project, target.room_id, expired=True)
+            else:
+                sessions.room_lock(target.project, target.room_id)
+                sessions.current(target.project, target.room_id)
         limits.sweep_budget_alerts()
     now=time.time()
     rows=frappe.db.sql('''select e.name, e.project, e.payload from `tabWebhook Event` e

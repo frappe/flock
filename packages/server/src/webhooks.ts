@@ -77,8 +77,9 @@ function embeddedIpv4(g: number[]): [number, number, number, number] | null {
   const pair = (hi: number, lo: number): [number, number, number, number] => [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff];
   const zero2to5 = g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
   if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) return pair(g[6]!, g[7]!);
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return pair(g[6]!, g[7]!);
   if (g[0] === 0 && g[1] === 0 && zero2to5 && (g[6] !== 0 || g[7]! > 1)) return pair(g[6]!, g[7]!);
-  if (g[0] === 0x0064 && g[1] === 0xff9b && zero2to5) return pair(g[6]!, g[7]!);
+  if (g[0] === 0x0064 && g[1] === 0xff9b && (zero2to5 || g[2] === 1)) return pair(g[6]!, g[7]!);
   if (g[0] === 0x2002) return pair(g[1]!, g[2]!);
   if (g[0] === 0x2001 && g[1] === 0) return pair(g[6]! ^ 0xffff, g[7]! ^ 0xffff);
   return null;
