@@ -4,9 +4,11 @@ The shared WebRtcServer requests 8 MiB receive and send buffers by default.
 `RTC_RECV_BUFFER_SIZE` and `RTC_SEND_BUFFER_SIZE` accept integer bytes from
 16 KiB through 1 GiB. Invalid values fail startup before a Worker is allocated.
 
-Deployment owners provision `net.core.rmem_max` and `net.core.wmem_max` at least
-8388608, preserving any higher existing value. This repository never changes
-sysctls. Recreate the listener during a planned drain/restart after provisioning;
+`deploy/install.sh` provisions `/etc/sysctl.d/99-flock.conf` with
+`net.core.rmem_max` and `net.core.wmem_max` at least 16777216 (or the
+configured `RTC_RECV_BUFFER_SIZE`/`RTC_SEND_BUFFER_SIZE` if higher), preserving
+any higher existing host value. Local dev scripts never modify host sysctls.
+Recreate the listener during a planned drain/restart after changing ceilings;
 changing a ceiling does not resize an existing socket. The gateway checks every WebRtcServer UDP socket at startup and when replacing a
 Worker. It identifies the socket by port and Worker PID. Linux doubles the
 socket's buffer accounting, so the gateway divides each reported grant by two

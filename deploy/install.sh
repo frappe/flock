@@ -250,6 +250,28 @@ if [[ ! -f "$release/.complete" ]]; then
 fi
 echo "Release $version${commit:+ ($commit)} at $release"
 
+configure_udp_buffers() {
+  local target_recv=${RTC_RECV_BUFFER_SIZE:-8388608} target_send=${RTC_SEND_BUFFER_SIZE:-8388608}
+  local min_ceiling=16777216 cur_r cur_w want_r want_w
+  [[ "$target_recv" =~ ^[0-9]+$ ]] || target_recv=8388608
+  [[ "$target_send" =~ ^[0-9]+$ ]] || target_send=8388608
+  want_r=$(( target_recv > min_ceiling ? target_recv : min_ceiling ))
+  want_w=$(( target_send > min_ceiling ? target_send : min_ceiling ))
+  cur_r=$(sysctl -n net.core.rmem_max 2>/dev/null || echo 0)
+  cur_w=$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)
+  [[ "$cur_r" =~ ^[0-9]+$ ]] || cur_r=0
+  [[ "$cur_w" =~ ^[0-9]+$ ]] || cur_w=0
+  (( cur_r > want_r )) && want_r=$cur_r
+  (( cur_w > want_w )) && want_w=$cur_w
+  install -d -m 755 /etc/sysctl.d
+  cat >/etc/sysctl.d/99-flock.conf <<EOF
+net.core.rmem_max = $want_r
+net.core.wmem_max = $want_w
+EOF
+  chmod 644 /etc/sysctl.d/99-flock.conf
+  sysctl -q -p /etc/sysctl.d/99-flock.conf || true
+}
+
 configure_nginx() {
   local port=${SERVER_PORT:-7880} turn_tls=${TURN_TLS_PORT:-5349} webroot=/var/www/flock-acme v6="" listen domain
   local domains=("$FLOCK_DOMAIN") domain_args=()
@@ -367,6 +389,7 @@ socket=$STATE/run/mariadb.sock
 port=3320
 EOF
 chmod 644 "$ETC/mariadb.cnf"
+configure_udp_buffers
 install_units
 
 if [[ ! -d "$STATE/mariadb/mysql" ]]; then
