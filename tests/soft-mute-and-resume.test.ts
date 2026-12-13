@@ -14,7 +14,7 @@ const tick = () => new Promise(r => setTimeout(r, 30));
 
 test('gateway serves ETag 304, produce({paused}), soft-mute pause/resume, and batched resume', async () => {
   const app = await start({ port: 0, rtcPort: 50164, workerCount: 1 });
-  const port = (app.server.address() as AddressInfo).port, baseUrl = `http://127.0.0.1:${port}`, room = `track3-${randomUUID()}`, sockets: WebSocket[] = [];
+  const port = (app.server.address() as AddressInfo).port, baseUrl = `http://127.0.0.1:${port}`, room = `soft-mute-${randomUUID()}`, sockets: WebSocket[] = [];
   async function connectPeer(subject: string) {
     const grant = await (await fetch(`${baseUrl}/v1/grants`, { method: 'POST', headers: { authorization: `Bearer ${fixture.alpha.secret}` }, body: JSON.stringify({ room, subject, actions: ['publish_audio', 'publish_video', 'publish_screen', 'subscribe'] }) })).json() as Record<string, unknown>;
     const ws = new WebSocket(`ws://127.0.0.1:${port}/signal`);

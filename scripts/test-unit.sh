@@ -22,9 +22,8 @@ exec tsx --test --test-reporter=tap \
   tests/join-budget-joined.test.ts \
   tests/known-intermittent.test.ts \
   tests/input-ownership.test.ts \
+  tests/media-codecs-transport.test.ts \
   tests/media-health.test.ts \
-  tests/media-track3-sdk.test.ts \
-  tests/media-track3-server.test.ts \
   tests/mediasoup-install.test.ts \
   tests/metering-coalescing.test.ts \
   tests/metering-quarantine-cli.test.ts \
@@ -43,6 +42,7 @@ exec tsx --test --test-reporter=tap \
   tests/room-data.test.ts \
   tests/roster-gap-pagination.test.ts \
   tests/roster-resync-storm.test.ts \
+  tests/sdk-media-controls.test.ts \
   tests/sdk-resilience.test.ts \
   tests/selection-levels.test.ts \
   tests/session.test.ts \

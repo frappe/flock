@@ -4,7 +4,7 @@ Status: accepted
 
 ## Router codecs and capabilities cache
 
-Router `mediaCodecs` advertise `audio/opus` with `useinbandfec=1` and `usedtx=1` for packet-loss resilience and silence suppression. `audio/red` is omitted because `DirectTransport` captions and transcription consumers do not unbox RED payloads. Video codecs keep `video/VP8` first (preserving default VP8 simulcast) followed by `video/H264` (Baseline `42e01f`, `packetization-mode=1`), `video/VP9` (`profile-id=0`), and `video/AV1` with `x-google-start-bitrate` (default `1500` kbps, clamped `300..5000`). `GET /v1/rtp-capabilities` caches the serialized body and strong SHA-256 `ETag` per gateway instance and handles RFC 9110 `If-None-Match` (`*`, comma lists, and `W/` weak tags); browser SDKs cache under a `v2` key to avoid stale pre-Track-3 capabilities.
+Router `mediaCodecs` advertise `audio/opus` with `useinbandfec=1` and `usedtx=1` for packet-loss resilience and silence suppression. `audio/red` is omitted because `DirectTransport` captions and transcription consumers do not unbox RED payloads. Video codecs keep `video/VP8` first (preserving default VP8 simulcast) followed by `video/H264` (Baseline `42e01f`, `packetization-mode=1`), `video/VP9` (`profile-id=0`), and `video/AV1` with `x-google-start-bitrate` (default `1500` kbps, clamped `300..5000`). `GET /v1/rtp-capabilities` caches the serialized body and strong SHA-256 `ETag` per gateway instance and handles RFC 9110 `If-None-Match` (`*`, comma lists, and `W/` weak tags); browser SDKs cache under a `v2` key to avoid stale VP8-only capabilities.
 
 ## ICE-TCP and IPv6 dual-stack
 
