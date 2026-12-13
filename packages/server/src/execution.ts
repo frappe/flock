@@ -72,7 +72,7 @@ export function workerPortPlan(base:number,count:number,production=true){
 const videoStartBitrate = Math.max(300, Math.min(5000, Number(process.env.FLOCK_VIDEO_START_BITRATE ?? 1500) || 1500));
 type RouterCodec=NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>[number];
 const video=(mimeType:string,parameters?:Record<string,string|number>):RouterCodec=>({kind:'video',mimeType,clockRate:90000,parameters:{...parameters,'x-google-start-bitrate':videoStartBitrate}});
-export const routerCodecs:RouterCodec[]=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2,parameters:{useinbandfec:1,usedtx:1}},video('video/VP8'),video('video/H264',{'packetization-mode':1,'profile-level-id':'42e01f','level-asymmetry-allowed':1}),video('video/VP9',{'profile-id':0}),video('video/AV1')];
+export const routerCodecs:RouterCodec[]=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2,parameters:{useinbandfec:1,usedtx:1,ptime:40}},video('video/VP8'),video('video/H264',{'packetization-mode':1,'profile-level-id':'42e01f','level-asymmetry-allowed':1}),video('video/VP9',{'profile-id':0}),video('video/AV1')];
 export function buildListenInfos(port:number,recvBufferSize:number,sendBufferSize:number,enableTcp:boolean,env:NodeJS.ProcessEnv=process.env):mediasoup.types.TransportListenInfo[]{
  const protos:('udp'|'tcp')[]=enableTcp?['udp','tcp']:['udp'];
  const pair=(ip:string,announcedAddress:string)=>protos.map(protocol=>({protocol,ip,announcedAddress,port,recvBufferSize,sendBufferSize}));
@@ -594,7 +594,7 @@ export class ExecutionPool{
    pending=(async()=>{
     const router=await slot.worker.createRouter({mediaCodecs:routerCodecs,appData:{room:roomKey}});
     try{
-     const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
+     const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:460});
      const shard:ExecutionShard={id:String(index),generation:randomUUID(),project,session,worker:slot.worker,rtc:slot.rtc,router,observer,lease:0,index,participants:0};
      await this.renew(shard);this.inventory.add(shard);this.unretired.set(shard.generation,{shard,pid:slot.worker.pid,started:slot.started});return shard;
     }catch(error){router.close();throw error;}

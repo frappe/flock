@@ -50,3 +50,30 @@ for(const stall of [0,350])test(`native audio observations honor the ${interval}
   assert.ok(reports.length<=4,'observer reports must follow the 250 ms cadence');
  }finally{clearTimeout(block);clearTimeout(sourceTimeout);await sender?.terminate();worker.close();}
 });
+
+test('native audio observations emit reliably with 40 ms RTP under the 460 ms observer window',async()=>{
+ const worker=await mediasoup.createWorker({logLevel:'error'});
+ let sender:Worker|undefined,sourceTimeout:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const router=await worker.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]});
+  const transport=await router.createPlainTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1'},rtcpMux:true,comedia:true});
+  const producer=await transport.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],headerExtensions:[{uri:'urn:ietf:params:rtp-hdrext:ssrc-audio-level',id:1}],encodings:[{ssrc:234568}],rtcp:{cname:'level-window-40'}}});
+  const observer=await router.createAudioLevelObserver({maxEntries:1,threshold:-80,interval:460});await observer.addProducer({producerId:producer.id});
+  const reports:number[]=[];observer.on('volumes',rows=>{if(rows.some(r=>r.producer.id===producer.id))reports.push(Date.now());});
+  const paced40=pacedSender.replace('for(let i=0;i<40;i++)','for(let i=0;i<30;i++)').replace('i*960','i*1920').replace('234567','234568').replace('(i+1)*20','(i+1)*40');
+  sender=new Worker(paced40,{eval:true,workerData:{port:transport.tuple.localPort}});
+  let ready!:()=>void,readyFailed!:(error:Error)=>void,done!:(value:number[])=>void,failed!:(error:Error)=>void;let finished=false;
+  const started=new Promise<void>((resolve,reject)=>{ready=resolve;readyFailed=reject;});
+  const completed=new Promise<number[]>((resolve,reject)=>{done=resolve;failed=reject;});
+  void completed.catch(()=>{});
+  const fail=(error:Error)=>{readyFailed(error);failed(error);};
+  sender.once('error',fail);sender.once('exit',code=>{if(!finished)fail(Error(`RTP source exited early: ${code}`));});
+  sourceTimeout=setTimeout(()=>fail(Error('RTP source exceeded its startup/input budget')),5000);
+  sender.on('message',message=>{if(message.type==='ready')ready();else if(message.type==='done'){finished=true;clearTimeout(sourceTimeout);done(message.sends);}else if(message.type==='error')fail(Error(message.message));});
+  await started;sender.postMessage('start');
+  const sends=await completed;
+  await worker.dump();
+  assert.equal(sends.length,30);
+  assert.ok(reports.length>=2,`only ${reports.length} observations in 1200ms`);
+ }finally{clearTimeout(sourceTimeout);await sender?.terminate();worker.close();}
+});
