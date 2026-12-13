@@ -1,5 +1,30 @@
-import { createElement as h, useState, type ReactNode } from "react";
-import { useMeeting, useTrack, type Participant } from "./index.js";
+import { createContext, createElement as h, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { type MeetingSession, useMeeting, useTrack, type Participant } from "./index.js";
+
+export type AdaptiveDeliveryOptions = NonNullable<Parameters<MeetingSession["createAdaptiveDelivery"]>[0]>;
+type AdaptiveDeliveryController = ReturnType<MeetingSession["createAdaptiveDelivery"]>;
+const AdaptiveContext = createContext<AdaptiveDeliveryController | null | undefined>(undefined);
+const adaptiveOptions = (v?: boolean | AdaptiveDeliveryOptions) => (typeof v === "object" && v !== null ? v : undefined);
+
+function CameraSlot({
+  producerId,
+  track,
+  controller,
+}: {
+  producerId: string;
+  track?: MediaStreamTrack;
+  controller: AdaptiveDeliveryController | null;
+}) {
+  const ref = useCallback(
+    (el: HTMLDivElement | null) => (el && controller ? controller.observe(producerId, el) : undefined),
+    [controller, producerId],
+  );
+  return h(
+    "div",
+    { ref, className: "jb-camera-slot", "data-producer-id": producerId, "data-video-state": track ? "live" : "paused" },
+    track ? h(Track, { track }) : null,
+  );
+}
 export interface Strings {
   controls: string;
   mic: string;
@@ -59,13 +84,19 @@ export function ParticipantTile({
   strings?: Partial<Strings>;
 }) {
   const { snapshot } = useMeeting();
+  const adaptive = useContext(AdaptiveContext);
+  const tracks = snapshot.remoteTracks.filter((t) => t.connection === participant.connection);
+  const cameras = adaptive !== undefined
+    ? snapshot.publications.filter((p) => p.connection === participant.connection && p.kind === "video" && p.source !== "screen")
+    : [];
+  const cameraIds = new Set(cameras.map((p) => p.id));
+  const trackById = new Map(tracks.map((t) => [t.id, t.track]));
   return h(
     "article",
     { className: "jb-tile", "aria-label": participant.subject },
     h("p", null, participant.subject),
-    ...snapshot.remoteTracks
-      .filter((t) => t.connection === participant.connection)
-      .map((t) => h(Track, { key: t.id, track: t.track })),
+    ...cameras.map((p) => h(CameraSlot, { key: p.id, producerId: p.id, track: trackById.get(p.id), controller: adaptive ?? null })),
+    ...tracks.flatMap((t) => (cameraIds.has(t.id) ? [] : [h(Track, { key: t.id, track: t.track })])),
   );
 }
 export function Notice({ strings }: Labels) {
@@ -196,12 +227,27 @@ export function DeviceChooser({ strings }: Labels) {
 export function Meeting({
   strings,
   layout,
+  adaptiveDelivery,
 }: {
   strings?: Partial<Strings>;
   layout?: (tiles: ReactNode) => ReactNode;
-}) {
-  const { snapshot } = useMeeting();
+  adaptiveDelivery?: boolean | AdaptiveDeliveryOptions;
+}): ReactNode {
+  const { session, snapshot } = useMeeting();
   const s = labels(strings);
+  const enabled = adaptiveDelivery !== false;
+  const opts = adaptiveOptions(adaptiveDelivery);
+  const [controller, setController] = useState<AdaptiveDeliveryController | null>(null);
+  useEffect(() => {
+    if (!enabled) { setController(null); return; }
+    const next = session.createAdaptiveDelivery(opts);
+    setController(next);
+    return () => { next.dispose(); setController(null); };
+  }, [session, enabled]);
+  useEffect(() => {
+    if (enabled) controller?.setOptions(opts);
+  }, [enabled, controller, opts?.debounceMs, opts?.pauseWhenHidden, opts?.maxVisibleCameras]);
+  const remoteParticipants = snapshot.participants.filter((p) => !p.local);
   const tiles = h(
     "div",
     { className: "jb-grid", "aria-label": s.participants },
@@ -213,13 +259,11 @@ export function Meeting({
         h(Track, { key: source, track, local: true }),
       ),
     ),
-    ...snapshot.participants
-      .filter((p) => !p.local)
-      .map((p) =>
-        h(ParticipantTile, { key: p.connection, participant: p, strings }),
-      ),
+    ...remoteParticipants.map((p) =>
+      h(ParticipantTile, { key: p.connection, participant: p, strings }),
+    ),
   );
-  return h(
+  const view = h(
     "section",
     { className: "jb-meeting" },
     h("output", { "aria-label": "Connection state" }, snapshot.state),
@@ -230,6 +274,7 @@ export function Meeting({
     h(DeviceChooser, { strings }),
     h(DailyPanel),
   );
+  return h(AdaptiveContext.Provider, { value: enabled ? controller : undefined }, view);
 }
 
 export { REACTION_EMOJI } from './index.js';

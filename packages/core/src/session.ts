@@ -1,5 +1,10 @@
 import type {TranscriptionState} from './index.js';
 import {CAPTIONS_OFF,type CaptionsState} from './captions.js';
+import {
+  createAdaptiveDeliveryManager,
+  type AdaptiveDeliveryController,
+  type AdaptiveDeliveryOptions,
+} from "./adaptive-delivery.js";
 import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, FinchError, type CallOptions, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
 export interface Participant {
   readonly connection: string;
@@ -35,7 +40,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -82,6 +87,7 @@ export class MeetingSession {
   private busy = false;
   private chatOpen=false;
   private speakerId='';
+  private readonly delivery: ReturnType<typeof createAdaptiveDeliveryManager>;
   get speakerSupported(){return typeof HTMLMediaElement!=='undefined' && 'setSinkId' in HTMLMediaElement.prototype;}
   async selectSpeaker(deviceId:string){
     if(!this.speakerSupported)throw new FinchError('unsupported_output','Speaker selection is unavailable');
@@ -142,7 +148,7 @@ export class MeetingSession {
       this.update({mediaHealth: Object.freeze(mediaHealth.map(({id, state, attempts, expectedActivity}) => Object.freeze({id, state, attempts, expectedActivity})))});
     };
     call.onStateChange = (state) => {
-      if (state === "joined") { this.bindDeviceChange(true); this.update(withMuted({ state })); return; }
+      if (state === "joined") { this.bindDeviceChange(true); this.update(withMuted({ state, visibleCameraLimit: this.visibleCameraLimit })); return; }
       else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
@@ -173,6 +179,14 @@ export class MeetingSession {
       this.update({
         remoteTracks: this.snapshot.remoteTracks.filter((t) => t.id !== id),
       });
+    this.delivery = createAdaptiveDeliveryManager({
+      getSnapshot: this.getSnapshot,
+      subscribe: this.subscribe,
+      currentRevision: () => this.call.receiverDemandRevision ?? 0,
+      sendReceiverDemand: (revision, selection) => this.call.setReceiverDemand(revision, selection),
+      sendPins: (pins) => this.call.setPins(pins),
+      reportError: this.reportError,
+    });
   }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => {
@@ -225,8 +239,11 @@ export class MeetingSession {
   setHand(raised:boolean,connection?:string){return this.action(()=>this.call.setHand(raised,connection));}
   react(emoji:ReactionEmoji){return this.action(()=>this.call.react(emoji));}
   setChatOpen(open:boolean){this.chatOpen=open;if(open)this.update({unreadChat:0});}
-  setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.call.setReceiverDemand(...args));}
-  setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.call.setPins(...args));}
+  setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.delivery.manualDemand(...args));}
+  setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.delivery.setPins(...args));}
+  createAdaptiveDelivery(options?: AdaptiveDeliveryOptions): AdaptiveDeliveryController {
+    return this.delivery.create(options);
+  }
   get visibleCameraLimit(){return this.call.visibleCameraLimit ?? DEFAULT_VISIBLE_CAMERA_LIMIT;}
   preloadMedia(...args: Parameters<Call["preloadMedia"]>) {
     return this.call.preloadMedia?.(...args);
@@ -240,6 +257,7 @@ export class MeetingSession {
       throw new FinchError("invalid_state", "Leave before joining");
     }
     this.busy = true;
+    this.delivery.onJoinStart();
     const activation = ++this.activation;
     this.update({ error: undefined, recovery: undefined, sharedStage: undefined });
     try {
@@ -334,6 +352,7 @@ export class MeetingSession {
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
+    this.delivery.onLeave();
     this.bindDeviceChange(false);
     this.activation++;
     this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},mutedSources:{},remoteTracks:[],participants:[],publications:[]});
