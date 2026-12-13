@@ -194,3 +194,34 @@ test("remote closure removes the navigator.mediaDevices devicechange listener", 
     else delete (globalThis as Record<string, unknown>).navigator;
   }
 });
+
+test("setMuted updates mutedSources with structural sharing, clears on unpublish/leave, and reflects remote paused", async () => {
+  const calls: Array<[string, boolean]> = [];
+  const call: any = {
+    state: "joined",
+    async setMuted(source: "mic" | "camera", muted: boolean) {
+      calls.push([source, muted]);
+      return muted;
+    },
+    async unpublish() {},
+    async leave() { this.onStateChange("closed"); },
+  };
+  const session = new MeetingSession(call);
+  const initialMuted = session.getSnapshot().mutedSources;
+  assert.deepEqual(initialMuted, {});
+  await session.setMuted("mic", true);
+  assert.deepEqual(calls, [["mic", true]]);
+  const afterMute = session.getSnapshot().mutedSources;
+  assert.equal(afterMute.mic, true);
+  await session.setMuted("mic", true);
+  assert.equal(session.getSnapshot().mutedSources, afterMute);
+  call.onPublications([{ id: "p1", kind: "audio", connection: "c1", source: "mic", paused: true }]);
+  assert.equal(session.getSnapshot().publications[0]?.paused, true);
+  assert.equal(session.getSnapshot().mutedSources, afterMute);
+  await session.setSource("mic", false);
+  assert.deepEqual(session.getSnapshot().mutedSources, {});
+  await session.setMuted("camera", true);
+  assert.equal(session.getSnapshot().mutedSources.camera, true);
+  await session.leave();
+  assert.deepEqual(session.getSnapshot().mutedSources, {});
+});

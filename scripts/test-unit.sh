@@ -23,6 +23,8 @@ exec tsx --test --test-reporter=tap \
   tests/known-intermittent.test.ts \
   tests/input-ownership.test.ts \
   tests/media-health.test.ts \
+  tests/media-track3-sdk.test.ts \
+  tests/media-track3-server.test.ts \
   tests/mediasoup-install.test.ts \
   tests/metering-coalescing.test.ts \
   tests/metering-quarantine-cli.test.ts \

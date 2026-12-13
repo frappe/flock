@@ -19,7 +19,7 @@ import {udpBuffer} from "./udp.js";
 import { createReadStream, existsSync } from "node:fs";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { repoRoot } from "./paths.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, signalingGraceMs, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
 import {decodeRawData} from "./ws-data.js";
 import type {MeteringSample} from "./metering/types.js";
@@ -126,7 +126,7 @@ type JoinReply = {
   execution: { shard: string; generation: string };
   rtpCapabilities: mediasoup.types.RtpCapabilities;
   separateReceiveKinds?: boolean;
-  producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean }[];
+  producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean; paused?: boolean }[];
   expires_at: number;
   actions: string[];
   connection: string;
@@ -148,7 +148,7 @@ type RenewReply = {
   maxVisibleCameras: number;
   sharedStage: SharedStageSnapshot;
   memberCount: number;
-  producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean }[];
+  producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean; paused?: boolean }[];
 };
 type MediaEvidenceConsumer = {
   id: string;
@@ -211,6 +211,13 @@ export async function start(
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
+  const rtcTcp=options.testRtcTcp??(process.env.FLOCK_RTC_TCP!=='0');
+  const rawOutgoing=process.env.FLOCK_INITIAL_OUTGOING_BITRATE;
+  const parsedOutgoing=rawOutgoing?Number(rawOutgoing):NaN;
+  const initialAvailableOutgoingBitrate=Number.isFinite(parsedOutgoing)?Math.max(300_000,Math.min(10_000_000,Math.round(parsedOutgoing))):3_000_000;
+  const rawIncoming=process.env.FLOCK_MAX_INCOMING_BITRATE;
+  const parsedIncoming=rawIncoming!==undefined&&rawIncoming!==''?Number(rawIncoming):NaN;
+  const maxIncomingBitrate=parsedIncoming===0?0:Number.isFinite(parsedIncoming)?Math.max(500_000,Math.min(25_000_000,Math.round(parsedIncoming))):6_000_000;
   verifyNative();
   const generation = randomUUID();
 
@@ -294,7 +301,7 @@ export async function start(
     ownCleanup(connectionReleases);
   };
   let pool:ExecutionPool;
-  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT===undefined?undefined:Number(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT)),count:options.workerCount??Number(process.env.FLOCK_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
+  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT===undefined?undefined:Number(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT)),count:options.workerCount??Number(process.env.FLOCK_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:rtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
     console.error('Media authority supervisor unavailable');
     for(const room of Array.from(rooms.values()))for(const peer of Array.from(room.peers))expire(peer,room,'replacement_unavailable');
   },onFailure:async shards=>{
@@ -384,7 +391,10 @@ export async function start(
     },rosterCoalesceMs);
     room.rosterTimer.unref?.();
   };
-  const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
+  const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>
+    producer.paused
+      ? {id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection,paused:true}
+      : {id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection};
   const videoDefaults=(room:Room,peer:Peer)=>{
     const stage=room.stageSent;
     if(stage.active){
@@ -770,8 +780,12 @@ export async function start(
       if (req.method === "GET" && req.url === "/v1/rtp-capabilities") {
         const caps = await pool.rtpCapabilities();
         if (!caps) { res.statusCode = 503; res.end(JSON.stringify({ code: "unavailable" })); return; }
+        const body = JSON.stringify(caps);
+        const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
         res.setHeader("Cache-Control", "public, max-age=3600");
-        res.end(JSON.stringify(caps));
+        res.setHeader("ETag", etag);
+        if (req.headers["if-none-match"] === etag) { res.statusCode = 304; res.end(); return; }
+        res.end(body);
         return;
       }
       if (req.method === "GET" && req.url === "/metrics") {
@@ -1048,9 +1062,9 @@ export async function start(
     const run=processing?.room({project,room:roomId,session});
     const sources=function*(){
         for(const owner of peers)for(const producer of owner.producers.values()){
-          if(producer.kind!=='audio'||producer.closed)continue;
+          if(producer.kind!=='audio'||producer.closed||producer.paused)continue;
           yield {id:producer.id,owner,producer,speaker:()=>{
-            if(!peers.has(owner)||owner.captionRevoked||!dailyEligible(owner)||producer.closed||!owner.grant.actions.includes('publish_audio'))return;
+            if(!peers.has(owner)||owner.captionRevoked||!dailyEligible(owner)||producer.closed||producer.paused||!owner.grant.actions.includes('publish_audio'))return;
             const {connection,subject,display_name}=owner.grant;
             return {connection,subject,displayName:display_name??subject};
           }};
@@ -1205,12 +1219,16 @@ export async function start(
     const allocateTransport = async (targetPeer: Peer, direction: "send" | "recv", receiveKind?: "audio" | "video") => {
       const t = await targetPeer.shard.router.createWebRtcTransport({
         webRtcServer: targetPeer.shard.rtc,
-        initialAvailableOutgoingBitrate: 3_000_000,
+        initialAvailableOutgoingBitrate,
         enableUdp: true,
-        enableTcp: options.testRtcTcp??false,
+        enableTcp: rtcTcp,
+        preferUdp: true,
         appData: {participant: true},
       });
-      try{await deadlines(t,targetPeer.authority,targetPeer.shard.lease);}catch(error){t.close();throw error;}
+      try{
+        if (direction === 'send' && maxIncomingBitrate > 0) await t.setMaxIncomingBitrate(maxIncomingBitrate);
+        await deadlines(t,targetPeer.authority,targetPeer.shard.lease);
+      }catch(error){t.close();throw error;}
       meter.track(t, {project:targetPeer.grant.project,connection:targetPeer.grant.connection,execution_generation:targetPeer.shard.generation,jti:targetPeer.grant.jti,exp:targetPeer.grant.exp});
       targetPeer.transports.set(t.id, {
         transport: t,
@@ -1947,31 +1965,79 @@ export async function start(
                 }
                 case "resume": {
                   requireAction("subscribe");
-                  const c = peer.consumers.get(b.consumerId);
-                  if (!c) {
-                    for (const p of room.peers) if (p !== peer && p.consumers.has(b.consumerId))
-                      throw new AuthError("scope_mismatch", "Consumer not owned by connection");
-                    throw new AuthError("consumer_closed", "Consumer closed before readiness");
+                  let ids: string[];
+                  if (b.consumerIds !== undefined) {
+                    if (!Array.isArray(b.consumerIds) || b.consumerIds.length < 1 || b.consumerIds.length > 64)
+                      throw new AuthError("invalid_request", "consumerIds must contain 1 to 64 IDs");
+                    ids = b.consumerIds;
+                  } else {
+                    ids = [b.consumerId];
                   }
-                  if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
-                  const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
-                  const unblocked = blackhole!==true && blackhole!==c.appData.transportId;
-                  if(unblocked)await c.resume();
-                  meter.mediaActive(peer.grant.connection);
-                  c.appData.ready=true;
-                  if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
-                  peer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
-                  if (unblocked && c.kind === 'video' && !c.currentLayers) {
-                    const timer = setTimeout(() => {
-                      if (!c.closed && !c.paused && !c.currentLayers) {
-                        void c.requestKeyFrame().catch(() => {});
-                      }
-                    }, 100);
-                    timer.unref?.();
-                    c.once('layerschange', () => clearTimeout(timer));
-                    c.observer.once('close', () => clearTimeout(timer));
+                  const seen = new Set<string>();
+                  const targets: mediasoup.types.Consumer[] = [];
+                  for (const cid of ids) {
+                    if (seen.has(cid)) continue;
+                    seen.add(cid);
+                    const c = peer.consumers.get(cid);
+                    if (!c) {
+                      for (const p of room.peers) if (p !== peer && p.consumers.has(cid))
+                        throw new AuthError("scope_mismatch", "Consumer not owned by connection");
+                      throw new AuthError("consumer_closed", "Consumer closed before readiness");
+                    }
+                    if (!selected(room, peer, c.producerId, c.kind))
+                      throw new AuthError("policy_paused", "Demand changed before readiness");
+                    targets.push(c);
                   }
+                  await Promise.all(targets.map(async (c) => {
+                    const blackhole = testBlackholes.get(peer!.grant.connection + ":" + c.producerId);
+                    const unblocked = blackhole !== true && blackhole !== c.appData.transportId;
+                    if (unblocked) await c.resume();
+                    meter.mediaActive(peer!.grant.connection);
+                    c.appData.ready = true;
+                    if (c.closed || peer!.consumers.get(c.id) !== c)
+                      throw new AuthError("consumer_closed", "Consumer closed during readiness");
+                    peer!.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
+                    if (unblocked && c.kind === "video" && !c.currentLayers) {
+                      const timer = setTimeout(() => {
+                        if (!c.closed && !c.paused && !c.currentLayers) {
+                          void c.requestKeyFrame().catch(() => {});
+                        }
+                      }, 100);
+                      timer.unref?.();
+                      c.once("layerschange", () => clearTimeout(timer));
+                      c.observer.once("close", () => clearTimeout(timer));
+                    }
+                  }));
                   return {};
+                }
+                case "pauseProducer":
+                case "resumeProducer": {
+                  const p = peer.producers.get(b.producerId);
+                  if (!p) {
+                    const entry = room.producersById.get(b.producerId);
+                    if (entry && entry.peer !== peer)
+                      throw new AuthError("scope_mismatch", "Producer not owned by connection");
+                    return {};
+                  }
+                  if (p.closed) return {};
+                  const paused = m.method === "pauseProducer";
+                  if (paused) await p.pause();
+                  else await p.resume();
+                  if (p.kind === "audio") {
+                    room.captions.reconcile();
+                    room.transcription.reconcile();
+                    reconcileAudio(room);
+                  } else {
+                    reconcileVideo(room);
+                    recomputeStage(room);
+                  }
+                  const prepared = prepareBroadcast({
+                    event: paused ? "producerPaused" : "producerResumed",
+                    data: { id: p.id, paused },
+                  });
+                  for (const other of room.peers)
+                    if (other !== peer && other.announced) sendBroadcast(other.ws, prepared);
+                  return { id: p.id, paused };
                 }
                 case "closeProducer": {
                   const p = peer.producers.get(b.producerId);

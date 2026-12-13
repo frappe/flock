@@ -89,22 +89,34 @@ export class TransportLifecycle {
   async prepare(profile: Profile, actions: ReadonlySet<string>, ice: Ice, generation: number) {
     this.ice = ice;
     if (!actions.size) return;
-    await this.load(profile, generation, 'join');
+    const needSend = canPublish(actions);
+    const needRecv = actions.has('subscribe');
+    const eager = profile.transports;
+    const earlyRequests = new Map<TransportSlot, Promise<types.TransportOptions>>();
+    if (needSend && !eager?.send) earlyRequests.set('send', this.requestTransportOptions('send', false));
+    if (needRecv && !eager?.recv && profile.separateReceiveKinds !== true) {
+      earlyRequests.set('recv', this.requestTransportOptions('recv', false));
+    }
+    const [, ...earlyEntries] = await Promise.all([
+      this.load(profile, generation, 'join'),
+      ...[...earlyRequests.entries()].map(async ([slot, req]) => [slot, await req] as const),
+    ]);
     this.checkSetup(generation);
+    const earlyOptions = new Map<TransportSlot, types.TransportOptions>(earlyEntries);
     const needed: TransportSlot[] = [];
-    if (canPublish(actions)) needed.push('send');
-    if (actions.has('subscribe')) {
+    if (needSend) needed.push('send');
+    if (needRecv) {
       needed.push('recv');
       if (this.splitReceive) needed.push('recv-audio');
     }
-    const eager = profile.transports;
     const toAllocate: TransportSlot[] = [];
     for (const slot of needed) {
-      if (eager?.[slot]) this.attach(slot, eager[slot], ice);
+      const preloaded = eager?.[slot] ?? earlyOptions.get(slot);
+      if (preloaded) this.attach(slot, preloaded, ice);
       else toAllocate.push(slot);
     }
-    for (const slot of toAllocate) {
-      await this.allocate(slot, generation, 'join', ice);
+    if (toAllocate.length) {
+      await Promise.all(toAllocate.map(slot => this.allocate(slot, generation, 'join', ice)));
     }
     this.checkSetup(generation);
     for (const transport of this.all()) {
@@ -216,16 +228,20 @@ export class TransportLifecycle {
     return transport;
   }
 
-  private async allocate(slot: TransportSlot, generation: number, operation: 'join' | 'active', ice?: Ice) {
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) return;
+  private async requestTransportOptions(slot: TransportSlot, splitReceive: boolean): Promise<types.TransportOptions> {
     const direction = slot === 'send' ? 'send' : 'recv';
-    const data = direction === 'recv' && this.splitReceive
+    const data = direction === 'recv' && splitReceive
       ? {direction, receiveKind: slot === 'recv-audio' ? 'audio' : 'video'}
       : {direction};
     const rawOptions = await this.adapters.request('createTransport', data);
     // SAFETY: Server createTransport RPC returns mediasoup TransportOptions.
-    const options = rawOptions as types.TransportOptions;
+    return rawOptions as types.TransportOptions;
+  }
+
+  private async allocate(slot: TransportSlot, generation: number, operation: 'join' | 'active', ice?: Ice) {
+    if (operation === 'join') this.checkSetup(generation);
+    else if (!this.adapters.isCurrent(generation)) return;
+    const options = await this.requestTransportOptions(slot, this.splitReceive);
     if (operation === 'join') this.checkSetup(generation);
     else if (!this.adapters.isCurrent(generation)) {
       await this.adapters.request('closeTransport', {transportId: options.id});
