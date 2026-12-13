@@ -25,6 +25,10 @@ const counterFields = [
   'totalAudioEnergy',
 ] as const;
 type CounterField = typeof counterFields[number];
+export type ConnectionQuality = 'excellent' | 'good' | 'fair' | 'poor' | 'unknown';
+export type ConnectionQualitySnapshot = { readonly quality: ConnectionQuality; readonly score: number };
+const UNKNOWN_QUALITY: ConnectionQualitySnapshot = Object.freeze({ quality: 'unknown', score: 0 });
+const QUALITY_BY_SCORE: readonly ConnectionQuality[] = ['unknown', 'poor', 'fair', 'good', 'excellent'];
 export type StatsRow = {
   id?: string;
   type?: string;
@@ -40,6 +44,7 @@ export type StatsRow = {
   remoteCandidateId?: string;
   candidateType?: string;
   protocol?: string;
+  currentRoundTripTime?: number; framesDropped?: number; score?: number; fractionLost?: number;
 } & Partial<Record<CounterField, number>>;
 
 export type SenderRepair = 'replace_track' | 'restart_send_ice' | 'republish' | 'replace_send_transport';
@@ -101,6 +106,7 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   measure<T>(id: string, phase: string, work: () => Promise<T>): Promise<T>;
   observeStats(rows: StatsRow[]): void;
   onUpdate(): void;
+  onConnectionQuality?: (snapshot: ConnectionQualitySnapshot) => void;
   record(id: string, action: SenderRepair | ReceiverRepair | 'exhausted'): void;
   exhausted(): void;
 };
@@ -116,10 +122,18 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
   private timer?: ReturnType<typeof setTimeout>;
   private stopVisible?: () => void;
   private epoch = 0;
+  private qualitySnapshot: ConnectionQualitySnapshot = UNKNOWN_QUALITY;
+  private prevStreams?: Map<string, { received: number; lost: number }>;
 
   constructor(private readonly adapters: Adapters<Source, P, C>) {}
 
   get lastEvidence() { return this.evidenceSnapshot; }
+
+  connectionQuality(): ConnectionQualitySnapshot { return this.qualitySnapshot; }
+  private setConnectionQuality(next: ConnectionQualitySnapshot) {
+    if (next.score === this.qualitySnapshot.score && next.quality === this.qualitySnapshot.quality) return;
+    this.adapters.onConnectionQuality?.(this.qualitySnapshot = Object.freeze({ quality: next.quality, score: next.score }));
+  }
 
   snapshot() {
     return [...this.paths].map(([id, path]) => ({
@@ -159,7 +173,9 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     this.seen.clear();
     this.ingress.clear();
     this.evidenceSnapshot = undefined;
+    this.prevStreams = undefined; this.setConnectionQuality(UNKNOWN_QUALITY);
   }
+  stop() { this.reset(); }
 
   private resetIfHidden() {
     if (!this.adapters.hidden()) return false;
@@ -169,6 +185,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       if (path.state !== 'exhausted') path.state = 'unknown';
     }
     this.ingress.clear();
+    this.prevStreams = undefined;
     return true;
   }
 
@@ -231,10 +248,12 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     if (!adapters.isCurrent(generation) || this.resetIfHidden()) return;
     this.evidenceSnapshot = evidence;
 
+    const senderRows: StatsRow[] = [];
     for (const [source, producer] of publications) {
       const ingress = sourceCounters(evidence?.producers.find(p => p.id === producer.id)?.stats ?? [], 'inbound-rtp').packetsReceived;
       const rows = typeof ingress === 'number' ? [] : await this.readStats(producer);
       if (!adapters.isCurrent(generation) || this.resetIfHidden()) return;
+      if (rows.length) senderRows.push(...rows);
       const sender = sourceCounters(rows, 'outbound-rtp');
       const active = adapters.sourceActive(producer);
       const path = this.observeHealth(producer.id, ingress ?? sender.packetsSent, active, typeof ingress === 'number' ? 'ingress' : 'sender', 'send');
@@ -251,9 +270,10 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
       if (action === 'replace_send_transport') return;
     }
 
+    let videoRows: StatsRow[] = [], audioRows: StatsRow[] = [];
     if (evidence) {
       const [recv, recvAudio] = adapters.receiveTransports();
-      const [videoRows, audioRows] = await Promise.all([
+      [videoRows, audioRows] = await Promise.all([
         recv ? this.readStats(recv) : [],
         recvAudio ? this.readStats(recvAudio) : [],
       ]);
@@ -320,6 +340,10 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         }
       }
     }
+    const qualityRows = [...senderRows, ...videoRows, ...audioRows];
+    const localProducers = evidence?.producers.filter(p => p.connection === evidence.connection);
+    this.setConnectionQuality(computeConnectionQuality({ rows: qualityRows, producers: localProducers, pathStates: [...this.paths.values()].map(p => p.state), prevStreams: this.prevStreams }));
+    this.prevStreams = collectInboundCounters(qualityRows);
     adapters.finishSample();
   }
 
@@ -380,4 +404,48 @@ export function sourceCounters(rows:StatsRow[],type:string){
     result[field]=values.length?values.reduce((a,b)=>a+b,0):undefined;
   }
   return result;
+}
+
+const validNum = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const streamKey = (r: StatsRow, idx: number) => r.id ?? (r.ssrc !== undefined ? `ssrc:${r.ssrc}` : `idx:${idx}`);
+function collectInboundCounters(rows: readonly StatsRow[]): Map<string, { received: number; lost: number }> | undefined {
+  const map = new Map<string, { received: number; lost: number }>();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.type !== 'inbound-rtp' || !validNum(r.packetsReceived)) continue;
+    map.set(streamKey(r, i), { received: r.packetsReceived, lost: validNum(r.packetsLost) ? r.packetsLost : 0 });
+  }
+  return map.size ? map : undefined;
+}
+export function computeConnectionQuality(input: { rows: readonly StatsRow[]; producers?: readonly ProducerEvidence[]; pathStates?: readonly MediaHealthState[]; prevStreams?: ReadonlyMap<string, { received: number; lost: number }>; prevPackets?: { received: number; lost: number } }): ConnectionQualitySnapshot {
+  const { rows, producers = [], pathStates = [], prevStreams, prevPackets } = input;
+  let rttMs: number | undefined, jitterMs: number | undefined, minScore: number | undefined, maxFracLoss: number | undefined, hasMedia = false;
+  let dRecv = 0, dLost = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded')) && validNum(r.currentRoundTripTime)) rttMs = Math.max(rttMs ?? 0, r.currentRoundTripTime * 1000);
+    else if (r.type === 'remote-inbound-rtp' || r.type === 'inbound-rtp' || r.type === 'outbound-rtp') {
+      hasMedia = true;
+      if (r.type === 'remote-inbound-rtp') {
+        if (validNum(r.roundTripTime)) rttMs = Math.max(rttMs ?? 0, r.roundTripTime * 1000);
+        if (validNum(r.fractionLost) && r.fractionLost <= 1) maxFracLoss = Math.max(maxFracLoss ?? 0, r.fractionLost);
+      } else if (r.type === 'inbound-rtp' && validNum(r.packetsReceived)) {
+        const prev = prevStreams?.get(streamKey(r, i)) ?? (prevStreams ? undefined : prevPackets);
+        const lost = validNum(r.packetsLost) ? r.packetsLost : 0;
+        const dr = r.packetsReceived - (prev?.received ?? 0), dl = lost - (prev?.lost ?? 0);
+        if (dr >= 0 && dl >= 0) { dRecv += dr; dLost += dl; }
+      }
+      if (r.type !== 'outbound-rtp' && validNum(r.jitter)) jitterMs = Math.max(jitterMs ?? 0, r.jitter * 1000);
+    }
+  }
+  for (const p of producers) for (const r of p.stats) if (typeof r.score === 'number' && Number.isFinite(r.score)) minScore = minScore === undefined ? r.score : Math.min(minScore, r.score);
+  if (!pathStates.some(s => s !== 'unknown' && s !== 'checking') && rttMs === undefined && !hasMedia && minScore === undefined) return UNKNOWN_QUALITY;
+  let score = pathStates.some(s => s === 'exhausted' || s === 'recovering') ? 1 : pathStates.some(s => s === 'degraded') ? 2 : 4;
+  if (rttMs !== undefined) score = Math.min(score, rttMs >= 400 ? 1 : rttMs >= 250 ? 2 : rttMs >= 150 ? 3 : 4);
+  const dTotal = dRecv + dLost;
+  const loss = Math.max(maxFracLoss ?? 0, dTotal >= 10 ? dLost / dTotal : 0);
+  if (loss > 0) score = Math.min(score, loss >= 0.08 ? 1 : loss >= 0.03 ? 2 : loss >= 0.01 ? 3 : 4);
+  if (jitterMs !== undefined) score = Math.min(score, jitterMs >= 60 ? 2 : jitterMs >= 30 ? 3 : 4);
+  if (minScore !== undefined) score = Math.min(score, minScore <= 3 ? 1 : minScore <= 6 ? 2 : minScore <= 8 ? 3 : 4);
+  return Object.freeze({ quality: QUALITY_BY_SCORE[score], score });
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {MediaHealth, type ProducerEvidence} from '../packages/core/src/media-health.js';
+import {MediaHealth, computeConnectionQuality, type ConnectionQualitySnapshot, type ProducerEvidence} from '../packages/core/src/media-health.js';
 
 function pending<T>() {
   let resolve!: (value: T) => void;
@@ -54,11 +54,14 @@ function fixture() {
       getStats: async () => assert.fail('Use the shared receive report'),
     };
   }
+  let recvReads = 0, customPrimaryStats: (() => RTCStatsReport) | undefined;
+  const qualities: ConnectionQualitySnapshot[] = [];
   const primary = {
     id: 'primary-transport',
     getStats: async () => {
+      recvReads++;
       if (waitForReceiveStats) await waitForReceiveStats();
-      return report({type: 'inbound-rtp', ssrc: 43, framesDecoded: 80}, {type: 'inbound-rtp', ssrc: 42, framesDecoded: 4});
+      return customPrimaryStats ? customPrimaryStats() : report({type: 'inbound-rtp', ssrc: 43, framesDecoded: 80}, {type: 'inbound-rtp', ssrc: 42, framesDecoded: 4});
     },
   };
   const evidence = () => ({
@@ -119,11 +122,14 @@ function fixture() {
     measure: (_id, _phase, work) => work(),
     observeStats: () => {},
     onUpdate: () => { updates++; },
+    onConnectionQuality: q => qualities.push(q),
     record: (id, action) => actions.push([id, action]),
     exhausted: () => {errors.push(Object.assign(Error('Media recovery exhausted'), {code: 'media_recovery_exhausted'}));},
   });
   return {
-    health, publications, consumers, actions, errors, wire, delayedStats, evidence,
+    health, publications, consumers, actions, errors, wire, delayedStats, evidence, qualities,
+    recvReads: () => recvReads,
+    setPrimaryStats: (fn?: () => RTCStatsReport) => { customPrimaryStats = fn; },
     startSender: () => publications.set('camera', sender()),
     startReceiver: (id?: string) => {paused = false; consumers.set('remote-publication', receiver(id)); health.noteSubscription('remote-publication');},
     waitForRecreation: (wait: typeof waitForRecreation) => {waitForRecreation = wait;},
@@ -353,4 +359,41 @@ test('MediaHealth.start pauses polling while hidden and resumes immediately when
   t.mock.timers.tick(500); await yieldTurn();
   assert.deepEqual([f.counts().evidence, f.counts().updates], [3, 4]);
   f.health.reset();
+});
+
+test('computeConnectionQuality maps RTT, delta packet loss, jitter, producer score, and path states to tiers', () => {
+  assert.deepEqual(computeConnectionQuality({ rows: [] }), { quality: 'unknown', score: 0 });
+  assert.deepEqual(computeConnectionQuality({
+    rows: [{ type: 'candidate-pair', nominated: true, state: 'succeeded', currentRoundTripTime: 0.04 }, { type: 'inbound-rtp', packetsReceived: 200, packetsLost: 0, jitter: 0.005 }],
+    producers: [{ id: 'p1', connection: 'c1', kind: 'video', stats: [{ score: 10 }] }], pathStates: ['healthy'],
+  }), { quality: 'excellent', score: 4 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'candidate-pair', selected: true, currentRoundTripTime: 0.16 }] }), { quality: 'good', score: 3 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'remote-inbound-rtp', roundTripTime: 0.28 }] }), { quality: 'fair', score: 2 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'candidate-pair', nominated: true, state: 'succeeded', currentRoundTripTime: 0.45 }] }), { quality: 'poor', score: 1 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'inbound-rtp', packetsReceived: 190, packetsLost: 10 }], prevPackets: { received: 100, lost: 1 } }), { quality: 'poor', score: 1 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'inbound-rtp', packetsReceived: 200, packetsLost: 4 }], prevPackets: { received: 100, lost: 0 } }), { quality: 'fair', score: 2 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'remote-inbound-rtp', roundTripTime: 0.04, packetsLost: 50, fractionLost: 0 }] }), { quality: 'excellent', score: 4 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'remote-inbound-rtp', roundTripTime: 0.04, fractionLost: 0.09 }] }), { quality: 'poor', score: 1 });
+  const prevStreams = new Map([['s1', { received: 500, lost: 10 }], ['s2', { received: 500, lost: 0 }]]);
+  assert.deepEqual(computeConnectionQuality({ rows: [{ id: 's1', type: 'inbound-rtp', packetsReceived: 50, packetsLost: 1 }], prevStreams }), { quality: 'excellent', score: 4 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'inbound-rtp', packetsReceived: 100, packetsLost: 0, jitter: 0.065 }] }), { quality: 'fair', score: 2 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'inbound-rtp', packetsReceived: 100, packetsLost: 0 }], producers: [{ id: 'p1', connection: 'c1', kind: 'video', stats: [{ score: 3 }] }] }), { quality: 'poor', score: 1 });
+  assert.deepEqual(computeConnectionQuality({ rows: [], pathStates: ['degraded'] }), { quality: 'fair', score: 2 });
+  assert.deepEqual(computeConnectionQuality({ rows: [], pathStates: ['recovering'] }), { quality: 'poor', score: 1 });
+});
+
+test('MediaHealth emits onConnectionQuality only on change with zero extra getStats calls, ignores remote producer scores, and resets on stop', async () => {
+  const f = fixture();
+  f.evidence().producers.push({ id: 'rem', connection: 'other', kind: 'video', stats: [{ score: 1 }] });
+  f.setPrimaryStats(() => report(
+    { type: 'candidate-pair', selected: true, currentRoundTripTime: 0.03 },
+    { id: 'v1', type: 'inbound-rtp', ssrc: 42, framesDecoded: f.recvReads() * 10, packetsReceived: f.recvReads() * 100, packetsLost: 0, jitter: 0.002 },
+  ));
+  await f.step(2);
+  assert.equal(f.recvReads(), 2);
+  assert.deepEqual(f.qualities, [{ quality: 'excellent', score: 4 }]);
+  assert.deepEqual(f.health.connectionQuality(), { quality: 'excellent', score: 4 });
+  f.health.stop();
+  assert.deepEqual(f.health.connectionQuality(), { quality: 'unknown', score: 0 });
+  assert.deepEqual(f.qualities, [{ quality: 'excellent', score: 4 }, { quality: 'unknown', score: 0 }]);
 });

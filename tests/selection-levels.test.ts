@@ -87,3 +87,11 @@ test('multi-shard freshness tracks each shard clock independently while staying 
  assert.deepEqual(selection.select('receiver',ids,350),['a1','a2','a3'],'shard-b ticks do not prematurely age out shard-a speakers');
  assert.deepEqual(selection.select('receiver',ids,850),['b1'],'unreported shard-a speakers still expire at the absolute freshness bound');
 });
+
+test('rankActive stays empty before first volume observation and ranks observed speakers until expiry',()=>{
+ const selection=new AudioSelection(0,3,300);
+ assert.deepEqual(selection.rankActive(['a','b'],0),[]);
+ selection.observe([{id:'b',db:-18},{id:'a',db:-40}],100);
+ assert.deepEqual(selection.rankActive(['a','b','c'],100),['b','a']);
+ assert.deepEqual(selection.rankActive(['a','b','c'],950),[]);
+});
