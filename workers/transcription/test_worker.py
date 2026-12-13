@@ -12,9 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import worker
 from protocol import CONFIGURATION, MODEL, REVISION
 from recognizer import TrelisRecognizer
-from worker import check_health, drain, main, process, speech
+from worker import FRAME, check_health, drain, main, process, speech
 
 
 class Control:
@@ -79,6 +80,89 @@ class WorkerTests(unittest.TestCase):
 
     def test_speech_spread_across_a_source_is_recognized_whole(self):
         self.assertEqual(len(speech(audio((1, 4000), (8, 0), (1, 4000)))), 10 * 24000 * 2)
+
+    def test_speech_edge_cases_and_numpy_stdlib_parity(self):
+        class FakeArray:
+            def __init__(self, data):
+                self._data = data
+
+            def __len__(self):
+                return len(self._data)
+
+            def __getitem__(self, item):
+                return FakeArray(self._data[item])
+
+            def reshape(self, _rows, cols):
+                return FakeArray([self._data[i:i + cols] for i in range(0, len(self._data), cols)])
+
+            def _cmp(self, fn):
+                if self._data and isinstance(self._data[0], list):
+                    return FakeArray([[fn(x) for x in row] for row in self._data])
+                return FakeArray([fn(x) for x in self._data])
+
+            def __gt__(self, value):
+                return self._cmp(lambda x: x > value)
+
+            def __lt__(self, value):
+                return self._cmp(lambda x: x < value)
+
+            def __or__(self, other):
+                if self._data and isinstance(self._data[0], list):
+                    return FakeArray([
+                        [a or b for a, b in zip(r1, r2, strict=True)]
+                        for r1, r2 in zip(self._data, other._data, strict=True)
+                    ])
+                return FakeArray([a or b for a, b in zip(self._data, other._data, strict=True)])
+
+            def any(self, axis=None):
+                if axis == 1:
+                    return FakeArray([any(row) for row in self._data])
+                return any(self._data)
+
+            def sum(self):
+                return sum(1 for x in self._data if x)
+
+        class FakeNumpy:
+            @staticmethod
+            def frombuffer(buf, dtype='<i2'):
+                assert dtype == '<i2'
+                return FakeArray(list(memoryview(buf).cast('h')))
+
+            @staticmethod
+            def flatnonzero(arr):
+                return [i for i, v in enumerate(arr._data) if v]
+
+        def pack(samples):
+            return struct.pack(f'<{len(samples)}h', *samples)
+
+        trailing_partial = pack([0] * (FRAME * 30) + ([500] + [0] * (FRAME - 1)) * 12 + [0] * 10 + [-32768] + [0] * 50)
+        int16_min_only = pack([0] * (FRAME * 30) + ([-32768] + [0] * (FRAME - 1)) * 13 + [0] * (FRAME * 30))
+        boundary_silent = pack(([128, -128] + [0] * (FRAME - 2)) * 20)
+        short_partial = pack([-32768] * 100)
+        cases = [
+            b'',
+            trailing_partial,
+            int16_min_only,
+            boundary_silent,
+            short_partial,
+            audio((8.5, 0), (1.5, 4000)),
+            audio((9.86, 0), (0.14, 1600)),
+        ]
+        real_np = worker._np
+        np_impls = [FakeNumpy] + ([real_np] if real_np is not None else [])
+        for pcm in cases:
+            with mock.patch.object(worker, '_np', None):
+                expected = speech(pcm)
+            for impl in np_impls:
+                with mock.patch.object(worker, '_np', impl):
+                    self.assertEqual(speech(pcm), expected)
+
+        with mock.patch.object(worker, '_np', None):
+            self.assertEqual(speech(b''), b'')
+            self.assertEqual(speech(boundary_silent), b'')
+            self.assertEqual(speech(short_partial), b'')
+            self.assertGreater(len(speech(trailing_partial)), 0)
+            self.assertGreater(len(speech(int16_min_only)), 0)
 
     def claim(self):
         return {'run': 'run', 'attempt': 'attempt', 'credential': 'fixture-credential',

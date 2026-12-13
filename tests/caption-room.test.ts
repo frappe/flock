@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {CaptionRoom,type CaptionSource,type CaptionEvents} from '../packages/server/src/captions/room.js';
+import {CaptionRoom,selectCaptionSources,type CaptionSource,type CaptionEvents} from '../packages/server/src/captions/room.js';
 
 test('captions start once per speaker, follow current authority, and stop on unpublish, last off and room end',()=>{
  const messages=new Map<string,unknown[]>();
@@ -47,4 +47,32 @@ test('fixed encrypted session refuses captions before opening processing',()=>{
  const room=new CaptionRoom({encrypted:true, sources:()=>[],authorized:()=>true,deliver:()=>{},process:()=>{throw Error('unexpected');}});
  assert.throws(()=>room.toggle('one',true),{code:'captions_encrypted'});
  room.close();
+});
+
+test('selectCaptionSources returns all when within limit and prioritizes active, recent, then order',()=>{
+ const items=['a','b','c','d','e'].map(producerId=>({producerId}));
+ const ids=(list:readonly {producerId:string}[])=>list.map(item=>item.producerId);
+
+ assert.deepEqual(ids(selectCaptionSources(items,['e'],new Map(),5)),['a','b','c','d','e']);
+ assert.deepEqual(ids(selectCaptionSources(items.slice(0,3),[],new Map(),5)),['a','b','c']);
+
+ assert.deepEqual(
+  ids(selectCaptionSources(items,['d','missing','b','d'],new Map([['e',100]]),2)),
+  ['d','b'],
+ );
+
+ assert.deepEqual(
+  ids(selectCaptionSources(items,['e'],new Map([['a',100],['c',200],['d',100]]),3)),
+  ['e','c','a'],
+ );
+
+ assert.deepEqual(
+  ids(selectCaptionSources(items,[],new Map([['d',50]]),3)),
+  ['d','a','b'],
+ );
+
+ assert.deepEqual(
+  ids(selectCaptionSources(items,[],new Map(),3)),
+  ['a','b','c'],
+ );
 });

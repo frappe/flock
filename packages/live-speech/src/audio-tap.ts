@@ -23,7 +23,7 @@ export class AudioTap {
  private finish!:()=>void;
  readonly done=new Promise<void>(resolve=>{this.finish=resolve;});
  private constructor(){}
- static async open(payloadType:number,failure:()=>void,signal?:AbortSignal,options?:{ffmpeg:string;lowLatency:boolean}){
+ static async open(payloadType:number,failure:()=>void,signal?:AbortSignal,options?:{ffmpeg?:string;lowLatency?:boolean}){
   if(AudioTap.active>=32)throw Error('Decoder capacity reached');
   if(!Number.isInteger(payloadType)||payloadType<0||payloadType>127)throw Error('Invalid RTP payload type');
   const tap=new AudioTap();AudioTap.active++;

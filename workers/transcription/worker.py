@@ -14,6 +14,11 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from protocol import Source, WorkError, origin, validate_model
 from recognizer import TrelisRecognizer
 
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -59,6 +64,30 @@ def speech(pcm: bytes) -> bytes:
     the span from the first to the last sounding frame, padded, and treat a
     source with under a quarter second of sound as silence.
     """
+    if not pcm:
+        return b''
+    if _np is not None:
+        arr = _np.frombuffer(pcm, dtype='<i2')
+        full = (len(arr) // FRAME) * FRAME
+        if full > 0:
+            frames = arr[:full].reshape(-1, FRAME)
+            hits = ((frames > LEVEL) | (frames < -LEVEL)).any(axis=1)
+        else:
+            hits = None
+        tail_hit = bool(((arr[full:] > LEVEL) | (arr[full:] < -LEVEL)).any()) if len(arr) > full else False
+        count = (int(hits.sum()) if hits is not None else 0) + (1 if tail_hit else 0)
+        if count < MIN_SOUNDING_FRAMES:
+            return b''
+        if hits is not None and bool(hits.any()):
+            nz = _np.flatnonzero(hits)
+            first = int(nz[0]) * FRAME
+            last = full if tail_hit else int(nz[-1]) * FRAME
+        else:
+            first = full
+            last = full
+        start = max(0, first - PAD_FRAMES * FRAME)
+        end = min(len(arr), last + FRAME + PAD_FRAMES * FRAME)
+        return pcm[2 * start:2 * end]
     signal = memoryview(pcm).cast('h')
     sounding = [i for i in range(0, len(signal), FRAME) if max(map(abs, signal[i:i + FRAME])) > LEVEL]
     if len(sounding) < MIN_SOUNDING_FRAMES:
