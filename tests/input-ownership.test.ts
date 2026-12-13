@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
-import {Call} from '../packages/core/src/index.js';
+import {AuthorizationError,Call,FinchError} from '../packages/core/src/index.js';
 import {Producer} from '../node_modules/mediasoup-client/lib/Producer.js';
 import {AwaitQueue} from 'awaitqueue';
 class Track extends EventTarget {
@@ -86,6 +86,27 @@ test('rollback failure retires broken Producer and retains old live capture afte
   assert.equal(await c.publishMic(),old);assert.equal(c.publications.get('mic').track,old);assert.equal(old.readyState,'live');assert.equal(c.retained.size,0);
   await c.unpublish('mic');assert.equal(old.stops,1);assert.equal(c.retained.size,0);
  }finally{await c.leave();globalThis.MediaStream=original;}
+});
+for(const [name,resumable,closeError,ends,queued] of [
+ ['a timed-out close on a resumable call is queued',true,()=>new FinchError('request_timeout','closeProducer timed out'),false,true],
+ ['an already retired Producer on a resumable call is forgotten',true,()=>new AuthorizationError('scope_mismatch','Unknown producer'),false,false],
+ ['any close failure ends a call that cannot resume',false,()=>new FinchError('request_timeout','closeProducer timed out'),true,false],
+] as const)test(`rollback Producer close: ${name}`,async()=>{
+ const old=new Track(),candidate=new Track(),p=make(old),c:any=new Call();
+ c.state='joined';c.publications.set('mic',p);c.desired.add('mic');
+ if(resumable)c.resumeKey='resume-key';
+ c.request=async(method:string)=>{if(method==='closeProducer')throw closeError();return {};};
+ let captures=0;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:async()=>{if(++captures>1)throw Error('new acquisition failed');return {getTracks:()=>[candidate]};}}}});
+ let release!:()=>void,entered!:()=>void;const started=new Promise<void>(r=>entered=r);let n=0;
+ p.on('@replacetrack',(_t,ok,fail)=>{if(++n===1){release=ok;entered();}else fail(Error('rollback native failure'));});
+ c.onError=()=>{};
+ const first=c.replaceInput('mic','first').catch((e:Error)=>e);await started;
+ await assert.rejects(c.replaceInput('mic','newer'),/new acquisition failed/);
+ release();assert.match((await first).message,/rollback/);
+ assert.equal(c.state!=='joined',ends);
+ assert.deepEqual([...c.pendingProducerCloses],queued?[p.id]:[]);
+ await c.leave();
 });
 test('superseded native replacement rolls back to working input when newer acquisition fails',async()=>{
  const old=new Track(),candidate=new Track(),p=make(old),c:any=new Call();c.state='joined';c.publications.set('mic',p);c.request=async()=>({});

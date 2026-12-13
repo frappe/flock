@@ -16,6 +16,11 @@ type CallInternals = {
   request: (method: string, data?: unknown) => Promise<unknown>;
   policySelection: Map<string, boolean>;
   policyPaused: Set<string>;
+  pendingConsumerCloses: Set<string>;
+  pendingProducerCloses: Set<string>;
+  pendingSubscriptions: Map<string, Promise<void>>;
+  recoveryEpoch: number;
+  reconcileInventory: (epoch: number, producers: ReadonlySet<string>, consumers: ReadonlySet<string>, transports: ReadonlySet<string>, timeoutMs: number) => Promise<void>;
   consumers: Map<string, {id: string; kind?: string; closed?: boolean; rtpParameters?: unknown}>;
   exhaustedSubscriptions: Set<string>;
   subscriptions: Promise<void>;
@@ -151,6 +156,114 @@ test('a reselection while a deselected attempt cleans up ends subscribed', async
   await internals(f.call).subscriptions;
   assert.equal(f.consumers().get('speaker')?.id, 'consumer-2', 'the reselected producer is subscribed');
   assert.deepEqual(f.errors, []);
+});
+
+function socketCall(t: import('node:test').TestContext, resumable: boolean) {
+  const f = joinedCall(t, () => ({}));
+  const sent: {id: number; method: string}[] = [];
+  const socket = {readyState: 1, close() {}, send(raw: string) { sent.push(JSON.parse(raw)); }, onmessage: undefined as SignalSocket['onmessage']};
+  Reflect.set(f.call, 'socket', socket);
+  internals(f.call).bindSignalMessages.call(f.call, socket);
+  Reflect.set(f.call, 'options', {requestTimeoutMs: 50});
+  if (resumable) Reflect.set(f.call, 'resumeKey', 'resume-key');
+  const original = internals(Call.prototype).request;
+  t.mock.method(f.call as never, 'request' as never, ((method: string, data?: unknown) => original.call(f.call, method, data)) as never);
+  t.mock.method(internals(f.call).transports.receive('audio'), 'consume', async (options: {id: string}) => {
+    socket.onmessage?.({data: JSON.stringify({event: 'receiverPolicy', data: {producerId: 'speaker', selected: false, connection: 'remote'}})});
+    return {id: options.id, kind: 'audio', closed: false, track: {}, observer: {on() {}}, close() {}};
+  });
+  const next = async (method: string, after = 0) => {
+    for (let i = 0; i < 200; i++) {
+      const found = sent.slice(after).find(m => m.method === method);
+      if (found) return found;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.fail(`no ${method} request`);
+  };
+  const reply = (id: number, result: unknown) => socket.onmessage?.({data: JSON.stringify({id, result})});
+  return {f, sent, next, reply};
+}
+
+test('a closeConsumer that times out on a resumable session is closed by inventory reconciliation', async t => {
+  const {f, sent, next, reply} = socketCall(t, true);
+  f.subscribe('speaker');
+  reply((await next('consume')).id, {id: 'consumer-1', producerId: 'speaker', kind: 'audio', rtpParameters: {}});
+  const stalled = await next('closeConsumer');
+  const inventory = await next('mediaInventory');
+  reply(inventory.id, {producers: [], consumers: [{id: 'consumer-1', producerId: 'speaker'}], transports: []});
+  const retry = await next('closeConsumer', sent.indexOf(stalled) + 1);
+  reply(retry.id, {});
+  reply(stalled.id, {});
+  await internals(f.call).subscriptions;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(f.errors, [], 'the stalled cleanup does not end the call');
+  assert.equal(f.call.state, 'joined');
+  assert.deepEqual([...internals(f.call).pendingConsumerCloses], []);
+});
+
+test('a queued close is sent while the producer is being subscribed again, and kept until it succeeds', async t => {
+  const {f, sent, next, reply} = socketCall(t, true);
+  const call = internals(f.call);
+  call.pendingConsumerCloses.add('consumer-old');
+  call.pendingSubscriptions.set('speaker', new Promise(() => {}));
+  const reconcile = async () => {
+    const after = sent.length;
+    const run = call.reconcileInventory.call(f.call, call.recoveryEpoch, new Set(), new Set(), new Set(), 50);
+    reply((await next('mediaInventory', after)).id, {producers: [], consumers: [{id: 'consumer-old', producerId: 'speaker'}], transports: []});
+    return {run, close: await next('closeConsumer', after)};
+  };
+  const failed = await reconcile();
+  await failed.run;
+  assert.deepEqual([...call.pendingConsumerCloses], ['consumer-old'], 'a close that timed out stays queued');
+  const retried = await reconcile();
+  reply(retried.close.id, {});
+  await retried.run;
+  assert.deepEqual([...call.pendingConsumerCloses], [], 'a close that succeeds leaves the queue');
+});
+
+test('a queued producer close stays queued until it succeeds', async t => {
+  const {f, sent, next, reply} = socketCall(t, true);
+  const call = internals(f.call);
+  call.pendingProducerCloses.add('producer-old');
+  const reconcile = async () => {
+    const after = sent.length;
+    const run = call.reconcileInventory.call(f.call, call.recoveryEpoch, new Set(), new Set(), new Set(), 50);
+    reply((await next('mediaInventory', after)).id, {producers: [{id: 'producer-old', kind: 'video'}], consumers: [], transports: []});
+    return {run, close: await next('closeProducer', after)};
+  };
+  await (await reconcile()).run;
+  assert.deepEqual([...call.pendingProducerCloses], ['producer-old'], 'a close that timed out stays queued');
+  const retried = await reconcile();
+  reply(retried.close.id, {});
+  await retried.run;
+  assert.deepEqual([...call.pendingProducerCloses], []);
+});
+
+test('a consumer that commits while cleanup is closing another is left alone', async t => {
+  const {f, sent, next, reply} = socketCall(t, true);
+  const call = internals(f.call);
+  call.pendingConsumerCloses.add('consumer-stale');
+  call.pendingSubscriptions.set('speaker', new Promise(() => {}));
+  const run = call.reconcileInventory.call(f.call, call.recoveryEpoch, new Set(), new Set(), new Set(), 1000);
+  reply((await next('mediaInventory')).id, {producers: [], transports: [],
+    consumers: [{id: 'consumer-stale', producerId: 'old'}, {id: 'consumer-new', producerId: 'speaker'}]});
+  const close = await next('closeConsumer');
+  call.consumers.set('speaker', {id: 'consumer-new', kind: 'video'});
+  call.pendingSubscriptions.delete('speaker');
+  reply(close.id, {});
+  await run;
+  assert.deepEqual(sent.filter(m => m.method === 'closeConsumer').length, 1, 'only the stale consumer is closed');
+});
+
+test('a closeConsumer timeout still ends a call that cannot resume', async t => {
+  const {f, next, reply} = socketCall(t, false);
+  f.subscribe('speaker');
+  reply((await next('consume')).id, {id: 'consumer-1', producerId: 'speaker', kind: 'audio', rtpParameters: {}});
+  await next('closeConsumer');
+  await internals(f.call).subscriptions;
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(f.errors.some(e => e instanceof FinchError && e.code === 'request_timeout'), true);
+  assert.notEqual(f.call.state, 'joined');
 });
 
 test('repeated eviction before resume is bounded and reported', async t => {
