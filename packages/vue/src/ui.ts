@@ -26,7 +26,7 @@ const CameraSlot = defineComponent(
       "div",
       {
         ref: slot,
-        class: "jb-camera-slot",
+        class: "finch-camera-slot",
         "data-finch-camera-slot": "",
         "data-producer-id": props.producerId,
         "data-video-state": props.track ? "live" : "paused",
@@ -141,7 +141,7 @@ export const ParticipantTile = defineComponent({
       return h(
         "article",
         {
-          class: "jb-tile",
+          class: "finch-tile",
           "data-finch-tile": "",
           "data-finch-speaking": speaking ? "" : undefined,
           "aria-label": label,
@@ -330,9 +330,9 @@ export const Meeting = defineComponent(
       const remoteParticipants = state.participants.filter((p) => !p.local);
       const tiles = h(
         "div",
-        { class: "jb-grid", "data-finch-grid": "", "aria-label": s.participants },
+        { class: "finch-grid", "data-finch-grid": "", "aria-label": s.participants },
         [
-          h("article", { class: "jb-tile", "data-finch-tile": "", "data-finch-local": "" }, [
+          h("article", { class: "finch-tile", "data-finch-tile": "", "data-finch-local": "" }, [
             h("p", s.local),
             ...(["camera", "screen"] as const).flatMap((source) => {
               const track = state.localTracks[source];
@@ -348,7 +348,7 @@ export const Meeting = defineComponent(
           ),
         ],
       );
-      return h("section", { class: "jb-meeting", "data-finch-meeting": "", "data-finch-quality": state.connectionQuality.quality }, [
+      return h("section", { class: "finch-meeting", "data-finch-meeting": "", "data-finch-quality": state.connectionQuality.quality }, [
         h("output", { "aria-label": "Connection state" }, state.state),
         state.recovery === "recovering" ? h("p", { role: "status" }, "Reconnecting…") : null,
         h(Notice, { strings: props.strings }),

@@ -40,7 +40,7 @@ function CameraSlot({
     "div",
     {
       ref,
-      className: "jb-camera-slot",
+      className: "finch-camera-slot",
       "data-finch-camera-slot": "",
       "data-producer-id": producerId,
       "data-video-state": track ? "live" : "paused",
@@ -146,7 +146,7 @@ export function ParticipantTile({
   return h(
     "article",
     {
-      className: "jb-tile",
+      className: "finch-tile",
       "data-finch-tile": "",
       "data-finch-speaking": speaking ? "" : undefined,
       "aria-label": label,
@@ -314,10 +314,10 @@ export function Meeting({
   const remoteParticipants = snapshot.participants.filter((p) => !p.local);
   const tiles = h(
     "div",
-    { className: "jb-grid", "data-finch-grid": "", "aria-label": s.participants },
+    { className: "finch-grid", "data-finch-grid": "", "aria-label": s.participants },
     h(
       "article",
-      { className: "jb-tile", "data-finch-tile": "", "data-finch-local": "" },
+      { className: "finch-tile", "data-finch-tile": "", "data-finch-local": "" },
       h("p", null, s.local),
       ...(["camera", "screen"] as const).flatMap((source) => {
         const track = snapshot.localTracks[source];
@@ -330,7 +330,7 @@ export function Meeting({
   );
   const view = h(
     "section",
-    { className: "jb-meeting", "data-finch-meeting": "", "data-finch-quality": snapshot.connectionQuality.quality },
+    { className: "finch-meeting", "data-finch-meeting": "", "data-finch-quality": snapshot.connectionQuality.quality },
     h("output", { "aria-label": "Connection state" }, snapshot.state),
     snapshot.recovery === "recovering" ? h("p", { role: "status" }, "Reconnecting…") : null,
     h(Notice, { strings }),
