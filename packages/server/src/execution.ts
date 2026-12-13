@@ -70,7 +70,18 @@ export function workerPortPlan(base:number,count:number,production=true){
 }
 
 const videoStartBitrate = Math.max(300, Math.min(5000, Number(process.env.FLOCK_VIDEO_START_BITRATE ?? 1500) || 1500));
-const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2},{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':videoStartBitrate}}];
+type RouterCodec=NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>[number];
+const video=(mimeType:string,parameters?:Record<string,string|number>):RouterCodec=>({kind:'video',mimeType,clockRate:90000,parameters:{...parameters,'x-google-start-bitrate':videoStartBitrate}});
+export const routerCodecs:RouterCodec[]=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2,parameters:{useinbandfec:1,usedtx:1}},video('video/VP8'),video('video/H264',{'packetization-mode':1,'profile-level-id':'42e01f','level-asymmetry-allowed':1}),video('video/VP9',{'profile-id':0}),video('video/AV1')];
+export function buildListenInfos(port:number,recvBufferSize:number,sendBufferSize:number,enableTcp:boolean,env:NodeJS.ProcessEnv=process.env):mediasoup.types.TransportListenInfo[]{
+ const protos:('udp'|'tcp')[]=enableTcp?['udp','tcp']:['udp'];
+ const pair=(ip:string,announcedAddress:string)=>protos.map(protocol=>({protocol,ip,announcedAddress,port,recvBufferSize,sendBufferSize}));
+ const infos=pair(env.RTC_LISTEN_IP??'127.0.0.1',env.RTC_ANNOUNCED_IP??'127.0.0.1');
+ if(!env.RTC_LISTEN_IP6)return infos;
+ const announced6=env.RTC_ANNOUNCED_IP6?.trim();
+ if(!announced6)throw new Error('RTC_ANNOUNCED_IP6 is required when RTC_LISTEN_IP6 is set');
+ return [...infos,...pair(env.RTC_LISTEN_IP6,announced6)];
+}
 const placementSampleMs=250;
 type PlacementCpu={previous?:{at:number;total:number};smoothed?:number;reading?:boolean;busy:boolean};
 type RoomConsumption={transports:number;video:number};
@@ -355,7 +366,7 @@ export class ExecutionPool{
   const worker=await this.deps.createWorker({rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'},this.supervisor);
   try{
    const started=this.deps.readProcessStart(worker.pid);
-   const rtc=await worker.createWebRtcServer({listenInfos:[...(this.options.tcp?[{protocol:'tcp' as const,ip:'127.0.0.1',port}]:[]),{protocol:'udp',ip:process.env.RTC_LISTEN_IP??'127.0.0.1',announcedAddress:process.env.RTC_ANNOUNCED_IP??'127.0.0.1',port,recvBufferSize:this.options.receive,sendBufferSize:this.options.send}]});
+   const rtc=await worker.createWebRtcServer({listenInfos:buildListenInfos(port,this.options.receive,this.options.send,this.options.tcp??process.env.FLOCK_RTC_TCP!=='0')});
    const udpStartup=await this.deps.verifyUdp(port,worker.pid,this.options.receive,this.options.send,this.options.udpPolicy);
    if(worker.closed)throw Error('Worker closed before UDP listener qualification');
    const slot:Slot={epoch,state:'live',worker,rtc,port,load:0,videoConsumers:0,rooms:new Map(),placementCpu:{busy:false},started,udpStartup,consecutiveChannelTimeouts:0};
@@ -581,7 +592,7 @@ export class ExecutionPool{
   let pending=this.shards.get(key);
   if(!pending){
    pending=(async()=>{
-    const router=await slot.worker.createRouter({mediaCodecs:codecs,appData:{room:roomKey}});
+    const router=await slot.worker.createRouter({mediaCodecs:routerCodecs,appData:{room:roomKey}});
     try{
      const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
      const shard:ExecutionShard={id:String(index),generation:randomUUID(),project,session,worker:slot.worker,rtc:slot.rtc,router,observer,lease:0,index,participants:0};
@@ -662,7 +673,7 @@ export class ExecutionPool{
   const slot=this.slots.find(s=>s.state==='live'&&!s.worker.closed);
   if(!slot)return Promise.resolve(undefined);
   const pending=(async()=>{
-   const router=await slot.worker.createRouter({mediaCodecs:codecs});
+   const router=await slot.worker.createRouter({mediaCodecs:routerCodecs});
    try{return router.rtpCapabilities;}
    finally{router.close();}
   })();

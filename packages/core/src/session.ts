@@ -28,13 +28,14 @@ export interface MeetingSnapshot {
   readonly publications:readonly RemotePublication[];
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
+  readonly mutedSources: Readonly<Partial<Record<"mic" | "camera", boolean>>>;
   readonly remoteTracks: readonly RemoteTrack[];
   readonly visibleCameraLimit: number;
   readonly sharedStage?: SharedStageState;
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -73,6 +74,7 @@ export class MeetingSession {
     participants: Object.freeze([]),
     publications:Object.freeze([]),
     localTracks: Object.freeze({}),
+    mutedSources: Object.freeze({}),
     remoteTracks: Object.freeze([]),
     visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
   });
@@ -129,7 +131,8 @@ export class MeetingSession {
       this.update({daily, unreadChat: daily.messages.length ? (this.chatOpen ? 0 : this.snapshot.unreadChat + added) : 0});
     };
     call.onRecoveryChange = recovery => this.update({recovery});
-    call.onLocalTracks = localTracks => this.update({localTracks});
+    const withMuted = (patch: Partial<MeetingSnapshot>) => { const mutedSources = this.syncMutedSources(); return mutedSources ? {...patch, mutedSources} : patch; };
+    call.onLocalTracks = localTracks => this.update(withMuted({localTracks}));
     call.onMediaHealth = mediaHealth => {
       const prev = this.snapshot.mediaHealth;
       if (prev.length === mediaHealth.length && prev.every((r, i) => {
@@ -139,15 +142,14 @@ export class MeetingSession {
       this.update({mediaHealth: Object.freeze(mediaHealth.map(({id, state, attempts, expectedActivity}) => Object.freeze({id, state, attempts, expectedActivity})))});
     };
     call.onStateChange = (state) => {
-      if (state === "joined") {
-        this.bindDeviceChange(true);
-      } else if (state === "closed") {
+      if (state === "joined") { this.bindDeviceChange(true); this.update(withMuted({ state })); return; }
+      else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
           daily: {messages: [], hands: [], reactions: [], polls: [], pinned: null}, unreadChat: 0,
-          participants: [], publications: [], localTracks: {}, remoteTracks: [],
+          participants: [], publications: [], localTracks: {}, mutedSources: {}, remoteTracks: [],
           sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
         });
         return;
@@ -186,6 +188,7 @@ export class MeetingSession {
       publications: patch.publications ? Object.freeze(patch.publications.map(p => Object.freeze({ ...p }))) : this.snapshot.publications,
       participants: patch.participants ? Object.freeze([...patch.participants]) : this.snapshot.participants,
       localTracks: patch.localTracks ? Object.freeze({ ...patch.localTracks }) : this.snapshot.localTracks,
+      mutedSources: patch.mutedSources ? Object.freeze({ ...patch.mutedSources }) : this.snapshot.mutedSources,
       remoteTracks: patch.remoteTracks ? Object.freeze([...patch.remoteTracks]) : this.snapshot.remoteTracks,
       visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
       sharedStage: "sharedStage" in patch ? patch.sharedStage : this.snapshot.sharedStage,
@@ -270,15 +273,37 @@ export class MeetingSession {
   setProcessor(...args:Parameters<Call["setProcessor"]>){return this.action(()=>this.call.setProcessor(...args));}
   preview(source:"mic"|"camera",deviceId?:string){return this.action(()=>this.call.preview(source,deviceId));}
   releasePreview(){this.call.releasePreview();}
+  private syncMutedSources(): Partial<Record<"mic" | "camera", boolean>> | undefined {
+    if (!this.call.isMuted) return undefined;
+    const prev = this.snapshot.mutedSources, next: Partial<Record<"mic" | "camera", boolean>> = {};
+    for (const s of ["mic", "camera"] as const) {
+      if (this.call.isMuted(s)) next[s] = true;
+      else if (prev[s] === false) next[s] = false;
+    }
+    return prev.mic !== next.mic || prev.camera !== next.camera ? next : undefined;
+  }
+  setMuted(source: "mic" | "camera", muted: boolean) {
+    return this.action(async () => {
+      if (!this.call.setMuted) throw new FinchError("unsupported", "Soft-mute is not supported by this call implementation");
+      let result: boolean | undefined;
+      try { return (result = Boolean(await this.call.setMuted(source, muted))); }
+      finally {
+        const synced = this.syncMutedSources();
+        if (synced) this.update({ mutedSources: synced });
+        else if (!this.call.isMuted && result !== undefined && this.snapshot.mutedSources[source] !== result)
+          this.update({ mutedSources: { ...this.snapshot.mutedSources, [source]: result } });
+      }
+    });
+  }
   async setSource(source: Source, enabled: boolean, deviceId?: string) {
     return this.action(async () => {
       if (!enabled) {
         await this.call.unpublish(source);
-        if (this.snapshot.localTracks[source] !== undefined) {
-          const tracks = { ...this.snapshot.localTracks };
-          delete tracks[source];
-          this.update({ localTracks: tracks });
-        }
+        const tracks = this.snapshot.localTracks[source] !== undefined ? { ...this.snapshot.localTracks } : undefined;
+        if (tracks) delete tracks[source];
+        const mutedSources = source !== "screen" && this.snapshot.mutedSources[source] !== undefined ? { ...this.snapshot.mutedSources } : undefined;
+        if (mutedSources && source !== "screen") delete mutedSources[source];
+        if (tracks || mutedSources) this.update(tracks && mutedSources ? { localTracks: tracks, mutedSources } : tracks ? { localTracks: tracks } : { mutedSources });
         return;
       }
       const activation=this.activation;
@@ -311,7 +336,7 @@ export class MeetingSession {
   leave = () => {
     this.bindDeviceChange(false);
     this.activation++;
-    this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
+    this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},mutedSources:{},remoteTracks:[],participants:[],publications:[]});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());

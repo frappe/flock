@@ -89,23 +89,33 @@ export class TransportLifecycle {
   async prepare(profile: Profile, actions: ReadonlySet<string>, ice: Ice, generation: number) {
     this.ice = ice;
     if (!actions.size) return;
-    await this.load(profile, generation, 'join');
-    this.checkSetup(generation);
-    const needed: TransportSlot[] = [];
-    if (canPublish(actions)) needed.push('send');
-    if (actions.has('subscribe')) {
-      needed.push('recv');
-      if (this.splitReceive) needed.push('recv-audio');
+    const needSend = canPublish(actions), needRecv = actions.has('subscribe'), eager = profile.transports;
+    const earlySlots: TransportSlot[] = [];
+    if (needSend && !eager?.send) earlySlots.push('send');
+    if (needRecv && !eager?.recv && profile.separateReceiveKinds !== true) earlySlots.push('recv');
+    const [loadResult, ...earlyResults] = await Promise.allSettled([
+      this.load(profile, generation, 'join'),
+      ...earlySlots.map(slot => this.requestTransportOptions(slot, false)),
+    ]);
+    const earlyOptions = new Map<TransportSlot, types.TransportOptions>();
+    let firstError: unknown = loadResult.status === 'rejected' ? loadResult.reason : undefined;
+    earlyResults.forEach((r, i) => {
+      if (r.status === 'fulfilled') earlyOptions.set(earlySlots[i], r.value);
+      else if (firstError === undefined) firstError = r.reason;
+    });
+    if (firstError !== undefined || !this.adapters.isCurrent(generation)) {
+      await Promise.allSettled([...earlyOptions.values()].map(o => this.adapters.request('closeTransport', {transportId: o.id})));
+      if (firstError !== undefined) throw firstError;
+      this.checkSetup(generation);
     }
-    const eager = profile.transports;
+    const needed: TransportSlot[] = [...(needSend ? ['send' as const] : []), ...(needRecv ? (this.splitReceive ? ['recv' as const, 'recv-audio' as const] : ['recv' as const]) : [])];
     const toAllocate: TransportSlot[] = [];
     for (const slot of needed) {
-      if (eager?.[slot]) this.attach(slot, eager[slot], ice);
+      const preloaded = eager?.[slot] ?? earlyOptions.get(slot);
+      if (preloaded) this.attach(slot, preloaded, ice);
       else toAllocate.push(slot);
     }
-    for (const slot of toAllocate) {
-      await this.allocate(slot, generation, 'join', ice);
-    }
+    if (toAllocate.length) await Promise.all(toAllocate.map(slot => this.allocate(slot, generation, 'join', ice)));
     this.checkSetup(generation);
     for (const transport of this.all()) {
       if (transport) this.wire(transport, transport.direction, generation, true);
@@ -216,16 +226,20 @@ export class TransportLifecycle {
     return transport;
   }
 
-  private async allocate(slot: TransportSlot, generation: number, operation: 'join' | 'active', ice?: Ice) {
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) return;
+  private async requestTransportOptions(slot: TransportSlot, splitReceive: boolean): Promise<types.TransportOptions> {
     const direction = slot === 'send' ? 'send' : 'recv';
-    const data = direction === 'recv' && this.splitReceive
+    const data = direction === 'recv' && splitReceive
       ? {direction, receiveKind: slot === 'recv-audio' ? 'audio' : 'video'}
       : {direction};
     const rawOptions = await this.adapters.request('createTransport', data);
     // SAFETY: Server createTransport RPC returns mediasoup TransportOptions.
-    const options = rawOptions as types.TransportOptions;
+    return rawOptions as types.TransportOptions;
+  }
+
+  private async allocate(slot: TransportSlot, generation: number, operation: 'join' | 'active', ice?: Ice) {
+    if (operation === 'join') this.checkSetup(generation);
+    else if (!this.adapters.isCurrent(generation)) return;
+    const options = await this.requestTransportOptions(slot, this.splitReceive);
     if (operation === 'join') this.checkSetup(generation);
     else if (!this.adapters.isCurrent(generation)) {
       await this.adapters.request('closeTransport', {transportId: options.id});
@@ -253,7 +267,7 @@ export class TransportLifecycle {
       const retryBaseMs = this.adapters.produceRetryBaseMs ?? 250;
       transport.on('produce', ({kind, rtpParameters, appData}, ok, fail) => {
         if (!isCurrent(generation)) return fail(new Error('Obsolete transport'));
-        const payload = {transportId: id, kind, rtpParameters, source: appData.source};
+        const payload = appData.paused === true ? {transportId: id, kind, rtpParameters, source: appData.source, paused: true} : {transportId: id, kind, rtpParameters, source: appData.source};
         void (async () => {
           const deadline = this.now() + retryDeadlineMs;
           for (let attempt = 0; ; attempt++) {
