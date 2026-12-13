@@ -41,25 +41,32 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   await expect.poll(async()=>(await decoded()).some((s:any)=>s.height===180)).toBe(true);
   console.log('THUMBNAIL_DECODE',JSON.stringify(await decoded()));
   const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters&{scalabilityMode?:string})=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid,maxBitrate:e.maxBitrate,maxFramerate:e.maxFramerate,scalabilityMode:e.scalabilityMode})));
-  expect(await encodings()).toHaveLength(3);
+  const initialEncodings=await encodings(),isSvc=initialEncodings.length===1;
+  if(isSvc)expect(initialEncodings[0]?.scalabilityMode).toBe('L3T3_KEY');else expect(initialEncodings).toHaveLength(3);
   const began=Date.now();await b.evaluate(async()=>(window as any).finch.setReceiverDemand(3,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length).toBe(0);
   expect(await b.evaluate((id)=>(window as any).finch.getPublications().some((p:any)=>p.id===id),id)).toBe(true);
-  await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length,{timeout:5000}).toBe(1);
+  await expect.poll(async()=>isSvc?((e)=>e?.scalabilityMode==='L1T3'&&e?.maxBitrate===120000&&e?.scale===4)((await encodings())[0]):(await encodings()).filter((e:any)=>e.active).length===1,{timeout:5000}).toBe(true);
   const downshiftObservedMs=Date.now()-began;
   const sourceStats=()=>a.evaluate(async()=>{
     const senders=(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video');
     return (await Promise.all(senders.map(async(s:RTCRtpSender)=>{const report=await s.getStats();return [...report.values()].flatMap((r:any)=>r.type==='outbound-rtp'&&(r.kind??r.mediaType)==='video'&&!/rtx$/i.test(report.get(r.codecId)?.mimeType??'')?[{rid:r.rid,ssrc:r.ssrc,bytes:r.bytesSent,frames:r.framesEncoded,at:r.timestamp,width:r.frameWidth,height:r.frameHeight,fps:r.framesPerSecond,qualityLimitationReason:r.qualityLimitationReason,targetBitrate:r.targetBitrate}]:[]);} ))).flat();
   });
+  if(isSvc)await expect.poll(async()=>(await sourceStats())[0]?.height,{timeout:5000}).toBe(180);
   const uploadBefore=await sourceStats();await a.waitForTimeout(1200);const uploadAfter=await sourceStats();
-  expect(uploadBefore).toHaveLength(3);expect(uploadAfter).toHaveLength(3);
-  let advancing=0;
-  for(const before of uploadBefore){
-    const after=uploadAfter.find((r:any)=>r.ssrc===before.ssrc);expect(after).toBeTruthy();
-    if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);expect((after.frames-before.frames)*1000/(after.at-before.at)).toBeGreaterThan(24);}
-    else {expect(after.bytes).toBe(before.bytes);expect(after.frames).toBe(before.frames);}
+  expect(uploadBefore).toHaveLength(isSvc?1:3);expect(uploadAfter).toHaveLength(isSvc?1:3);
+  if(isSvc){
+    expect(uploadAfter[0].height).toBe(180);expect(uploadAfter[0].bytes).toBeGreaterThan(uploadBefore[0].bytes);
+    expect(uploadAfter[0].frames).toBeGreaterThan(uploadBefore[0].frames);expect((uploadAfter[0].frames-uploadBefore[0].frames)*1000/(uploadAfter[0].at-uploadBefore[0].at)).toBeGreaterThan(24);
+  }else{
+    let advancing=0;
+    for(const before of uploadBefore){
+      const after=uploadAfter.find((r:any)=>r.ssrc===before.ssrc);expect(after).toBeTruthy();
+      if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);expect((after.frames-before.frames)*1000/(after.at-before.at)).toBeGreaterThan(24);}
+      else {expect(after.bytes).toBe(before.bytes);expect(after.frames).toBe(before.frames);}
+    }
+    expect(advancing).toBe(1);
   }
-  expect(advancing).toBe(1);
   console.log('BASE_ONLY_UPLOAD',JSON.stringify({before:uploadBefore,after:uploadAfter}));
   await a.waitForTimeout(4500);
   const hiddenReport=JSON.parse(await a.evaluate(async()=>(window as any).finch.exportDiagnostics()));
@@ -69,7 +76,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   await expect.poll(async()=>(await decoded(c)).some((s:any)=>s.height===180)).toBe(true);
   const thumbnailBefore=(await decoded(c))[0];
   const pinAt=Date.now();await b.evaluate(async(id)=>(window as any).finch.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),id);
-  await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length).toBe(3);
+  await expect.poll(async()=>isSvc?(await encodings())[0]?.scalabilityMode==='L3T3_KEY':(await encodings()).filter((e:any)=>e.active).length===3).toBe(true);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===id&&s.framesDecoded>0)).toBe(true);
   console.log('PIN_DECODE_BEFORE',JSON.stringify(await decoded()));
   await expect.poll(async()=>(await decoded()).some((s:any)=>s.height===720),{timeout:Math.max(1,5000-(Date.now()-pinAt))}).toBe(true);

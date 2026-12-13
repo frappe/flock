@@ -69,6 +69,7 @@ export class TransportLifecycle {
 
   get send() { return this.transports.send; }
   get rtpCapabilities() { return this.device?.rtpCapabilities; }
+  get sendRtpCapabilities() { return this.device?.sendRtpCapabilities; }
 
   all() {
     return [this.transports.send, this.transports.recv, this.transports['recv-audio']] as const;

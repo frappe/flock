@@ -103,8 +103,10 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
   const reference=await fresh();expect(reference.at-releasedAt).toBeLessThan(1000);
   await expect.poll(async()=>{
    observed=(await sampleInbound(b)).find((r:any)=>r.producerId===affectedId);
-   return observed?.observation.native?.keyFramesDecoded??0;
-  },{timeout:remaining(),intervals:[25]}).toBeGreaterThan(frozen.observation.native.keyFramesDecoded);
+   const n=observed?.observation.native,fn=frozen.observation.native;
+   return (n?.keyFramesDecoded??0)>(fn.keyFramesDecoded??0)||
+    (n?.codec?.toLowerCase()==='video/vp9'&&observed.framesDecoded>frozen.framesDecoded&&(n.frameHeight??0)>(fn.frameHeight??0));
+  },{timeout:remaining(),intervals:[25]}).toBe(true);
   expect(Date.now()-keyframeAt).toBeLessThan(1000);
   expect(observed.framesDecoded).toBeGreaterThan(frozen.framesDecoded);
   const after=await sampleInbound(b),reverseAfter=await sampleInbound(a);

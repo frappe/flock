@@ -39,7 +39,7 @@ export function observeSenderEncodings({screen}: {screen: boolean}) {
     const encodings: EncodingSample['encodings'] = [];
     for (const row of stats.values()) {
       if (row.type !== 'outbound-rtp' || /rtx$/i.test(stats.get(row.codecId)?.mimeType ?? '')) continue;
-      const layer = source === 'screen' && parameters.length === 1 ? 0 :
+      const layer = parameters.length === 1 ? 0 :
         parameters.findIndex(({rid}) => rid !== undefined && rid === row.rid);
       if (layer < 0 || !Number.isFinite(row.ssrc) || !Number.isFinite(row.packetsSent)) continue;
       const encoding: EncodingSample['encodings'][number] = {layer, ssrc: row.ssrc, packets: row.packetsSent};
