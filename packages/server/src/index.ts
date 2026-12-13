@@ -43,6 +43,7 @@ import { bootMs, coalescedWorkerDump, deadlines, streamDeadlines, deadlineBatch,
 import { createProducerStatsCache } from "./producer-stats-cache.js";
 import { metering } from "./metering/gateway.js";
 import { openStallTrace } from "./stall-trace.js";
+import { FALLBACK_VIDEO_CODECS, hasRtpCodecs, intersectRoomVideoCodecs, routerVideoCodecs, sameCodecList, supportedVideoCodecs } from "./codecs.js";
 type Transport = mediasoup.types.WebRtcTransport;
 
 const receive332 = supports332Receive(mediasoup.version);
@@ -67,9 +68,10 @@ type Peer = {
   captionOutputOverloaded?:boolean;
   announced?:boolean;
   defaultVideos?:Set<string>;
+  receiveVideoCodecs?:Set<string>; codecNegotiation?:boolean;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,Set<string>|undefined> };
 type StartOptions = { port?: number; rtcPort?: number; fixture?: boolean; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number };
 type ServerHandle = {
   server: ReturnType<typeof createServer>;
@@ -125,6 +127,7 @@ type JoinReply = {
   relayUnavailable?: boolean;
   execution: { shard: string; generation: string };
   rtpCapabilities: mediasoup.types.RtpCapabilities;
+  roomVideoCodecs: string[];
   separateReceiveKinds?: boolean;
   producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean; paused: boolean }[];
   expires_at: number;
@@ -141,6 +144,7 @@ type RenewReply = {
   iceServers: ReturnType<ReturnType<typeof turnAuthority>['credentials']>['iceServers'];
   relayUnavailable?: boolean;
   rtpCapabilities: mediasoup.types.RtpCapabilities;
+  roomVideoCodecs: string[];
   separateReceiveKinds?: boolean;
   participants: { connection: string; subject: string; local: boolean }[];
   rosterProtocol: 1;
@@ -506,9 +510,17 @@ export async function start(
       }
     }
     for(const [id,owner] of room.videos){
-      if(isScreenVideo(room,id)&&(multipleSubscribers||(firstSubscriber!==undefined&&firstSubscriber!==owner)))maximum.set(id,2);
+      if(room.recorders.size>0||(isScreenVideo(room,id)&&(multipleSubscribers||(firstSubscriber!==undefined&&firstSubscriber!==owner))))maximum.set(id,2);
       room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
     }
+  }
+  function reconcileRoomCodecs(room:Room){
+    const sets:Array<ReadonlySet<string>|undefined>=[...room.recorders.values()];
+    for(const p of room.peers)if(p.grant.actions.includes('subscribe'))sets.push(p.receiveVideoCodecs??(!p.codecNegotiation?new Set(FALLBACK_VIDEO_CODECS):undefined));
+    const next=intersectRoomVideoCodecs(routerVideoCodecs(room.routerCaps),sets);
+    if(sameCodecList(room.videoCodecs,next))return;
+    room.videoCodecs=next; const prepared=prepareBroadcast({event:'roomCodecs',data:{video:next}});
+    for(const peer of room.peers)if(peer.announced)sendBroadcast(peer.ws,prepared);
   }
   function audioOwners(room:Room){
     const owners=new Map<string,Peer>();
@@ -585,7 +597,7 @@ export async function start(
     };
     nativeClosures.set(peer.grant.connection, closureState);
     ownCleanup(withTimeout(closureState.finalize(), 5000, 'cleanup.closure').catch(() => {}));
-    reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
+    reconcileAudio(room);reconcileVideo(room);reconcileRoomCodecs(room);recomputeStage(room);
     if (!room.peers.size && !preserve && room.inflight===0) {
       clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();room.captions.close();
       for(const shard of room.shards){detachVolumeHandler(room,shard);ownCleanup(pool.retire(shard).catch(()=>{}));}
@@ -1054,7 +1066,7 @@ export async function start(
     if(next)next();
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
-  const createRoom=(grant:Grant):Room=>{
+  const createRoom=(grant:Grant,routerCaps:mediasoup.types.RtpCapabilities):Room=>{
     const {project,session,room:roomId}=grant;
     const peers=new Set<Peer>();
     const peersByConnection=new Map<string,Peer>();
@@ -1161,7 +1173,7 @@ export async function start(
     });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null}};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map()};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh,'tick');},200);fresh.audioTimer.unref();
     return fresh;
   };
@@ -1179,11 +1191,13 @@ export async function start(
     ws.on("message", () => { socketAlive.set(ws, true); });
     const recorder=req.headers['x-flock-recorder-run'];
     if(recorder!==undefined){
+      const recorderId=Symbol('recorder');
       const fields={run:recorder,attempt:req.headers['x-flock-recorder-attempt'],
         credential:req.headers['x-flock-recorder-credential'],gateway:captureGateway};
+      const activeRoom=(g:{project:string;room:string;session:string})=>{const r=rooms.get(roomKey(g.project,g.room));return r?.session===g.session?r:undefined;};
       acceptRecorder(ws,action=>store.call('recording-'+action,fields),grant=>{
-        const room=rooms.get(roomKey(grant.project,grant.room));
-        if(!room||room.session!==grant.session||!room.transcription.acceptsRecorder(grant.capture))return;
+        const room=activeRoom(grant);
+        if(!room||!room.transcription.acceptsRecorder(grant.capture))return;
         const peers=[...room.peers].filter(dailyEligible);
         const stage=stageView(room);
         const publications=peers.flatMap(peer=>{
@@ -1204,6 +1218,10 @@ export async function start(
           spotlight:stage.spotlight, activeSpeaker:audible.find(p=>p.producer.id===loudest)?.connection??null,
           stage:selected, publications:publications.filter(p=>p.producer.kind==='audio'||p.producer.appData.source==='screen'||selected.includes(p.producer.id)),
         };
+      },{
+        onAttach:grant=>{const room=activeRoom(grant);if(room){room.recorders.set(recorderId,undefined);reconcileVideo(room);reconcileRoomCodecs(room);}},
+        onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);if(room){room.recorders.set(recorderId,supportedVideoCodecs(room.routerCaps,rtpCapabilities));reconcileRoomCodecs(room);}},
+        onClose:grant=>{const room=activeRoom(grant);if(room&&room.recorders.delete(recorderId)){reconcileVideo(room);reconcileRoomCodecs(room);}},
       });
       return;
     }
@@ -1400,7 +1418,7 @@ export async function start(
                 key = roomKey(g.project, g.room);
                 room=rooms.get(key);
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
-                if(!room){room=createRoom(g);rooms.set(key,room);}
+                if(!room){room=createRoom(g,home.shard.router.rtpCapabilities);rooms.set(key,room);}
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;const shardId=home.shard.id;
@@ -1434,6 +1452,8 @@ export async function start(
                 pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 const relay=g.turn_allocated===false?{iceServers:[]}:turn.credentials(g);
+                const hasRecvCaps=hasRtpCodecs(b.recvRtpCapabilities), codecNegotiation=b.codecNegotiation===1||hasRecvCaps;
+                const receiveVideoCodecs=hasRecvCaps?supportedVideoCodecs(home.shard.router.rtpCapabilities,b.recvRtpCapabilities):b.recvRtpCapabilities!==undefined||!codecNegotiation?new Set(FALLBACK_VIDEO_CODECS):undefined;
                 peer = {
                   shard:home.shard,releaseHome:home.release,drained:()=>queue,
                   demand:admissionDemand,demandProtocol:b.receiverDemandProtocol===1,
@@ -1444,12 +1464,13 @@ export async function start(
                   transports: new Map(),
                   producers: new Map(),
                   consumers: new Map(),
+                  codecNegotiation, receiveVideoCodecs,
                 };
                 room.daily.attach(g);
                 const raisedHands = room.daily.snapshot().hands;
                 if (raisedHands.length > 0) dailyBroadcast(room,'hands',raisedHands);
                 room.captionTitle ||= g.caption_title??'';
-                room.peers.add(peer);room.peersByConnection.set(peer.grant.connection,peer);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
+                room.peers.add(peer);room.peersByConnection.set(peer.grant.connection,peer);reconcileAudio(room);reconcileVideo(room);reconcileRoomCodecs(room);recomputeStage(room);
                 notifyParticipants(room,peer);
                 readRoster=rosterReader(room.roster,g.connection);
                 clearTimeout(authDeadline);
@@ -1468,6 +1489,7 @@ export async function start(
                   ...relay,
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
+                  roomVideoCodecs: [...room.videoCodecs],
                   producers: [],
                   expires_at: g.exp,
                   actions: g.actions,
@@ -1527,6 +1549,7 @@ export async function start(
                   const reply = joinReply, joined = peer, joinedRoom = room;
                   announceJoin = () => {
                     reply.sharedStage = joinedRoom.stageSent;
+                    reply.roomVideoCodecs = [...joinedRoom.videoCodecs];
                     reply.producers = publicationsFor(joinedRoom, joined);
                     joined.announced = true;
                     joined.defaultVideos = defaultRecord(joinedRoom, joined);
@@ -1676,7 +1699,7 @@ export async function start(
                     barrier:()=>pool.barrier(),
                     reconcile:()=>{
                       for(const id of priorProducers)if(!peer!.producers.has(id)&&room!.producersById.get(id)?.peer===peer!)room!.producersById.delete(id);
-                      reconcileAudio(room!);reconcileVideo(room!);recomputeStage(room!);
+                      reconcileAudio(room!);reconcileVideo(room!);reconcileRoomCodecs(room!);recomputeStage(room!);
                     },
                     deadline:deadlines,
                     refreshOrigins:()=>refreshOrigins(room!,peer!),
@@ -1687,7 +1710,7 @@ export async function start(
                   connectionLog("authority_renewed", peer);
                   peer.defaultVideos=defaultRecord(room,peer);
                   const renewResult:RenewReply = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
-                    ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,
+                    ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,roomVideoCodecs:[...room.videoCodecs],
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:room.stageSent,
                     memberCount:room.peers.size,
                     producers:publicationsFor(room,peer),
@@ -1791,6 +1814,11 @@ export async function start(
                   reconcileVideo(room);
                   return { id: p.id };
                 }
+                case "setReceiveCapabilities": {
+                  if (!hasRtpCodecs(b.rtpCapabilities)) throw new AuthError("invalid_request", "Missing rtpCapabilities");
+                  peer.codecNegotiation = true; peer.receiveVideoCodecs = supportedVideoCodecs(peer.shard.router.rtpCapabilities, b.rtpCapabilities);
+                  reconcileRoomCodecs(room); return { roomVideoCodecs: [...room.videoCodecs] };
+                }
                 case "setReceiverDemand": {
                   requireAction("subscribe");
                   type RequestedLayer=ReturnType<ReceiverDemand['requests']> extends Iterable<infer T>?T:never;
@@ -1853,6 +1881,9 @@ export async function start(
                   const pipe=await room.pipes.acquire({shard:source.shard,producer:origin,authority:()=>source.authority},peer.shard,randomUUID());
                   let c:mediasoup.types.Consumer|undefined;
                   try{
+                    if(!peer.receiveVideoCodecs&&hasRtpCodecs(b.rtpCapabilities)){
+                      const matched=supportedVideoCodecs(peer.shard.router.rtpCapabilities,b.rtpCapabilities);if(matched){peer.receiveVideoCodecs=matched;reconcileRoomCodecs(room);}
+                    }
                     if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities}))throw new AuthError('scope_mismatch','Incompatible receiver');
                     c=await t.transport.consume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
                     consumerOrigins.set(c,source);
@@ -1990,7 +2021,7 @@ export async function start(
                     c.appData.ready = true;
                     if (c.closed || activePeer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
                     activePeer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
-                    if (unblocked && c.kind === "video" && !c.currentLayers) {
+                    if (unblocked && c.kind === "video" && !c.currentLayers && !(receive332 && c.type === "svc")) {
                       const timer = setTimeout(() => { if (!c.closed && !c.paused && !c.currentLayers) void c.requestKeyFrame().catch(() => {}); }, 100);
                       timer.unref?.();
                       c.once("layerschange", () => clearTimeout(timer));

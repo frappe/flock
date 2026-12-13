@@ -147,7 +147,10 @@ async function refresh(){
   feeds.delete(id);
   await window.recorderRequest('release',{consumer:feed.consumer.id});
  }
- for(const publication of next.publications)if(!feeds.has(publication.id))await attach(publication);
+ for(const publication of next.publications)if(!feeds.has(publication.id)){
+  try{await attach(publication);}
+  catch(error){if(!(error instanceof Error&&error.message==='codec_unsupported'))throw error;}
+ }
  snapshot=next;
 }
 

@@ -455,3 +455,31 @@ test('a silent Firefox camera layer falls back once for all affected receivers a
   for (const c of receivers) c.close();
   assert.equal(clock.timers.size, 0);
 });
+
+test('cold svc consumers schedule an 80 ms startup reallocation on initial ingress or ready', async () => {
+  const { clock, add } = setup();
+  const cold = new FakeConsumer('svc');
+  cold.layersChanged();
+  cold.scoreChanged(0);
+  add(cold);
+  cold.scoreChanged(10);
+  await clock.tick(79);
+  assert.deepEqual(cold.requests, []);
+  await clock.tick(1);
+  assert.deepEqual(cold.requests, [2, 1]);
+  cold.layersChanged(2);
+  await clock.tick(1000);
+  assert.deepEqual(cold.requests, [2, 1]);
+
+  const warmSetup = setup();
+  const warm = new FakeConsumer('svc');
+  warm.layersChanged();
+  warm.scoreChanged(10);
+  warmSetup.add(warm);
+  await warmSetup.clock.tick(80);
+  assert.deepEqual(warm.requests, [2, 1]);
+  warm.close();
+  cold.close();
+  assert.equal(clock.timers.size, 0);
+  assert.equal(warmSetup.clock.timers.size, 0);
+});
