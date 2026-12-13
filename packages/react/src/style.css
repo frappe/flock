@@ -16,6 +16,18 @@
   padding: 0.75rem;
   border-radius: 0.5rem;
 }
+.jb-meeting .jb-camera-slot {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #c7d6e0;
+  border-radius: 0.375rem;
+  overflow: hidden;
+}
+.jb-meeting .jb-camera-slot video {
+  display: block;
+  height: 100%;
+  object-fit: cover;
+}
 .jb-meeting video {
   width: 100%;
   max-height: 50vh;

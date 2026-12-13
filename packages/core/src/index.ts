@@ -31,6 +31,8 @@ export class FinchError extends Error {
 }
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
+type CameraSelection = {visible: LayerDemand[]; pins?: LayerDemand[]};
+type InitialDemand = CameraSelection & {revision: number};
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
 export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 export type Source = "camera" | "mic" | "screen";
@@ -211,7 +213,7 @@ type MediaInventory = {
   transports?: {id: string}[];
 };
 type JoinRequestPayload = JoinGrant & {
-  initialReceiverDemand?: {revision: number; visible: LayerDemand[]; pins?: LayerDemand[]};
+  initialReceiverDemand?: InitialDemand;
   protocol: 1;
   receiverDemandProtocol: 1;
   codecNegotiation?: 1;
@@ -964,10 +966,35 @@ export class Call {
     for(const id of this.policyPaused)if(this.policySelection.get(id)!==false)this.policyPaused.delete(id);
   }
   private demandRevision=0;
+  private serverDemandRevision=0;
   private nextDemandRevision=0;
   private demandConfigured=false;
   private visibleDemand:LayerDemand[]=[];
   private pinnedDemand:LayerDemand[]=[];
+  private clearDemandState(){
+    this.demandRevision=0;
+    this.serverDemandRevision=0;
+    this.nextDemandRevision=0;
+    this.demandConfigured=false;
+    this.visibleDemand=[];
+    this.pinnedDemand=[];
+  }
+  get receiverDemandRevision(){return this.nextDemandRevision;}
+  private acknowledgeDemand(revision:number, selection?:CameraSelection){
+    if(!Number.isSafeInteger(revision)||revision<=0)return;
+    this.serverDemandRevision=Math.max(this.serverDemandRevision,revision);
+    this.nextDemandRevision=Math.max(this.nextDemandRevision,revision);
+    if(!selection||revision<=this.demandRevision)return;
+    this.demandRevision=revision;
+    this.demandConfigured=true;
+    const live=(d:LayerDemand)=>!this.tombstones.has(d.producerId);
+    this.visibleDemand=selection.visible.filter(live);
+    this.pinnedDemand=(selection.pins??[]).filter(live);
+  }
+  private currentDemand():InitialDemand|undefined{
+    if(!this.demandConfigured)return;
+    return {revision:this.demandRevision,visible:this.visibleDemand,pins:this.pinnedDemand};
+  }
   visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT;
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
@@ -987,7 +1014,7 @@ export class Call {
     this.receiveTranscription(undefined);
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
-    if(!this.recovering)this.authorityRoute=undefined;
+    if(!this.recovering){this.authorityRoute=undefined;this.clearDemandState();}
     this.signalingUrl = url;
     void this.preloadMedia();
     const generation = ++this.generation;
@@ -1099,6 +1126,10 @@ export class Call {
       } else if (m.event === "producerClosed") {
         this.closeRetiredAudio(m.data.id);
         this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyStamps.delete(m.data.id);this.policyPaused.delete(m.data.id);this.subscriptionEvictions.delete(m.data.id);this.clearEvictionTimer(m.data.id);
+        if(this.demandConfigured){
+          this.visibleDemand=this.visibleDemand.filter(d=>d.producerId!==m.data.id);
+          this.pinnedDemand=this.pinnedDemand.filter(d=>d.producerId!==m.data.id);
+        }
         if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
@@ -1150,6 +1181,8 @@ export class Call {
   }
   private failAuthority(error: AuthorizationError) {
     this.rebuildController?.abort();
+    this.clearMuteState();
+    this.clearDemandState();
     this.socket?.close(4003, "authority_closed");
     this.dispose(error);
     this.onRecoveryChange?.("authority_required");
@@ -1364,19 +1397,21 @@ export class Call {
       else if(isSpatialSvcProducer(p)) await applySvcSenderDemand(p,d.layer);
     });
   }
-  async setReceiverDemand(revision:number,selection:{visible:LayerDemand[];pins?:LayerDemand[]}){
+  async setReceiverDemand(revision:number,selection:CameraSelection){
     const generation=this.generation;
-    if(Number.isSafeInteger(revision))this.nextDemandRevision=Math.max(this.nextDemandRevision,revision);
     const snapshot={visible:selection.visible.map(d=>({...d})),pins:(selection.pins??[]).map(d=>({...d}))};
+    if(Number.isSafeInteger(revision)&&revision>0&&this.socket?.readyState===WebSocket.OPEN&&!this.resumingSignal){
+      this.nextDemandRevision=Math.max(this.nextDemandRevision,revision);
+    }
     const result=await this.request<{revision:number}>('setReceiverDemand',{revision,...snapshot});
     if(generation!==this.generation)throw new FinchError('obsolete_activation','Receiver demand superseded');
-    if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.demandConfigured=true;this.visibleDemand=snapshot.visible;this.pinnedDemand=snapshot.pins;}
+    this.acknowledgeDemand(result.revision,result.revision===revision?snapshot:undefined);
     return result;
   }
   private lobbyWake?: () => void;
   private lobbyWakePending = false;
   setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
-  async join(options: JoinGrant & { initialReceiverDemand?:{revision:number;visible:LayerDemand[];pins?:LayerDemand[]} }) {
+  async join(options: JoinGrant & { initialReceiverDemand?:InitialDemand }) {
     options={...options};
     if (this.state !== "connected")
       throw new FinchError("invalid_state", "Connect before joining");
@@ -1455,13 +1490,11 @@ export class Call {
       this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
       if(joined.session)this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:joined.session,incarnation:joined.incarnation});
-      if(initialDemand&&joined.receiverDemandRevision===initialDemand.revision){
-        this.demandConfigured=true;this.demandRevision=initialDemand.revision;this.nextDemandRevision=initialDemand.revision;
-        this.visibleDemand=initialDemand.visible;this.pinnedDemand=initialDemand.pins;
-      }
+      const accepted=joined.receiverDemandRevision??0;
+      this.acknowledgeDemand(accepted,initialDemand?.revision===accepted?initialDemand:undefined);
       let budgetTimer:ReturnType<typeof setTimeout>|undefined;
       try{
-        await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new FinchError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
+        await Promise.race([this.prepareMedia(joined,generation,initialDemand),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new FinchError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
       }catch(error){
         if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&this.currentState==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
@@ -1473,7 +1506,7 @@ export class Call {
       throw e;
     }
   }
-  private async prepareMedia(joined: JoinedPayload, generation: number) {
+  private async prepareMedia(joined: JoinedPayload, generation: number, initialDemand?: {revision: number; visible: LayerDemand[]; pins: LayerDemand[]}) {
     const check = () => {
       if (generation !== this.generation) throw new FinchError("obsolete_activation", "Media setup superseded");
     };
@@ -1500,11 +1533,14 @@ export class Call {
     ]);
     check();
     void this.syncReceiveCapabilities(generation,true);
-    if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
+    if(this.actions.has('subscribe')){
+      const pending=this.currentDemand()??initialDemand;
+      if(pending&&this.serverDemandRevision<pending.revision)await this.setReceiverDemand(pending.revision,pending);
+    }
     check();this.change("joined");
     const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
     for(const p of startup){
-      if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&this.announced.get(p.id)?.source!=='screen'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
+      if(this.demandConfigured&&this.policySelection.get(p.id)!==true&&this.announced.get(p.id)?.kind==='video'&&this.announced.get(p.id)?.source!=='screen'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
       this.queuePublication(p);
     }
     await this.subscriptions;
@@ -2403,7 +2439,7 @@ export class Call {
           this.validateRecoveryGrant(grant);
           await this.connect(this.signalingUrl!);
           check();
-          await this.join(grant);
+          await this.join({...grant,initialReceiverDemand:this.currentDemand()});
           check();
           if (config.recapture) {
             for (const source of sources) {
@@ -2437,6 +2473,7 @@ export class Call {
       if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired)) return;
       this.clearMuteState();
       this.screenSimulcastActive = false;
+      this.clearDemandState();
       this.socket?.close(); this.dispose();
       this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
       this.reportError(error);
@@ -2457,6 +2494,7 @@ export class Call {
     this.authorityRoute=undefined;
     this.desired.clear();
     this.clearMuteState();
+    this.clearDemandState();
     this.lobbyWakePending = false;
     const joined = this.state === "joined";
     ++this.generation;
@@ -2476,7 +2514,7 @@ export class Call {
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.serverDemandRevision=0;
     ++this.generation;
     this.lobbyWakePending = false;
     this.lobbyWake?.();
@@ -2499,7 +2537,7 @@ export class Call {
     const supersededError=new FinchError("obsolete_activation", "Media setup superseded");
     for(const queued of supersededConsumers)queued.reject(supersededError);
     for(const queued of this.resumeQueue.splice(0))queued.reject(supersededError);
-    if (!this.recovering) this.clearMuteState();
+    if (!this.recovering) { this.clearMuteState(); this.clearDemandState(); }
     this.socket = undefined;
     this.resumeKey = undefined;
     if (!this.recovering) ++this.recoveryEpoch;

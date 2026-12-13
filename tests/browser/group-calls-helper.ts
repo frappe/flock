@@ -39,6 +39,7 @@ export function groupCallBody(count:number){
    }
    const participantContext=families[family],opener=pages.find(p=>p.context()===participantContext);
    let p;if(opener){const opened=participantContext.waitForEvent('page');await opener.evaluate(()=>{let button=document.getElementById('open-group-window');if(!button){button=document.createElement('button');button.id='open-group-window';button.textContent='Open participant';button.onclick=()=>{window.open('about:blank');};document.body.append(button);}});await opener.locator('#open-group-window').click();p=await opened;}else p=await participantContext.newPage();pages.push(p);
+   if(count>=10)await p.setViewportSize({width:1280,height:1600});
    if(i===count-1)network=await groupNetwork(p);
    await p.addInitScript((index) => {
     const Native=WebSocket;(window as any).groupSignal=[];

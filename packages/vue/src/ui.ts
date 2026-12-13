@@ -1,11 +1,28 @@
-import {
-  h,
-  defineComponent,
-  ref,
-  computed,
-  type PropType,
-} from "vue";
-import { useMeeting, useTrack, type Participant } from "./index.js";
+import { computed, defineComponent, h, inject, onMounted, provide, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type PropType } from "vue";
+import { type MeetingSession, useMeeting, useTrack, type Participant } from "./index.js";
+
+export type AdaptiveDeliveryOptions = NonNullable<Parameters<MeetingSession["createAdaptiveDelivery"]>[0]>;
+type AdaptiveDeliveryController = ReturnType<MeetingSession["createAdaptiveDelivery"]>;
+const adaptiveKey: InjectionKey<ComputedRef<AdaptiveDeliveryController | null | undefined>> = Symbol("flock-adaptive");
+const adaptiveOptions = (v?: boolean | AdaptiveDeliveryOptions) => (typeof v === "object" && v !== null ? v : undefined);
+
+const CameraSlot = defineComponent(
+  (props: { producerId: string; track?: MediaStreamTrack }) => {
+    const adaptive = inject(adaptiveKey, null);
+    const slot = shallowRef<Element | null>(null);
+    watch(
+      [slot, () => adaptive?.value ?? null, () => props.producerId],
+      ([el, ctrl, id], _, onCleanup) => { if (el && ctrl) onCleanup(ctrl.observe(id, el)); },
+      { flush: "sync" },
+    );
+    return () => h(
+      "div",
+      { ref: slot, class: "jb-camera-slot", "data-producer-id": props.producerId, "data-video-state": props.track ? "live" : "paused" },
+      props.track ? [h(Track, { track: props.track })] : [],
+    );
+  },
+  { props: ["producerId", "track"] },
+);
 export interface Strings {
   controls: string;
   mic: string;
@@ -75,17 +92,25 @@ export const ParticipantTile = defineComponent({
   },
   setup(props) {
     const { snapshot } = useMeeting();
-    return () =>
-      h(
+    const adaptive = inject(adaptiveKey, null);
+    return () => {
+      const state = snapshot.value;
+      const tracks = state.remoteTracks.filter((t) => t.connection === props.participant.connection);
+      const cameras = adaptive?.value !== undefined
+        ? state.publications.filter((p) => p.connection === props.participant.connection && p.kind === "video" && p.source !== "screen")
+        : [];
+      const cameraIds = new Set(cameras.map((p) => p.id));
+      const trackById = new Map(tracks.map((t) => [t.id, t.track]));
+      return h(
         "article",
         { class: "jb-tile", "aria-label": props.participant.subject },
         [
           h("p", props.participant.subject),
-          ...snapshot.value.remoteTracks
-            .filter((t) => t.connection === props.participant.connection)
-            .map((t) => h(Track, { key: t.id, track: t.track })),
+          ...cameras.map((p) => h(CameraSlot, { key: p.id, producerId: p.id, track: trackById.get(p.id) })),
+          ...tracks.flatMap((t) => (cameraIds.has(t.id) ? [] : [h(Track, { key: t.id, track: t.track })])),
         ],
       );
+    };
   },
 });
 export const Notice = defineComponent({
@@ -234,13 +259,34 @@ export const DeviceChooser = defineComponent({
     };
   },
 });
-export const Meeting = defineComponent({
-  props: { strings: stringProp },
-  setup(props, { slots }) {
-    const { snapshot } = useMeeting();
+export const Meeting = defineComponent(
+  (props: { strings?: Partial<Strings>; adaptiveDelivery?: boolean | AdaptiveDeliveryOptions }, { slots }) => {
+    const { session, snapshot } = useMeeting();
+    const enabled = computed(() => props.adaptiveDelivery !== false);
+    const controller = shallowRef<AdaptiveDeliveryController | null>(null);
+    const mounted = shallowRef(false);
+    const option = () => adaptiveOptions(props.adaptiveDelivery);
+    provide(adaptiveKey, computed(() => (enabled.value ? controller.value : undefined)));
+    onMounted(() => { mounted.value = true; });
+    watch(
+      [mounted, enabled],
+      ([isMounted, on], _, onCleanup) => {
+        if (!isMounted || !on) { controller.value = null; return; }
+        const next = session.createAdaptiveDelivery(option());
+        controller.value = next;
+        onCleanup(() => { next.dispose(); if (controller.value === next) controller.value = null; });
+      },
+      { flush: "sync" },
+    );
+    watch(
+      [() => option()?.debounceMs, () => option()?.pauseWhenHidden, () => option()?.maxVisibleCameras],
+      () => { if (enabled.value) controller.value?.setOptions(option()); },
+      { flush: "sync" },
+    );
     return () => {
       const s = { ...defaultStrings, ...props.strings };
       const state = snapshot.value;
+      const remoteParticipants = state.participants.filter((p) => !p.local);
       const tiles = h(
         "div",
         { class: "jb-grid", "aria-label": s.participants },
@@ -251,15 +297,13 @@ export const Meeting = defineComponent({
               h(Track, { key: source, track, local: true }),
             ),
           ]),
-          ...state.participants
-            .filter((p) => !p.local)
-            .map((p) =>
-              h(ParticipantTile, {
-                key: p.connection,
-                participant: p,
-                strings: props.strings,
-              }),
-            ),
+          ...remoteParticipants.map((p) =>
+            h(ParticipantTile, {
+              key: p.connection,
+              participant: p,
+              strings: props.strings,
+            }),
+          ),
         ],
       );
       return h("section", { class: "jb-meeting" }, [
@@ -273,7 +317,8 @@ export const Meeting = defineComponent({
       ]);
     };
   },
-});
+  { props: ["strings", "adaptiveDelivery"] },
+);
 
 export { REACTION_EMOJI } from './index.js';
 export type {Poll,DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from './index.js';

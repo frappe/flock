@@ -229,6 +229,14 @@ createApp(App).use(createMeetingPlugin(session)).mount("#app");
 
 Full example: [`examples/vue-meeting`](../../examples/vue-meeting/).
 
+## Adaptive gallery delivery
+
+React and Vue `Meeting` grids automatically request smaller camera layers for thumbnails. Unpinned cameras outside the viewport stop receiving video until their slots return. Audio and screen sharing continue. Hidden tabs keep pins and picture-in-picture video.
+
+Set `<Meeting adaptiveDelivery={false} />` in React or `<Meeting :adaptive-delivery="false" />` in Vue to use the previous behavior or manage receiver demand yourself. An options object can set `debounceMs` (150 by default), `pauseWhenHidden` (true) or a lower `maxVisibleCameras` limit. Custom layouts using the core SDK retain explicit control. Use `session.setPins()` for pins while the grid manages subscriptions. Calling `session.setReceiverDemand()` hands control to the application until a new controller is created. Use a revision above the current one.
+
+For custom grids, `session.createAdaptiveDelivery(options)` returns a controller. Register a stable slot with `controller.observe(producerId, element)` and call the returned cleanup on removal. Use `setOptions()` to change settings and `flush()` to apply pending measurements immediately. Call `dispose()` on unmount to restore default camera selection.
+
 ## Bundlers
 
 The packages are standard ES modules and work with any bundler. `@frappe/finch` loads `mediasoup-client` (CommonJS) with a dynamic import when you first join. The Vite **dev server** does not pre-bundle it automatically, and `join` then fails with `Device is not a constructor`. Add it to `optimizeDeps`:
