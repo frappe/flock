@@ -19,7 +19,7 @@ Usage: flockctl <command>
   restore <file> [--binlog-dir DIR]
                                restore an encrypted backup (and optional binlogs)
   upgrade --ref <git-ref>      build and switch to a tag, branch or commit
-  upgrade --source <dir>       build and switch to a local checkout
+  upgrade --source <dir>       build and switch to a local checkout or unpacked source tree
   rollback                     switch back to the previous release
   logs [service]               follow logs (gateway, control, turn, mariadb, redis)
 EOF
@@ -296,7 +296,7 @@ PY
         "$target/deploy/install.sh" --ref "$3"
         ;;
       --source)
-        source_dir=$(cd "${3:?checkout directory}" && pwd)
+        source_dir=$(cd "${3:?source directory}" && pwd)
         "$source_dir/deploy/install.sh" --source "$source_dir"
         ;;
       *) usage ;;
