@@ -22,15 +22,18 @@ STATE=${FLOCK_STATE:-/var/lib/flock}
 ETC=${FLOCK_ETC:-/etc/flock}
 REPO=${FLOCK_REPO:-https://github.com/frappe/flock.git}
 VENDOR=$PREFIX/vendor
-source_dir=$(dirname "$here") ref="" activate=""
+source_dir=$(dirname "$here") ref="" activate="" drain=0 drain_timeout=300
 while (($#)); do
   case "$1" in
-    --source) source_dir=$2; shift 2 ;;
-    --ref) ref=$2; shift 2 ;;
-    --activate) activate=$2; shift 2 ;;
-    *) echo "Usage: $0 [--source DIR | --ref GIT_REF | --activate RELEASE_DIR]" >&2; exit 2 ;;
+    --source) source_dir=${2:?--source requires DIR}; shift 2 ;;
+    --ref) ref=${2:?--ref requires GIT_REF}; shift 2 ;;
+    --activate) activate=${2:?--activate requires RELEASE_DIR}; shift 2 ;;
+    --drain) drain=1; shift ;;
+    --drain-timeout) drain=1; drain_timeout=${2:?--drain-timeout requires SECONDS}; shift 2 ;;
+    *) echo "Usage: $0 [--source DIR | --ref GIT_REF | --activate RELEASE_DIR] [--drain] [--drain-timeout SECONDS]" >&2; exit 2 ;;
   esac
 done
+[[ "$drain_timeout" =~ ^[1-9][0-9]*$ ]] || { echo 'flock install: --drain-timeout must be a positive integer' >&2; exit 2; }
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'flock install: %s\n' "$*" >&2; exit 1; }
@@ -83,11 +86,34 @@ restart_app() {
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
 }
+drain_gateway() {
+  systemctl is-active --quiet flock-gateway.service || return 0
+  local url="http://127.0.0.1:${SERVER_PORT:-7880}/metrics" deadline=$((SECONDS + drain_timeout)) metrics rooms peers
+  log "Draining gateway (timeout ${drain_timeout}s)"
+  while true; do
+    systemctl is-active --quiet flock-gateway.service || return 0
+    rooms="" peers=""
+    if metrics=$(curl -fsS --max-time 5 "$url" 2>/dev/null); then
+      rooms=$(awk '$1 == "flock_rooms_active" { print $2; exit }' <<<"$metrics")
+      peers=$(awk '$1 == "flock_peers_active" { print $2; exit }' <<<"$metrics")
+      if [[ "$rooms" == 0 && "$peers" == 0 ]]; then
+        return 0
+      fi
+    fi
+    if (( SECONDS >= deadline )); then
+      die "drain timed out after ${drain_timeout}s with ${rooms:-unknown} active rooms and ${peers:-unknown} active peers"
+    fi
+    sleep 2
+  done
+}
 
 if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
   install_units
+  if (( drain == 1 )); then
+    drain_gateway
+  fi
   switch_to "$release"
   restart_app
   echo "Flock is running $(basename "$release")"
@@ -195,8 +221,18 @@ if [[ ! -f "$release/.complete" ]]; then
     ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --silent
     ./scripts/fetch-mediasoup.sh
     yarn --silent build
-    TURN_INSTALL_PREFIX=$release/.turn TURN_BUILD_PARENT=$stage ./scripts/build-coturn.sh >"$stage/coturn.log" 2>&1 ||
-      { tail -n 40 "$stage/coturn.log" >&2; exit 1; }
+    coturn_key=$( (cat scripts/turn-sources.json scripts/build-coturn.sh; printf '%s\n%s\n' "${TURN_USE_SYSTEM_OPENSSL:-0}" "$(uname -m)") | sha256sum | cut -c1-16 )
+    coturn_home=$VENDOR/coturn-$coturn_key
+    if [[ ! -f "$coturn_home/.complete" ]]; then
+      (
+        trap '[[ -f "$coturn_home/.complete" ]] || rm -rf -- "$coturn_home"' EXIT
+        rm -rf -- "$coturn_home"
+        TURN_INSTALL_PREFIX=$coturn_home TURN_BUILD_PARENT=$stage ./scripts/build-coturn.sh >"$stage/coturn.log" 2>&1 ||
+          { tail -n 40 "$stage/coturn.log" >&2; exit 1; }
+        touch "$coturn_home/.complete"
+      )
+    fi
+    ln -sfn "$coturn_home" "$release/.turn"
     install -d .control/apps
     git -C .control/apps clone --quiet --filter=blob:none --no-checkout https://github.com/frappe/frappe.git frappe
     git -C .control/apps/frappe checkout --quiet --detach "$FRAPPE_REVISION"
@@ -387,6 +423,10 @@ if [[ -n "${FLOCK_DOMAIN:-}" ]]; then
   configure_nginx
 fi
 
+if (( drain == 1 )); then
+  drain_gateway
+fi
+
 log 'Starting Flock'
 previous=$(readlink "$PREFIX/current")
 switch_to "$release"
@@ -398,7 +438,7 @@ if ! /usr/local/sbin/flockctl migrate || ! restart_app; then
   die 'install failed; see journalctl -u "flock-*"'
 fi
 systemctl enable flock.target >/dev/null
-systemctl enable --now flock-backup.timer flock-binlog-archive.timer >/dev/null
+systemctl enable --now flock-backup.timer flock-binlog-archive.timer flock-retention.timer >/dev/null
 echo
 echo "Flock $version is running."
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then echo "Gateway: https://$FLOCK_DOMAIN"; else echo "Gateway: http://127.0.0.1:${SERVER_PORT:-7880} (put a TLS proxy in front)"; fi

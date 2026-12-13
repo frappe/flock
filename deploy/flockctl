@@ -14,12 +14,15 @@ Usage: flockctl <command>
   project describe <label>     show a project
   project rotate <label>       replace a project's secret
   migrate                      apply control database migrations
+  retention                    prune expired metering data per retention policy
   backup                       write an encrypted database and state backup
   binlog-archive [--flush]     encrypt and archive closed MariaDB binary logs
   restore <file> [--binlog-dir DIR]
                                restore an encrypted backup (and optional binlogs)
-  upgrade --ref <git-ref>      build and switch to a tag, branch or commit
-  upgrade --source <dir>       build and switch to a local checkout or unpacked source tree
+  upgrade --ref <git-ref> [--drain] [--drain-timeout <sec>]
+                               build and switch to a tag, branch or commit
+  upgrade --source <dir> [--drain] [--drain-timeout <sec>]
+                               build and switch to a local checkout or unpacked source tree
   rollback                     switch back to the previous release
   logs [service]               follow logs (gateway, control, turn, mariadb, redis)
 EOF
@@ -121,6 +124,9 @@ case "${1:-}" in
     ;;
   migrate)
     run_migrate
+    ;;
+  retention)
+    cli_args=(execute flock_control.metering.retention.run); frappe_cli
     ;;
   backup)
     require_backup_key
@@ -286,21 +292,30 @@ PY
     esac
     ;;
   upgrade)
-    case "${2:-}" in
-      --ref)
-        target=$(mktemp -d)
-        trap 'rm -rf -- "$target"' EXIT
-        git init --quiet "$target"
-        git -C "$target" fetch --quiet --depth 1 "${FLOCK_REPO:-https://github.com/frappe/flock.git}" "${3:?git ref}"
-        git -C "$target" checkout --quiet --detach FETCH_HEAD
-        "$target/deploy/install.sh" --ref "$3"
-        ;;
-      --source)
-        source_dir=$(cd "${3:?source directory}" && pwd)
-        "$source_dir/deploy/install.sh" --source "$source_dir"
-        ;;
-      *) usage ;;
-    esac
+    shift
+    upgrade_ref="" upgrade_source="" drain_args=()
+    while (($#)); do
+      case "$1" in
+        --ref) upgrade_ref=${2:?git ref}; shift 2 ;;
+        --source) upgrade_source=${2:?source directory}; shift 2 ;;
+        --drain) drain_args+=(--drain); shift ;;
+        --drain-timeout) drain_args+=(--drain-timeout "${2:?drain timeout}"); shift 2 ;;
+        *) usage ;;
+      esac
+    done
+    if [[ -n "$upgrade_ref" && -z "$upgrade_source" ]]; then
+      target=$(mktemp -d)
+      trap 'rm -rf -- "$target"' EXIT
+      git init --quiet "$target"
+      git -C "$target" fetch --quiet --depth 1 "${FLOCK_REPO:-https://github.com/frappe/flock.git}" "$upgrade_ref"
+      git -C "$target" checkout --quiet --detach FETCH_HEAD
+      "$target/deploy/install.sh" --ref "$upgrade_ref" ${drain_args[@]+"${drain_args[@]}"}
+    elif [[ -n "$upgrade_source" && -z "$upgrade_ref" ]]; then
+      source_dir=$(cd "$upgrade_source" && pwd)
+      "$source_dir/deploy/install.sh" --source "$source_dir" ${drain_args[@]+"${drain_args[@]}"}
+    else
+      usage
+    fi
     ;;
   rollback)
     previous=$(readlink "$PREFIX/previous" 2>/dev/null) || { echo 'No previous release' >&2; exit 1; }
