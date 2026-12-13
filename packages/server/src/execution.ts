@@ -70,25 +70,17 @@ export function workerPortPlan(base:number,count:number,production=true){
 }
 
 const videoStartBitrate = Math.max(300, Math.min(5000, Number(process.env.FLOCK_VIDEO_START_BITRATE ?? 1500) || 1500));
-export const routerCodecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[
- {kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2,parameters:{useinbandfec:1,usedtx:1}},
- {kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':videoStartBitrate}},
- {kind:'video',mimeType:'video/H264',clockRate:90000,parameters:{'packetization-mode':1,'profile-level-id':'42e01f','level-asymmetry-allowed':1,'x-google-start-bitrate':videoStartBitrate}},
- {kind:'video',mimeType:'video/VP9',clockRate:90000,parameters:{'profile-id':0,'x-google-start-bitrate':videoStartBitrate}},
- {kind:'video',mimeType:'video/AV1',clockRate:90000,parameters:{'x-google-start-bitrate':videoStartBitrate}},
-];
-export function buildListenInfos(port:number,recv:number,send:number,enableTcp:boolean,env:NodeJS.ProcessEnv=process.env):mediasoup.types.TransportListenInfo[]{
- const ip4=env.RTC_LISTEN_IP??'127.0.0.1';
- const announced4=env.RTC_ANNOUNCED_IP??'127.0.0.1';
- const infos:mediasoup.types.TransportListenInfo[]=[{protocol:'udp',ip:ip4,announcedAddress:announced4,port,recvBufferSize:recv,sendBufferSize:send}];
- if(enableTcp)infos.push({protocol:'tcp',ip:ip4,announcedAddress:announced4,port,recvBufferSize:recv,sendBufferSize:send});
- if(env.RTC_LISTEN_IP6){
-  const announced6=env.RTC_ANNOUNCED_IP6?.trim();
-  if(!announced6)throw new Error('RTC_ANNOUNCED_IP6 is required when RTC_LISTEN_IP6 is set');
-  infos.push({protocol:'udp',ip:env.RTC_LISTEN_IP6,announcedAddress:announced6,port,recvBufferSize:recv,sendBufferSize:send});
-  if(enableTcp)infos.push({protocol:'tcp',ip:env.RTC_LISTEN_IP6,announcedAddress:announced6,port,recvBufferSize:recv,sendBufferSize:send});
- }
- return infos;
+type RouterCodec=NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>[number];
+const video=(mimeType:string,parameters?:Record<string,string|number>):RouterCodec=>({kind:'video',mimeType,clockRate:90000,parameters:{...parameters,'x-google-start-bitrate':videoStartBitrate}});
+export const routerCodecs:RouterCodec[]=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2,parameters:{useinbandfec:1,usedtx:1}},video('video/VP8'),video('video/H264',{'packetization-mode':1,'profile-level-id':'42e01f','level-asymmetry-allowed':1}),video('video/VP9',{'profile-id':0}),video('video/AV1')];
+export function buildListenInfos(port:number,recvBufferSize:number,sendBufferSize:number,enableTcp:boolean,env:NodeJS.ProcessEnv=process.env):mediasoup.types.TransportListenInfo[]{
+ const protos:('udp'|'tcp')[]=enableTcp?['udp','tcp']:['udp'];
+ const pair=(ip:string,announcedAddress:string)=>protos.map(protocol=>({protocol,ip,announcedAddress,port,recvBufferSize,sendBufferSize}));
+ const infos=pair(env.RTC_LISTEN_IP??'127.0.0.1',env.RTC_ANNOUNCED_IP??'127.0.0.1');
+ if(!env.RTC_LISTEN_IP6)return infos;
+ const announced6=env.RTC_ANNOUNCED_IP6?.trim();
+ if(!announced6)throw new Error('RTC_ANNOUNCED_IP6 is required when RTC_LISTEN_IP6 is set');
+ return [...infos,...pair(env.RTC_LISTEN_IP6,announced6)];
 }
 const placementSampleMs=250;
 type PlacementCpu={previous?:{at:number;total:number};smoothed?:number;reading?:boolean;busy:boolean};
@@ -374,8 +366,7 @@ export class ExecutionPool{
   const worker=await this.deps.createWorker({rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'},this.supervisor);
   try{
    const started=this.deps.readProcessStart(worker.pid);
-   const enableTcp=this.options.tcp??(process.env.FLOCK_RTC_TCP!=='0');
-   const rtc=await worker.createWebRtcServer({listenInfos:buildListenInfos(port,this.options.receive,this.options.send,enableTcp)});
+   const rtc=await worker.createWebRtcServer({listenInfos:buildListenInfos(port,this.options.receive,this.options.send,this.options.tcp??process.env.FLOCK_RTC_TCP!=='0')});
    const udpStartup=await this.deps.verifyUdp(port,worker.pid,this.options.receive,this.options.send,this.options.udpPolicy);
    if(worker.closed)throw Error('Worker closed before UDP listener qualification');
    const slot:Slot={epoch,state:'live',worker,rtc,port,load:0,videoConsumers:0,rooms:new Map(),placementCpu:{busy:false},started,udpStartup,consecutiveChannelTimeouts:0};

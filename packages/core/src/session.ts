@@ -131,10 +131,8 @@ export class MeetingSession {
       this.update({daily, unreadChat: daily.messages.length ? (this.chatOpen ? 0 : this.snapshot.unreadChat + added) : 0});
     };
     call.onRecoveryChange = recovery => this.update({recovery});
-    call.onLocalTracks = localTracks => {
-      const mutedSources = this.syncMutedSources();
-      this.update(mutedSources ? {localTracks, mutedSources} : {localTracks});
-    };
+    const withMuted = (patch: Partial<MeetingSnapshot>) => { const mutedSources = this.syncMutedSources(); return mutedSources ? {...patch, mutedSources} : patch; };
+    call.onLocalTracks = localTracks => this.update(withMuted({localTracks}));
     call.onMediaHealth = mediaHealth => {
       const prev = this.snapshot.mediaHealth;
       if (prev.length === mediaHealth.length && prev.every((r, i) => {
@@ -144,12 +142,8 @@ export class MeetingSession {
       this.update({mediaHealth: Object.freeze(mediaHealth.map(({id, state, attempts, expectedActivity}) => Object.freeze({id, state, attempts, expectedActivity})))});
     };
     call.onStateChange = (state) => {
-      if (state === "joined") {
-        this.bindDeviceChange(true);
-        const mutedSources = this.syncMutedSources();
-        this.update(mutedSources ? { state, mutedSources } : { state });
-        return;
-      } else if (state === "closed") {
+      if (state === "joined") { this.bindDeviceChange(true); this.update(withMuted({ state })); return; }
+      else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
           state,
@@ -281,31 +275,23 @@ export class MeetingSession {
   releasePreview(){this.call.releasePreview();}
   private syncMutedSources(): Partial<Record<"mic" | "camera", boolean>> | undefined {
     if (!this.call.isMuted) return undefined;
-    const prev = this.snapshot.mutedSources;
-    let changed = false;
-    const next: Partial<Record<"mic" | "camera", boolean>> = {};
-    for (const source of ["mic", "camera"] as const) {
-      const muted = this.call.isMuted(source);
-      if (muted) next[source] = true;
-      else if (prev[source] === false) next[source] = false;
-      if (prev[source] !== next[source]) changed = true;
+    const prev = this.snapshot.mutedSources, next: Partial<Record<"mic" | "camera", boolean>> = {};
+    for (const s of ["mic", "camera"] as const) {
+      if (this.call.isMuted(s)) next[s] = true;
+      else if (prev[s] === false) next[s] = false;
     }
-    return changed ? next : undefined;
+    return prev.mic !== next.mic || prev.camera !== next.camera ? next : undefined;
   }
-  async setMuted(source: "mic" | "camera", muted: boolean) {
+  setMuted(source: "mic" | "camera", muted: boolean) {
     return this.action(async () => {
       if (!this.call.setMuted) throw new FinchError("unsupported", "Soft-mute is not supported by this call implementation");
       let result: boolean | undefined;
-      try {
-        result = Boolean(await this.call.setMuted(source, muted));
-        return result;
-      } finally {
+      try { return (result = Boolean(await this.call.setMuted(source, muted))); }
+      finally {
         const synced = this.syncMutedSources();
-        if (synced) {
-          this.update({ mutedSources: synced });
-        } else if (!this.call.isMuted && result !== undefined && this.snapshot.mutedSources[source] !== result) {
+        if (synced) this.update({ mutedSources: synced });
+        else if (!this.call.isMuted && result !== undefined && this.snapshot.mutedSources[source] !== result)
           this.update({ mutedSources: { ...this.snapshot.mutedSources, [source]: result } });
-        }
       }
     });
   }
@@ -317,9 +303,7 @@ export class MeetingSession {
         if (tracks) delete tracks[source];
         const mutedSources = source !== "screen" && this.snapshot.mutedSources[source] !== undefined ? { ...this.snapshot.mutedSources } : undefined;
         if (mutedSources && source !== "screen") delete mutedSources[source];
-        if (tracks && mutedSources) this.update({ localTracks: tracks, mutedSources });
-        else if (tracks) this.update({ localTracks: tracks });
-        else if (mutedSources) this.update({ mutedSources });
+        if (tracks || mutedSources) this.update(tracks && mutedSources ? { localTracks: tracks, mutedSources } : tracks ? { localTracks: tracks } : { mutedSources });
         return;
       }
       const activation=this.activation;

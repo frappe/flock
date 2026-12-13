@@ -89,51 +89,33 @@ export class TransportLifecycle {
   async prepare(profile: Profile, actions: ReadonlySet<string>, ice: Ice, generation: number) {
     this.ice = ice;
     if (!actions.size) return;
-    const needSend = canPublish(actions);
-    const needRecv = actions.has('subscribe');
-    const eager = profile.transports;
-    const earlyRequests = new Map<TransportSlot, Promise<types.TransportOptions>>();
-    if (needSend && !eager?.send) earlyRequests.set('send', this.requestTransportOptions('send', false));
-    if (needRecv && !eager?.recv && profile.separateReceiveKinds !== true) {
-      earlyRequests.set('recv', this.requestTransportOptions('recv', false));
-    }
-    const earlyList = [...earlyRequests.entries()];
+    const needSend = canPublish(actions), needRecv = actions.has('subscribe'), eager = profile.transports;
+    const earlySlots: TransportSlot[] = [];
+    if (needSend && !eager?.send) earlySlots.push('send');
+    if (needRecv && !eager?.recv && profile.separateReceiveKinds !== true) earlySlots.push('recv');
     const [loadResult, ...earlyResults] = await Promise.allSettled([
       this.load(profile, generation, 'join'),
-      ...earlyList.map(async ([slot, req]) => [slot, await req] as const),
+      ...earlySlots.map(slot => this.requestTransportOptions(slot, false)),
     ]);
     const earlyOptions = new Map<TransportSlot, types.TransportOptions>();
     let firstError: unknown = loadResult.status === 'rejected' ? loadResult.reason : undefined;
-    for (const result of earlyResults) {
-      if (result.status === 'fulfilled') {
-        const [slot, options] = result.value;
-        earlyOptions.set(slot, options);
-      } else if (firstError === undefined) {
-        firstError = result.reason;
-      }
-    }
+    earlyResults.forEach((r, i) => {
+      if (r.status === 'fulfilled') earlyOptions.set(earlySlots[i], r.value);
+      else if (firstError === undefined) firstError = r.reason;
+    });
     if (firstError !== undefined || !this.adapters.isCurrent(generation)) {
-      await Promise.allSettled(
-        [...earlyOptions.values()].map(options => this.adapters.request('closeTransport', {transportId: options.id})),
-      );
+      await Promise.allSettled([...earlyOptions.values()].map(o => this.adapters.request('closeTransport', {transportId: o.id})));
       if (firstError !== undefined) throw firstError;
       this.checkSetup(generation);
     }
-    const needed: TransportSlot[] = [];
-    if (needSend) needed.push('send');
-    if (needRecv) {
-      needed.push('recv');
-      if (this.splitReceive) needed.push('recv-audio');
-    }
+    const needed: TransportSlot[] = [...(needSend ? ['send' as const] : []), ...(needRecv ? (this.splitReceive ? ['recv' as const, 'recv-audio' as const] : ['recv' as const]) : [])];
     const toAllocate: TransportSlot[] = [];
     for (const slot of needed) {
       const preloaded = eager?.[slot] ?? earlyOptions.get(slot);
       if (preloaded) this.attach(slot, preloaded, ice);
       else toAllocate.push(slot);
     }
-    if (toAllocate.length) {
-      await Promise.all(toAllocate.map(slot => this.allocate(slot, generation, 'join', ice)));
-    }
+    if (toAllocate.length) await Promise.all(toAllocate.map(slot => this.allocate(slot, generation, 'join', ice)));
     this.checkSetup(generation);
     for (const transport of this.all()) {
       if (transport) this.wire(transport, transport.direction, generation, true);
@@ -285,9 +267,7 @@ export class TransportLifecycle {
       const retryBaseMs = this.adapters.produceRetryBaseMs ?? 250;
       transport.on('produce', ({kind, rtpParameters, appData}, ok, fail) => {
         if (!isCurrent(generation)) return fail(new Error('Obsolete transport'));
-        const payload = appData.paused === true
-          ? {transportId: id, kind, rtpParameters, source: appData.source, paused: true}
-          : {transportId: id, kind, rtpParameters, source: appData.source};
+        const payload = appData.paused === true ? {transportId: id, kind, rtpParameters, source: appData.source, paused: true} : {transportId: id, kind, rtpParameters, source: appData.source};
         void (async () => {
           const deadline = this.now() + retryDeadlineMs;
           for (let attempt = 0; ; attempt++) {

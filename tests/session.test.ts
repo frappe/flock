@@ -198,54 +198,32 @@ test("remote closure removes the navigator.mediaDevices devicechange listener", 
 test("setMuted updates mutedSources with structural sharing, clears on unpublish/leave, and reflects remote paused", async () => {
   const calls: Array<[string, boolean]> = [];
   const call: any = {
-    state: "joined",
-    async setMuted(source: "mic" | "camera", muted: boolean) {
-      calls.push([source, muted]);
-      return muted;
-    },
-    async unpublish() {},
-    async leave() { this.onStateChange("closed"); },
+    state: "joined", async unpublish() {}, async leave() { this.onStateChange("closed"); },
+    async setMuted(source: "mic" | "camera", muted: boolean) { calls.push([source, muted]); return muted; },
   };
   const session = new MeetingSession(call);
-  const initialMuted = session.getSnapshot().mutedSources;
-  assert.deepEqual(initialMuted, {});
-  await session.setMuted("mic", true);
-  assert.deepEqual(calls, [["mic", true]]);
-  const afterMute = session.getSnapshot().mutedSources;
-  assert.equal(afterMute.mic, true);
-  await session.setMuted("mic", true);
-  assert.equal(session.getSnapshot().mutedSources, afterMute);
+  assert.deepEqual(session.getSnapshot().mutedSources, {});
+  await session.setMuted("mic", true); const afterMute = session.getSnapshot().mutedSources;
+  assert.deepEqual([calls, afterMute.mic], [[["mic", true]], true]);
+  await session.setMuted("mic", true); assert.equal(session.getSnapshot().mutedSources, afterMute);
   call.onPublications([{ id: "p1", kind: "audio", connection: "c1", source: "mic", paused: true }]);
-  assert.equal(session.getSnapshot().publications[0]?.paused, true);
-  assert.equal(session.getSnapshot().mutedSources, afterMute);
-  await session.setSource("mic", false);
-  assert.deepEqual(session.getSnapshot().mutedSources, {});
-  await session.setMuted("camera", true);
-  assert.equal(session.getSnapshot().mutedSources.camera, true);
-  await session.leave();
-  assert.deepEqual(session.getSnapshot().mutedSources, {});
+  assert.deepEqual([session.getSnapshot().publications[0]?.paused, session.getSnapshot().mutedSources === afterMute], [true, true]);
+  await session.setSource("mic", false); assert.deepEqual(session.getSnapshot().mutedSources, {});
+  await session.setMuted("camera", true); assert.equal(session.getSnapshot().mutedSources.camera, true);
+  await session.leave(); assert.deepEqual(session.getSnapshot().mutedSources, {});
 });
-
 test("setMuted throws unsupported when call.setMuted is absent", async () => {
   const session = new MeetingSession({ state: "joined" } as never);
   await assert.rejects(session.setMuted("mic", true), { code: "unsupported" });
   assert.deepEqual(session.getSnapshot().mutedSources, {});
 });
-
 test("setMuted syncs mutedSources from call.isMuted even when the RPC rejects", async () => {
   const muted = new Set<"mic" | "camera">();
-  const call: any = {
-    state: "joined",
-    isMuted: (s: "mic" | "camera") => muted.has(s),
-    async setMuted(s: "mic" | "camera", m: boolean) {
-      if (m) muted.add(s); else muted.delete(s);
-      if (!m) throw new Error("rpc_failed");
-      return m;
-    },
-  };
-  const session = new MeetingSession(call);
-  await session.setMuted("mic", true);
-  assert.equal(session.getSnapshot().mutedSources.mic, true);
+  const session = new MeetingSession({
+    state: "joined", isMuted: (s: "mic" | "camera") => muted.has(s),
+    async setMuted(s: "mic" | "camera", m: boolean) { if (m) muted.add(s); else muted.delete(s); if (!m) throw new Error("rpc_failed"); return m; },
+  } as any);
+  await session.setMuted("mic", true); assert.equal(session.getSnapshot().mutedSources.mic, true);
   await assert.rejects(session.setMuted("mic", false), /rpc_failed/);
   assert.equal(session.getSnapshot().mutedSources.mic, undefined);
 });

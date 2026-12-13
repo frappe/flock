@@ -182,12 +182,7 @@ type MediaEvidenceReply = {
 };
 export function etagMatches(header: string | string[] | undefined, etag: string): boolean {
   if (!header) return false;
-  const raw = Array.isArray(header) ? header.join(",") : header;
-  for (const part of raw.split(",")) {
-    const tag = part.trim();
-    if (tag === "*" || tag === etag || (tag.startsWith("W/") && tag.slice(2) === etag)) return true;
-  }
-  return false;
+  return (Array.isArray(header) ? header.join(",") : header).split(",").some((p) => { const t = p.trim(); return t === "*" || t === etag || t === `W/${etag}`; });
 }
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -222,12 +217,9 @@ export async function start(
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
   const fixture=options.fixture??options.rtcPort!==undefined;
   const rtcTcp=options.testRtcTcp??(fixture?false:process.env.FLOCK_RTC_TCP!=='0');
-  const rawOutgoing=process.env.FLOCK_INITIAL_OUTGOING_BITRATE;
-  const parsedOutgoing=rawOutgoing?Number(rawOutgoing):NaN;
-  const initialAvailableOutgoingBitrate=Number.isFinite(parsedOutgoing)?Math.max(300_000,Math.min(10_000_000,Math.round(parsedOutgoing))):3_000_000;
-  const rawIncoming=process.env.FLOCK_MAX_INCOMING_BITRATE;
-  const parsedIncoming=rawIncoming!==undefined&&rawIncoming!==''?Number(rawIncoming):NaN;
-  const maxIncomingBitrate=parsedIncoming===0?0:Number.isFinite(parsedIncoming)?Math.max(500_000,Math.min(25_000_000,Math.round(parsedIncoming))):10_000_000;
+  const clampEnv=(raw:string|undefined,min:number,max:number,fallback:number,allowZero=false)=>{const n=raw?Number(raw):NaN;return allowZero&&n===0?0:Number.isFinite(n)?Math.max(min,Math.min(max,Math.round(n))):fallback;};
+  const initialAvailableOutgoingBitrate=clampEnv(process.env.FLOCK_INITIAL_OUTGOING_BITRATE,300_000,10_000_000,3_000_000);
+  const maxIncomingBitrate=clampEnv(process.env.FLOCK_MAX_INCOMING_BITRATE,500_000,25_000_000,10_000_000,true);
   verifyNative();
   const generation = randomUUID();
 
@@ -401,8 +393,7 @@ export async function start(
     },rosterCoalesceMs);
     room.rosterTimer.unref?.();
   };
-  const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>
-    ({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection,paused:producer.paused});
+  const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection,paused:producer.paused});
   const videoDefaults=(room:Room,peer:Peer)=>{
     const stage=room.stageSent;
     if(stage.active){
@@ -762,7 +753,7 @@ export async function start(
     return {p50, p99, max, lifetimeMax, alarm};
   };
   const readMeterHealth=()=>meter.health();
-  let cachedCapabilitiesResponse: { body: string; etag: string } | undefined;
+  let cachedCaps: { body: string; etag: string } | undefined;
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
@@ -787,17 +778,15 @@ export async function start(
         return;
       }
       if (req.method === "GET" && req.url === "/v1/rtp-capabilities") {
-        if (!cachedCapabilitiesResponse) {
+        if (!cachedCaps) {
           const caps = await pool.rtpCapabilities();
           if (!caps) { res.statusCode = 503; res.end(JSON.stringify({ code: "unavailable" })); return; }
           const body = JSON.stringify(caps);
-          cachedCapabilitiesResponse = { body, etag: `"${createHash("sha256").update(body).digest("base64url")}"` };
+          cachedCaps = { body, etag: `"${createHash("sha256").update(body).digest("base64url")}"` };
         }
-        const { body, etag } = cachedCapabilitiesResponse;
-        res.setHeader("Cache-Control", "public, max-age=3600");
-        res.setHeader("ETag", etag);
-        if (etagMatches(req.headers["if-none-match"], etag)) { res.statusCode = 304; res.end(); return; }
-        res.end(body);
+        res.setHeader("Cache-Control", "public, max-age=3600").setHeader("ETag", cachedCaps.etag);
+        if (etagMatches(req.headers["if-none-match"], cachedCaps.etag)) { res.statusCode = 304; res.end(); return; }
+        res.end(cachedCaps.body);
         return;
       }
       if (req.method === "GET" && req.url === "/metrics") {
@@ -1237,10 +1226,7 @@ export async function start(
         preferUdp: true,
         appData: {participant: true},
       });
-      try{
-        if (direction === 'send' && maxIncomingBitrate > 0) await t.setMaxIncomingBitrate(maxIncomingBitrate);
-        await deadlines(t,targetPeer.authority,targetPeer.shard.lease);
-      }catch(error){t.close();throw error;}
+      try{if(direction==='send'&&maxIncomingBitrate>0)await t.setMaxIncomingBitrate(maxIncomingBitrate);await deadlines(t,targetPeer.authority,targetPeer.shard.lease);}catch(error){t.close();throw error;}
       meter.track(t, {project:targetPeer.grant.project,connection:targetPeer.grant.connection,execution_generation:targetPeer.shard.generation,jti:targetPeer.grant.jti,exp:targetPeer.grant.exp});
       targetPeer.transports.set(t.id, {
         transport: t,
@@ -1347,16 +1333,11 @@ export async function start(
               if(peer)throw new AuthError('invalid_state','Already joined');
               if(lobbyGrant && lobbyGrant.token!==b.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
               const firstEntry=!lobbyGrant;
-              const canPreRegister=typeof b.project==='string'&&b.project.length>0&&typeof b.room==='string'&&b.room.length>0;
-              const hadWaiter=canPreRegister&&(lobbyWaiters.get(roomKey(b.project,b.room))?.has(ws)??false);
-              if(canPreRegister&&!hadWaiter)addLobbyWaiter(b.project,b.room,ws);
+              const canPre=typeof b.project==='string'&&b.project.length>0&&typeof b.room==='string'&&b.room.length>0;
+              const addedPre=canPre&&!(lobbyWaiters.get(roomKey(b.project,b.room))?.has(ws)??false);
+              if(addedPre)addLobbyWaiter(b.project,b.room,ws);
               let lobbyResult:LobbyEnterReply;
-              try{
-                lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',b);
-              }catch(error){
-                if(canPreRegister&&!hadWaiter)removeLobbyWaiter(b.project,b.room,ws);
-                throw error;
-              }
+              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',b);}catch(error){if(addedPre)removeLobbyWaiter(b.project,b.room,ws);throw error;}
               if(ws.readyState!==WebSocket.OPEN){removeLobbyWaiter(b.project,b.room,ws);return lobbyResult;}
               if(firstEntry && lobbyResult.status==='waiting')notifyLobby(b.project,b.room);
               if(lobbyResult.status==='waiting')addLobbyWaiter(b.project,b.room,ws);
@@ -1988,51 +1969,29 @@ export async function start(
                 }
                 case "resume": {
                   requireAction("subscribe");
-                  let ids: string[];
-                  if (b.consumerIds !== undefined) {
-                    if (
-                      !Array.isArray(b.consumerIds) ||
-                      b.consumerIds.length < 1 ||
-                      b.consumerIds.length > 64 ||
-                      !b.consumerIds.every((id: unknown): id is string => typeof id === "string" && id.length > 0)
-                    )
-                      throw new AuthError("invalid_request", "consumerIds must contain 1 to 64 non-empty string IDs");
-                    ids = b.consumerIds;
-                  } else {
-                    if (typeof b.consumerId !== "string" || !b.consumerId.length)
-                      throw new AuthError("invalid_request", "Missing consumerId");
-                    ids = [b.consumerId];
-                  }
-                  const seen = new Set<string>();
-                  const targets: mediasoup.types.Consumer[] = [];
-                  for (const cid of ids) {
-                    if (seen.has(cid)) continue;
-                    seen.add(cid);
-                    const c = peer.consumers.get(cid);
+                  const activePeer = peer, activeRoom = room;
+                  const ids: string[] = b.consumerIds !== undefined ? b.consumerIds : [b.consumerId];
+                  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 64 || !ids.every((id: unknown): id is string => typeof id === "string" && id.length > 0))
+                    throw new AuthError("invalid_request", b.consumerIds !== undefined ? "consumerIds must contain 1 to 64 non-empty string IDs" : "Missing consumerId");
+                  const targets = [...new Set(ids)].map((cid) => {
+                    const c = activePeer.consumers.get(cid);
                     if (!c) {
-                      for (const p of room.peers) if (p !== peer && p.consumers.has(cid))
-                        throw new AuthError("scope_mismatch", "Consumer not owned by connection");
+                      for (const p of activeRoom.peers) if (p !== activePeer && p.consumers.has(cid)) throw new AuthError("scope_mismatch", "Consumer not owned by connection");
                       throw new AuthError("consumer_closed", "Consumer closed before readiness");
                     }
-                    if (!selected(room, peer, c.producerId, c.kind))
-                      throw new AuthError("policy_paused", "Demand changed before readiness");
-                    targets.push(c);
-                  }
+                    if (!selected(activeRoom, activePeer, c.producerId, c.kind)) throw new AuthError("policy_paused", "Demand changed before readiness");
+                    return c;
+                  });
                   const settled = await Promise.allSettled(targets.map(async (c) => {
-                    const blackhole = testBlackholes.get(peer!.grant.connection + ":" + c.producerId);
+                    const blackhole = testBlackholes.get(activePeer.grant.connection + ":" + c.producerId);
                     const unblocked = blackhole !== true && blackhole !== c.appData.transportId;
                     if (unblocked) await c.resume();
-                    meter.mediaActive(peer!.grant.connection);
+                    meter.mediaActive(activePeer.grant.connection);
                     c.appData.ready = true;
-                    if (c.closed || peer!.consumers.get(c.id) !== c)
-                      throw new AuthError("consumer_closed", "Consumer closed during readiness");
-                    peer!.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
+                    if (c.closed || activePeer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
+                    activePeer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
                     if (unblocked && c.kind === "video" && !c.currentLayers) {
-                      const timer = setTimeout(() => {
-                        if (!c.closed && !c.paused && !c.currentLayers) {
-                          void c.requestKeyFrame().catch(() => {});
-                        }
-                      }, 100);
+                      const timer = setTimeout(() => { if (!c.closed && !c.paused && !c.currentLayers) void c.requestKeyFrame().catch(() => {}); }, 100);
                       timer.unref?.();
                       c.once("layerschange", () => clearTimeout(timer));
                       c.observer.once("close", () => clearTimeout(timer));
@@ -2044,25 +2003,15 @@ export async function start(
                 }
                 case "pauseProducer":
                 case "resumeProducer": {
-                  if (typeof b.producerId !== "string" || !b.producerId.length)
-                    throw new AuthError("invalid_request", "Missing producerId");
+                  if (typeof b.producerId !== "string" || !b.producerId.length) throw new AuthError("invalid_request", "Missing producerId");
                   const p = peer.producers.get(b.producerId);
-                  if (!p || p.closed)
-                    throw new AuthError("scope_mismatch", "Unknown producer");
+                  if (!p || p.closed) throw new AuthError("scope_mismatch", "Unknown producer");
                   const paused = m.method === "pauseProducer";
                   if (p.paused === paused) return { id: p.id, paused };
-                  if (paused) await p.pause();
-                  else await p.resume();
-                  if (p.kind === "audio") {
-                    room.captions.reconcile();
-                    room.transcription.reconcile();
-                  }
-                  const prepared = prepareBroadcast({
-                    event: paused ? "producerPaused" : "producerResumed",
-                    data: { id: p.id, paused },
-                  });
-                  for (const other of room.peers)
-                    if (other !== peer && other.announced) sendBroadcast(other.ws, prepared);
+                  await (paused ? p.pause() : p.resume());
+                  if (p.kind === "audio") { room.captions.reconcile(); room.transcription.reconcile(); }
+                  const prepared = prepareBroadcast({ event: paused ? "producerPaused" : "producerResumed", data: { id: p.id, paused } });
+                  for (const other of room.peers) if (other !== peer && other.announced) sendBroadcast(other.ws, prepared);
                   return { id: p.id, paused };
                 }
                 case "closeProducer": {
