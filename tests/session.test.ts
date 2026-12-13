@@ -231,3 +231,21 @@ test("setMuted throws unsupported when call.setMuted is absent", async () => {
   await assert.rejects(session.setMuted("mic", true), { code: "unsupported" });
   assert.deepEqual(session.getSnapshot().mutedSources, {});
 });
+
+test("setMuted syncs mutedSources from call.isMuted even when the RPC rejects", async () => {
+  const muted = new Set<"mic" | "camera">();
+  const call: any = {
+    state: "joined",
+    isMuted: (s: "mic" | "camera") => muted.has(s),
+    async setMuted(s: "mic" | "camera", m: boolean) {
+      if (m) muted.add(s); else muted.delete(s);
+      if (!m) throw new Error("rpc_failed");
+      return m;
+    },
+  };
+  const session = new MeetingSession(call);
+  await session.setMuted("mic", true);
+  assert.equal(session.getSnapshot().mutedSources.mic, true);
+  await assert.rejects(session.setMuted("mic", false), /rpc_failed/);
+  assert.equal(session.getSnapshot().mutedSources.mic, undefined);
+});

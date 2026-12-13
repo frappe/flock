@@ -2050,6 +2050,7 @@ export async function start(
                   if (!p || p.closed)
                     throw new AuthError("scope_mismatch", "Unknown producer");
                   const paused = m.method === "pauseProducer";
+                  if (p.paused === paused) return { id: p.id, paused };
                   if (paused) await p.pause();
                   else await p.resume();
                   if (p.kind === "audio") {

@@ -112,15 +112,13 @@ export class TransportLifecycle {
         firstError = result.reason;
       }
     }
-    if (firstError !== undefined) {
-      if (this.adapters.isCurrent(generation)) {
-        await Promise.allSettled(
-          [...earlyOptions.values()].map(options => this.adapters.request('closeTransport', {transportId: options.id})),
-        );
-      }
-      throw firstError;
+    if (firstError !== undefined || !this.adapters.isCurrent(generation)) {
+      await Promise.allSettled(
+        [...earlyOptions.values()].map(options => this.adapters.request('closeTransport', {transportId: options.id})),
+      );
+      if (firstError !== undefined) throw firstError;
+      this.checkSetup(generation);
     }
-    this.checkSetup(generation);
     const needed: TransportSlot[] = [];
     if (needSend) needed.push('send');
     if (needRecv) {

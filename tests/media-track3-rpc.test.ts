@@ -94,6 +94,10 @@ test('gateway serves ETag 304, produce({paused}), soft-mute pause/resume, and ba
     assert.ok(bob.events.some(e => e.event === 'producerResumed' && e.data?.id === audioProd.id && e.data?.paused === false));
     assert.ok(bob.events.some(e => e.event === 'producerPaused' && e.data?.id === audioProd.id && e.data?.paused === true));
     assert.equal(bob.events.some(e => e.event === 'receiverEvicted'), false);
+    bob.events.length = 0;
+    assert.deepEqual((await alice.request('pauseProducer', { producerId: audioProd.id })).result, { id: audioProd.id, paused: true });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(bob.events.some(e => e.event === 'producerPaused'), false);
   } finally {
     for (const ws of sockets) ws.terminate();
     await app.close();

@@ -166,6 +166,6 @@ test('superseded join does not instantiate a late transport', async () => {
   supersede();
   finish({id: 'late'});
   await assert.rejects(joining, /Media setup superseded/);
-  assert.deepEqual(wire, [['createTransport', {direction: 'send'}]]);
+  assert.deepEqual(wire, [['createTransport', {direction: 'send'}], ['closeTransport', {transportId: 'late'}]]);
   assert.deepEqual(native, []);
 });

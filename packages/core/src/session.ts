@@ -295,12 +295,18 @@ export class MeetingSession {
   async setMuted(source: "mic" | "camera", muted: boolean) {
     return this.action(async () => {
       if (!this.call.setMuted) throw new FinchError("unsupported", "Soft-mute is not supported by this call implementation");
-      const result = await this.call.setMuted(source, muted);
-      const next = Boolean(result);
-      if (this.snapshot.mutedSources[source] !== next) {
-        this.update({ mutedSources: { ...this.snapshot.mutedSources, [source]: next } });
+      let result: boolean | undefined;
+      try {
+        result = Boolean(await this.call.setMuted(source, muted));
+        return result;
+      } finally {
+        const synced = this.syncMutedSources();
+        if (synced) {
+          this.update({ mutedSources: synced });
+        } else if (!this.call.isMuted && result !== undefined && this.snapshot.mutedSources[source] !== result) {
+          this.update({ mutedSources: { ...this.snapshot.mutedSources, [source]: result } });
+        }
       }
-      return next;
     });
   }
   async setSource(source: Source, enabled: boolean, deviceId?: string) {

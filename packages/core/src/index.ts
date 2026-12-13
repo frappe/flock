@@ -1019,7 +1019,8 @@ export class Call {
       } else if(m.event==='lobbyChanged'){
         this.onLobbyChanged?.();
       } else if(m.event==='lobbyWake'){
-        this.lobbyWake?.();
+        if(this.lobbyWake)this.lobbyWake();
+        else this.lobbyWakePending=true;
       } else if(m.event==='roleChanged'){
         if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {
@@ -1328,6 +1329,7 @@ export class Call {
     return result;
   }
   private lobbyWake?: () => void;
+  private lobbyWakePending = false;
   setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
   async join(options: JoinGrant & { initialReceiverDemand?:{revision:number;visible:LayerDemand[];pins?:LayerDemand[]} }) {
     options={...options};
@@ -1346,9 +1348,11 @@ export class Call {
       const waitLobby = async () => {
         for(;options.lobbyProtocol===1;){
           check();
+          this.lobbyWakePending=false;
           try{this.updateAdmission(await this.request<AdmissionState>('enterLobby',options));}
           catch(error){if(error instanceof FinchError && error.code==='lobby_denied')this.updateAdmission({status:'denied',role:this.admission?.role??'guest'});throw error;}
           if(this.admission?.status==='admitted')break;
+          if(this.lobbyWakePending){this.lobbyWakePending=false;continue;}
           await new Promise<void>(resolve=>{
             const wake=()=>{done();};
             const timer=setTimeout(()=>done(),3000);
@@ -1736,25 +1740,37 @@ export class Call {
       if (item.generation !== this.generation) item.reject(new FinchError("obsolete_activation", "Media setup superseded"));
     }
     if (!live.length) return;
-    for (let i = 0; i < live.length; i += 64) {
-      const chunk = live.slice(i, i + 64);
-      const consumerIds = [...new Set(chunk.map(item => item.consumerId))];
+    const byId = new Map<string, typeof live>();
+    for (const item of live) {
+      let group = byId.get(item.consumerId);
+      if (!group) { group = []; byId.set(item.consumerId, group); }
+      group.push(item);
+    }
+    const entries = [...byId.entries()];
+    for (let i = 0; i < entries.length; i += 64) {
+      const chunk = entries.slice(i, i + 64);
+      const consumerIds = chunk.map(([consumerId]) => consumerId);
       if (consumerIds.length === 1) {
+        const [, items] = chunk[0];
         void this.request("resume", {consumerId: consumerIds[0]}).then(
-          () => { for (const item of chunk) item.resolve(); },
-          error => { const err = toError(error); for (const item of chunk) item.reject(err); },
+          () => { for (const item of items) item.resolve(); },
+          error => { const err = toError(error); for (const item of items) item.reject(err); },
         );
         continue;
       }
       void this.request("resume", {consumerIds}).then(
-        () => { for (const item of chunk) item.resolve(); },
+        () => { for (const [, items] of chunk) for (const item of items) item.resolve(); },
         () => {
-          for (const item of chunk) {
-            if (item.generation !== this.generation) {
-              item.reject(new FinchError("obsolete_activation", "Media setup superseded"));
-              continue;
+          for (const [consumerId, items] of chunk) {
+            const active = items.filter(item => item.generation === this.generation);
+            for (const item of items) {
+              if (item.generation !== this.generation) item.reject(new FinchError("obsolete_activation", "Media setup superseded"));
             }
-            void this.request("resume", {consumerId: item.consumerId}).then(() => item.resolve(), error => item.reject(toError(error)));
+            if (!active.length) continue;
+            void this.request("resume", {consumerId}).then(
+              () => { for (const item of active) item.resolve(); },
+              error => { const err = toError(error); for (const item of active) item.reject(err); },
+            );
           }
         },
       );
@@ -1908,10 +1924,14 @@ export class Call {
   }
   private muted = new Set<"mic" | "camera">();
   private dirtyMute = new Set<"mic" | "camera">();
+  private muteVersion = new Map<"mic" | "camera", number>();
+  private muteTail = new Map<"mic" | "camera", Promise<void>>();
   isMuted(source: "mic" | "camera"): boolean {
     return this.muted.has(source);
   }
   async setMuted(source: "mic" | "camera", muted: boolean): Promise<boolean> {
+    const version = (this.muteVersion.get(source) ?? 0) + 1;
+    this.muteVersion.set(source, version);
     if (muted) this.muted.add(source);
     else this.muted.delete(source);
     const p = this.publications.get(source);
@@ -1923,41 +1943,57 @@ export class Call {
       this.dirtyMute.add(source);
       return muted;
     }
-    try {
-      await this.request(muted ? "pauseProducer" : "resumeProducer", {producerId: p.id});
-      if (this.muted.has(source) === muted && this.publications.get(source) === p) {
-        this.dirtyMute.delete(source);
+    const prev = this.muteTail.get(source) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      if (this.muteVersion.get(source) !== version || this.publications.get(source) !== p) return;
+      try {
+        await this.request(muted ? "pauseProducer" : "resumeProducer", {producerId: p.id});
+        if (this.muteVersion.get(source) === version && this.publications.get(source) === p) {
+          this.dirtyMute.delete(source);
+        }
+      } catch (error) {
+        this.dirtyMute.add(source);
+        throw error;
       }
-    } catch (error) {
-      this.dirtyMute.add(source);
-      throw error;
-    }
+    });
+    const settled = run.then(() => {}, () => {});
+    this.muteTail.set(source, settled);
+    await run;
     return muted;
   }
   private async syncMuteState(force = false, allowDuringResume = false, timeoutMs = 5_000) {
     if (!allowDuringResume && this.resumingSignal) return;
     if (this.socket && this.socket.readyState !== WebSocket.OPEN) return;
     for (const source of ["mic", "camera"] as const) {
-      const p = this.publications.get(source);
-      if (!p || p.closed) { this.dirtyMute.delete(source); continue; }
-      const muted = this.muted.has(source);
-      if (!(force && muted) && !this.dirtyMute.has(source) && Boolean(p.paused) === muted) continue;
-      if (p.track) p.track.enabled = !muted;
-      if (muted) p.pause();
-      else p.resume();
-      const method = muted ? "pauseProducer" : "resumeProducer";
-      try {
-        if (allowDuringResume && this.resumingSignal) {
-          await this.sendSignalRequest(method, {producerId: p.id}, timeoutMs);
-        } else {
-          await this.request(method, {producerId: p.id}, timeoutMs);
+      const prev = this.muteTail.get(source) ?? Promise.resolve();
+      const run = prev.catch(() => {}).then(async () => {
+        if (!allowDuringResume && this.resumingSignal) return;
+        if (this.socket && this.socket.readyState !== WebSocket.OPEN) return;
+        const p = this.publications.get(source);
+        if (!p || p.closed) { this.dirtyMute.delete(source); return; }
+        const version = this.muteVersion.get(source);
+        const muted = this.muted.has(source);
+        if (!this.dirtyMute.has(source) && !force && Boolean(p.paused) === muted) return;
+        if (p.track) p.track.enabled = !muted;
+        if (muted) p.pause();
+        else p.resume();
+        const method = muted ? "pauseProducer" : "resumeProducer";
+        try {
+          if (allowDuringResume && this.resumingSignal) {
+            await this.sendSignalRequest(method, {producerId: p.id}, timeoutMs);
+          } else {
+            await this.request(method, {producerId: p.id}, timeoutMs);
+          }
+          if (this.muteVersion.get(source) === version && this.publications.get(source) === p) {
+            this.dirtyMute.delete(source);
+          }
+        } catch {
+          this.dirtyMute.add(source);
         }
-        if (this.muted.has(source) === muted && this.publications.get(source) === p) {
-          this.dirtyMute.delete(source);
-        }
-      } catch {
-        this.dirtyMute.add(source);
-      }
+      });
+      const settled = run.then(() => {}, () => {});
+      this.muteTail.set(source, settled);
+      await run;
     }
   }
   private async readStoredDevice(source: "mic" | "camera"): Promise<string | undefined> {
@@ -2056,10 +2092,13 @@ export class Call {
       if (!current()) throw new FinchError("obsolete_capture", "Publication superseded");
       const muted = source !== "screen" && this.muted.has(source);
       if (muted) track.enabled = false;
+      const firefox = this.detectedHandlerName === 'Firefox120';
       const screenEncodings = screenOpts?.simulcast
-        ? [{scaleResolutionDownBy:2,maxBitrate:1000000,scalabilityMode:'L1T2'},{scaleResolutionDownBy:1,maxBitrate:4000000,scalabilityMode:'L1T2'}]
+        ? (firefox
+          ? [{scaleResolutionDownBy:2,maxBitrate:1000000},{scaleResolutionDownBy:1,maxBitrate:4000000}]
+          : [{scaleResolutionDownBy:2,maxBitrate:1000000,scalabilityMode:'L1T2'},{scaleResolutionDownBy:1,maxBitrate:4000000,scalabilityMode:'L1T2'}])
         : [{maxBitrate:4000000}];
-      const cameraEncodings = this.detectedHandlerName === 'Firefox120'
+      const cameraEncodings = firefox
         ? [{scaleResolutionDownBy:4,maxBitrate:120000},{scaleResolutionDownBy:2,maxBitrate:500000},{scaleResolutionDownBy:1,maxBitrate:1800000}]
         : [{scaleResolutionDownBy:4,maxBitrate:120000,scalabilityMode:'L1T3'},{scaleResolutionDownBy:2,maxBitrate:500000,scalabilityMode:'L1T3'},{scaleResolutionDownBy:1,maxBitrate:1800000,scalabilityMode:'L1T3'}];
       const producer = await send.produce({ track, stopTracks:false, appData: muted ? {source, paused: true} : {source},
@@ -2196,7 +2235,7 @@ export class Call {
   }
   async unpublish(source: Source) {
     this.desired.delete(source);
-    if(source!=='screen'){this.muted.delete(source);this.dirtyMute.delete(source);const preview=this.previews.get(source);this.previewIntents.delete(source);this.previews.delete(source);this.releaseProcessing(source);preview?.stop();if(preview)this.emitLocalTracks();}
+    if(source!=='screen'){this.muted.delete(source);this.dirtyMute.delete(source);this.muteVersion.delete(source);this.muteTail.delete(source);const preview=this.previews.get(source);this.previewIntents.delete(source);this.previews.delete(source);this.releaseProcessing(source);preview?.stop();if(preview)this.emitLocalTracks();}
     this.sourceIntents.delete(source);
     this.publishing.delete(source);
     const retained=this.retained.get(source);this.retained.delete(source);
@@ -2405,6 +2444,8 @@ export class Call {
       if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired)) return;
       this.muted.clear();
       this.dirtyMute.clear();
+      this.muteVersion.clear();
+      this.muteTail.clear();
       this.socket?.close(); this.dispose();
       this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
       this.reportError(error);
@@ -2426,6 +2467,9 @@ export class Call {
     this.desired.clear();
     this.muted.clear();
     this.dirtyMute.clear();
+    this.muteVersion.clear();
+    this.muteTail.clear();
+    this.lobbyWakePending = false;
     const joined = this.state === "joined";
     ++this.generation;
     try {
@@ -2446,6 +2490,7 @@ export class Call {
     this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
+    this.lobbyWakePending = false;
     this.lobbyWake?.();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
@@ -2466,7 +2511,7 @@ export class Call {
     const supersededError=new FinchError("obsolete_activation", "Media setup superseded");
     for(const queued of supersededConsumers)queued.reject(supersededError);
     for(const queued of this.resumeQueue.splice(0))queued.reject(supersededError);
-    if (!this.recovering) { this.muted.clear(); this.dirtyMute.clear(); }
+    if (!this.recovering) { this.muted.clear(); this.dirtyMute.clear(); this.muteVersion.clear(); this.muteTail.clear(); }
     this.socket = undefined;
     this.resumeKey = undefined;
     if (!this.recovering) ++this.recoveryEpoch;
