@@ -48,21 +48,46 @@ export class Segments {
  }
 }
 
-export async function finalize(source:string,target:string,tools:{ffmpeg:string;ffprobe:string},allowance:number,signal?:AbortSignal){
+const PRESETS=new Set(['ultrafast','superfast','veryfast','faster','fast']);
+
+export type FinalizeOptions={threads?:number;preset?:string};
+
+function resolveThreads(value?:number):string{
+ if(typeof value!=='number'||!Number.isFinite(value))return '2';
+ return String(Math.max(1,Math.min(4,Math.trunc(value))));
+}
+
+function resolvePreset(value?:string):string{
+ if(value&&PRESETS.has(value))return value;
+ const envPreset=process.env.FLOCK_RECORDING_PRESET;
+ if(envPreset&&PRESETS.has(envPreset))return envPreset;
+ return 'superfast';
+}
+
+export async function finalize(
+ source:string,
+ target:string,
+ tools:{ffmpeg:string;ffprobe:string},
+ allowance:number,
+ signal?:AbortSignal,
+ options?:FinalizeOptions,
+){
  const temporary=target+'.tmp';
+ const threads=resolveThreads(options?.threads);
+ const preset=resolvePreset(options?.preset);
  try{
   const {stdout:inputProbeOut}=await execute(tools.ffprobe,['-v','error','-show_streams','-of','json',source],{timeout:15000,signal});
   const parsedInput:unknown=JSON.parse(inputProbeOut);
   const rawStreams=typeof parsedInput==='object'&&parsedInput!==null&&'streams' in parsedInput?parsedInput.streams:undefined;
   const hasAudio=Array.isArray(rawStreams)&&rawStreams.some(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='audio');
-  const args=['-hide_banner','-v','error','-nostdin','-y','-threads','2','-i',source];
+  const args=['-hide_banner','-v','error','-nostdin','-y','-threads',threads,'-i',source];
   if(!hasAudio)args.push('-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=48000');
   args.push(
    '-map','0:v:0',
    '-map',hasAudio?'0:a:0':'1:a:0',
    '-vf',"scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-   '-c:v','libx264','-preset','ultrafast','-b:v','550k',
-   '-maxrate','650k','-bufsize','1300k','-pix_fmt','yuv420p','-threads','2',
+   '-c:v','libx264','-preset',preset,'-b:v','550k',
+   '-maxrate','650k','-bufsize','1300k','-pix_fmt','yuv420p','-threads',threads,
    '-c:a','aac','-b:a','64k',
    ...(hasAudio?[]:['-shortest']),
    '-r','30','-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,

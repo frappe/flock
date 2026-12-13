@@ -72,6 +72,7 @@ def migrate():
             capture char(32) primary key, run char(32) not null unique,
             allowance bigint not null, retained bigint not null default 0, source_bytes bigint not null default 0,
             connection varchar(140), generation varchar(140), began bigint,
+            captured_at bigint,
             outcome varchar(16), artifact text, acknowledged bigint,
             cleaned tinyint not null default 0, attempt_gc tinyint not null default 0,
             gc_failures int not null default 0, gc_next_at bigint not null default 0,
@@ -84,7 +85,8 @@ def migrate():
             add column if not exists source_bytes bigint not null default 0,
             add column if not exists attempt_gc tinyint not null default 0,
             add column if not exists gc_failures int not null default 0,
-            add column if not exists gc_next_at bigint not null default 0""",
+            add column if not exists gc_next_at bigint not null default 0,
+            add column if not exists captured_at bigint""",
         """create index if not exists recording_attempt_gc on jb_recording (realm, cleaned, attempt_gc, gc_failures, run)""",
         """create index if not exists recording_cleanup on jb_recording (realm, cleaned, deleted, gc_failures, run)""",
         """create table if not exists jb_recording_worker (

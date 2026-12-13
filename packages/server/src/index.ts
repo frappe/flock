@@ -1,10 +1,10 @@
 import {openCaptureDecoder} from './transcription/decoder.js';
 import {opusEncoder} from './transcription/opus.js';
 import {RtpTap} from './captions/rtp-tap.js';
-import {acceptRecorder} from './recording/receiver.js';
+import {acceptRecorder,type RecorderHandle} from './recording/receiver.js';
 import {TranscriptionCapture} from './transcription/capture.js';
 import {ProcessingGateway} from './captions/processing.js';
-import {CaptionRoom,type CaptionSource} from './captions/room.js';
+import {CaptionRoom,selectCaptionSources,type CaptionSource} from './captions/room.js';
 import {captionHints} from './captions/hints.js';
 import {deliverWebhooks} from './webhooks.js';
 import {RoomData} from "./room-data.js";
@@ -48,6 +48,11 @@ type Transport = mediasoup.types.WebRtcTransport;
 
 const receive332 = supports332Receive(mediasoup.version);
 const INLINE_ROSTER_LIMIT = 64;
+const captionMaxSpeakers = (() => {
+  const raw = process.env.FLOCK_CAPTION_MAX_SPEAKERS?.trim();
+  const n = raw ? Number(raw) : NaN;
+  return Number.isFinite(n) ? Math.min(32, Math.max(2, Math.trunc(n))) : 8;
+})();
 
 type Peer = {
   shard:ExecutionShard;
@@ -71,7 +76,7 @@ type Peer = {
   receiveVideoCodecs?:Set<string>; codecNegotiation?:boolean;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,Set<string>|undefined> };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}> };
 type StartOptions = { port?: number; rtcPort?: number; fixture?: boolean; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number };
 type ServerHandle = {
   server: ReturnType<typeof createServer>;
@@ -510,12 +515,19 @@ export async function start(
       }
     }
     for(const [id,owner] of room.videos){
-      if(room.recorders.size>0||(isScreenVideo(room,id)&&(multipleSubscribers||(firstSubscriber!==undefined&&firstSubscriber!==owner))))maximum.set(id,2);
+      const isScreen=isScreenVideo(room,id);
+      let recorderLayer:number|undefined;
+      for(const {handle} of room.recorders.values()){
+        const wanted=handle.wantedLayer(id,isScreen);
+        if(wanted!==undefined)recorderLayer=Math.max(recorderLayer??0,wanted);
+      }
+      if(recorderLayer!==undefined)maximum.set(id,Math.max(maximum.get(id)??0,recorderLayer));
+      if(isScreen&&(multipleSubscribers||(firstSubscriber!==undefined&&firstSubscriber!==owner)))maximum.set(id,2);
       room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
     }
   }
   function reconcileRoomCodecs(room:Room){
-    const sets:Array<ReadonlySet<string>|undefined>=[...room.recorders.values()];
+    const sets:Array<ReadonlySet<string>|undefined>=[...room.recorders.values()].map(r=>r.codecs);
     for(const p of room.peers)if(p.grant.actions.includes('subscribe'))sets.push(p.receiveVideoCodecs??(!p.codecNegotiation?new Set(FALLBACK_VIDEO_CODECS):undefined));
     const next=intersectRoomVideoCodecs(routerVideoCodecs(room.routerCaps),sets);
     if(sameCodecList(room.videoCodecs,next))return;
@@ -536,11 +548,14 @@ export async function start(
       seen.add(peer.grant.connection);speakers.push({connection:peer.grant.connection,producerId:id});
       if(speakers.length>=8)break;
     }
+    for(const s of speakers)room.captionLastActive.set(s.producerId,now);
+    if(room.captionLastActive.size>owners.size)for(const id of room.captionLastActive.keys())if(!owners.has(id))room.captionLastActive.delete(id);
     const key=speakers.map(s=>`${s.connection}:${s.producerId}`).join(',');
     if(key===room.activeSpeakersKey||(key!==''&&room.activeSpeakersAt!==0&&now-room.activeSpeakersAt<250))return;
     room.activeSpeakersKey=key;room.activeSpeakersAt=now;
     const prepared=prepareBroadcast({event:'activeSpeakers',data:{speakers}});
     for(const peer of room.peers)if(peer.announced)sendBroadcast(peer.ws,prepared);
+    if(owners.size>captionMaxSpeakers&&room.captions.hasAuthorizedSubscribers())room.captions.reconcile();
   }
   function reconcileAudio(room:Room){
     room.audio.tuneForRoomSize(room.peers.size);
@@ -1174,7 +1189,12 @@ export async function start(
           send(p.ws,{event:'caption',data:{type:'status',producerId:event.caption.producerId,status:'overloaded'}});
         }
       },
-      sources,
+      sources:function*(){
+        const all=[...sources()];
+        if(all.length<=captionMaxSpeakers){yield* all;return;}
+        const activeIds=fresh.audio.rankActive(all.map(s=>s.id),performance.now());
+        for(const item of selectCaptionSources(all.map(s=>({producerId:s.id,source:s})),activeIds,fresh.captionLastActive,captionMaxSpeakers))yield item.source;
+      },
       process:(source,events)=>{
         const {owner,producer}=source;
         return run!.track({
@@ -1189,7 +1209,7 @@ export async function start(
     });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map()};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map()};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh,'tick');},200);fresh.audioTimer.unref();
     return fresh;
   };
@@ -1211,7 +1231,7 @@ export async function start(
       const fields={run:recorder,attempt:req.headers['x-flock-recorder-attempt'],
         credential:req.headers['x-flock-recorder-credential'],gateway:captureGateway};
       const activeRoom=(g:{project:string;room:string;session:string})=>{const r=rooms.get(roomKey(g.project,g.room));return r?.session===g.session?r:undefined;};
-      acceptRecorder(ws,action=>store.call('recording-'+action,fields),grant=>{
+      const handle=acceptRecorder(ws,action=>store.call('recording-'+action,fields),grant=>{
         const room=activeRoom(grant);
         if(!room||!room.transcription.acceptsRecorder(grant.capture))return;
         const peers=[...room.peers].filter(dailyEligible);
@@ -1235,8 +1255,9 @@ export async function start(
           stage:selected, publications:publications.filter(p=>p.producer.kind==='audio'||p.producer.appData.source==='screen'||selected.includes(p.producer.id)),
         };
       },{
-        onAttach:grant=>{const room=activeRoom(grant);if(room){room.recorders.set(recorderId,undefined);reconcileVideo(room);reconcileRoomCodecs(room);}},
-        onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);if(room){room.recorders.set(recorderId,supportedVideoCodecs(room.routerCaps,rtpCapabilities));reconcileRoomCodecs(room);}},
+        onAttach:grant=>{const room=activeRoom(grant);if(room){room.recorders.set(recorderId,{handle});reconcileVideo(room);reconcileRoomCodecs(room);}},
+        onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);const entry=room?.recorders.get(recorderId);if(room&&entry){entry.codecs=supportedVideoCodecs(room.routerCaps,rtpCapabilities);reconcileRoomCodecs(room);}},
+        onLayersChanged:grant=>{const room=activeRoom(grant);if(room)reconcileVideo(room);},
         onClose:grant=>{const room=activeRoom(grant);if(room&&room.recorders.delete(recorderId)){reconcileVideo(room);reconcileRoomCodecs(room);}},
       });
       return;
@@ -1619,10 +1640,11 @@ export async function start(
                     return !!outputs&&typeof outputs==='object'&&(!outputs.video||actions.includes('capture_video'))&&(!outputs.transcription||actions.includes('capture_transcription'));
                   };
                   const address=server.address();
+                  const recordingUrl=process.env.FLOCK_RECORDING_SIGNAL_URL?.trim()||(address&&typeof address!=='string'?'ws://127.0.0.1:'+address.port+'/signal':undefined);
                   return await room.transcription.toggle(b.enabled,{
                     role:actor.grant.role,encrypted:actor.grant.e2ee_required,title:room.captionTitle,
                     authorized:captureAuthorized,
-                    recording:address&&typeof address!=='string'?{recording_url:'ws://127.0.0.1:'+address.port+'/signal',
+                    recording:recordingUrl?{recording_url:recordingUrl,
                       connection:actor.grant.connection,generation:actor.shard.generation}:undefined,
                   },outputs);
                 }

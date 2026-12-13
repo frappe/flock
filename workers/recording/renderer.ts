@@ -12,6 +12,7 @@ type RecorderRequest={
  (method:'connect',data:{transport:string;dtlsParameters:types.DtlsParameters}):Promise<void>;
  (method:'consume',data:{transport:string;publication:string;rtpCapabilities:types.RtpCapabilities}):Promise<types.ConsumerOptions>;
  (method:'resume'|'release',data:{consumer:string}):Promise<void>;
+ (method:'setPreferredLayers',data:{layers:{producerId:string;spatialLayer:number;temporalLayer?:number}[]}):Promise<void>;
  (method:'snapshot'):Promise<Snapshot>;
 };
 type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
@@ -40,6 +41,71 @@ let failed:string|undefined;
 let stopping=false;
 let writes=Promise.resolve();
 let pending=0;
+let lastLayersKey:string|undefined;
+
+type Base64Bytes=Uint8Array&{toBase64?:()=>string};
+const probeBytes:Base64Bytes=new Uint8Array(0);
+const hasToBase64=typeof probeBytes.toBase64==='function';
+
+async function toBase64(blob:Blob):Promise<string>{
+ if(hasToBase64){
+  const bytes:Base64Bytes=new Uint8Array(await blob.arrayBuffer());
+  return bytes.toBase64!();
+ }
+ return await new Promise<string>((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>{
+   const result=reader.result;
+   if(typeof result!=='string'){reject(Error('segment_encode'));return;}
+   const comma=result.indexOf(',');
+   resolve(comma>=0?result.slice(comma+1):result);
+  };
+  reader.onerror=()=>reject(reader.error??Error('segment_encode'));
+  reader.readAsDataURL(blob);
+ });
+}
+
+function cameraLayerForTile(w:number,h:number):number{
+ return w<=360&&h<=240?0:w<=720&&h<=480?1:2;
+}
+
+function tileLayout(state:Snapshot){
+ const shares=state.publications.filter(p=>p.source==='screen'&&p.kind==='video');
+ const camera=new Map(state.publications.filter(p=>state.stage.includes(p.id)).map(p=>[p.connection,p.id]));
+ const priority=[...new Set([state.spotlight,...state.stage].filter(Boolean))];
+ const order=(member:Member)=>{const i=priority.indexOf(camera.get(member.connection)??'');return i<0?priority.length:i;};
+ const members=[...state.members].sort((a,b)=>order(a)-order(b));
+ const visible=members.slice(0,shares.length?6:25);
+ const columns=visible.length?(shares.length?1:Math.ceil(Math.sqrt(visible.length))):1;
+ const rows=visible.length?Math.ceil(visible.length/columns):1;
+ const x=shares.length?1000:12;
+ const w=(1268-x)/columns,h=696/rows;
+ return {shares,camera,members,visible,columns,rows,x,w,h};
+}
+
+function syncPreferredLayers(state:Snapshot){
+ const videoPubs=state.publications.filter(p=>p.kind==='video');
+ const layers:{producerId:string;spatialLayer:number}[]=[];
+ if(window.flockRenderer){
+  for(const pub of videoPubs)layers.push({producerId:pub.id,spatialLayer:2});
+ }else{
+  const {camera,visible,w,h}=tileLayout(state);
+  const visibleCameraIds=new Set<string>();
+  for(const member of visible){
+   const camId=camera.get(member.connection);
+   if(camId)visibleCameraIds.add(camId);
+  }
+  const camLayer=cameraLayerForTile(w-8,h-8);
+  for(const pub of videoPubs){
+   if(pub.source==='screen')layers.push({producerId:pub.id,spatialLayer:2});
+   else layers.push({producerId:pub.id,spatialLayer:visibleCameraIds.has(pub.id)?camLayer:0});
+  }
+ }
+ const key=layers.map(l=>`${l.producerId}:${l.spatialLayer}`).sort().join(',');
+ if(key===lastLayersKey)return;
+ lastLayersKey=key;
+ void window.recorderRequest('setPreferredLayers',{layers}).catch(()=>{if(lastLayersKey===key)lastLayersKey=undefined;});
+}
 
 const PAGE='#0f0f10',TILE='#1c1c1e',SPEAKER='#6b6b70',INITIAL='#9a9aa0',LABEL='rgba(0,0,0,0.55)',NAME='#e6e6e8';
 
@@ -68,22 +134,13 @@ function drawTile(member:Member,video:HTMLVideoElement|undefined,x:number,y:numb
 function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame){
  ctx.fillStyle=PAGE;
  ctx.fillRect(0,0,1280,720);
- const shares=state.publications.filter(p=>p.source==='screen'&&p.kind==='video');
- const camera=new Map(state.publications.filter(p=>state.stage.includes(p.id)).map(p=>[p.connection,p.id]));
- const priority=[...new Set([state.spotlight,...state.stage].filter(Boolean))];
- const order=(member:Member)=>{const i=priority.indexOf(camera.get(member.connection)??'');return i<0?priority.length:i;};
- const members=[...state.members].sort((a,b)=>order(a)-order(b));
+ const {shares,camera,members,visible,columns,x,w,h}=tileLayout(state);
  if(shares.length){
   const share=shares[0];
   const owner=members.find(m=>m.connection===share.connection);
   drawTile({connection:share.connection,name:(owner?.name??'Participant')+' · Screen share'},videos.get(share.id),12,12,978,696,false);
  }
- const visible=members.slice(0,shares.length?6:25);
  if(!visible.length)return;
- const columns=shares.length?1:Math.ceil(Math.sqrt(visible.length));
- const rows=Math.ceil(visible.length/columns);
- const x=shares.length?1000:12;
- const w=(1268-x)/columns,h=696/rows;
  visible.forEach((member,i)=>drawTile(member,videos.get(camera.get(member.connection)??''),x+(i%columns)*w,
   12+Math.floor(i/columns)*h,w-8,h-8,state.activeSpeaker===member.connection));
 }
@@ -152,6 +209,7 @@ async function refresh(){
   catch(error){if(!(error instanceof Error&&error.message==='codec_unsupported'))throw error;}
  }
  snapshot=next;
+ syncPreferredLayers(next);
 }
 
 window.flockCapture={
@@ -175,16 +233,18 @@ window.flockCapture={
    if(!data.size||failed)return;
    if(++pending>5){failed='segment_backpressure';return;}
    writes=writes.then(async()=>{
-    const bytes=new Uint8Array(await data.arrayBuffer());
-    let binary='';
-    for(let offset=0;offset<bytes.length;offset+=8192)binary+=String.fromCharCode(...bytes.subarray(offset,offset+8192));
-    await window.recorderSegment(btoa(binary));
+    await window.recorderSegment(await toBase64(data));
    }).catch(()=>{failed='segment_write';}).finally(()=>{pending--;});
   };
   recorder.start(1000);
-  const render=()=>{
+  const frameMs=1000/30;
+  let nextDraw=0;
+  const render=(now:number)=>{
    if(stopping)return;
-   try{frame();}catch{failed='renderer_draw';}
+   if(now+2>=nextDraw){
+    nextDraw=now-nextDraw>frameMs*2?now+frameMs:nextDraw+frameMs;
+    try{frame();}catch{failed='renderer_draw';}
+   }
    requestAnimationFrame(render);
   };
   requestAnimationFrame(render);
