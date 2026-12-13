@@ -5,7 +5,10 @@ import {
   type AdaptiveDeliveryController,
   type AdaptiveDeliveryOptions,
 } from "./adaptive-delivery.js";
-import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, FinchError, type CallOptions, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
+export type { AdaptiveDeliveryController, AdaptiveDeliveryOptions } from "./adaptive-delivery.js";
+import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, FinchError, type ActiveSpeaker, type CallOptions, type ConnectionQualitySnapshot, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
+const EMPTY_ACTIVE_SPEAKERS: readonly ActiveSpeaker[] = Object.freeze([]);
+const UNKNOWN_CONNECTION_QUALITY: ConnectionQualitySnapshot = Object.freeze({ quality: "unknown", score: 0 });
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
@@ -30,6 +33,8 @@ export interface MeetingSnapshot {
   readonly unreadChat:number;
   readonly recovery?: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
   readonly mediaHealth: readonly SessionMediaHealthRow[];
+  readonly activeSpeakers: readonly ActiveSpeaker[];
+  readonly connectionQuality: ConnectionQualitySnapshot;
   readonly publications:readonly RemotePublication[];
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
@@ -40,7 +45,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'|'onActiveSpeakers'|'onConnectionQuality'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -76,6 +81,8 @@ export class MeetingSession {
     captions:CAPTIONS_OFF,
     daily:Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null}),unreadChat:0,
     mediaHealth: Object.freeze([]),
+    activeSpeakers: EMPTY_ACTIVE_SPEAKERS,
+    connectionQuality: UNKNOWN_CONNECTION_QUALITY,
     participants: Object.freeze([]),
     publications:Object.freeze([]),
     localTracks: Object.freeze({}),
@@ -147,6 +154,15 @@ export class MeetingSession {
       })) return;
       this.update({mediaHealth: Object.freeze(mediaHealth.map(({id, state, attempts, expectedActivity}) => Object.freeze({id, state, attempts, expectedActivity})))});
     };
+    call.onActiveSpeakers = speakers => {
+      const prev = this.snapshot.activeSpeakers;
+      if (prev.length === speakers.length && prev.every((s, i) => s.connection === speakers[i].connection && s.producerId === speakers[i].producerId)) return;
+      this.update({ activeSpeakers: Object.freeze(speakers.map(s => Object.freeze({ connection: s.connection, producerId: s.producerId }))) });
+    };
+    call.onConnectionQuality = q => {
+      if (this.snapshot.connectionQuality.quality !== q.quality || this.snapshot.connectionQuality.score !== q.score)
+        this.update({ connectionQuality: Object.freeze({ quality: q.quality, score: q.score }) });
+    };
     call.onStateChange = (state) => {
       if (state === "joined") { this.bindDeviceChange(true); this.update(withMuted({ state, visibleCameraLimit: this.visibleCameraLimit })); return; }
       else if (state === "closed") {
@@ -155,6 +171,7 @@ export class MeetingSession {
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
           daily: {messages: [], hands: [], reactions: [], polls: [], pinned: null}, unreadChat: 0,
+          activeSpeakers: EMPTY_ACTIVE_SPEAKERS, connectionQuality: UNKNOWN_CONNECTION_QUALITY,
           participants: [], publications: [], localTracks: {}, mutedSources: {}, remoteTracks: [],
           sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
         });
@@ -216,6 +233,7 @@ export class MeetingSession {
           ? error
           : new FinchError("unknown_error", String(error)),
     });
+  clearError(): void { if (this.snapshot.error) this.update({ error: undefined }); }
   private async action<T>(fn: () => Promise<T>) {
     const activation=this.activation;
     try {
@@ -349,13 +367,14 @@ export class MeetingSession {
     await this.action(() => (this.snapshot.state==='idle'||this.snapshot.state==='closed')?this.call.preview(source,deviceId):this.call.replaceInput(source, deviceId));
   }
   async devices() {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return [];
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
     this.delivery.onLeave();
     this.bindDeviceChange(false);
     this.activation++;
-    this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},mutedSources:{},remoteTracks:[],participants:[],publications:[]});
+    this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [], activeSpeakers: EMPTY_ACTIVE_SPEAKERS, connectionQuality: UNKNOWN_CONNECTION_QUALITY, localTracks:{},mutedSources:{},remoteTracks:[],participants:[],publications:[]});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());

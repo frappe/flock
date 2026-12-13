@@ -1,6 +1,7 @@
 import {
   createContext,
   createElement,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -9,45 +10,101 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { MeetingSession, attachTrack, type MeetingSnapshot } from "@frappe/finch";
-export { MeetingSession } from "@frappe/finch";
-export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@frappe/finch";
+import {
+  MeetingSession,
+  attachTrack,
+  type AdaptiveDeliveryController,
+  type AdaptiveDeliveryOptions,
+  type MeetingSnapshot,
+} from "@frappe/finch";
+export {
+  MeetingSession,
+  AuthorizationError,
+  Call,
+  FinchError,
+  attachTrack,
+  DEFAULT_VISIBLE_CAMERA_LIMIT,
+  REACTION_EMOJI,
+} from "@frappe/finch";
 export type {
+  ActiveSpeaker,
+  AdaptiveDeliveryController,
+  AdaptiveDeliveryOptions,
+  AdmissionState,
   CallOptions,
-  JoinGrant,
-  SessionIdentity,
-  MeetingSnapshot,
   Caption,
   CaptionEvent,
   CaptionStatus,
   CaptionsState,
+  CaptureOutputs,
+  ChatMessage,
+  ConnectionQuality,
+  ConnectionQualitySnapshot,
+  DailyState,
+  DataDelta,
+  DataEntry,
+  DataPolicy,
+  DataValue,
+  DataWrite,
+  DeviceStorage,
+  JoinGrant,
+  LayerDemand,
+  LobbyEntry,
+  LobbyState,
+  LocalInput,
+  MediaHealthState,
+  MediaProcessor,
+  MeetingSnapshot,
   Participant,
-  RemoteTrack,
+  ParticipantRole,
+  Poll,
+  ProcessorContext,
+  ProcessorError,
+  RaisedHand,
+  Reaction,
+  ReactionEmoji,
   RemotePublication,
+  RemoteTrack,
+  RoomDataState,
+  SessionCall,
+  SessionIdentity,
+  SessionMediaHealthRow,
   SharedStageState,
+  Source,
+  State,
+  TranscriptionState,
+  VideoCodecPreference,
 } from "@frappe/finch";
+
 const Context = createContext<MeetingSession | null>(null);
+
 export function MeetingProvider({
   session: initial,
+  leaveOnUnmount = true,
   children,
 }: {
   session?: MeetingSession;
+  leaveOnUnmount?: boolean;
   children?: ReactNode;
 }) {
   const [session] = useState(() => initial ?? new MeetingSession());
-  useEffect(
-    () => () => {
-      void session.leave().catch(session.reportError);
-    },
-    [session],
-  );
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (leaveOnUnmount) queueMicrotask(() => { if (!mounted.current) void session.leave().catch(session.reportError); });
+    };
+  }, [session, leaveOnUnmount]);
   return createElement(Context.Provider, { value: session }, children);
 }
+
 export function useMeetingSession(): MeetingSession {
   const session = useContext(Context);
   if (!session) throw new Error("MeetingProvider is required");
   return session;
 }
+
 export function useMeetingSelector<T>(
   selector: (snapshot: MeetingSnapshot) => T,
   equals: (prev: T, next: T) => boolean = Object.is,
@@ -71,6 +128,7 @@ export function useMeetingSelector<T>(
   useEffect(() => { committed.current = { has: true, value }; }, [value]);
   return value;
 }
+
 export function useMeeting() {
   const session = useMeetingSession();
   const snapshot = useSyncExternalStore(
@@ -80,19 +138,89 @@ export function useMeeting() {
   );
   return { session, snapshot };
 }
-export function useTrack(track: MediaStreamTrack | undefined) {
-  const ref = useRef<HTMLVideoElement>(null);
+
+export function useTrack<T extends HTMLMediaElement = HTMLVideoElement>(
+  track: MediaStreamTrack | undefined,
+  options?: { onBlocked?: (blocked: boolean) => void; onError?: (error: Error) => void },
+) {
+  const [node, setNode] = useState<T | null>(null);
+  const cbs = useRef(options);
+  useEffect(() => { cbs.current = options; });
+  const ref = useMemo(() => {
+    let cur: T | null = null;
+    return {
+      get current() { return cur; },
+      set current(el: T | null) { if (cur !== el) { cur = el; setNode(el); } },
+    };
+  }, []);
   useEffect(() => {
-    if (track && ref.current) return attachTrack(ref.current, track, () => {});
-  }, [track]);
+    if (!track || !node) { cbs.current?.onBlocked?.(false); return; }
+    const detach = attachTrack(
+      node,
+      track,
+      (e) => cbs.current?.onError?.(e instanceof Error ? e : new Error(String(e))),
+      (blocked) => cbs.current?.onBlocked?.(blocked),
+    );
+    return () => { detach(); cbs.current?.onBlocked?.(false); };
+  }, [track, node]);
   return ref;
 }
 
-export { REACTION_EMOJI } from "@frappe/finch";
-export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@frappe/finch";
+const selectActiveSpeakers = (s: MeetingSnapshot) => s.activeSpeakers;
+const selectConnectionQuality = (s: MeetingSnapshot) => s.connectionQuality;
+export const useActiveSpeakers = () => useMeetingSelector(selectActiveSpeakers);
+export const useConnectionQuality = () => useMeetingSelector(selectConnectionQuality);
 
-export type { ParticipantRole, AdmissionState, LobbyEntry, LobbyState } from "@frappe/finch";
+export function useDevices() {
+  const session = useMeetingSession();
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<Error | undefined>(undefined);
+  const mounted = useRef(false);
+  const seq = useRef(0);
+  const refresh = useCallback(async () => {
+    const id = ++seq.current;
+    setLoading(true);
+    try {
+      const list = await session.devices();
+      if (mounted.current && id === seq.current) { setDevices(list); setError(undefined); }
+      return list;
+    } catch (cause) {
+      const err = cause instanceof Error ? cause : new Error(String(cause));
+      if (mounted.current && id === seq.current) setError(err);
+      throw err;
+    } finally {
+      if (mounted.current && id === seq.current) setLoading(false);
+    }
+  }, [session]);
+  useEffect(() => {
+    mounted.current = true;
+    void refresh().catch(() => {});
+    const media = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    const onChange = () => { void refresh().catch(() => {}); };
+    media?.addEventListener?.("devicechange", onChange);
+    return () => { mounted.current = false; media?.removeEventListener?.("devicechange", onChange); };
+  }, [refresh]);
+  return { devices, loading, error, refresh };
+}
 
-export type {DeviceStorage,LocalInput,MediaProcessor,ProcessorContext,ProcessorError} from "@frappe/finch";
-
-export type { RoomDataState, DataEntry, DataPolicy, DataValue, DataWrite, DataDelta } from "@frappe/finch";
+export function useAdaptiveDelivery(
+  options?: boolean | AdaptiveDeliveryOptions,
+): AdaptiveDeliveryController | null {
+  const session = useMeetingSession();
+  const enabled = options !== false;
+  const opts = typeof options === "object" && options !== null ? options : undefined;
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const [controller, setController] = useState<AdaptiveDeliveryController | null>(null);
+  useEffect(() => {
+    if (!enabled) { setController(null); return; }
+    const next = session.createAdaptiveDelivery(optsRef.current);
+    setController(next);
+    return () => { next.dispose(); setController(null); };
+  }, [session, enabled]);
+  useEffect(() => {
+    if (enabled) controller?.setOptions(optsRef.current);
+  }, [enabled, controller, opts?.debounceMs, opts?.pauseWhenHidden, opts?.maxVisibleCameras]);
+  return enabled ? controller : null;
+}

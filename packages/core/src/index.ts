@@ -8,7 +8,8 @@ export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
 import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
 import {renewMedia, type MediaRenewalReply} from "./renewal.js";
-import {MediaHealth, sourceCounters, type Evidence, type SenderRepair, type ReceiverRepair, type ProducerEvidence, type StatsRow} from "./media-health.js";
+import {MediaHealth, sourceCounters, type ConnectionQualitySnapshot, type Evidence, type SenderRepair, type ReceiverRepair, type ProducerEvidence, type StatsRow} from "./media-health.js";
+export {computeConnectionQuality, type ConnectionQuality, type ConnectionQualitySnapshot} from "./media-health.js";
 import {VIDEO_CODEC_PREFERENCES, applySvcSenderDemand, isSpatialSvcProducer, producerVideoMimeType, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
 export type {VideoCodecPreference} from "./video-codecs.js";
 export class AuthorizationError extends Error {
@@ -29,6 +30,7 @@ export class FinchError extends Error {
     this.name = "FinchError";
   }
 }
+export type ActiveSpeaker = { readonly connection: string; readonly producerId: string };
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
 type CameraSelection = {visible: LayerDemand[]; pins?: LayerDemand[]};
@@ -192,7 +194,8 @@ type SignalEnvelope =
   | {seq?: unknown; id?: undefined; event: "consumerLayers"; data: {consumerId: string; producerId: string; layers: {spatialLayer: number; temporalLayer?: number} | null; revision: number}}
   | {seq?: unknown; id?: undefined; event: "producerPaused" | "producerResumed"; data: {id: string; paused?: boolean}}
   | {seq?: unknown; id?: undefined; event: "producerClosed"; data: {id: string}}
-  | {seq?: unknown; id?: undefined; event: "roomCodecs"; data: {video: string[]}};
+  | {seq?: unknown; id?: undefined; event: "roomCodecs"; data: {video: string[]}}
+  | {seq?: unknown; id?: undefined; event: "activeSpeakers"; data?: {speakers?: unknown}};
 type InboundRtpStat = {
   type?: unknown;
   id: string;
@@ -240,6 +243,16 @@ const cameraVideoConstraints = (deviceId?: string, exact = true): MediaTrackCons
   if (deviceId) c.deviceId = exact ? {exact: deviceId} : {ideal: deviceId};
   return c;
 };
+type MediasoupModule = typeof import('mediasoup-client');
+const isMediasoupModule = (v: unknown): v is MediasoupModule => typeof v === 'object' && v !== null && 'Device' in v && typeof v.Device === 'function';
+async function loadMediasoupClient(): Promise<MediasoupModule> {
+  const raw: unknown = await import('mediasoup-client');
+  if (isMediasoupModule(raw)) return raw;
+  if (typeof raw === 'object' && raw !== null && 'default' in raw && isMediasoupModule(raw.default)) return raw.default;
+  throw new FinchError('media_unavailable', 'mediasoup-client module missing Device export');
+}
+const isActiveSpeaker = (v: unknown): v is ActiveSpeaker =>
+  typeof v === 'object' && v !== null && 'connection' in v && typeof v.connection === 'string' && 'producerId' in v && typeof v.producerId === 'string';
 type RejectedOffer={kind?:string;mid?:string;ssrcs:number[]};
 class SendTransportReplaced extends Error {
   constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
@@ -404,15 +417,19 @@ export class Call {
     if (typeof location !== 'undefined') return `flock:rtpCapabilities:v2:${location.origin}`;
     return 'flock:rtpCapabilities:v2';
   }
-  preloadMedia(routerRtpCapabilities?: types.RtpCapabilities) {
+  private ensureMediaClient() {
     if (!this.mediaClientPromise) {
-      const pending = import('mediasoup-client').then((mod) => {
+      const pending = loadMediasoupClient().then((mod) => {
         try { this.detectedHandlerName ??= mod.detectDevice(); } catch {}
         return mod;
       });
       void pending.catch(() => { if (this.mediaClientPromise === pending) this.mediaClientPromise = undefined; });
       this.mediaClientPromise = pending;
     }
+    return this.mediaClientPromise;
+  }
+  preloadMedia(routerRtpCapabilities?: types.RtpCapabilities) {
+    const client = this.ensureMediaClient();
     let caps = routerRtpCapabilities;
     if (!caps && typeof sessionStorage !== 'undefined') {
       try {
@@ -434,7 +451,7 @@ export class Call {
         this.preloadedDevice = { key, promise };
       }
     }
-    return this.mediaClientPromise;
+    return client;
   }
   onProcessorError?: (event:ProcessorError)=>void;
   private processors=new Map<LocalInput,MediaProcessor>();
@@ -528,6 +545,16 @@ export class Call {
   }
   private emitLocalTracks(){this.onLocalTracks?.(this.localTracks());}
   onMediaHealth?: (health:ReturnType<Call['mediaHealth']>)=>void;
+  onConnectionQuality?: (quality: ConnectionQualitySnapshot) => void;
+  connectionQuality(): ConnectionQualitySnapshot { return this.health.connectionQuality(); }
+  private currentActiveSpeakers: readonly ActiveSpeaker[] = Object.freeze([]);
+  onActiveSpeakers?: (speakers: readonly ActiveSpeaker[]) => void;
+  activeSpeakers(): readonly ActiveSpeaker[] { return this.currentActiveSpeakers; }
+  private setActiveSpeakers(raw: unknown) {
+    const next = Array.isArray(raw) ? raw.filter(isActiveSpeaker) : [], prev = this.currentActiveSpeakers;
+    if (prev.length === next.length && prev.every((s, i) => s.connection === next[i].connection && s.producerId === next[i].producerId)) return;
+    this.onActiveSpeakers?.(this.currentActiveSpeakers = Object.freeze(next.map(s => Object.freeze({ connection: s.connection, producerId: s.producerId }))));
+  }
   private rosterCursor=0;
   private rosterMembers=new Map<string,import("./session.js").Participant>();
   private rosterSync?:Promise<void>;
@@ -686,6 +713,7 @@ export class Call {
     measure:(id,phase,work)=>this.measureHealthPhase(id,phase,work),
     observeStats:rows=>this.recordNativeStats(rows),
     onUpdate:()=>this.onMediaHealth?.(this.mediaHealth()),
+    onConnectionQuality:quality=>this.onConnectionQuality?.(quality),
     record:(id,action)=>this.recordHealth(id,action),
     exhausted:()=>this.reportError(new FinchError("media_recovery_exhausted","Media recovery exhausted")),
   });
@@ -1014,6 +1042,7 @@ export class Call {
     this.receiveTranscription(undefined);
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
+    this.setActiveSpeakers([]);
     if(!this.recovering){this.authorityRoute=undefined;this.clearDemandState();}
     this.signalingUrl = url;
     void this.preloadMedia();
@@ -1137,7 +1166,7 @@ export class Call {
         this.onTrackClosed?.(m.data.id);
       } else if (m.event === "roomCodecs") {
         if (Array.isArray(m.data?.video)) this.applyRoomCodecs(m.data.video, this.generation, true);
-      }
+      } else if (m.event === "activeSpeakers") { this.setActiveSpeakers(m.data?.speakers); }
     };
   }
   private waitForSignal(socket: WebSocket, timeout: number) {
@@ -1415,6 +1444,7 @@ export class Call {
     options={...options};
     if (this.state !== "connected")
       throw new FinchError("invalid_state", "Connect before joining");
+    this.setActiveSpeakers([]);
     if(options.session !== undefined && (!options.session || !Number.isInteger(options.incarnation) || options.incarnation<1 || options.incarnation>2147483647))throw new AuthorizationError('scope_mismatch','Invalid session identity');
     if(this.recovering)this.validateRecoveryGrant(options);
     else this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:options.session,incarnation:options.incarnation});
@@ -1704,7 +1734,7 @@ export class Call {
     return error instanceof FinchError && error.code === "ice_refresh_failed";
   }
   private async buildMediaDevice():Promise<Device>{
-    const {Device}=await (this.mediaClientPromise ??= import('mediasoup-client'));
+    const {Device}=await this.ensureMediaClient();
     return new Device();
   }
   private async createMediaDevice(routerRtpCapabilities?: types.RtpCapabilities):Promise<Device>{
@@ -2512,6 +2542,7 @@ export class Call {
     this.receiveTranscription(undefined);
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
+    this.setActiveSpeakers([]);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.serverDemandRevision=0;
@@ -2594,6 +2625,6 @@ export class Call {
 }
 
 export {MeetingSession, attachTrack} from "./session.js";
-export type {MeetingSnapshot, Participant, RemoteTrack, SessionCall, SessionMediaHealthRow} from "./session.js";
+export type {AdaptiveDeliveryController, AdaptiveDeliveryOptions, MeetingSnapshot, Participant, RemoteTrack, SessionCall, SessionMediaHealthRow} from "./session.js";
 
 export type CallOptions = NonNullable<ConstructorParameters<typeof Call>[0]>;

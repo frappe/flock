@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MeetingSession, AuthorizationError, DEFAULT_VISIBLE_CAMERA_LIMIT } from "@frappe/finch";
+import { MeetingSession, AuthorizationError, DEFAULT_VISIBLE_CAMERA_LIMIT, type SessionCall } from "@frappe/finch";
 test("visible-camera budget defaults to 16 and follows the joined gateway", async () => {
   assert.equal(DEFAULT_VISIBLE_CAMERA_LIMIT, 16);
   const session = new MeetingSession({ state:"idle", visibleCameraLimit: 25 } as any);
@@ -226,4 +226,39 @@ test("setMuted syncs mutedSources from call.isMuted even when the RPC rejects", 
   await session.setMuted("mic", true); assert.equal(session.getSnapshot().mutedSources.mic, true);
   await assert.rejects(session.setMuted("mic", false), /rpc_failed/);
   assert.equal(session.getSnapshot().mutedSources.mic, undefined);
+});
+
+test("activeSpeakers and connectionQuality preserve referential identity and reset on leave/close", async () => {
+  const call: Partial<SessionCall> = { state: "joined", async leave() { call.onStateChange?.("closed"); } };
+  const session = new MeetingSession(call as SessionCall);
+  assert.deepEqual([session.getSnapshot().activeSpeakers, session.getSnapshot().connectionQuality], [[], { quality: "unknown", score: 0 }]);
+  let n = 0; session.subscribe(() => n++);
+  call.onActiveSpeakers?.([{ connection: "c1", producerId: "a1" }]);
+  const snap1 = session.getSnapshot();
+  assert.deepEqual([n, snap1.activeSpeakers], [1, [{ connection: "c1", producerId: "a1" }]]);
+  call.onActiveSpeakers?.([{ connection: "c1", producerId: "a1" }]);
+  assert.deepEqual([n, session.getSnapshot().activeSpeakers === snap1.activeSpeakers], [1, true]);
+  call.onConnectionQuality?.({ quality: "good", score: 3 });
+  const snap2 = session.getSnapshot();
+  assert.deepEqual([n, snap2.connectionQuality, snap2.activeSpeakers === snap1.activeSpeakers], [2, { quality: "good", score: 3 }, true]);
+  call.onConnectionQuality?.({ quality: "good", score: 3 });
+  assert.deepEqual([n, session.getSnapshot().connectionQuality === snap2.connectionQuality], [2, true]);
+  await session.leave();
+  assert.deepEqual([session.getSnapshot().activeSpeakers, session.getSnapshot().connectionQuality], [[], { quality: "unknown", score: 0 }]);
+});
+test("clearError resets error and is a no-op when no error is set", () => {
+  const call: Partial<SessionCall> = { state: "joined" };
+  const session = new MeetingSession(call as SessionCall);
+  let n = 0; session.subscribe(() => n++);
+  session.clearError(); assert.equal(n, 0);
+  call.onError?.(new AuthorizationError("forbidden", "Denied"));
+  assert.deepEqual([n, session.getSnapshot().error?.code], [1, "forbidden"]);
+  session.clearError(); assert.deepEqual([n, session.getSnapshot().error], [2, undefined]);
+  session.clearError(); assert.equal(n, 2);
+});
+test("devices() returns empty array when navigator or mediaDevices is unavailable (SSR)", async () => {
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: undefined });
+  try { assert.deepEqual(await new MeetingSession({ state: "idle" } as never).devices(), []); }
+  finally { if (prev) Object.defineProperty(globalThis, "navigator", prev); else delete (globalThis as Record<string, unknown>).navigator; }
 });

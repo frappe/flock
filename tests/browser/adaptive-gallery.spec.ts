@@ -12,7 +12,7 @@ interface FinchSession {
 }
 type PeerState = { videoCount: number; videoWidth: number; videoHeight: number; camera: StatRow | null; audio: StatRow | null };
 
-const CSS = "body{min-height:3600px}.jb-meeting .jb-grid{grid-template-columns:200px 880px;align-items:start}.jb-meeting .jb-tile.test-small{width:220px;max-width:220px}";
+const CSS = "body{min-height:3600px}.finch-meeting .finch-grid{grid-template-columns:200px 880px;align-items:start}.finch-meeting .finch-tile.test-small{width:220px;max-width:220px}";
 
 async function joinAndPublish(page: Page, url: string, room: string, subject: string) {
   await page.setViewportSize({ width: 1280, height: 1000 });
@@ -38,7 +38,7 @@ async function readState(page: Page, subject: string): Promise<PeerState | null>
     const aud = peer && snap?.publications.find((p) => p.connection === peer.connection && p.kind === "audio");
     if (!finch || !cam || !aud) return null;
     const stats = await finch.inboundStats();
-    const videos = [...document.querySelectorAll<HTMLVideoElement>(`article.jb-tile[aria-label="${target}"] video[aria-label="Video"]`)];
+    const videos = [...document.querySelectorAll<HTMLVideoElement>(`article.finch-tile[aria-label="${target}"] video[aria-label="Video"]`)];
     return {
       videoCount: videos.length, videoWidth: videos[0]?.videoWidth ?? 0, videoHeight: videos[0]?.videoHeight ?? 0,
       camera: stats.find((s) => s.producerId === cam.id) ?? null, audio: stats.find((s) => s.producerId === aud.id) ?? null,
@@ -53,7 +53,7 @@ async function pollState(page: Page, subject: string, check: (s: PeerState) => b
 
 async function verifyAdaptive(page: Page, subject: string) {
   await pollState(page, subject, (s) => s.videoHeight === 720 && (s.camera?.framesDecoded ?? 0) > 0 && (s.audio?.bytesReceived ?? 0) > 0);
-  await page.evaluate((t) => document.querySelector(`article.jb-tile[aria-label="${t}"]`)?.classList.add("test-small"), subject);
+  await page.evaluate((t) => document.querySelector(`article.finch-tile[aria-label="${t}"]`)?.classList.add("test-small"), subject);
   const low = await pollState(page, subject, (s) => s.videoWidth === 320 && s.videoHeight === 180);
   await pollState(page, subject, (s) => (s.camera?.framesDecoded ?? 0) > (low.camera?.framesDecoded ?? 0), 10000);
 
@@ -65,7 +65,7 @@ async function verifyAdaptive(page: Page, subject: string) {
   const resumed = await pollState(page, subject, (s) => s.videoCount === 1 && s.videoHeight === 180 && (s.camera?.framesDecoded ?? 0) > 0);
   await pollState(page, subject, (s) => (s.camera?.framesDecoded ?? 0) > (resumed.camera?.framesDecoded ?? 0), 10000);
 
-  await page.evaluate((t) => document.querySelector(`article.jb-tile[aria-label="${t}"]`)?.classList.remove("test-small"), subject);
+  await page.evaluate((t) => document.querySelector(`article.finch-tile[aria-label="${t}"]`)?.classList.remove("test-small"), subject);
   await expect.poll(() => page.evaluate(async () => {
     const session = (window as { finch?: FinchSession }).finch!;
     return JSON.parse(await session.createProblemReport()).selection?.layers[0]?.spatial;
