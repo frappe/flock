@@ -12,10 +12,28 @@ type Job=Status&{run:string;attempt:string;credential:string;capture:string;url:
  min_free:number;started_ms:number;project:string};
 type WorkerFence={run:string;attempt:string;credential:string};
 type FinishGap={start_ms:number;end_ms:number;reason:string};
-type ControlPayload=Partial<WorkerFence&{duration_ms:number;partial:boolean;gaps:FinishGap[];retry:boolean}>;
+type ControlPayload=Partial<WorkerFence&{duration_ms:number;partial:boolean;gaps:FinishGap[];retry:boolean;captured:boolean}>;
+
+function validateControlUrl(raw:string):URL{
+ const url=new URL(raw);
+ const loopback=url.hostname==='127.0.0.1'||url.hostname==='[::1]';
+ if(!url.hostname||url.username||url.password||url.search||url.hash
+  ||!(url.protocol==='https:'||(url.protocol==='http:'&&loopback)))
+  throw Error('Recording worker needs https or loopback control');
+ return url;
+}
+
+function validateGatewayUrl(raw:string):URL{
+ const url=new URL(raw);
+ const loopback=url.hostname==='127.0.0.1'||url.hostname==='localhost'||url.hostname==='[::1]';
+ if(!url.hostname||url.username||url.password||url.search||url.hash||url.pathname!=='/signal'
+  ||!(url.protocol==='wss:'||(url.protocol==='ws:'&&loopback)))
+  throw Error('recording_gateway');
+ return url;
+}
+
 const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
-const control=new URL(process.env.CONTROL_URL??'http://127.0.0.1:8020');
-if(control.protocol!=='http:'||control.hostname!=='127.0.0.1')throw Error('Recording worker needs loopback control');
+const control=validateControlUrl(process.env.CONTROL_URL??'http://127.0.0.1:8020');
 const key=(await readFile(join(data,'processing-workers','recording'),'utf8')).trim();
 const worker=randomUUID().replaceAll('-','');
 const assets=resolve('.dev/recording-renderer');
@@ -42,8 +60,7 @@ async function call<T>(action:string,payload:ControlPayload={}):Promise<T>{
 }
 
 function connect(job:Job){
- const url=new URL(job.url);
- if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||url.pathname!=='/signal')throw Error('recording_gateway');
+ const url=validateGatewayUrl(job.url);
  const ws=new WebSocket(url,{
   headers:{'X-Flock-Recorder-Run':job.run,'X-Flock-Recorder-Attempt':job.attempt,'X-Flock-Recorder-Credential':job.credential},
   handshakeTimeout:2000,maxPayload:256*1024,
@@ -116,6 +133,65 @@ async function renderer(job:Job,segments:Segments){
  }
 }
 
+const MAX_PENDING_FINALIZATIONS=2;
+let capturing=false;
+let pendingFinalizations=0;
+let finalizeQueue:Promise<void>=Promise.resolve();
+
+type FinalizeTask={
+ job:Job;
+ fence:WorkerFence;
+ directory:string;
+ segments:Segments;
+ partial:boolean;
+ tookMedia:boolean;
+ abort:AbortController;
+ heartbeat:Promise<void>;
+ getStatus:()=>Status;
+};
+
+function enqueueFinalize(task:FinalizeTask){
+ pendingFinalizations++;
+ finalizeQueue=finalizeQueue.then(async()=>{
+  try{
+   if(task.abort.signal.aborted)return;
+   const recovered=await task.segments.recover();
+   if(!recovered){
+    await call<void>('finish',task.fence);
+    console.log('Recording outcome: failed (no committed media)');
+    return;
+   }
+   for(const file of [task.job.attempt+'.mp4.tmp',task.job.attempt+'.mp4']){
+    await rm(join(task.directory,file),{force:true});
+   }
+   const duration=await finalize(
+    task.segments.source,
+    join(task.directory,task.job.attempt+'.mp4'),
+    tools,
+    task.job.allowance,
+    task.abort.signal,
+    {threads:capturing?1:2},
+   );
+   const currentStatus=task.getStatus();
+   let partial=task.partial;
+   partial||=currentStatus.stop_reason==='service_restart'||currentStatus.stop_reason==='source_interrupted';
+   const relativeEnd=Math.min(14_400_000,Math.max(0,(currentStatus.ended_ms??Date.now())-task.job.started_ms));
+   partial||=relativeEnd-duration>2000;
+   const gaps=partial?[{start_ms:Math.min(relativeEnd,duration),end_ms:relativeEnd,reason:'source_interrupted'}]:[];
+   const outcome=await call<{state:string}>('finish',{...task.fence,duration_ms:duration,partial,gaps});
+   console.log('Recording outcome: '+outcome.state);
+  }catch(error){
+   const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
+   if(!task.abort.signal.aborted)await call<void>('finish',{...task.fence,retry:task.tookMedia||!task.job.collect}).catch(()=>{});
+   console.log('Recording attempt interrupted'+(detail?' ('+detail+')':''));
+  }finally{
+   task.abort.abort();
+   await task.heartbeat;
+   pendingFinalizations--;
+  }
+ });
+}
+
 async function work(job:Job){
  const fence={run:job.run,attempt:job.attempt,credential:job.credential};
  let status:Status=job, lastLease=performance.now()+job.remaining_ms;
@@ -137,61 +213,64 @@ async function work(job:Job){
  let capture:Awaited<ReturnType<typeof renderer>>|undefined;
  let partial=!job.collect;
  let tookMedia=false;
+ let handedOff=false;
  try{
   await mkdir(directory,{recursive:true,mode:0o700});
   if(job.collect){
-   capture=await renderer(job,segments);
-   await call<void>('ready',fence);
-   tookMedia=true;
-   while(status.live&&!stopping&&!abort.signal.aborted){
-    const failure=await capture.failure();
-    if(failure){
-     try{
-      const began=performance.now();
-      status=await call<Status>('heartbeat',fence);
-      lastLease=began+status.remaining_ms;
-     }catch{}
-     partial=status.live;
-     if(partial)console.log('Recording collection interrupted ('+failure+')');
-     break;
+   capturing=true;
+   try{
+    capture=await renderer(job,segments);
+    await call<void>('ready',fence);
+    tookMedia=true;
+    while(status.live&&!stopping&&!abort.signal.aborted){
+     const failure=await capture.failure();
+     if(failure){
+      try{
+       const began=performance.now();
+       status=await call<Status>('heartbeat',fence);
+       lastLease=began+status.remaining_ms;
+      }catch{}
+      partial=status.live;
+      if(partial)console.log('Recording collection interrupted ('+failure+')');
+      break;
+     }
+     await delay(250);
     }
-    await delay(250);
+    if(stopping||!status.ended_ms)partial=true;
+    await capture.stop().catch(()=>{partial=true;});
+    await capture.close();
+    capture=undefined;
+   }finally{
+    capturing=false;
    }
-   if(stopping||!status.ended_ms)partial=true;
-   await capture.stop().catch(()=>{partial=true;});
-   await capture.close();
-   capture=undefined;
   }
   if(abort.signal.aborted)return;
-  const recovered=await segments.recover();
-  if(!recovered){
-   await call<void>('finish',fence);
-   console.log('Recording outcome: failed (no committed media)');
-   return;
-  }
-  for(const file of [job.attempt+'.mp4.tmp',job.attempt+'.mp4']){
-   await rm(join(directory,file),{force:true});
-  }
-  const duration=await finalize(segments.source,join(directory,job.attempt+'.mp4'),tools,job.allowance,abort.signal);
-  partial||=status.stop_reason==='service_restart'||status.stop_reason==='source_interrupted';
-  const relativeEnd=Math.min(14_400_000,Math.max(0,(status.ended_ms??Date.now())-job.started_ms));
-  partial||=relativeEnd-duration>2000;
-  const gaps=partial?[{start_ms:Math.min(relativeEnd,duration),end_ms:relativeEnd,reason:'source_interrupted'}]:[];
-  const outcome=await call<{state:string}>('finish',{...fence,duration_ms:duration,partial,gaps});
-  console.log('Recording outcome: '+outcome.state);
+  const began=performance.now();
+  status=await call<Status>('heartbeat',{...fence,captured:true});
+  lastLease=began+status.remaining_ms;
+  if(abort.signal.aborted)return;
+  enqueueFinalize({job,fence,directory,segments,partial,tookMedia,abort,heartbeat,getStatus:()=>status});
+  handedOff=true;
  }catch(error){
   const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
   if(!abort.signal.aborted)await call<void>('finish',{...fence,retry:tookMedia||!job.collect}).catch(()=>{});
   console.log('Recording attempt interrupted'+(detail?' ('+detail+')':''));
  }finally{
-  abort.abort();
-  await heartbeat;
+  capturing=false;
   await capture?.close().catch(()=>{});
+  if(!handedOff){
+   abort.abort();
+   await heartbeat;
+  }
  }
 }
 
 console.log('Recording worker ready');
 while(!stopping){
+ if(pendingFinalizations>=MAX_PENDING_FINALIZATIONS){
+  await delay(250);
+  continue;
+ }
  try{
   const job:Job|null=await call('claim');
   if(job)await work(job);
@@ -200,4 +279,5 @@ while(!stopping){
   await delay(1000);
  }
 }
+await finalizeQueue;
 await browser.close();

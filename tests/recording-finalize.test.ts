@@ -46,6 +46,19 @@ test('recording finalize scales 1080p audio-less sources to valid 720p H.264 + A
   const smallVideo=(JSON.parse(smallOut).streams as {codec_name:string;width?:number;height?:number}[]).find(s=>s.codec_name==='h264');
   assert.equal(smallVideo?.width,640);
   assert.equal(smallVideo?.height,360);
+
+  const tunedTarget=join(dir,'tuned.mp4');
+  const tunedDur=await finalize(smallSource,tunedTarget,{ffmpeg,ffprobe},5*1024*1024,undefined,{threads:1,preset:'superfast'});
+  assert.ok(tunedDur>=900&&tunedDur<=1200);
+  const {stdout:tunedOut}=await execute(ffprobe,['-v','error','-show_streams','-of','json',tunedTarget],{timeout:10000});
+  const tunedStreams=JSON.parse(tunedOut).streams as {codec_name:string;width?:number;height?:number;r_frame_rate?:string}[];
+  const tunedVideo=tunedStreams.find(s=>s.codec_name==='h264');
+  const tunedAudio=tunedStreams.find(s=>s.codec_name==='aac');
+  assert.ok(tunedVideo);
+  assert.equal(tunedVideo.width,640);
+  assert.equal(tunedVideo.height,360);
+  assert.equal(tunedVideo.r_frame_rate,'30/1');
+  assert.ok(tunedAudio);
  }finally{
   await rm(dir,{recursive:true,force:true});
  }

@@ -56,25 +56,45 @@ def _row(run):
     return capture._row('select * from jb_recording where run=%s and realm=%s for update', (run, _realm()))
 
 
+def _touch_worker(body, now):
+    worker = capture._key(body, 'worker')
+    frappe.db.sql(
+        'insert into jb_recording_worker (id,seen,realm) values (%s,%s,%s) on duplicate key update seen=values(seen)',
+        (worker, now, _realm()),
+    )
+
+
 def admit(row, source, body, now):
     try:
-        url = urlsplit(body.get('recording_url', ''))
-        if (url.scheme != 'ws' or url.hostname not in ('127.0.0.1', 'localhost', '::1')
-                or url.path != '/signal' or url.username or url.password or url.query or url.fragment
-                or not url.port):
+        raw_url = body.get('recording_url', '')
+        if not isinstance(raw_url, str) or not re.fullmatch(r'[!-~]{1,512}', raw_url):
+            raise ValueError()
+        url = urlsplit(raw_url)
+        port = url.port
+        valid_port = port is None or port > 0
+        valid_scheme = (url.scheme == 'wss' or
+                        (url.scheme == 'ws' and url.hostname in ('127.0.0.1', 'localhost', '::1') and bool(port)))
+        if (not valid_scheme or not valid_port or not url.hostname or url.path != '/signal'
+                or '@' in url.netloc or url.username or url.password or url.query or url.fragment):
             raise ValueError()
     except (TypeError, ValueError, AttributeError) as exc:
         raise ControlError('invalid_recording_gateway') from exc
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]
-    active, reserved = frappe.db.sql("""select coalesce(sum(outcome is null),0),
-        coalesce(sum(if(outcome is null,2*allowance,retained+source_bytes)),0) from jb_recording where realm=%s""", _realm())[0]
-    if active >= min(workers, _limit('CAPACITY', 1)):
+    capturing, finalizing, reserved = frappe.db.sql(
+        """select coalesce(sum(outcome is null and captured_at is null),0),
+        coalesce(sum(outcome is null and captured_at is not null),0),
+        coalesce(sum(if(outcome is null,2*allowance,retained+source_bytes)),0)
+        from jb_recording where realm=%s""",
+        _realm(),
+    )[0]
+    max_finalizing = min(max(1, _limit('MAX_FINALIZING', 4)), max(1, workers * 2))
+    if capturing >= min(workers, _limit('CAPACITY', 1)) or finalizing >= max_finalizing:
         raise ControlError('recording_capacity')
     project_limit = int(frappe.db.get_value('Project', row.project, 'max_concurrent_recordings') or 0)
     if project_limit > 0:
         project_active = frappe.db.sql(
             """select count(*) from jb_recording o join jb_processing_run r on r.id=o.run
-               where o.realm=%s and o.outcome is null and r.project=%s""",
+               where o.realm=%s and o.outcome is null and o.captured_at is null and r.project=%s""",
             (_realm(), row.project),
         )[0][0]
         if project_active >= project_limit:
@@ -132,8 +152,7 @@ def _retry(run, output, row, now, reason):
 
 
 def _claim(body, now):
-    worker = capture._key(body, 'worker')
-    frappe.db.sql('insert into jb_recording_worker (id,seen,realm) values (%s,%s,%s) on duplicate key update seen=values(seen)', (worker, now, _realm()))
+    _touch_worker(body, now)
     for run in frappe.db.sql("""select r.* from jb_processing_run r join jb_recording o on r.id=o.run
         where o.realm=%s and r.state in ('queued','running','retry_wait') order by r.owner_until,r.id for update""",
                              _realm(), as_dict=True):
@@ -145,15 +164,16 @@ def _claim(body, now):
         if run.state in ('queued', 'retry_wait') and run.retry_at <= now:
             attempt = runs._claim_attempt(run, now)
             return dict(**attempt, capture=row.id, started_ms=row.started, allowance=output.allowance, project=row.project,
-                        min_free=_limit('MIN_FREE_BYTES', 9 * 1024**3), **_status(run, row, now))
+                        min_free=_limit('MIN_FREE_BYTES', 9 * 1024**3), **_status(run, row, now, output))
 
 
-def _status(run, row, now):
+def _status(run, row, now, output=None):
     owner_until = frappe.db.sql('select owner_until from jb_processing_run where id=%s', row.id)[0][0]
     live = row.ended is None and owner_until > now
     session = frappe.db.get_value('Session', run.session, ['status', 'e2ee_required'], as_dict=True)
     live = live and session and session.status == 'active' and not session.e2ee_required
-    return dict(live=bool(live), collect=bool(live and run.attempt_count == 1),
+    captured = output is not None and output.captured_at is not None
+    return dict(live=bool(live), collect=bool(live and run.attempt_count == 1 and not captured),
                 ended_ms=row.ended, stop_reason=row.stop_reason)
 
 
@@ -168,10 +188,15 @@ def _worker(action, body, now):
         if hmac.compare_digest(runs._attempt(run).credential_hash, runs._hash(credential)):
             return dict(state=output.outcome)
     runs._authorize(run, body, now, detached=True)
-    status = _status(run, row, now)
     if action == 'heartbeat':
+        if body.get('worker') is not None:
+            _touch_worker(body, now)
+        if body.get('captured') is True:
+            frappe.db.sql('update jb_recording set captured_at=coalesce(captured_at,%s) where run=%s', (now, run.id))
+            output.captured_at = output.captured_at or now
         lease = runs._renew(run, now)
-        return dict(**status, remaining_ms=lease['remaining_ms'])
+        return dict(**_status(run, row, now, output), remaining_ms=lease['remaining_ms'])
+    status = _status(run, row, now, output)
     if action == 'ready':
         if not status['collect'] or not output.attached:
             raise ControlError('processing_fenced')
@@ -349,7 +374,7 @@ def dispatch(action, body):
             raise ControlError('processing_fenced')
         row = capture._capture(output.capture)
         runs._authorize(run, body, now, detached=True)
-        if not _status(run, row, now)['collect'] or bool(output.attached) != (action == 'verify'):
+        if not _status(run, row, now, output)['collect'] or bool(output.attached) != (action == 'verify'):
             raise ControlError('processing_fenced')
         if action == 'attach':
             frappe.db.sql('update jb_recording set attached=1 where run=%s', run.id)

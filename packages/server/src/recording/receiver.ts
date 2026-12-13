@@ -19,9 +19,33 @@ export type Projection={
  publications:Publication[];
 };
 type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number};
-type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities};
+type LayerPreference={producerId:string;spatialLayer:number;temporalLayer:number};
+type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities;layers?:unknown};
 
-export function recorderIceAddress(listenIp=process.env.RTC_LISTEN_IP):string{
+function isLoopbackHost(hostname:string):boolean{
+ return hostname==='127.0.0.1'||hostname==='localhost'||hostname==='::1'||hostname==='[::1]';
+}
+
+function isRemoteSignalUrl(raw:string|undefined):boolean{
+ if(!raw)return false;
+ try{
+  const url=new URL(raw);
+  return url.protocol==='wss:'&&url.hostname.length>0&&!isLoopbackHost(url.hostname);
+ }catch{
+  return false;
+ }
+}
+
+export function recorderIceAddress(
+ listenIp=process.env.RTC_LISTEN_IP,
+ announcedIp=process.env.RTC_ANNOUNCED_IP,
+ recordingAnnouncedIp=process.env.FLOCK_RECORDING_ANNOUNCED_IP,
+ signalUrl=process.env.FLOCK_RECORDING_SIGNAL_URL,
+):string{
+ const override=recordingAnnouncedIp?.trim();
+ if(override)return override;
+ const announced=announcedIp?.trim();
+ if(announced&&isRemoteSignalUrl(signalUrl))return announced;
  if(!listenIp||listenIp==='0.0.0.0')return '127.0.0.1';
  if(listenIp==='::')return '::1';
  return listenIp;
@@ -30,7 +54,13 @@ export function recorderIceAddress(listenIp=process.env.RTC_LISTEN_IP):string{
 export type RecorderHooks={
  onAttach?:(grant:Grant)=>void;
  onCapabilities?:(grant:Grant,rtpCapabilities:types.RtpCapabilities)=>void;
+ onLayersChanged?:(grant:Grant)=>void;
  onClose?:(grant:Grant)=>void;
+};
+
+export type RecorderHandle={
+ preferredLayer:(producerId:string)=>number|undefined;
+ wantedLayer:(producerId:string,isScreen:boolean)=>number|undefined;
 };
 
 export function acceptRecorder(
@@ -38,14 +68,16 @@ export function acceptRecorder(
  authorize:(action:'attach'|'verify')=>Promise<Grant>,
  project:(grant:Grant)=>Projection|undefined,
  hooks?:RecorderHooks,
-){
- let grant:Grant|undefined, expires=0, refreshing=false, closed=false, attached=false;
+):RecorderHandle{
+ let grant:Grant|undefined, expires=0, refreshing=false, closed=false, attached=false, hasLayerPreferences=false;
  let revision=0;
  const transports=new Map<string,{transport:types.WebRtcTransport;shard:ExecutionShard}>();
  const consumers=new Map<string,{consumer:types.Consumer;transport:types.WebRtcTransport}>();
+ const preferredLayers=new Map<string,{spatialLayer:number;temporalLayer:number}>();
  const close=()=>{
   if(closed)return;
   closed=true;
+  preferredLayers.clear();
   clearInterval(timer);
   for(const {transport} of transports.values())transport.close();
   transports.clear();
@@ -75,7 +107,12 @@ export function acceptRecorder(
   await Promise.all([...transports.values()].map(({transport,shard})=>deadlines(transport,expires,shard.lease)));
   await Promise.all([...consumers.values()].map(async({consumer,transport})=>{
    const source=feeds.get(consumer.producerId);
-   if(!source){consumer.close();consumers.delete(consumer.id);return;}
+   if(!source){
+    consumer.close();
+    consumers.delete(consumer.id);
+    if(preferredLayers.delete(consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+    return;
+   }
    await streamDeadlines(transport,consumer.id,Math.min(expires,source.authority),source.shard.lease,source.shard.lease);
   }));
   return result;
@@ -142,15 +179,63 @@ export function acceptRecorder(
      current();
     }catch(error){consumer.close();throw error;}
     consumers.set(consumer.id,{consumer,transport:owned.transport});
-    consumer.observer.on('close',()=>consumers.delete(consumer.id));
+    consumer.observer.on('close',()=>{
+     consumers.delete(consumer.id);
+     if(!closed&&preferredLayers.delete(consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+    });
+    const pref=source.producer.kind==='video'?preferredLayers.get(source.producer.id):undefined;
+    if(pref)await consumer.setPreferredLayers(pref).catch(()=>{});
     return {id:consumer.id,producerId:consumer.producerId,kind:consumer.kind,rtpParameters:consumer.rtpParameters};
    }
    case 'resume': case 'release': {
     const owned=consumers.get(b.consumer??'');
-    if(method==='release'){owned?.consumer.close();return {};}
+    if(method==='release'){
+     if(owned){
+      consumers.delete(owned.consumer.id);
+      owned.consumer.close();
+      if(preferredLayers.delete(owned.consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+     }
+     return {};
+    }
     if(!owned||!view.publications.some(p=>p.producer.id===owned.consumer.producerId))throw reject();
     await owned.consumer.resume();
     return {};
+   }
+   case 'setPreferredLayers': {
+    if(!Array.isArray(b.layers))throw new AuthError('invalid_request','Invalid preferred layers');
+    const videoProducers=new Set(view.publications.filter(p=>p.producer.kind==='video').map(p=>p.producer.id));
+    const next=new Map<string,LayerPreference>();
+    for(const item of b.layers){
+     if(typeof item!=='object'||item===null)continue;
+     const producerId='producerId' in item?item.producerId:undefined;
+     const rawSpatial='spatialLayer' in item?item.spatialLayer:undefined;
+     const rawTemporal='temporalLayer' in item?item.temporalLayer:undefined;
+     if(typeof producerId!=='string'||!videoProducers.has(producerId))continue;
+     if(typeof rawSpatial!=='number'||!Number.isFinite(rawSpatial))continue;
+     const spatialLayer=Math.max(0,Math.min(2,Math.trunc(rawSpatial)));
+     const temporalLayer=typeof rawTemporal==='number'&&Number.isFinite(rawTemporal)
+      ? Math.max(0,Math.min(2,Math.trunc(rawTemporal))) : 2;
+     next.set(producerId,{producerId,spatialLayer,temporalLayer});
+    }
+    const firstSet=!hasLayerPreferences;
+    hasLayerPreferences=true;
+    let changed=firstSet||preferredLayers.size!==next.size;
+    if(!changed){
+     for(const [producerId,{spatialLayer}] of next){
+      if(preferredLayers.get(producerId)?.spatialLayer!==spatialLayer){changed=true;break;}
+     }
+    }
+    preferredLayers.clear();
+    for(const [producerId,{spatialLayer,temporalLayer}] of next)preferredLayers.set(producerId,{spatialLayer,temporalLayer});
+    const updates:Promise<void>[]=[];
+    for(const {consumer} of consumers.values()){
+     if(consumer.closed||consumer.kind!=='video')continue;
+     const pref=next.get(consumer.producerId);
+     if(pref)updates.push(consumer.setPreferredLayers({spatialLayer:pref.spatialLayer,temporalLayer:pref.temporalLayer}));
+    }
+    await Promise.allSettled(updates);
+    if(changed&&grant)hooks?.onLayersChanged?.(grant);
+    return {ok:true};
    }
    default: throw new AuthError('action_denied','Recorder action denied');
   }
@@ -172,4 +257,8 @@ export function acceptRecorder(
    }
   }).catch(close).finally(()=>{pending--;});
  });
+ return {
+  preferredLayer:(producerId:string)=>preferredLayers.get(producerId)?.spatialLayer,
+  wantedLayer:(producerId:string,isScreen:boolean)=>closed?undefined:!hasLayerPreferences?2:preferredLayers.get(producerId)?.spatialLayer??(isScreen?2:undefined),
+ };
 }

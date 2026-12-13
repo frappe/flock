@@ -19,6 +19,35 @@ type Options<S>={
  demand?:(enabled:boolean)=>void;
 };
 
+export function selectCaptionSources<T extends {producerId:string}>(
+ all:readonly T[],
+ activeIds:readonly string[],
+ lastActive:ReadonlyMap<string,number>,
+ limit:number,
+):T[]{
+ if(all.length<=limit)return [...all];
+ if(limit<=0)return [];
+ const byId=new Map<string,T>();
+ for(const item of all)if(!byId.has(item.producerId))byId.set(item.producerId,item);
+ const selected:T[]=[];
+ const picked=new Set<string>();
+ const take=(item:T)=>{
+  if(selected.length>=limit||picked.has(item.producerId))return;
+  picked.add(item.producerId);
+  selected.push(item);
+ };
+ for(const id of activeIds){const item=byId.get(id);if(item)take(item);}
+ if(selected.length<limit){
+  const recent=all.filter(item=>!picked.has(item.producerId)&&lastActive.has(item.producerId));
+  recent.sort((a,b)=>(lastActive.get(b.producerId)??0)-(lastActive.get(a.producerId)??0));
+  for(const item of recent)take(item);
+ }
+ if(selected.length<limit){
+  for(const item of all)take(item);
+ }
+ return selected;
+}
+
 export class CaptionRoom<S extends CaptionSource> {
  private subscribers=new Set<string>();
  private streams=new Map<string,Subscription>();

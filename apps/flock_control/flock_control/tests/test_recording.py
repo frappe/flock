@@ -157,3 +157,87 @@ def test_capture_actions_require_host_or_cohost_role(session):
     for role in ('member', 'guest'):
         assert not ({'capture_video', 'capture_transcription'} & set(issued_actions(f'{role}-1', role)))
     assert not ({'capture_video', 'capture_transcription'} & set(issued_actions('member-1', 'cohost')))
+
+
+def test_recording_gateway_url_validation(session, monkeypatch, capture_storage):
+    from flock_control.processing import recording
+
+    monkeypatch.setattr(runs, 'milliseconds', lambda: 300_000)
+    recording.dispatch('claim', dict(pool='recording', worker=uuid4().hex))
+    video = dict(video=True, transcription=False)
+    for bad_url in (
+        'ws://sfu.example.com/signal',
+        'ws://sfu.example.com:8300/signal',
+        'ws://127.0.0.1/signal',
+        'ws://127.0.0.1:0/signal',
+        'wss://sfu.example.com:0/signal',
+        'wss://@sfu.example.com/signal',
+        'wss://user:pass@sfu.example.com/signal',
+        'wss://sfu.example.com/signal?token=1',
+        'wss://sfu.example.com/signal#frag',
+        'wss://sfu.example.com/other',
+        'wss:///signal',
+    ):
+        with pytest.raises(ControlError, match='invalid_recording_gateway'):
+            capture.dispatch('start', {**session, 'run': uuid4().hex, 'outputs': video, 'recording_url': bad_url})
+    started = capture.dispatch('start', {**session, 'outputs': video, 'recording_url': 'wss://sfu.example.com/signal'})
+    assert started['outputs'] == video
+
+
+def test_heartbeat_refreshes_worker_seen_past_ttl(session, monkeypatch, capture_storage):
+    from flock_control.processing import recording
+
+    now = 400_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    worker = dict(pool='recording', worker=uuid4().hex)
+    recording.dispatch('claim', worker)
+    body = {**session, 'outputs': dict(video=True, transcription=False), 'recording_url': 'ws://127.0.0.1:8300/signal'}
+    capture.dispatch('start', body)
+    attempt = recording.dispatch('claim', worker)
+    for _ in range(3):
+        now += runs.LEASE_MS - 500
+        heartbeat = recording.dispatch('heartbeat', {**attempt, 'worker': worker['worker']})
+        assert heartbeat['remaining_ms'] == runs.LEASE_MS
+    assert now > 400_000 + recording.WORKER_TTL
+    assert recording.dispatch('maintain', {})['healthy_workers'] == 1
+
+
+def test_captured_heartbeat_frees_capture_slot_and_bounds_finalizing(session, monkeypatch, capture_storage):
+    import frappe
+    from flock_control.authority import sessions
+    from flock_control.processing import recording
+
+    now = 500_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    monkeypatch.setenv('FLOCK_RECORDING_CAPACITY', '1')
+    monkeypatch.setenv('FLOCK_RECORDING_STORAGE_BYTES', str(4 * 1024**2))
+    frappe.db.set_value('Project', session['project'], 'max_concurrent_recordings', 1)
+    worker = dict(pool='recording', worker=uuid4().hex)
+    recording.dispatch('claim', worker)
+
+    first = {**session, 'outputs': dict(video=True, transcription=False), 'recording_url': 'ws://127.0.0.1:8300/signal'}
+    capture.dispatch('start', first)
+    attempt = recording.dispatch('claim', worker)
+
+    second_session = sessions.ensure(session['project'], dict(room='room-2', operation_id='ensure-2'))['session']
+    second = {**first, 'room': 'room-2', 'session': second_session, 'run': uuid4().hex}
+    with pytest.raises(ControlError, match='recording_capacity'):
+        capture.dispatch('start', second)
+
+    now += 1000
+    hb = recording.dispatch('heartbeat', {**attempt, 'worker': worker['worker'], 'captured': True})
+    assert not hb['collect']
+    captured_at = frappe.db.sql('select captured_at from jb_recording where run=%s', attempt['run'])[0][0]
+    assert captured_at == now
+
+    monkeypatch.setenv('FLOCK_RECORDING_MAX_FINALIZING', '1')
+    with pytest.raises(ControlError, match='recording_capacity'):
+        capture.dispatch('start', second)
+    monkeypatch.setenv('FLOCK_RECORDING_MAX_FINALIZING', '2')
+
+    monkeypatch.setenv('FLOCK_RECORDING_STORAGE_BYTES', str(4 * 1024**2 - 1))
+    with pytest.raises(ControlError, match='recording_storage_limit'):
+        capture.dispatch('start', second)
+    monkeypatch.setenv('FLOCK_RECORDING_STORAGE_BYTES', str(4 * 1024**2))
+
+    assert capture.dispatch('start', second)['outputs']['video'] is True
