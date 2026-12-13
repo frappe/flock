@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install or upgrade Flock on Ubuntu 24.04 as systemd services. Run as root.
-#   deploy/install.sh                 build the checkout this script is in
+#   deploy/install.sh                 build the checkout or unpacked source tree this script is in
 #   deploy/install.sh --ref v0.2.0    build a tag, branch or commit of https://github.com/frappe/flock
 #   deploy/install.sh --activate DIR  switch back to an already built release (used by flockctl rollback)
 set -euo pipefail
@@ -166,15 +166,22 @@ elif [[ -n "$ref" ]]; then
   git -C "$stage/src" fetch --quiet --depth 1 "$REPO" "$ref"
   git -C "$stage/src" checkout --quiet --detach FETCH_HEAD
   version=$ref
-else
+elif git -c safe.directory="$source_dir" -C "$source_dir" rev-parse --git-dir >/dev/null 2>&1; then
   source_git() { git -c safe.directory="$source_dir" -C "$source_dir" "$@"; }
-  source_git rev-parse --git-dir >/dev/null 2>&1 || die "$source_dir is not a Flock checkout"
   git -c safe.directory="$source_dir" -c safe.directory="$source_dir/.git" clone --quiet --no-local "$source_dir" "$stage/src"
   git -C "$stage/src" checkout --quiet --detach "$(source_git rev-parse HEAD)"
   version=$(source_git describe --tags --always 2>/dev/null || true)
+else
+  [[ -f "$source_dir/deploy/install.sh" && -d "$source_dir/apps/flock_control" && -f "$source_dir/yarn.lock" ]] ||
+    die "$source_dir is not a Flock checkout or source tree"
+  mkdir "$stage/src"
+  tar -C "$source_dir" --exclude=node_modules --exclude=./.dev --exclude=./.control --exclude=./.turn -cf - . |
+    unpack -xf - -C "$stage/src"
+  commit=$(cd "$stage/src" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)
+  version=source
 fi
 if [[ -z "${release:-}" ]]; then
-  commit=$(git -C "$stage/src" rev-parse --short=12 HEAD)
+  commit=${commit:-$(git -C "$stage/src" rev-parse --short=12 HEAD)}
   version=${version:-$commit}
   version=${version//[^A-Za-z0-9._-]/-}
   release=$PREFIX/releases/$version-$commit

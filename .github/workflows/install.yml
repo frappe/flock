@@ -83,6 +83,15 @@ jobs:
         run: |
           sudo /opt/flock/current/deploy/install.sh
           test "$(ls /opt/flock/releases | wc -l)" = 1
+      - name: Upgrade from an unpacked source archive
+        run: |
+          archive=$(mktemp -d)
+          git archive HEAD | tar -x -C "$archive"
+          sudo flockctl upgrade --source "$archive" && sudo flockctl wait
+          readlink /opt/flock/current | grep -q '/releases/source-'
+          sudo flockctl upgrade --source "$archive"
+          test "$(ls /opt/flock/releases | wc -l)" = 2
+          rm -rf "$archive"
       - name: Backup, off-machine binlog archive, and clean-host restore drill
         shell: sudo bash -euo pipefail {0}
         run: |

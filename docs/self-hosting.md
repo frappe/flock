@@ -39,6 +39,8 @@ Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER
    git checkout <tag-or-commit>
    ```
 
+   An unpacked source archive also works, such as GitHub's tarball for a tag or `git archive` output copied to the host. Its release is named `source-<content hash>`, so installing the same archive twice reuses the build.
+
 2. Run the installer once. It writes `/etc/flock/flock.env` and stops:
 
    ```sh
