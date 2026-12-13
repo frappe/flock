@@ -18,14 +18,11 @@ def name(value):
 
 def backend(header):
     secret = (header or '').removeprefix('Bearer ')
-    row = frappe.db.get_value('Backend Credential', hashlib.sha256(secret.encode()).hexdigest(), ['project','status'], as_dict=True)
-    if not row or row.status not in ('active', 'rotating'):
-        raise ControlError('invalid_credentials')
-    status = frappe.db.get_value('Project', row.project, 'status')
-    if status == 'suspended':
-        raise ControlError('project_suspended')
-    if status != 'active':
-        raise ControlError('invalid_credentials')
+    rows = frappe.db.sql('SELECT c.project, c.status, p.status AS project_status FROM `tabBackend Credential` c LEFT JOIN `tabProject` p ON p.name = c.project WHERE c.name = %s', hashlib.sha256(secret.encode()).hexdigest(), as_dict=True)
+    row = rows[0] if rows else None
+    if not row or row.status not in ('active', 'rotating'): raise ControlError('invalid_credentials')
+    if row.project_status == 'suspended': raise ControlError('project_suspended')
+    if row.project_status != 'active': raise ControlError('invalid_credentials')
     return row.project
 
 def allowed(project, room, subject):
@@ -80,7 +77,7 @@ def issue(project, b):
         claims.update(sessions.caption_policy(sid))
         if 'caption_title' in b:
             claims['caption_title'] = sessions.caption_title(b['caption_title'])
-        insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
+        insert('Grant', jti, ignore_links=True, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], UTC).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
@@ -91,7 +88,7 @@ def issue(project, b):
     operation_id = b.get('operation_id', str(uuid.uuid4()))
     expected = b.get('expected_resource_version')
     if expected is None:
-        return execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply)
+        return execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply, ignore_links=True)
     return execute(project, operation_id, dict(kind='issue_grant', payload=b), expected, apply)
 
 def consume(b):
@@ -101,10 +98,9 @@ def consume(b):
     turn_requested = b.get('turn_requested', True)
     if type(turn_requested) is not bool:
         raise ControlError('invalid_request')
-    gid = frappe.db.get_value('Grant', {'token_hash':hashlib.sha256(token.encode()).hexdigest()}, 'name')
-    if not gid:
-        raise ControlError('invalid_grant')
-    grant_meta = frappe.db.get_value('Grant', gid, ['project', 'session'], as_dict=True)
+    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True)
+    if not grant_meta: raise ControlError('invalid_grant')
+    gid = grant_meta.name
     policy = limits.get_limits(grant_meta.project) if not b.get('renew_connection') else None
     if policy and limits.requires_project_lock(policy):
         lock(grant_meta.project)
@@ -144,7 +140,7 @@ def consume(b):
             claims['connection'] = previous
             claims['turn_allocated'] = bool(old.turn_allocated)
             return claims
-        insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
+        insert('Connection Intent', claims['connection'], ignore_links=True, project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='intended', expires_at=grant.expires_at,
                turn_allocated=1 if turn_requested else 0)
@@ -153,7 +149,7 @@ def consume(b):
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
         return claims
-    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply)
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply, ignore_links=True)
 
 def admit(b):
     """Single-transaction join admission: consume-grant plus activation.
@@ -171,10 +167,9 @@ def admit(b):
     if type(turn_requested) is not bool:
         raise ControlError('invalid_request')
     generation = name(b.get('generation'))
-    gid = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, 'name')
-    if not gid:
-        raise ControlError('invalid_grant')
-    grant_meta = frappe.db.get_value('Grant', gid, ['project', 'session'], as_dict=True)
+    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True)
+    if not grant_meta: raise ControlError('invalid_grant')
+    gid = grant_meta.name
     policy = limits.get_limits(grant_meta.project)
     if limits.requires_project_lock(policy):
         lock(grant_meta.project)
@@ -212,7 +207,7 @@ def admit(b):
             raise ControlError('authority_expired')
         limits.check_join(grant.project, grant.session, grant.subject, grant.endpoint, turn_requested=turn_requested, policy=policy)
         frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(UTC).replace(tzinfo=None))
-        insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
+        insert('Connection Intent', claims['connection'], ignore_links=True, project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='active', generation=generation,
                expires_at=grant.expires_at, turn_allocated=1 if turn_requested else 0)
@@ -220,25 +215,25 @@ def admit(b):
         from .webhooks import participant
         participant(claims,'participant_joined')
         return claims
-    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence)
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence, ignore_links=True)
 
 def release(b):
     project = name(b.get('project'))
     cid = b.get('connection')
     if not isinstance(cid, str):
         raise ControlError('scope_mismatch')
-    grant_id=frappe.db.get_value('Connection Intent',cid,'grant')
-    if not grant_id: raise ControlError('scope_mismatch')
-    claims=json.loads(frappe.db.get_value('Grant',grant_id,'claims'))
-    sessions.room_lock(project,claims['room'])
-    rows = frappe.db.sql('select project from `tabConnection Intent` where name=%s for update', cid, as_dict=True)
-    if not rows or rows[0].project != project:
-        raise ControlError('scope_mismatch')
+    initial = frappe.db.sql('SELECT i.`grant`, g.claims FROM `tabConnection Intent` i JOIN `tabGrant` g ON g.name = i.`grant` WHERE i.name = %s', cid, as_dict=True)
+    if not initial: raise ControlError('scope_mismatch')
+    initial_grant_id, claims = initial[0].grant, json.loads(initial[0].claims)
+    sessions.room_lock(project, claims['room'])
+    rows = frappe.db.sql('SELECT project, status, `grant` FROM `tabConnection Intent` WHERE name=%s FOR UPDATE', cid, as_dict=True)
+    if not rows or rows[0].project != project: raise ControlError('scope_mismatch')
+    locked = rows[0]
     def apply():
-        intent=frappe.get_doc('Connection Intent',cid,for_update=True)
-        if intent.status == 'active':
+        if locked.status == 'active':
             from .webhooks import participant
-            participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')
+            leave_claims = claims if locked.grant == initial_grant_id else json.loads(frappe.db.get_value('Grant', locked.grant, 'claims'))
+            participant(leave_claims, 'participant_left')
         frappe.db.set_value('Connection Intent', cid, 'status', 'released')
         return dict(released=True)
-    return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply)
+    return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply, ignore_links=True)

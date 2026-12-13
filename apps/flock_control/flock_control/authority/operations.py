@@ -28,8 +28,8 @@ def is_retryable_db_error(error):
     args = getattr(error, 'args', ())
     return bool(args and args[0] in (1020, 1205, 1213))
 
-def insert(kind, name, **fields):
-    return frappe.get_doc(dict(doctype=kind, name=name, **fields)).insert(ignore_permissions=True)
+def insert(kind, name, *, ignore_links=False, **fields):
+    return frappe.get_doc(dict(doctype=kind, name=name, **fields)).insert(ignore_permissions=True, ignore_links=ignore_links)
 
 def lock(project):
     started = perf_counter()
@@ -66,7 +66,7 @@ def lock_room(project, room):
         frappe.local.room_lock_ms = getattr(frappe.local, 'room_lock_ms', 0.0) + (perf_counter() - started) * 1000
     return rows[0][0] if rows else None
 
-def execute_fast(project, operation_id, request, apply, fence=None):
+def execute_fast(project, operation_id, request, apply, fence=None, *, ignore_links=False):
     """Join fast path: no project-wide serialization and no resource_version
     bump. Correctness rests on narrower mechanisms instead:
     - operation identity rides the Operation primary key; a same-identity
@@ -91,10 +91,10 @@ def execute_fast(project, operation_id, request, apply, fence=None):
     frappe.db.savepoint('fast_operation')
     try:
         result = apply()
-        insert('Operation', identity, project=project, operation_id=operation_id,
+        insert('Operation', identity, ignore_links=ignore_links, project=project, operation_id=operation_id,
                request_digest=request_digest, expected_resource_version=None,
                status='accepted', result=canonical(result))
-        _record_delivery(project, identity, request['kind'], result)
+        _record_delivery(project, identity, request['kind'], result, ignore_links=ignore_links)
         if fence is not None:
             fence()
     except frappe.DuplicateEntryError:
@@ -107,12 +107,12 @@ def execute_fast(project, operation_id, request, apply, fence=None):
         return json.loads(rows[0].result)
     return result
 
-def _record_delivery(project, identity, topic, result):
+def _record_delivery(project, identity, topic, result, *, ignore_links=False):
     if requires_delivery(topic):
         session_id = result.get('session') or (default_session_id(project, result['room']) if result.get('room') else None)
         if not session_id:
             raise ValueError('enforcement outbox requires session_id')
-        insert('Outbox', identity, project=project, operation=identity,
+        insert('Outbox', identity, ignore_links=ignore_links, project=project, operation=identity,
                topic=topic, session_id=session_id, payload=canonical(result))
 
 
@@ -133,9 +133,9 @@ def execute(project, operation_id, request, expected_resource_version, apply):
     if expected_resource_version is not None and version != expected_resource_version:
         raise ControlError('version_conflict')
     result = apply()
-    insert('Operation', identity, project=project, operation_id=operation_id,
+    insert('Operation', identity, ignore_links=True, project=project, operation_id=operation_id,
            request_digest=request_digest, expected_resource_version=expected_resource_version,
            status='accepted', result=canonical(result))
-    _record_delivery(project, identity, request['kind'], result)
+    _record_delivery(project, identity, request['kind'], result, ignore_links=True)
     frappe.db.set_value('Project', project, 'resource_version', version + 1)
     return result

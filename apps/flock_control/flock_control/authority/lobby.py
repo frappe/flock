@@ -1,4 +1,5 @@
 """Room-serialized admission policy. Waiting never creates a Connection Intent."""
+from datetime import UTC
 import hashlib
 import json
 import time
@@ -53,7 +54,8 @@ def _prune_entries(project, room, state):
 
 def save(project, room, state):
     _prune_entries(project, room, state)
-    frappe.db.set_value('Room', digest([project, room]), 'admission', json.dumps(state))
+    has_waiting = 1 if any(e.get('status') == 'waiting' for e in state.get('entries', {}).values()) else 0
+    frappe.db.set_value('Room', digest([project, room]), dict(admission=json.dumps(state), has_waiting=has_waiting))
 
 def _evaluate_admission(state, subject, assigned_role, current_entry, connection=None):
     if subject in state['denied'] or (current_entry and current_entry['status'] == 'denied'):
@@ -71,13 +73,14 @@ def bind(project, room, subject, b, session=None, endpoint=None):
     role = b.get('role', 'member')
     if role not in ROLES: raise ControlError('invalid_role')
     assigned = state['roles'].get(subject, role)
+    dirty = False
     if 'meeting_type' in b:
         if assigned != 'host' or b['meeting_type'] not in ('open', 'restricted'): raise ControlError('action_denied')
-        state['meeting_type'] = b['meeting_type']
+        if state['meeting_type'] != b['meeting_type']: state['meeting_type'] = b['meeting_type']; dirty = True
     if role=='host' and any(r=='host' for s,r in state['roles'].items() if s!=subject): raise ControlError('action_denied')
-    state['roles'].setdefault(subject, role)
-    if b.get('approved') is True and assigned=='member' and subject not in state['approved']: state['approved'].append(subject)
-    save(project, room, state)
+    if subject not in state['roles']: state['roles'][subject] = role; dirty = True
+    if b.get('approved') is True and assigned=='member' and subject not in state['approved']: state['approved'].append(subject); dirty = True
+    if dirty: save(project, room, state)
     if session is not None and endpoint is not None:
         current = state['entries'].get(digest([session, subject, endpoint]))
         admitted = _evaluate_admission(state, subject, assigned, current) == 'admitted'
@@ -100,8 +103,8 @@ def status(claims, state):
     if decision == 'denied': raise ControlError('lobby_denied')
     return decision
 
-def require_admitted(claims):
-    state = load(claims['project'], claims['room'])
+def require_admitted(claims, state=None):
+    if state is None: state = load(claims['project'], claims['room'])
     if status(claims, state) != 'admitted': raise ControlError('lobby_waiting')
     claims['role'] = role(claims, state)
 
@@ -131,10 +134,10 @@ def enter(b):
 def actor(b):
     cid = b.get('connection')
     intent = frappe.db.get_value('Connection Intent', cid, ['grant','status','expires_at'], as_dict=True)
-    if not intent or intent.status != 'active' or get_datetime(intent.expires_at).timestamp() <= time.time(): raise ControlError('authority_expired')
+    if not intent or intent.status != 'active' or get_datetime(intent.expires_at).replace(tzinfo=UTC).timestamp() <= time.time(): raise ControlError('authority_expired')
     claims = json.loads(frappe.db.get_value('Grant', intent.grant, 'claims'))
     state = load(claims['project'], claims['room'])
-    require_admitted(claims)
+    require_admitted(claims, state=state)
     return claims, state
 
 def snapshot(b):
@@ -248,9 +251,10 @@ def manage(project, b):
 
 def finish_waiters(project,room,subject=None,session=None,expired=False,endpoint=None):
     """Caller holds Room. Remove a waiting presence once, even after lost sockets."""
-    row=frappe.db.sql('select admission from `tabRoom` where name=%s for update',digest([project,room]),as_dict=True)[0]
+    row=frappe.db.sql('select admission, has_waiting from `tabRoom` where name=%s for update',digest([project,room]),as_dict=True)[0]
     state=json.loads(row.admission or '{}')
     entries=state.get('entries',{})
+    changed = False
     for _key, entry in list(entries.items()):
         if entry['status']!='waiting': continue
         if subject is not None and entry['subject']!=subject: continue
@@ -260,4 +264,5 @@ def finish_waiters(project,room,subject=None,session=None,expired=False,endpoint
         from .webhooks import participant
         participant(dict(entry,project=project,room=room),'lobby_left')
         entry['status']='left'
-    save(project,room,state)
+        changed = True
+    if changed or (row.get('has_waiting') and not any(e.get('status')=='waiting' for e in entries.values())): save(project,room,state)

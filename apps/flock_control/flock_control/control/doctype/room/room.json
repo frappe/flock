@@ -44,6 +44,12 @@
       "fieldname": "admission",
       "label": "Admission Policy",
       "fieldtype": "JSON"
+    },
+    {
+      "fieldname": "has_waiting",
+      "label": "Has Waiting",
+      "fieldtype": "Check",
+      "default": "0"
     }
   ],
   "permissions": [],

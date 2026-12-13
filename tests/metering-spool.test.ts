@@ -261,3 +261,22 @@ test('UTF-8 payload bytes bound large batches without truncating or reordering c
  await spool.flushBatch(async rows=>{calls++;assert.ok(Buffer.byteLength(JSON.stringify({checkpoints:rows}))<=131072);for(const r of rows){assert.equal('padding'in r?r.padding:undefined,sample.padding);sent.push(r.sequence);}return {results:rows.map(()=>({accepted:true}))};},128);
  assert.equal(calls,3);assert.deepEqual(sent,['1','2','3']);assert.equal(spool.health().pending,0);
 });
+
+test('deferred drain exceeds 256 rows per pass while preserving capacity limits, cursor rollback and rejection cleanup',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-deferred-fast-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'),300,{maxCursors:301,maxActive:400});t.after(()=>spool.close());
+ const mk=(i:number)=>({project:'p',source_id:`s${i}`,boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:String(i)});
+ spool.observeMany(Array.from({length:300},(_,i)=>mk(i)),true);
+ assert.deepEqual([spool.health().pending,spool.health().deferred,spool.health().cursors.used],[300,0,300]);
+ spool.retainMany([mk(300),mk(301)]);assert.equal(spool.health().deferred,2);
+ await assert.rejects(spool.flushBatch(async()=>({results:[],error:{code:'ambiguous_window'}})),/ambiguous_window/);
+ assert.equal(spool.health().rejected?.code,'ambiguous_window');
+ const delivered:string[]=[];
+ await spool.flushBatch(async rows=>{delivered.push(...rows.map(r=>r.source_id));return {results:rows.map(()=>({accepted:true}))};});
+ assert.deepEqual([delivered.length,spool.health().pending,spool.health().deferred,spool.health().deferredBlocked,spool.health().cursors.used,spool.health().rejected],[301,0,1,true,301,null]);
+ const bounded=new Spool(join(dir,'rollback.sqlite'),2,{maxCursors:2});t.after(()=>bounded.close());
+ assert.throws(()=>bounded.appendMany([mk(1),mk(2),mk(2)]),/metering_spool_full/);assert.equal(bounded.health().cursors.used,0);
+ assert.throws(()=>bounded.appendMany([mk(1),mk(2),mk(3)]),/metering_cursor_full/);assert.equal(bounded.health().cursors.used,0);
+ assert.equal(bounded.appendMany([mk(1),mk(2)]).length,2);assert.equal(bounded.health().cursors.used,2);
+ assert.throws(()=>bounded.append(mk(3)),/metering_cursor_full/);
+});
