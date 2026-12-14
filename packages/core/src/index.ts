@@ -130,7 +130,7 @@ type JoinedProducer = {id: string; kind?: unknown; source?: unknown; connection?
 type JoinedPayload = {
   actions?: string[];
   expires_at: number;
-  server_time?: number;
+  expires_in?: number;
   relayUnavailable?: boolean;
   iceServers?: RTCIceServer[];
   rtpCapabilities: types.RtpCapabilities;
@@ -909,11 +909,10 @@ export class Call {
   private resumingSignal = false;
   private pendingProducerCloses = new Set<string>();
   private pendingConsumerCloses = new Set<string>();
-  private authorityExpires = 0;
-  private serverClockOffset = 0;
-  private serverNow() { return Date.now() + this.serverClockOffset; }
-  private observeServerTime(serverTime: unknown) {
-    if (typeof serverTime === "number" && Number.isFinite(serverTime)) this.serverClockOffset = serverTime - Date.now();
+  private authorityDeadline = 0;
+  private authorityDeadlineFrom(reply: {expires_at: number; expires_in?: number}) {
+    if (typeof reply.expires_in === "number" && Number.isFinite(reply.expires_in)) return performance.now() + reply.expires_in * 1000;
+    return reply.expires_at ? performance.now() + reply.expires_at * 1000 - Date.now() : 0;
   }
   private renewalTimer?: ReturnType<typeof setTimeout>;
   private renewing?: Promise<void>;
@@ -1058,6 +1057,7 @@ export class Call {
     this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
     const socket = new WebSocket(url);
     this.socket = socket;
+    if (typeof window !== "undefined") window.addEventListener("pagehide", this.leaveOnPageHide);
     this.bindSignalMessages(socket);
     socket.onclose = e => this.signalClosed(socket, e);
     try {
@@ -1271,7 +1271,7 @@ export class Call {
           this.resumingSignal = false;
           socket.onclose = event => this.signalClosed(socket!, event);
           this.onRecoveryChange?.(undefined);
-          this.scheduleRenewal(this.authorityExpires, wasRenewing ? 1 : undefined);
+          this.scheduleRenewal(this.authorityDeadline, wasRenewing ? 1 : undefined);
           return;
         } catch (error) {
           this.suspendPendingForResume(error instanceof Error ? error : new FinchError("connection_closed", "Signaling interrupted"));
@@ -1493,7 +1493,7 @@ export class Call {
       const eagerTransports = this.detectedHandlerName
         ? (this.detectedHandlerName === 'Firefox120' ? ['send', 'recv', 'recv-audio'] : ['send', 'recv'])
         : undefined;
-      let joined!:JoinedPayload;
+      let joined!:JoinedPayload,joinedDeadline=0;
       let attempt=0;
       for(;;){
         check();
@@ -1502,7 +1502,7 @@ export class Call {
           if(initialDemand)joinPayload.initialReceiverDemand=initialDemand;
           if(eagerTransports)joinPayload.eagerTransports=eagerTransports;
           if(this.options.recovery)joinPayload.signalingContinuity=1;
-          joined=await this.request<JoinedPayload>("join",joinPayload,Math.max(1,deadline-performance.now()));this.observeServerTime(joined.server_time);break;
+          joined=await this.request<JoinedPayload>("join",joinPayload,Math.max(1,deadline-performance.now()));joinedDeadline=this.authorityDeadlineFrom(joined);break;
         }
         catch(e){
           if(e instanceof FinchError&&e.code==='lobby_waiting'&&options.lobbyProtocol===1){
@@ -1537,7 +1537,7 @@ export class Call {
         if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&this.currentState==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
       if(performance.now()>deadline&&this.currentState!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
-      if(generation===this.generation)this.scheduleRenewal(joined.expires_at);
+      if(generation===this.generation)this.scheduleRenewal(joinedDeadline);
 
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
@@ -1625,12 +1625,12 @@ export class Call {
       await this.subscriptions;
     }
   }
-  private scheduleRenewal(expires: number, retryDelay?: number) {
+  private scheduleRenewal(authorityDeadline: number, retryDelay?: number) {
     clearTimeout(this.renewalTimer);
-    if (!this.options.recovery || !expires) return;
-    this.authorityExpires = expires;
+    if (!this.options.recovery || !authorityDeadline) return;
+    this.authorityDeadline = authorityDeadline;
     if (this.resumingSignal) return;
-    const remaining = expires * 1000 - this.serverNow();
+    const remaining = authorityDeadline - performance.now();
     const advance = this.resumeKey ? 80_000 : 30_000;
     const delay = retryDelay ?? remaining - Math.min(advance, remaining / 2) - Math.random()*Math.min(10000, remaining / 4);
     this.renewalTimer = setTimeout(() => {
@@ -1638,9 +1638,9 @@ export class Call {
         if (this.state !== "joined" || this.resumingSignal) return;
         if (error instanceof AuthorizationError && !["replacement_unavailable", "grant_replayed"].includes(error.code)) {
           this.failAuthority(error);
-        } else if (this.resumeKey && this.authorityExpires * 1000 > this.serverNow()) {
+        } else if (this.resumeKey && this.authorityDeadline > performance.now()) {
           this.rememberReportError(error);
-          this.scheduleRenewal(this.authorityExpires, Math.min(4000, Math.max(250, (retryDelay ?? 125) * 2)));
+          this.scheduleRenewal(this.authorityDeadline, Math.min(4000, Math.max(250, (retryDelay ?? 125) * 2)));
         } else if (!this.isRelayRefreshFailure(error)) {
           this.onRecoveryChange?.("authority_required");
           this.reportError(error);
@@ -1679,8 +1679,8 @@ export class Call {
     if (generation !== this.generation) return;
     const replyPolicy=this.renewReplyPolicy??this.policyEvents;
     this.renewReplyPolicy=undefined;
-    this.observeServerTime(renewed.server_time);
-    this.authorityExpires = renewed.expires_at;
+    const renewedDeadline = this.authorityDeadlineFrom(renewed);
+    this.authorityDeadline = renewedDeadline;
     this.applyRoomCodecs(renewed.roomVideoCodecs, generation, true);
     this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();
     await renewMedia(renewed,{
@@ -1704,7 +1704,7 @@ export class Call {
         for(const p of reply.producers??[])this.queuePublication(p);
         await this.subscriptions;
       },
-      schedule:expires=>this.scheduleRenewal(expires),
+      schedule:()=>this.scheduleRenewal(renewedDeadline),
       close:error=>{
         if (this.resumeKey) return;
         const socket=this.socket;
@@ -1712,7 +1712,7 @@ export class Call {
         if(!socket || !this.isRelayRefreshFailure(error))this.dispose();
       },
       reportError:error=>{
-        if (this.resumeKey) this.scheduleRenewal(this.authorityExpires, 250);
+        if (this.resumeKey) this.scheduleRenewal(this.authorityDeadline, 250);
         else this.reportError(error);
       },
     });
@@ -2545,7 +2545,11 @@ export class Call {
       this.dispose();
     }
   }
+  private readonly leaveOnPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted && this.state === "joined") this.socket?.close(4008, "leave");
+  };
   private dispose(reason?: Error) {
+    if (typeof window !== "undefined") window.removeEventListener("pagehide", this.leaveOnPageHide);
     this.releasePreview();
     this.releaseProcessing('camera');this.releaseProcessing('mic');
     this.receiveCaption({type:'subscription',enabled:false});
@@ -2586,7 +2590,7 @@ export class Call {
     this.pendingConsumerCloses.clear();
     this.deferredPhantomReconcile = false;
     this.signalCursor = 0;
-    this.authorityExpires = 0;
+    this.authorityDeadline = 0;
     clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
     for (const track of this.retained.values()) track.stop();
     this.retained.clear();

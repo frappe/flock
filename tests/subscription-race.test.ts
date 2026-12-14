@@ -27,9 +27,9 @@ type CallInternals = {
   subscribe: (id: string, connection: string, kind: string) => void;
   dispose: () => void;
   subscriptionEvictions: Map<string, number>;
-  scheduleRenewal: (expires: number) => void;
-  observeServerTime: (serverTime: unknown) => void;
-  authorityExpires: number;
+  scheduleRenewal: (authorityDeadline: number) => void;
+  authorityDeadlineFrom: (reply: {expires_at: number; expires_in?: number}) => number;
+  authorityDeadline: number;
   renewalTimer: ReturnType<typeof setTimeout>;
 };
 
@@ -741,18 +741,17 @@ test('a rejected offer is classified against a consumer still waiting for resume
 test('renewal keeps the authority expiry while signaling is resuming', () => {
   const call = new Call({recovery: {freshGrant: async () => ({token: 'fresh'})}} as never);
   Reflect.set(call, 'resumingSignal', true);
-  const expires = Math.floor(Date.now() / 1000) + 300;
-  internals(call).scheduleRenewal.call(call, expires);
-  assert.equal(internals(call).authorityExpires, expires);
+  const deadline = performance.now() + 300_000;
+  internals(call).scheduleRenewal.call(call, deadline);
+  assert.equal(internals(call).authorityDeadline, deadline);
   clearTimeout(internals(call).renewalTimer);
 });
 
-test('renewal uses the gateway clock when the browser clock is behind', (t) => {
+test('renewal counts down expires_in when the browser clock is behind', (t) => {
   const call = new Call({recovery: {freshGrant: async () => ({token: 'fresh'})}} as never);
   const delays: number[] = [];
   t.mock.method(globalThis, 'setTimeout', ((_: () => void, delay: number) => { delays.push(delay); return 0; }) as never);
-  const serverNow = Date.now() + 120_000;
-  internals(call).observeServerTime.call(call, serverNow);
-  internals(call).scheduleRenewal.call(call, Math.floor(serverNow / 1000) + 300);
+  const reply = {expires_at: Math.floor(Date.now() / 1000) + 420, expires_in: 300};
+  internals(call).scheduleRenewal.call(call, internals(call).authorityDeadlineFrom.call(call, reply));
   assert.ok(delays[0] < 280_000, `renewal scheduled after ${delays[0]} ms`);
 });
