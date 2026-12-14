@@ -65,6 +65,8 @@ const HTTP_503_CODES = new Set([
   "replacement_unavailable",
 ]);
 
+const grantExpiresIn = (exp: number, nowMs = Date.now()): number => Math.max(0, exp - nowMs / 1000);
+
 export function httpStatusForErrorCode(code: string): number {
   if (code === "not_found") return 404;
   if (code === "e2ee_unsupported") return 422;
@@ -191,7 +193,7 @@ type JoinReply = {
   roomVideoCodecs: string[];
   separateReceiveKinds?: boolean;
   producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean; paused: boolean }[];
-  expires_at: number;
+  expires_in: number;
   actions: string[];
   connection: string;
   protocol: 1;
@@ -199,7 +201,7 @@ type JoinReply = {
 };
 type RenewReply = {
   renewed: true;
-  expires_at: number;
+  expires_in: number;
   actions: string[];
   connection: string;
   iceServers: ReturnType<ReturnType<typeof turnAuthority>['credentials']>['iceServers'];
@@ -1583,7 +1585,7 @@ export async function start(
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
                   roomVideoCodecs: [...room.videoCodecs],
                   producers: [],
-                  expires_at: g.exp,
+                  expires_in: grantExpiresIn(g.exp),
                   actions: g.actions,
                   connection: g.connection,
                   protocol: 1,
@@ -1802,7 +1804,7 @@ export async function start(
                   });
                   connectionLog("authority_renewed", peer);
                   peer.defaultVideos=defaultRecord(room,peer);
-                  const renewResult:RenewReply = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
+                  const renewResult:RenewReply = {renewed:true,expires_in:grantExpiresIn(g.exp),actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,roomVideoCodecs:[...room.videoCodecs],
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:room.stageSent,
                     memberCount:room.peers.size,

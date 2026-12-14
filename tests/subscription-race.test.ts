@@ -27,8 +27,9 @@ type CallInternals = {
   subscribe: (id: string, connection: string, kind: string) => void;
   dispose: () => void;
   subscriptionEvictions: Map<string, number>;
-  scheduleRenewal: (expires: number) => void;
-  authorityExpires: number;
+  scheduleRenewal: (authorityDeadline: number) => void;
+  authorityDeadlineFrom: (reply: {expires_in: number}) => number;
+  authorityDeadline: number;
   renewalTimer: ReturnType<typeof setTimeout>;
 };
 
@@ -340,9 +341,8 @@ test('a routine renewal keeps a delayed eviction resubscription', async t => {
   Object.assign(internals(f.call).transports.transports, {recv: {id: 'recv', closed: false}});
   Reflect.set(f.call, 'options', {recovery: {freshGrant: async () => ({token: 'fresh', ...route})}});
   const request = internals(f.call).request;
-  const expires = Math.floor(Date.now() / 1000) + 300;
   t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) =>
-    method === 'renew' ? {actions: ['subscribe'], expires_at: expires, relayUnavailable: true} : request.call(f.call, method, data)) as never);
+    method === 'renew' ? {actions: ['subscribe'], expires_in: 300, relayUnavailable: true} : request.call(f.call, method, data)) as never);
   await f.call.renew();
   clearTimeout(internals(f.call).renewalTimer);
   assert.equal(wasCleared(), false);
@@ -379,7 +379,7 @@ function renewing(t: import('node:test').TestContext, reply: Record<string, unkn
   const consumeGate = new Promise<void>(resolve => { releaseConsume = resolve; });
   const request = internals(f.call).request;
   t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) => {
-    if (method === 'renew') return {expires_at: Math.floor(Date.now() / 1000) + 300, iceServers: [], ...reply};
+    if (method === 'renew') return {expires_in: 300, iceServers: [], ...reply};
     if (method === 'restartIce') { restarted(); await ice; return {}; }
     if (method === 'consume') await consumeGate;
     return request.call(f.call, method, data);
@@ -422,7 +422,7 @@ test('a grant right behind the renew reply on the socket beats the reply', async
   for (let i = 0; i < 50 && !sent.some(m => m.method === 'renew'); i++) await new Promise(resolve => setImmediate(resolve));
   const renew = sent.find(m => m.method === 'renew');
   assert.ok(renew);
-  socket.onmessage?.({data: JSON.stringify({id: renew.id, result: {actions: ['subscribe'], expires_at: Math.floor(Date.now() / 1000) + 300, relayUnavailable: true, producers: camera(false)}})});
+  socket.onmessage?.({data: JSON.stringify({id: renew.id, result: {actions: ['subscribe'], expires_in: 300, relayUnavailable: true, producers: camera(false)}})});
   socket.onmessage?.({data: JSON.stringify({event: 'receiverPolicy', data: {producerId: 'cam', selected: true, connection: 'remote'}})});
   await finished(f, renewal);
   assert.equal(f.consumers().has('cam'), true);
@@ -443,7 +443,7 @@ test('adding a receive transport on renewal follows the reply and replays later 
   signal('receiverPolicy', {producerId: 'cam', selected: true, connection: 'remote'});
   const request = internals(f.call).request;
   t.mock.method(f.call as never, 'request' as never, (async (method: string, data?: unknown) => method === 'renew'
-    ? {actions: ['subscribe'], expires_at: Math.floor(Date.now() / 1000) + 300, relayUnavailable: true, producers: camera(false)}
+    ? {actions: ['subscribe'], expires_in: 300, relayUnavailable: true, producers: camera(false)}
     : request.call(f.call, method, data)) as never);
   await finished(f, f.call.renew());
   assert.equal(f.consumers().has('cam'), false);
@@ -740,8 +740,19 @@ test('a rejected offer is classified against a consumer still waiting for resume
 test('renewal keeps the authority expiry while signaling is resuming', () => {
   const call = new Call({recovery: {freshGrant: async () => ({token: 'fresh'})}} as never);
   Reflect.set(call, 'resumingSignal', true);
-  const expires = Math.floor(Date.now() / 1000) + 300;
-  internals(call).scheduleRenewal.call(call, expires);
-  assert.equal(internals(call).authorityExpires, expires);
+  const deadline = performance.now() + 300_000;
+  internals(call).scheduleRenewal.call(call, deadline);
+  assert.equal(internals(call).authorityDeadline, deadline);
   clearTimeout(internals(call).renewalTimer);
+});
+
+test('renewal ignores a browser clock that is behind', (t) => {
+  const call = new Call({recovery: {freshGrant: async () => ({token: 'fresh'})}} as never);
+  const delays: number[] = [];
+  t.mock.method(globalThis, 'setTimeout', ((_: () => void, delay: number) => { delays.push(delay); return 0; }) as never);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() - 120_000);
+  const reply = {expires_in: 300};
+  internals(call).scheduleRenewal.call(call, internals(call).authorityDeadlineFrom.call(call, reply));
+  assert.ok(delays[0] < 280_000, `renewal scheduled after ${delays[0]} ms`);
 });

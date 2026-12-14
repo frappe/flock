@@ -118,7 +118,7 @@ function sdk(withBlockedSender = true) {
   const oldIce = [{urls: 'turn:old'}];
   const newIce = [{urls: 'turn:new'}];
   const transportSet = {ice: {iceServers: oldIce}, all: () => [send, recv, undefined] as const};
-  const reply = {actions: ['subscribe'], expires_at: 200, iceServers: newIce, rtpCapabilities: {codecs: []}};
+  const reply = {actions: ['subscribe'], expires_in: 200, iceServers: newIce, rtpCapabilities: {codecs: []}};
   const sender = gate<void>();
   const repair = {done: sender.done, renewed: false};
   const released = gate<void>();
@@ -215,7 +215,7 @@ test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const reply = {actions: [], connection: 'peer', session: 's', incarnation: 1, expires_at: 0};
+  const reply = {actions: [], connection: 'peer', session: 's', incarnation: 1, expires_in: 300};
   server.on('connection', socket => socket.on('message', raw => {
     const {id, method} = JSON.parse(decodeRawData(raw));
     const result = method === 'renew' ? {...reply, iceServers: [{urls: 'turn:next'}]} : reply;

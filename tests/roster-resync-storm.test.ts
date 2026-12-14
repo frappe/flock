@@ -16,7 +16,7 @@ test('roster resync stays bounded during a summary storm', async () => {
       const m = JSON.parse(String(raw));
       const reply = (result: any) => setTimeout(() => ws.send(JSON.stringify({id: m.id, result})), 50);
       if (m.method === 'join') {
-        reply({participants: [{connection: 'self', subject: 'self', local: true}], rosterProtocol: 1, receiverDemandProtocol: 1, receiverDemandRevision: 1, maxVisibleCameras: 16, memberCount: members.length, actions: [], producers: [], expires_at: Math.floor(Date.now() / 1000) + 300, connection: 'self', protocol: 1});
+        reply({participants: [{connection: 'self', subject: 'self', local: true}], rosterProtocol: 1, receiverDemandProtocol: 1, receiverDemandRevision: 1, maxVisibleCameras: 16, memberCount: members.length, actions: [], producers: [], expires_in: 300, connection: 'self', protocol: 1});
         return;
       }
       if (m.method === 'rosterSnapshot') {
