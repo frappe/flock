@@ -5,8 +5,7 @@ type SenderRepair = {done: Promise<void>; renewed: boolean};
 
 export type MediaRenewalReply = {
   actions: string[];
-  expires_at: number;
-  expires_in?: number;
+  expires_in: number;
   relayUnavailable?: boolean;
   iceServers?: RTCIceServer[];
   rtpCapabilities: types.RtpCapabilities;
@@ -86,7 +85,7 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
     await adapters.expand(reply);
     if (!isCurrent()) return;
     if (!subscribed && reply.actions.includes('subscribe')) await adapters.restoreSubscriptions(reply);
-    if (isCurrent()) adapters.schedule(reply.expires_at);
+    if (isCurrent()) adapters.schedule(reply.expires_in);
   } catch (error) {
     if (isCurrent()) adapters.close(error);
     throw error;

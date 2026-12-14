@@ -193,7 +193,6 @@ type JoinReply = {
   roomVideoCodecs: string[];
   separateReceiveKinds?: boolean;
   producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean; paused: boolean }[];
-  expires_at: number;
   expires_in: number;
   actions: string[];
   connection: string;
@@ -202,7 +201,6 @@ type JoinReply = {
 };
 type RenewReply = {
   renewed: true;
-  expires_at: number;
   expires_in: number;
   actions: string[];
   connection: string;
@@ -1587,7 +1585,6 @@ export async function start(
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
                   roomVideoCodecs: [...room.videoCodecs],
                   producers: [],
-                  expires_at: g.exp,
                   expires_in: grantExpiresIn(g.exp),
                   actions: g.actions,
                   connection: g.connection,
@@ -1807,7 +1804,7 @@ export async function start(
                   });
                   connectionLog("authority_renewed", peer);
                   peer.defaultVideos=defaultRecord(room,peer);
-                  const renewResult:RenewReply = {renewed:true,expires_at:g.exp,expires_in:grantExpiresIn(g.exp),actions:g.actions,connection:g.connection,
+                  const renewResult:RenewReply = {renewed:true,expires_in:grantExpiresIn(g.exp),actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,roomVideoCodecs:[...room.videoCodecs],
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:room.stageSent,
                     memberCount:room.peers.size,

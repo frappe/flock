@@ -129,8 +129,7 @@ function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
 type JoinedProducer = {id: string; kind?: unknown; source?: unknown; connection?: string; expected?: boolean; paused?: boolean};
 type JoinedPayload = {
   actions?: string[];
-  expires_at: number;
-  expires_in?: number;
+  expires_in: number;
   relayUnavailable?: boolean;
   iceServers?: RTCIceServer[];
   rtpCapabilities: types.RtpCapabilities;
@@ -910,9 +909,8 @@ export class Call {
   private pendingProducerCloses = new Set<string>();
   private pendingConsumerCloses = new Set<string>();
   private authorityDeadline = 0;
-  private authorityDeadlineFrom(reply: {expires_at: number; expires_in?: number}) {
-    if (typeof reply.expires_in === "number" && Number.isFinite(reply.expires_in)) return performance.now() + reply.expires_in * 1000;
-    return reply.expires_at ? performance.now() + reply.expires_at * 1000 - Date.now() : 0;
+  private authorityDeadlineFrom(reply: {expires_in: number}) {
+    return performance.now() + reply.expires_in * 1000;
   }
   private renewalTimer?: ReturnType<typeof setTimeout>;
   private renewing?: Promise<void>;

@@ -15,7 +15,7 @@ test('a join budget that expires after the call is joined resolves the join inst
   server.on('connection', ws => ws.on('message', raw => {
     const {id, method} = JSON.parse(decodeRawData(raw));
     if (method === 'join') ws.send(JSON.stringify({id, result: {actions: ['subscribe'], connection: 'newcomer', session: 'session', incarnation: 1,
-      expires_at: Math.floor(Date.now() / 1000) + 300, producers: [{id: 'speaker', kind: 'audio', connection: 'other'}]}}));
+      expires_in: 300, producers: [{id: 'speaker', kind: 'audio', connection: 'other'}]}}));
     else ws.send(JSON.stringify({id, result: {}}));
   }));
   const call = new Call();

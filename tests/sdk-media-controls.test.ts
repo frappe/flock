@@ -84,7 +84,7 @@ test('preview parity, deviceStorage persistence, L1T3 Chromium vs Firefox120 cam
   assert.deepEqual(['audio' in gdm[1]!, fxScreen.length, fxScreen.every(e => !('scalabilityMode' in e))], [false, 2, true]);
 });
 test('registerPublications, resume batching, preloadMedia cap, in-flight lobbyWake, and TransportLifecycle cleanup', async t => {
-  const call = new Call(), resumePayloads: unknown[] = [], joinedReply = {connection: 'me', expires_at: 9999999999, rtpCapabilities: {}, actions: [], session: 's', incarnation: 1};
+  const call = new Call(), resumePayloads: unknown[] = [], joinedReply = {connection: 'me', expires_in: 300, rtpCapabilities: {}, actions: [], session: 's', incarnation: 1};
   internals(call).registerPublications([{id: 'pub-1', kind: 'audio', source: 'mic', paused: true}]);
   internals(call).registerPublications([{id: 'pub-1', kind: 'audio', source: 'mic'}], false); assert.equal(call.getPublications()[0]?.paused, true);
   internals(call).registerPublications([{id: 'pub-1', kind: 'audio', source: 'mic'}], true); assert.equal(call.getPublications()[0]?.paused, false);
@@ -171,7 +171,7 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
   const sync = new Call(); const rpcs: Array<[string, Record<string, unknown>]> = [];
   Reflect.set(sync, 'state', 'connected'); t.mock.method(sync, 'preloadMedia', (async () => {}) as never);
   internals(sync).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => ({}), createRecvTransport: () => Object.assign(new EventEmitter(), {id: 'recv', direction: 'recv', closed: false, observer: new EventEmitter(), close() {}}), rtpCapabilities: {codecs: [{mimeType: 'video/VP9'}]}} as never);
-  t.mock.method(sync as never, 'request' as never, (async (m: string, d: Record<string, unknown>) => (rpcs.push([m, d]), m === 'join' ? {connection: 'me', expires_at: 9999999999, rtpCapabilities: {codecs: [{mimeType: 'video/VP9'}]}, actions: ['subscribe'], session: 's', incarnation: 1} : m === 'createTransport' ? {id: 'recv', iceParameters: {}, iceCandidates: [], dtlsParameters: {}} : {})) as never);
+  t.mock.method(sync as never, 'request' as never, (async (m: string, d: Record<string, unknown>) => (rpcs.push([m, d]), m === 'join' ? {connection: 'me', expires_in: 300, rtpCapabilities: {codecs: [{mimeType: 'video/VP9'}]}, actions: ['subscribe'], session: 's', incarnation: 1} : m === 'createTransport' ? {id: 'recv', iceParameters: {}, iceCandidates: [], dtlsParameters: {}} : {})) as never);
   await sync.join({token: 't', project: 'p', room: 'r', session: 's', incarnation: 1});
   assert.deepEqual([rpcs.find(([m]) => m === 'join')?.[1]?.codecNegotiation, 'recvRtpCapabilities' in (rpcs.find(([m]) => m === 'join')?.[1] ?? {}), rpcs.some(([m]) => m === 'setReceiveCapabilities')], [1, false, true]);
   await sync.leave();
