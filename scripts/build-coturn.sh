@@ -7,7 +7,7 @@ BUILD=$(mktemp -d "${TURN_BUILD_PARENT:-/dev/shm}/flock-turn-build.XXXXXXXX")
 trap 'rm -rf -- "$BUILD"' EXIT
 export TURN_BUILD_DIR="$BUILD"
 mkdir -p .dev/sources "$PREFIX" "$PREFIX/bin"
-export PATH="$HOME/.local/bin:$HOME/.local/opt/system/bin:$PATH"
+export PATH="${HOME:+$HOME/.local/bin:$HOME/.local/opt/system/bin:}$PATH"
 use_system_openssl="${TURN_USE_SYSTEM_OPENSSL:-0}"
 [[ "$use_system_openssl" == 1 ]] || use_system_openssl=0
 export TURN_SKIP_SOURCES=""
@@ -25,7 +25,7 @@ for(const s of JSON.parse(readFileSync('scripts/turn-sources.json'))){
  execFileSync('tar',['xf',f,'-C',process.env.TURN_BUILD_DIR],{stdio:'inherit'});
 }
 JS
-export LD_LIBRARY_PATH="$PREFIX/lib:$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$PREFIX/lib${HOME:+:$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu}:${LD_LIBRARY_PATH:-}"
 export CC="${CC:-gcc}" CXX="${CXX:-g++}"
 export PKGCONFIG="${PKGCONFIG:-$(command -v pkg-config)}"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
