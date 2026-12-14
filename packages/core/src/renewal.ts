@@ -6,6 +6,7 @@ type SenderRepair = {done: Promise<void>; renewed: boolean};
 export type MediaRenewalReply = {
   actions: string[];
   expires_at: number;
+  server_time?: number;
   relayUnavailable?: boolean;
   iceServers?: RTCIceServer[];
   rtpCapabilities: types.RtpCapabilities;

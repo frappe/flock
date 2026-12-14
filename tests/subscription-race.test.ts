@@ -28,6 +28,7 @@ type CallInternals = {
   dispose: () => void;
   subscriptionEvictions: Map<string, number>;
   scheduleRenewal: (expires: number) => void;
+  observeServerTime: (serverTime: unknown) => void;
   authorityExpires: number;
   renewalTimer: ReturnType<typeof setTimeout>;
 };
@@ -744,4 +745,14 @@ test('renewal keeps the authority expiry while signaling is resuming', () => {
   internals(call).scheduleRenewal.call(call, expires);
   assert.equal(internals(call).authorityExpires, expires);
   clearTimeout(internals(call).renewalTimer);
+});
+
+test('renewal uses the gateway clock when the browser clock is behind', (t) => {
+  const call = new Call({recovery: {freshGrant: async () => ({token: 'fresh'})}} as never);
+  const delays: number[] = [];
+  t.mock.method(globalThis, 'setTimeout', ((_: () => void, delay: number) => { delays.push(delay); return 0; }) as never);
+  const serverNow = Date.now() + 120_000;
+  internals(call).observeServerTime.call(call, serverNow);
+  internals(call).scheduleRenewal.call(call, Math.floor(serverNow / 1000) + 300);
+  assert.ok(delays[0] < 280_000, `renewal scheduled after ${delays[0]} ms`);
 });

@@ -130,6 +130,7 @@ type JoinedProducer = {id: string; kind?: unknown; source?: unknown; connection?
 type JoinedPayload = {
   actions?: string[];
   expires_at: number;
+  server_time?: number;
   relayUnavailable?: boolean;
   iceServers?: RTCIceServer[];
   rtpCapabilities: types.RtpCapabilities;
@@ -909,6 +910,11 @@ export class Call {
   private pendingProducerCloses = new Set<string>();
   private pendingConsumerCloses = new Set<string>();
   private authorityExpires = 0;
+  private serverClockOffset = 0;
+  private serverNow() { return Date.now() + this.serverClockOffset; }
+  private observeServerTime(serverTime: unknown) {
+    if (typeof serverTime === "number" && Number.isFinite(serverTime)) this.serverClockOffset = serverTime - Date.now();
+  }
   private renewalTimer?: ReturnType<typeof setTimeout>;
   private renewing?: Promise<void>;
   private retained = new Map<Source, MediaStreamTrack>();
@@ -1496,7 +1502,7 @@ export class Call {
           if(initialDemand)joinPayload.initialReceiverDemand=initialDemand;
           if(eagerTransports)joinPayload.eagerTransports=eagerTransports;
           if(this.options.recovery)joinPayload.signalingContinuity=1;
-          joined=await this.request<JoinedPayload>("join",joinPayload,Math.max(1,deadline-performance.now()));break;
+          joined=await this.request<JoinedPayload>("join",joinPayload,Math.max(1,deadline-performance.now()));this.observeServerTime(joined.server_time);break;
         }
         catch(e){
           if(e instanceof FinchError&&e.code==='lobby_waiting'&&options.lobbyProtocol===1){
@@ -1624,7 +1630,7 @@ export class Call {
     if (!this.options.recovery || !expires) return;
     this.authorityExpires = expires;
     if (this.resumingSignal) return;
-    const remaining = expires * 1000 - Date.now();
+    const remaining = expires * 1000 - this.serverNow();
     const advance = this.resumeKey ? 80_000 : 30_000;
     const delay = retryDelay ?? remaining - Math.min(advance, remaining / 2) - Math.random()*Math.min(10000, remaining / 4);
     this.renewalTimer = setTimeout(() => {
@@ -1632,7 +1638,7 @@ export class Call {
         if (this.state !== "joined" || this.resumingSignal) return;
         if (error instanceof AuthorizationError && !["replacement_unavailable", "grant_replayed"].includes(error.code)) {
           this.failAuthority(error);
-        } else if (this.resumeKey && this.authorityExpires * 1000 > Date.now()) {
+        } else if (this.resumeKey && this.authorityExpires * 1000 > this.serverNow()) {
           this.rememberReportError(error);
           this.scheduleRenewal(this.authorityExpires, Math.min(4000, Math.max(250, (retryDelay ?? 125) * 2)));
         } else if (!this.isRelayRefreshFailure(error)) {
@@ -1673,6 +1679,7 @@ export class Call {
     if (generation !== this.generation) return;
     const replyPolicy=this.renewReplyPolicy??this.policyEvents;
     this.renewReplyPolicy=undefined;
+    this.observeServerTime(renewed.server_time);
     this.authorityExpires = renewed.expires_at;
     this.applyRoomCodecs(renewed.roomVideoCodecs, generation, true);
     this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();
