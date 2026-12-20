@@ -54,6 +54,9 @@ const closureCodes = new Map<string, string>([
 function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
+function unrefTimer(timer: unknown): void {
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') timer.unref();
+}
 function errorCode(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
     ? error.code
@@ -1887,7 +1890,7 @@ export class Call {
       if(batch)batch.push({options,resolve,reject});else this.consumeBatch.set(recv,[{options,resolve,reject}]);
       if(!this.consumeBatchTimers.has(recv)){
         const timer=setTimeout(()=>{this.consumeBatchTimers.delete(recv);this.flushConsumeBatch(recv);},300);
-        timer.unref?.();
+        unrefTimer(timer);
         this.consumeBatchTimers.set(recv,timer);
       }
       if((this.consumeRequestsInFlight.get(recv)??0)===0)this.flushConsumeBatch(recv);
@@ -1923,7 +1926,7 @@ export class Call {
       this.evictionTimers.delete(id);
       if(this.resubscribable(id,kind,generation,recv))this.queuePublication({id,connection,expected:true});
     },250*(evictions-2));
-    timer.unref?.();
+    unrefTimer(timer);
     this.evictionTimers.set(id,timer);
   }
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {

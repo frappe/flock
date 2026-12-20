@@ -3,9 +3,16 @@ import {execFileSync, spawn} from 'node:child_process';
 import {copyFileSync, readFileSync, watch, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {cleanDir, findBun, stripAotFiles} from './bun-tool.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tsc = resolve(root, 'node_modules/.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+const bun = findBun();
+const sdkEntries = {
+  core: ['packages/core/src/index.ts'],
+  react: ['packages/react/src/index.ts', 'packages/react/src/ui.ts'],
+  vue: ['packages/vue/src/index.ts', 'packages/vue/src/ui.ts'],
+};
 const tiers = [['core'], ['react', 'vue']];
 const packages = tiers.flat();
 const styled = ['react', 'vue'];
@@ -32,7 +39,24 @@ const writeVersionModule = version => {
 
 async function build() {
   writeVersionModule(readManifest('core').version);
-  for (const tier of tiers) await Promise.all(tier.map(name => run(tsc, ['-p', `packages/${name}`])));
+  for (const tier of tiers) await Promise.all(tier.map(async name => {
+    const outDir = resolve(root, 'packages', name, 'dist');
+    cleanDir(outDir);
+    if (!bun) return run(tsc, ['-p', `packages/${name}`]);
+    await run(bun, ['check', '-p', `packages/${name}`], {stdio: ['ignore', 'ignore', 'inherit']});
+    await run(bun, [
+      'build',
+      ...sdkEntries[name],
+      `--outdir=packages/${name}/dist`,
+      '--target=browser',
+      '--format=esm',
+      '--packages=external',
+      '--sourcemap=linked',
+      '--dts',
+      ...(sdkEntries[name].length > 1 ? ['--splitting'] : []),
+    ], {stdio: ['ignore', 'ignore', 'inherit']});
+    stripAotFiles(outDir);
+  }));
   styled.forEach(copyStyle);
 }
 
