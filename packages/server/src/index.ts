@@ -1,5 +1,4 @@
 import {openCaptureDecoder} from './transcription/decoder.js';
-import {runDecoderWorker} from './transcription/decoder-worker.js';
 import {opusEncoder} from './transcription/opus.js';
 import {RtpTap} from './captions/rtp-tap.js';
 import {acceptRecorder,type RecorderHandle} from './recording/receiver.js';
@@ -2262,6 +2261,7 @@ if (
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
   if (process.argv[2] === '--decoder-worker') {
+    const {runDecoderWorker} = await import('./transcription/decoder-worker.js');
     await runDecoderWorker(process.argv[3], process.argv[4]);
     process.exit(0);
   }
