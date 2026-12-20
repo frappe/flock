@@ -1,6 +1,6 @@
-import {fork} from 'node:child_process';
+import {fork,spawn} from 'node:child_process';
 import {resolve} from 'node:path';
-import {repoRoot} from '../paths.js';
+import {embedded,repoRoot} from '../paths.js';
 
 const MAX_PENDING_BYTES=96_000;
 
@@ -8,8 +8,10 @@ export async function openCaptureDecoder(
  payloadType:number,ffmpeg:string,frame:(pcm:Buffer)=>void,lost:()=>void,signal:AbortSignal,
 ){
  signal.throwIfAborted();
- const child=fork(resolve(repoRoot,'packages/server/dist/transcription/decoder-worker.js'),
-  [String(payloadType),ffmpeg],{serialization:'advanced',stdio:['ignore','ignore','ignore','ipc'],execArgv:[]});
+ const child=embedded
+  ? spawn(process.execPath,['--decoder-worker',String(payloadType),ffmpeg],{serialization:'advanced',stdio:['ignore','ignore','ignore','ipc']})
+  : fork(resolve(repoRoot,'packages/server/dist/index.js'),
+    ['--decoder-worker',String(payloadType),ffmpeg],{serialization:'advanced',stdio:['ignore','ignore','ignore','ipc'],execArgv:[]});
  let pending=0,ended=false,ready=false;
  const close=()=>{
   if(ended)return;

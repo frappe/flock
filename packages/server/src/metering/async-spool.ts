@@ -1,7 +1,6 @@
 import {existsSync} from 'node:fs';
-import {dirname, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {Worker,type WorkerOptions} from 'node:worker_threads';
+import {embedded} from '../paths.js';
 import type {Spool} from './spool.js';
 import type {FlushBatchSender, MeteringSample, NextBatch, RetirementCursor} from './types.js';
 
@@ -31,13 +30,14 @@ function envMs(name: string, fallback: number, min: number): number {
   return Number.isFinite(parsed) && parsed >= min ? parsed : fallback;
 }
 
-function workerScriptPath() {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const sibling = resolve(here, 'spool-worker.js');
-  if (existsSync(sibling)) return sibling;
-  const dist = resolve(here, '../../dist/metering/spool-worker.js');
-  if (existsSync(dist)) return dist;
-  throw new Error(`Compiled metering spool worker not found at ${sibling} or ${dist}`);
+function createDefaultSpoolWorker(workerOptions: WorkerOptions): Worker {
+  const sibling = new URL('./spool-worker.js', import.meta.url);
+  if (embedded || existsSync(sibling)) return new Worker(sibling, workerOptions);
+  const bundled = new URL('./metering/spool-worker.js', import.meta.url);
+  if (existsSync(bundled)) return new Worker(bundled, workerOptions);
+  const dist = new URL('../../dist/metering/spool-worker.js', import.meta.url);
+  if (existsSync(dist)) return new Worker(dist, workerOptions);
+  throw new Error(`Compiled metering spool worker not found at ${sibling.href}, ${bundled.href}, or ${dist.href}`);
 }
 
 export class AsyncSpool {
@@ -57,7 +57,7 @@ export class AsyncSpool {
   private readonly restartBaseMs: number;
   private readonly callTimeoutMs: number;
   private readonly readyTimeoutMs: number;
-  private readonly workerScript: string;
+  private readonly workerScript?: string;
   private restartTimer?: ReturnType<typeof setTimeout>;
   private respawning = false;
   private workerEpoch = 0;
@@ -72,7 +72,7 @@ export class AsyncSpool {
     this.dbPath = path;
     this.maxPending = maxPending;
     this.limits = limits;
-    this.workerScript = options.workerScript ?? workerScriptPath();
+    this.workerScript = options.workerScript;
     this.restartBaseMs = envMs('FLOCK_SPOOL_RESTART_MS', 1000, 50);
     this.restartDelayMs = this.restartBaseMs;
     this.callTimeoutMs = options.callTimeoutMs ?? envMs('FLOCK_SPOOL_CALL_TIMEOUT_MS', 15_000, 500);
@@ -136,7 +136,9 @@ export class AsyncSpool {
       workerData: {path: this.dbPath, maxPending: this.maxPending, limits: this.limits, recover: !isRespawn},
     };
     if (execArgv.length !== process.execArgv.length) workerOptions.execArgv = execArgv;
-    const worker = new Worker(this.workerScript, workerOptions);
+    const worker = this.workerScript
+      ? new Worker(this.workerScript, workerOptions)
+      : createDefaultSpoolWorker(workerOptions);
     this.worker = worker;
     const readyPromise = this.awaitReply<void>(
       0, epoch, worker, this.readyTimeoutMs, 'metering_spool_ready_timeout',

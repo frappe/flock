@@ -1,4 +1,5 @@
 import {openCaptureDecoder} from './transcription/decoder.js';
+import {runDecoderWorker} from './transcription/decoder-worker.js';
 import {opusEncoder} from './transcription/opus.js';
 import {RtpTap} from './captions/rtp-tap.js';
 import {acceptRecorder,type RecorderHandle} from './recording/receiver.js';
@@ -2260,6 +2261,10 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
+  if (process.argv[2] === '--decoder-worker') {
+    await runDecoderWorker(process.argv[3], process.argv[4]);
+    process.exit(0);
+  }
   const startOptions: StartOptions = {};
   if (process.argv.includes('--fixture-ports')) {
     startOptions.rtcPort = Number(process.env.RTC_PORT);

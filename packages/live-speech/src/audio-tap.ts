@@ -1,9 +1,13 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {createSocket} from 'node:dgram';
 import {existsSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const pdeathsigExec = (() => {
+  if (import.meta.url.includes('/$bunfs/') || import.meta.url.includes('/~BUN/')) {
+    return resolve(process.env.FLOCK_ROOT ? resolve(process.env.FLOCK_ROOT) : process.cwd(), 'packages/live-speech/dist/pdeathsig-exec');
+  }
   const built = fileURLToPath(new URL('./pdeathsig-exec', import.meta.url));
   return existsSync(built) ? built : fileURLToPath(new URL('../dist/pdeathsig-exec', import.meta.url));
 })();
