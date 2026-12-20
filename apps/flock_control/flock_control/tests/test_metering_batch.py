@@ -71,6 +71,8 @@ def test_larger_batch_keeps_exact_retry_and_stops_at_first_rejection():
     assert len(result['results']) == 128
     assert sum(int(r['quantity']) for r in result['results']) == 12800
     assert accept_batch(dict(checkpoints=rows)) == result
+    next_row = {**b, 'sequence': '129', 'cumulative': '12900'}
+    assert accept_batch(dict(checkpoints=[next_row]))['results'][0]['quantity'] == '100'
     changed = [{**rows[0], 'cumulative': '101'}, *rows[1:]]
     assert accept_batch(dict(checkpoints=changed)) == dict(results=[], error=dict(code='operation_conflict'))
     from flock_control.authority.operations import ControlError

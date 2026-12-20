@@ -97,11 +97,15 @@ def _prefetch(checkpoints, cache):
         cache[('generation',row.name)]=True; cache[('generation_doc',row.name)]=row
     if gids:
         marks=','.join(['%s']*len(gids))
-        previous=frappe.db.sql(f"""SELECT usage_generation,sequence,cumulative,window_end,disposition,reason FROM (
-            SELECT usage_generation,sequence,cumulative,window_end,disposition,reason,
-             ROW_NUMBER() OVER (PARTITION BY usage_generation ORDER BY CAST(sequence AS UNSIGNED) DESC) AS position
+        heads=frappe.db.sql(f"""SELECT usage_generation,MAX(CAST(sequence AS UNSIGNED))
             FROM `tabUsage Ledger Entry` WHERE usage_generation IN ({marks})
-           ) AS ranked WHERE position=1""",tuple(gids),as_dict=True)
+            GROUP BY usage_generation""",tuple(gids))
+        previous=[]
+        if heads:
+            pairs=','.join(['(%s,%s)']*len(heads))
+            previous=frappe.db.sql(f"""SELECT usage_generation,sequence,cumulative,window_end,disposition,reason
+                FROM `tabUsage Ledger Entry` WHERE (usage_generation,sequence) IN ({pairs})""",
+                tuple(value for gid,seq in heads for value in (gid,str(seq))),as_dict=True)
         for row in previous: cache[('previous',row.usage_generation)]=[row]
     for name in names: cache[('quarantine',name)]=[]
     if names:
