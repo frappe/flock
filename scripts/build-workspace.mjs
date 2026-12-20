@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import {spawn} from 'node:child_process';
+import {rmSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {bunBuildArgs, bunSpecs, findBun, stripAotFiles} from './bun-tool.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tsc = resolve(root, 'node_modules/.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+const bun = findBun();
 
 const tiers = [
   ['packages/processing-protocol', 'packages/core', 'packages/server-sdk', 'workers/recording'],
@@ -20,13 +23,22 @@ const compile = (cmd, args, label) => new Promise((done, fail) => {
   child.on('error', fail);
   child.on('close', code => {
     if (code === 0) {
-      if (output.trim()) process.stdout.write(output);
+      if (output.trim() && !bun) process.stdout.write(output);
       done();
     } else fail(new Error(`${label} failed with exit code ${code}\n${output}`));
   });
 });
 
-const build = dir => compile(tsc, ['-p', dir], `tsc -p ${dir}`);
+const build = async dir => {
+  const spec = bunSpecs[dir];
+  const outDir = resolve(root, dir, 'dist');
+  if (!spec.checkOnly) rmSync(outDir, {recursive: true, force: true});
+  if (!bun) return compile(tsc, ['-p', dir], `tsc -p ${dir}`);
+  await compile(bun, ['check', '-p', dir], `bun check -p ${dir}`);
+  if (spec.checkOnly) return;
+  await compile(bun, bunBuildArgs(dir, spec), `bun build ${dir}`);
+  stripAotFiles(outDir);
+};
 
 try {
   for (const tier of tiers) {

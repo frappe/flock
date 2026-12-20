@@ -1,4 +1,4 @@
-import { repoRoot } from '../paths.js';
+import { embedded, repoRoot } from '../paths.js';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -10,8 +10,12 @@ import type { types } from 'mediasoup';
 export {bootMs, coalescedWorkerDump, createAuthorizedStream} from './supervisor.js';
 const require = createRequire(import.meta.url);
 const library = dirname(require.resolve('mediasoup'));
-const { verifyMediasoupBindings }: { verifyMediasoupBindings(directory: string): void } =
-  require(resolve(repoRoot, 'scripts/verify-mediasoup-bindings.cjs'));
+const { verifyMediasoupBindings }: { verifyMediasoupBindings(directory: string): void } = embedded
+  ? require('../../../../scripts/verify-mediasoup-bindings.cjs')
+  : require(resolve(repoRoot, 'scripts/verify-mediasoup-bindings.cjs'));
+const mediasoupPin: { version: string; worker: { sha256: string } } = embedded
+  ? require('../../../../scripts/mediasoup-release.json')
+  : require(resolve(repoRoot, 'scripts/mediasoup-release.json'));
 
 let verifiedCache: { path: string; fingerprint: string } | undefined;
 
@@ -37,8 +41,12 @@ function statFingerprint(directory: string, workerPath: string): string {
 }
 
 export function verifyNative(): string {
-  const directory = resolve(library, '../..');
-  const path = resolve(directory, 'worker/out/Release/mediasoup-worker');
+  const directory = embedded
+    ? resolve(repoRoot, 'node_modules/mediasoup')
+    : resolve(library, '../..');
+  const path = process.env.MEDIASOUP_WORKER_BIN
+    ? resolve(process.env.MEDIASOUP_WORKER_BIN)
+    : resolve(directory, 'worker/out/Release/mediasoup-worker');
   if (verifiedCache && verifiedCache.path === path) {
     try {
       if (statFingerprint(directory, path) === verifiedCache.fingerprint) {
@@ -46,12 +54,11 @@ export function verifyNative(): string {
       }
     } catch {}
   }
-  const pin = JSON.parse(readFileSync(resolve(repoRoot, 'scripts/mediasoup-release.json'), 'utf8'));
-  if (mediasoup.version !== pin.version) {
+  if (mediasoup.version !== mediasoupPin.version) {
     throw new Error('Install the pinned upstream mediasoup package with scripts/install.sh');
   }
   verifyMediasoupBindings(directory);
-  if (createHash('sha256').update(readFileSync(path)).digest('hex') !== pin.worker.sha256) {
+  if (createHash('sha256').update(readFileSync(path)).digest('hex') !== mediasoupPin.worker.sha256) {
     throw new Error('Install the verified mediasoup worker with scripts/install.sh');
   }
   verifiedCache = { path, fingerprint: statFingerprint(directory, path) };

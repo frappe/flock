@@ -2260,6 +2260,11 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
+  if (process.argv[2] === '--decoder-worker') {
+    const {runDecoderWorker} = await import('./transcription/decoder-worker.js');
+    await runDecoderWorker(process.argv[3], process.argv[4]);
+    process.exit(0);
+  }
   const startOptions: StartOptions = {};
   if (process.argv.includes('--fixture-ports')) {
     startOptions.rtcPort = Number(process.env.RTC_PORT);

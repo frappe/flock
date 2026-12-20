@@ -92,3 +92,15 @@ test('the Opus encoder compresses a segment with the local ffmpeg',async t=>{
  assert.equal(opus.subarray(0,4).toString(),'OggS');
  assert.ok(opus.length<pcm.length/8,`${opus.length} bytes is not compressed`);
 });
+
+test('openCaptureDecoder forks the built server decoder worker and receives ready',async t=>{
+ const {existsSync}=await import('node:fs');
+ const {spawnSync}=await import('node:child_process');
+ const local=new URL('../.dev/captions/bin/ffmpeg',import.meta.url).pathname;
+ const ffmpeg=existsSync(local)?local:'ffmpeg';
+ if(ffmpeg==='ffmpeg'&&spawnSync('ffmpeg',['-version'],{stdio:'ignore'}).status!==0){t.skip('no ffmpeg');return;}
+ const {openCaptureDecoder}=await import('../packages/server/src/transcription/decoder.js');
+ const abort=new AbortController();
+ const decoder=await openCaptureDecoder(111,ffmpeg,()=>{},()=>{},abort.signal);
+ decoder.close();
+});

@@ -13,7 +13,7 @@ export async function observeSignalingTiming(context:BrowserContext){
      try{const m=JSON.parse(String(event.data));log(m.event?{event:m.event,id:m.data?.id??m.data?.producerId}:{event:'reply',id:m.id,method:this.methods.get(m.id),resourceId:m.result?.id,producerId:m.result?.producerId,error:m.error?.code});}catch{}
     });
    }
-   send(data:string|ArrayBufferLike|Blob|ArrayBufferView){
+   send(data:Parameters<WebSocket['send']>[0]){
     if(typeof data==='string')try{const m=JSON.parse(data);if(m.method){this.methods.set(m.id,m.method);log({event:'send',id:m.id,method:m.method,producerId:m.data?.producerId});}}catch{}
     return super.send(data);
    }

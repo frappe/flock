@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import type {types} from 'mediasoup';
-import {repoRoot} from '../paths.js';
+import {embedded, repoRoot} from '../paths.js';
 
 let bootAnchorUptime = -1;
 let bootAnchorPerf = 0;
@@ -206,7 +206,10 @@ export class AuthoritySupervisor {
 
   private constructor(private onFailure?: () => void) {
     const heartbeatTimeoutMs = configuredMs('FLOCK_WATCHDOG_HEARTBEAT_TIMEOUT_MS', defaultHeartbeatTimeoutMs, 1000, 30000);
-    this.heartbeatThread = new Worker(resolve(repoRoot, 'scripts/mediasoup-gateway-heartbeat.cjs'), {
+    const heartbeatWorker = embedded
+      ? new URL('../../../../scripts/mediasoup-gateway-heartbeat.cjs', import.meta.url)
+      : resolve(repoRoot, 'scripts/mediasoup-gateway-heartbeat.cjs');
+    this.heartbeatThread = new Worker(heartbeatWorker, {
       workerData: {
         python: process.env.FLOCK_WATCHDOG_PYTHON ?? 'python3',
         script: resolve(repoRoot, 'scripts/mediasoup-deadline-watchdog.py'),

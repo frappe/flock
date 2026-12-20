@@ -61,8 +61,7 @@
     "packages/server": {
       "entry": [
         "src/index.ts",
-        "src/metering/spool-worker.ts",
-        "src/transcription/decoder-worker.ts"
+        "src/metering/spool-worker.ts"
       ],
       "project": [
         "src/**/*.ts"
