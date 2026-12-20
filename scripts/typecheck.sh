@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-bun_bin=$(node --input-type=module -e "import {findBun} from './scripts/bun-tool.mjs'; process.stdout.write(findBun() ?? '');")
+bun_bin=$(node scripts/bun-tool.mjs)
 if [[ -n "$bun_bin" ]]; then
   exec "$bun_bin" check -p tsconfig.typecheck.json
 else

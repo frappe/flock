@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-bun_bin=$(node --input-type=module -e "import {findBun} from './scripts/bun-tool.mjs'; process.stdout.write(findBun() ?? '');")
+bun_bin=$(node scripts/bun-tool.mjs)
 if [[ -z "$bun_bin" ]]; then
   echo 'Bun 1.5+ is required for scripts/build-server-aot.sh' >&2
   exit 1

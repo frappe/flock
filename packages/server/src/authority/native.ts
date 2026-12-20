@@ -41,7 +41,7 @@ function statFingerprint(directory: string, workerPath: string): string {
 }
 
 export function verifyNative(): string {
-  const directory = embedded || library.includes('/$bunfs/')
+  const directory = embedded
     ? resolve(repoRoot, 'node_modules/mediasoup')
     : resolve(library, '../..');
   const path = process.env.MEDIASOUP_WORKER_BIN
