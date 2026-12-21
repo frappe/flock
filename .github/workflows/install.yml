@@ -38,11 +38,18 @@ jobs:
           sudo install -m 640 deploy/flock.env.example /etc/flock/flock.env
           sudo sed -i "s/^PUBLIC_IP=.*/PUBLIC_IP=$(hostname -I | awk '{print $1}')/" /etc/flock/flock.env
           sudo sed -i 's/^CONTROL_DB_BUFFER_POOL_SIZE=.*/CONTROL_DB_BUFFER_POOL_SIZE=256M/' /etc/flock/flock.env
+          echo 'FLOCK_QDISC_MAX_BURST=2048' | sudo tee -a /etc/flock/flock.env
       - name: Install
         run: sudo deploy/install.sh
       - name: Smoke test
         shell: sudo bash -euo pipefail {0}
         run: |
+          if burst=$(sysctl -n net.core.qdisc_max_burst 2>/dev/null); then
+            test "$burst" -ge 2048
+            grep -Fx "net.core.qdisc_max_burst = $burst" /etc/sysctl.d/99-flock.conf
+          else
+            test "$(grep -c qdisc_max_burst /etc/sysctl.d/99-flock.conf)" = 0
+          fi
           flockctl status
           flockctl wait
           flockctl project create smoke
