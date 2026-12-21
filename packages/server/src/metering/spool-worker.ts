@@ -34,13 +34,13 @@ parentPort.on('message', (msg: SpoolWorkerCall) => {
     let result: unknown;
     switch (msg.op) {
       case 'observeMany': {
-        const [samples, force, promptConnections] = msg.args;
-        spool.observeMany(samples, Boolean(force), new Set(promptConnections ?? []));
+        const [samples, force, promptConnections, changedConnections] = msg.args;
+        spool.observeMany(samples, Boolean(force), new Set(promptConnections), new Set(changedConnections));
         if (samples.length) lastWriteAt = Date.now();
         break;
       }
       case 'checkpoint': {
-        const changed = spool.checkpoint();
+        const changed = spool.checkpoint(msg.args[0]);
         if (changed) lastWriteAt = Date.now();
         break;
       }

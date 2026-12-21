@@ -45,12 +45,32 @@ test('state changes publish durable evidence without moving the native observati
  const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  let reads=0;
  const transport=Object.assign(new EventEmitter(),{id:'events',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{reads++;return [{bytesSent:1000}];}});
- const meter=await metering({call:(async(_:string,body:MeteringCallBody)=>({results:(body.checkpoints??[]).map(()=>({accepted:true}))})) as MeteringCall},'events');
+ const rows:MeteringCheckpoint[]=[];
+ const meter=await metering({call:(async(_:string,body:MeteringCallBody)=>{
+  rows.push(...(body.checkpoints??[]));
+  return {results:(body.checkpoints??[]).map(()=>({accepted:true}))};
+ }) as MeteringCall},'events');
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
   transport.emit('iceselectedtuplechange');transport.emit('icestatechange');transport.emit('dtlsstatechange');
   await delay(100);
   assert.equal(reads,0,'state events must not introduce earlier counter baselines or extra eligible duration');
+  const stable=Object.assign(new EventEmitter(),{id:'stable',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:52000},getStats:async()=>[{bytesSent:1000}]});
+  meter.track(stable as any,{project:'p',connection:'other',execution_generation:'g',jti:'other',exp:Math.ceil(Date.now()/1000)+60});
+  for(let i=0;i<7;i++){await delay(10);await meter.tick();}
+  transport.emit('iceselectedtuplechange');
+  await delay(10);await meter.tick();
+  for(let i=0;i<30 && rows.length<20;i++)await delay(50);
+  for(const leg of ['duration','sfu_egress']){
+   const count=(connection:string)=>rows.filter(r=>r.connection===connection && r.leg_type===leg).length;
+   assert.equal(count('c'),6,'flush staged and current '+leg+' on the changed connection');
+   assert.equal(count('other'),4,'keep batching '+leg+' after unrelated ICE changes');
+  }
+  await delay(10);await meter.tick();
+  await meter.checkpoint('c');
+  for(let i=0;i<30 && rows.length<22;i++)await delay(50);
+  assert.equal(rows.filter(r=>r.connection==='c').length,14,'flush both counters before ICE restart');
+  assert.equal(rows.filter(r=>r.connection==='other').length,8,'ICE restart must leave unrelated observations staged');
  }finally{await meter.close();if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
 

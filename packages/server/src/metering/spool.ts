@@ -136,7 +136,7 @@ export class Spool {
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
- observeMany(samples:MeteringSample[],force=false,promptConnections:ReadonlySet<string>=new Set()){
+ observeMany(samples:MeteringSample[],force=false,promptConnections:ReadonlySet<string>=new Set(),changedConnections:ReadonlySet<string>=new Set()){
   this.db.exec('BEGIN IMMEDIATE');
   try{
    let obsCount:number|undefined;
@@ -154,7 +154,7 @@ export class Spool {
     }
     const start=duration?body.window_start:(old?.checkpoint_start??sample.window_end);
     if(!duration)body.checkpoint_start=start;
-    if(force || (duration&&(body.observations?.length??0)>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
+    if(force || changedConnections.has(String(sample.connection)) || (duration&&(body.observations?.length??0)>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
      const {checkpoint_start:_checkpointStart,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
     }
     if(!prior){if((obsCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM observations')?.n??0)>=(this.limits.maxActive??10000))throw Error('metering_active_full');obsCount++;}
@@ -164,14 +164,15 @@ export class Spool {
   }catch(error){this.db.exec('ROLLBACK');throw error;}
   this.drainDeferred();
  }
- checkpoint(){return this.flushObservations(undefined,false);}
- private flushObservations(source?:string,retire=true){
+ checkpoint(connections?:string[]){return this.flushObservations(undefined,false,connections && new Set(connections));}
+ private flushObservations(source?:string,retire=true,connections?:ReadonlySet<string>){
   let changed=0;
   this.db.exec('BEGIN IMMEDIATE');
   try{
    const rows=this.rows<{identity:string;body:string}>(retire?"SELECT identity,body FROM observations":"SELECT identity,body FROM observations WHERE body!='null'");
    for(const row of rows){
     const body=row.body==='null'?null:this.parseSample(row.body);
+    if(connections && (!body?.connection || !connections.has(body.connection)))continue;
     const identityValues:unknown=JSON.parse(row.identity);
     const identitySource=Array.isArray(identityValues)?identityValues[1]:undefined;
     if(source && body?.source_id!==source && identitySource!==source)continue;

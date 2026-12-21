@@ -1852,7 +1852,7 @@ export async function start(
                   return {};
                 }
                 case "restartIce":
-                  await meter.checkpoint();
+                  await meter.checkpoint(peer.grant.connection);
                   return await ownTransport().transport.restartIce();
                 case "connectTransport":
                   await ownTransport().transport.connect({

@@ -9,8 +9,8 @@ type TimeoutEvent =
   | {event: 'metering_spool_ready_timeout'; timeoutMs: number}
   | {event: 'metering_spool_hang_timeout'; op: string; timeoutMs: number};
 export type SpoolWorkerCall =
-  | {id: number; op: 'observeMany'; args: [samples: MeteringSample[], force: boolean, promptConnections: string[]]}
-  | {id: number; op: 'checkpoint'; args: []}
+  | {id: number; op: 'observeMany'; args: [samples: MeteringSample[], force: boolean, promptConnections: string[], changedConnections: string[]]}
+  | {id: number; op: 'checkpoint'; args: [connections?: string[]]}
   | {id: number; op: 'finish'; args: [source: string]}
   | {id: number; op: 'complete'; args: [sample: MeteringSample]}
   | {id: number; op: 'nextBatch'; args: [maxBatch: number]}
@@ -235,11 +235,11 @@ export class AsyncSpool {
     return this.callDirect<T>(op, ...args);
   }
 
-  observeMany(samples: MeteringSample[], force = false, promptConnections: ReadonlySet<string> = new Set()) {
-    return this.call('observeMany', samples, force, [...promptConnections]);
+  observeMany(samples: MeteringSample[], force = false, promptConnections: ReadonlySet<string> = new Set(), changedConnections: string[] = []) {
+    return this.call('observeMany', samples, force, [...promptConnections], changedConnections);
   }
 
-  checkpoint() { return this.call('checkpoint'); }
+  checkpoint(connections?: string[]) { return this.call('checkpoint', connections); }
 
   finish(source: string) { return this.call('finish', source); }
 
