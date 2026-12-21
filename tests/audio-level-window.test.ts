@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {Worker} from 'node:worker_threads';
 import * as mediasoup from 'mediasoup';
 
+import {AUDIO_OBSERVER_INTERVAL_MS} from '../packages/server/src/execution.js';
+
 const pacedSender=`
  const {parentPort,workerData}=require('node:worker_threads');
  const {createSocket}=require('node:dgram');
@@ -11,10 +13,10 @@ const pacedSender=`
  socket.connect(workerData.port,'127.0.0.1',()=>{
   parentPort.once('message',()=>{
    const pause=new Int32Array(new SharedArrayBuffer(4)),began=Date.now(),sends=[];
-   for(let i=0;i<40;i++){
-    const packet=Buffer.alloc(23);packet[0]=0x90;packet[1]=111;packet.writeUInt16BE(i,2);packet.writeUInt32BE(i*960,4);packet.writeUInt32BE(234567,8);packet.writeUInt16BE(0xbede,12);packet.writeUInt16BE(1,14);packet[16]=0x10;packet[17]=0x8a;packet.set([0xf8,0xff,0xfe],20);
+   for(let i=0;i<(workerData.count??40);i++){
+    const packet=Buffer.alloc(23);packet[0]=0x90;packet[1]=111;packet.writeUInt16BE(i,2);packet.writeUInt32BE(i*48*(workerData.ptime??20),4);packet.writeUInt32BE(workerData.ssrc??234567,8);packet.writeUInt16BE(0xbede,12);packet.writeUInt16BE(1,14);packet[16]=0x10;packet[17]=0x8a;packet.set([0xf8,0xff,0xfe],20);
     socket.send(packet);sends.push(Date.now()-began);
-    Atomics.wait(pause,0,0,Math.max(0,began+(i+1)*20-Date.now()));
+    Atomics.wait(pause,0,0,Math.max(0,began+(i+1)*(workerData.ptime??20)-Date.now()));
    }
    parentPort.postMessage({type:'done',sends});socket.close();parentPort.close();
   });
@@ -51,17 +53,16 @@ for(const stall of [0,350])test(`native audio observations honor the ${interval}
  }finally{clearTimeout(block);clearTimeout(sourceTimeout);await sender?.terminate();worker.close();}
 });
 
-test('native audio observations emit reliably with 40 ms RTP under the 460 ms observer window',async()=>{
+for(const ptime of [40,60])test(`native audio observations emit reliably with ${ptime} ms RTP at the gateway interval`,async()=>{
  const worker=await mediasoup.createWorker({logLevel:'error'});
  let sender:Worker|undefined,sourceTimeout:ReturnType<typeof setTimeout>|undefined;
  try{
   const router=await worker.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]});
   const transport=await router.createPlainTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1'},rtcpMux:true,comedia:true});
-  const producer=await transport.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],headerExtensions:[{uri:'urn:ietf:params:rtp-hdrext:ssrc-audio-level',id:1}],encodings:[{ssrc:234568}],rtcp:{cname:'level-window-40'}}});
-  const observer=await router.createAudioLevelObserver({maxEntries:1,threshold:-80,interval:460});await observer.addProducer({producerId:producer.id});
+  const producer=await transport.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],headerExtensions:[{uri:'urn:ietf:params:rtp-hdrext:ssrc-audio-level',id:1}],encodings:[{ssrc:234568}],rtcp:{cname:`level-window-${ptime}`}}});
+  const observer=await router.createAudioLevelObserver({maxEntries:1,threshold:-80,interval:AUDIO_OBSERVER_INTERVAL_MS});await observer.addProducer({producerId:producer.id});
   const reports:number[]=[];observer.on('volumes',rows=>{if(rows.some(r=>r.producer.id===producer.id))reports.push(Date.now());});
-  const paced40=pacedSender.replace('for(let i=0;i<40;i++)','for(let i=0;i<30;i++)').replace('i*960','i*1920').replace('234567','234568').replace('(i+1)*20','(i+1)*40');
-  sender=new Worker(paced40,{eval:true,workerData:{port:transport.tuple.localPort}});
+  sender=new Worker(pacedSender,{eval:true,workerData:{port:transport.tuple.localPort,ptime,count:48,ssrc:234568}});
   let ready!:()=>void,readyFailed!:(error:Error)=>void,done!:(value:number[])=>void,failed!:(error:Error)=>void;let finished=false;
   const started=new Promise<void>((resolve,reject)=>{ready=resolve;readyFailed=reject;});
   const completed=new Promise<number[]>((resolve,reject)=>{done=resolve;failed=reject;});
@@ -73,7 +74,7 @@ test('native audio observations emit reliably with 40 ms RTP under the 460 ms ob
   await started;sender.postMessage('start');
   const sends=await completed;
   await worker.dump();
-  assert.equal(sends.length,30);
-  assert.ok(reports.length>=2,`only ${reports.length} observations in 1200ms`);
+  assert.equal(sends.length,48);
+  assert.ok(reports.length>=2,`only ${reports.length} observations in ${48*ptime}ms`);
  }finally{clearTimeout(sourceTimeout);await sender?.terminate();worker.close();}
 });
