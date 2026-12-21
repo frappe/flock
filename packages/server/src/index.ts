@@ -1,3 +1,4 @@
+import {AdmissionPacer} from './admission-pacer.js';
 import {openCaptureDecoder} from './transcription/decoder.js';
 import {opusEncoder} from './transcription/opus.js';
 import {RtpTap} from './captions/rtp-tap.js';
@@ -265,6 +266,8 @@ export async function start(
   const admissionConcurrency = options.testAdmissionConcurrency ?? Number(process.env.FLOCK_ADMISSION_CONCURRENCY ?? 8);
   if (!Number.isSafeInteger(admissionConcurrency) || admissionConcurrency < 1 || admissionConcurrency > 32)
     throw new Error("admissionConcurrency must be an integer from 1 to 32");
+  const pacer = new AdmissionPacer(Number(process.env.FLOCK_ADMISSION_PER_SECOND ?? 0), () =>
+    loopDelay.count ? loopDelay.percentile(99) > 100e6 : lagWindow.p99 > 100);
   const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.FLOCK_MAX_VISIBLE_CAMERAS ?? 16);
   if (!Number.isSafeInteger(maxVisibleCameras) || maxVisibleCameras < 1 || maxVisibleCameras > 49)
     throw new Error("maxVisibleCameras must be an integer from 1 to 49");
@@ -875,7 +878,7 @@ export async function start(
         if(!pool.authorityAvailable)res.statusCode=503;
         const {p50, p99, max, lifetimeMax, alarm} = readEventLoopLag();
         const eventLoopLagMs={p50, p99, max, lifetimeMax};
-        res.end(JSON.stringify({ status, ready, spoolAlive:mh.spoolAlive, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:mh, protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        res.end(JSON.stringify({ status, ready, spoolAlive:mh.spoolAlive, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, admission:{delayed:pacer.delayed,expired:pacer.expired}, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:mh, protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
       if (req.method === "GET" && req.url === "/v1/rtp-capabilities") {
@@ -1490,6 +1493,7 @@ export async function start(
               try{
                 await laneEnter(admissionKey);
                 try{
+                  if(!await pacer.enter(admissionStarted+750))throw new AuthError("room_busy","Admission pacing budget exceeded; retry with jitter");
                   if(ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));

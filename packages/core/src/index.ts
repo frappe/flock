@@ -345,6 +345,7 @@ export class Call {
     if (options.audioPtime !== undefined && options.audioPtime !== 20 && options.audioPtime !== 40 && options.audioPtime !== 60) throw new RangeError("audioPtime must be 20, 40 or 60");
   }
   onRoomCodecs?: (codecs: readonly string[]) => void;
+  private gatewayPtime: 40 | 60 = 40;
   private negotiatedVideoCodecs?: string[];
   private roomCodecsVersion = 0;
   private receiveCapsSent = false;
@@ -1525,6 +1526,8 @@ export class Call {
       if(joined.relayUnavailable===true && this.options.iceTransportPolicy==="relay" && joined.actions?.length!==0)
         throw new FinchError("turn_unavailable","TURN authority unavailable");
       this.resumeKey = typeof joined.signalingResumeKey === "string" ? joined.signalingResumeKey : undefined;
+      const opus = joined.rtpCapabilities?.codecs?.find(codec => codec.mimeType.toLowerCase() === 'audio/opus');
+      this.gatewayPtime = opus?.parameters?.ptime === 60 ? 60 : 40;
       this.receiveCapsSent = false; this.applyRoomCodecs(joined.roomVideoCodecs, generation, false);
       this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
@@ -2170,7 +2173,7 @@ export class Call {
       if (source === "screen") this.screenSimulcastActive = Boolean(screenOpts?.simulcast);
       const codecsVersionAtPlan = this.roomCodecsVersion;
       const produceOpts: types.ProducerOptions = {track, stopTracks: false, appData: muted ? {source, paused: true} : {source}};
-      if (source === "mic") produceOpts.codecOptions = {opusPtime: this.options.audioPtime ?? 60};
+      if (source === "mic") produceOpts.codecOptions = {opusPtime: this.options.audioPtime ?? this.gatewayPtime};
       if (source === "camera" || source === "screen") {
         const plan = selectVideoPublishPlan({source, preference: this.options.videoCodec ?? "auto", roomVideoCodecs: this.negotiatedVideoCodecs, sendCaps: this.transports.sendRtpCapabilities, handlerName: this.detectedHandlerName, screenSimulcast: Boolean(screenOpts?.simulcast)});
         produceOpts.encodings = plan.encodings; if (plan.codec) produceOpts.codec = plan.codec;

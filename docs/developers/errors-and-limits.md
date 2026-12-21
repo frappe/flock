@@ -108,6 +108,7 @@ Defaults for the local stack. Operators can change the configurable ones.
 | Participants per Room | 1,000 | `FLOCK_ROOM_PARTICIPANT_LIMIT` (2–1,000) |
 | Participants per Worker | 200 | `FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT` |
 | Concurrent admissions per Room | 8 | `FLOCK_ADMISSION_CONCURRENCY` (1–32) |
+| Gateway join starts per second | Disabled | `FLOCK_ADMISSION_PER_SECOND` (0–1000, halved under high event-loop lag) |
 | Forwarded cameras per receiver | 16 visible (`visibleCameraLimit`), plus personal pins (up to 49) and scoped recorder demand | `FLOCK_MAX_VISIBLE_CAMERAS` |
 | Automatic renewal | 30 s before expiry (halfway for grants shorter than that) | grant `ttl` |
 | Recovery deadline | 60 s (70 s for gateway takeover) | `recovery.reconnectBudgetMs` |

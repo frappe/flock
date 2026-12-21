@@ -40,3 +40,15 @@ The managed TURN defaults budget 12 allocations per credential and 12,000 total.
 The default UDP relay range is 20000–32000, below Linux’s default ephemeral
 range starting at 32768. A smaller configured range can reduce
 the concurrent relay allocation budget.
+
+## Gateway join pacing
+
+`FLOCK_ADMISSION_PER_SECOND` accepts 0–1000. Zero disables pacing by default. A positive value spaces join starts across all rooms on one gateway, after per-room admission and before grant inspection. At 40, starts are at least 25 ms apart. When gateway event-loop p99 exceeds 100 ms the spacing doubles. A delayed timer starts at most one join before waiting again. This signal does not measure NIC congestion.
+
+The per-room lane and gateway queue share the existing 750 ms wait budget. A join that cannot start in time receives `room_busy` and can retry with the same proof. Health reports cumulative pacing counters in `admission.delayed` and `admission.expired`. A delayed request can subsequently expire. These counters exclude per-room lane timeouts.
+
+## Opus packet duration
+
+`FLOCK_OPUS_PTIME_MS` accepts 40 (default) or 60. The gateway advertises the preference through the Opus router capability. Updated Finch clients use that preference when publishing microphones unless the caller explicitly chooses `audioPtime` of 20, 40 or 60. Missing preferences fall back to 40. Verify browser packet rates before relying on savings.
+
+The two audio observers always use 700 ms windows staggered by 350 ms to support mixed packet durations. This can delay speaker changes even at 40 ms. See ADR 0057 for latency and loss tradeoffs.
