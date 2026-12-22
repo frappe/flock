@@ -331,7 +331,7 @@ PY
   rollback)
     previous=$(readlink "$PREFIX/previous" 2>/dev/null) || { echo 'No previous release' >&2; exit 1; }
     [[ -f "$previous/.complete" ]] || { echo "$previous is not a complete release" >&2; exit 1; }
-    systemctl stop 'flock-captions@*.service'
+    [[ -f "$previous/deploy/systemd/flock-captions@.service" ]] || systemctl stop 'flock-captions@*.service'
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
   logs)

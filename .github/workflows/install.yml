@@ -105,6 +105,10 @@ jobs:
             journalctl -u "flock-captions@$n" --no-pager | grep -q 'Live speech worker ready'
           done
           sudo -u flock /opt/flock/current/.dev/captions/bin/ffmpeg -version | head -1
+          tr '\0' '\n' <"/proc/$(systemctl show -p MainPID --value flock-gateway)/environ" | grep -qx FLOCK_PROCESSING_POOL=captions
+          printf 'two\nlines\n' >/etc/flock/stt-key
+          if /opt/flock/current/deploy/install.sh; then echo 'Installed with crashing caption workers' >&2; exit 1; fi
+          echo stand-in >/etc/flock/stt-key
           sed -i 's/^STT_URL=/# STT_URL=/' /etc/flock/flock.env
           /opt/flock/current/deploy/install.sh
           test -z "$(systemctl list-units --plain --no-legend --state=active 'flock-captions@*')"
@@ -121,6 +125,7 @@ jobs:
           readlink /opt/flock/current | grep -q '/releases/source-'
           sudo flockctl upgrade --source "$archive"
           test "$(ls /opt/flock/releases | wc -l)" = 2
+          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
           sudo flockctl rollback
           test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
           rm -rf "$archive"

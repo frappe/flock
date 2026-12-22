@@ -94,6 +94,7 @@ switch_to() {
 configure_captions() {
   local key=$STATE/data/processing-workers/captions n
   systemctl stop 'flock-captions@*.service'
+  systemctl reset-failed 'flock-captions@*.service'
   rm -f /etc/systemd/system/flock.target.wants/flock-captions@*.service
   systemctl daemon-reload
   [[ -n "${STT_URL:-}" ]] || return 0
@@ -111,6 +112,17 @@ start_captions() {
   [[ -n "${STT_URL:-}" ]] || return 0
   for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do systemctl start "flock-captions@$n.service"; done
 }
+check_captions() {
+  local n unit
+  [[ -n "${STT_URL:-}" ]] || return 0
+  sleep 3
+  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
+    unit=flock-captions@$n.service
+    if ! systemctl is-active --quiet "$unit" || [[ "$(systemctl show -p NRestarts --value "$unit")" != 0 ]]; then
+      die "$unit did not stay up; see journalctl -u $unit"
+    fi
+  done
+}
 restart_app() {
   configure_captions
   systemctl restart flock-redis.service flock-control.service
@@ -118,8 +130,7 @@ restart_app() {
   start_captions
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
-  [[ -z "$(systemctl list-units --plain --no-legend --state=activating 'flock-captions@*')" ]] ||
-    die 'caption workers did not stay up; see journalctl -u "flock-captions@*"'
+  check_captions
 }
 drain_gateway() {
   systemctl is-active --quiet flock-gateway.service || return 0
