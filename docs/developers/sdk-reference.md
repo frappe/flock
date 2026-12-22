@@ -27,9 +27,9 @@ const call = new Call({ /* options, see below */ });
 | `videoCodec` | `"auto" \| "vp9" \| "av1" \| "h264" \| "vp8"` | `"auto"` | Preferred video codec. Uses VP8 when the browser or the room can't use it |
 | `onRtpSender` | `(sender: RTCRtpSender, {source}) => void` | none | Runs for each new sender before any media is sent, again after a reconnect or republish. See [Transforming media](#transforming-media) |
 | `onRtpReceiver` | `(receiver: RTCRtpReceiver, {producerId, kind, connection}) => void` | none | Runs for each new receiver before any media arrives, again after a reconnect or resubscribe |
-| `recovery.freshGrant` | `(reason: "reconnect" \| "renew", signal?) => Promise<JoinGrant>` | none | Enables automatic renewal and reconnection. Must return a **new** grant from your backend for the same session each time |
+| `recovery.freshGrant` | `(reason: "reconnect" \| "renew", signal?) => Promise<JoinGrant>` | none | Enables automatic renewal and reconnection. Must return a **new** grant from your backend for the same session each time. If the grant has a `signaling_url`, Finch reconnects to it |
 | `recovery.recapture` | boolean | `false` | Consent to reacquire mic/camera after a reconnect. Screen share is never recaptured |
-| `recovery.reconnectBudgetMs` | positive integer | 60,000 | Deadline for one recovery attempt |
+| `recovery.reconnectBudgetMs` | positive integer | 90,000 | Deadline for one recovery attempt |
 
 Without `recovery`, a call ends when its grant's authority expires (at most five minutes) or when signaling drops. Set `recovery` for any call that can run longer than the grant TTL. See [SDK lifecycle and authority](../specs/stability-sdk-lifecycle.md) for the full recovery and renewal contract.
 
