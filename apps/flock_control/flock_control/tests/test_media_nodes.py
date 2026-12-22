@@ -75,6 +75,9 @@ def test_turning_placement_off_and_on_follows_the_running_node(placed, monkeypat
     monkeypatch.delenv('FLOCK_MEDIA_NODES')
     own(project, session, 'second')
     monkeypatch.setenv('FLOCK_MEDIA_NODES', '1')
+    own(project, session, 'second')
+    with pytest.raises(ControlError, match='media_capacity'):
+        grant(project, room)
     beat('second')
     assert grant(project, room)['signaling_url'] == 'wss://second.example.com/signal'
     own(project, session, 'second')

@@ -76,7 +76,10 @@ def place(project, session):
     if running:
         if running[0].node_id != current:
             frappe.db.set_value('Session', session, 'node', running[0].node_id)
-        return frappe.db.get_value('Media Node', running[0].node_id, 'signaling_url')
+        signaling_url = frappe.db.get_value('Media Node', running[0].node_id, 'signaling_url')
+        if not signaling_url:
+            raise ControlError('media_capacity')
+        return signaling_url
     available = frappe.get_all('Media Node',
         filters=dict(status='Active', heartbeat_at=['>', _now() - HEARTBEAT_TIMEOUT], workers=['>', 0]),
         fields=['name', 'signaling_url', 'participants', 'workers'], limit_page_length=0)
@@ -89,8 +92,10 @@ def place(project, session):
     return selected.signaling_url
 
 
-def require_owner(session_node, node):
-    if placement_enabled() and session_node and session_node != node:
+def require_owner(project, session, session_node, node):
+    if not placement_enabled() or not session_node or session_node == node:
+        return
+    if not any(a.node_id == node for a in sessions.live_assignments(project, session)):
         raise ControlError('replacement_unavailable')
 
 

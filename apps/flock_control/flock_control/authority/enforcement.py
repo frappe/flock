@@ -89,7 +89,7 @@ def lease(b):
     lock_session(session)
     if frappe.db.get_value('Session',session,'project') != project: raise ControlError('scope_mismatch')
     row = frappe.get_doc('Session', session)
-    nodes.require_owner(row.node, b['node_id'])
+    nodes.require_owner(project, session, row.node, b['node_id'])
     room = frappe.db.get_value('Room',row.room,'room_id')
     allowed(project,room,'')
     assignments = frappe.get_all('Execution Assignment',filters=dict(project=project,session=session),fields=['*'])

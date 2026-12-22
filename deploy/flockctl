@@ -51,7 +51,7 @@ if [[ "${1:-}" == run ]]; then
       export TURN_URLS=${TURN_URLS:-$urls}
       if [[ "${FLOCK_MEDIA_NODES:-0}" == 1 ]]; then
         [[ -n "${FLOCK_SIGNALING_URL:-${FLOCK_DOMAIN:-}}" ]] || { echo 'FLOCK_MEDIA_NODES needs FLOCK_DOMAIN or FLOCK_SIGNALING_URL' >&2; exit 1; }
-        export FLOCK_SIGNALING_URL=${FLOCK_SIGNALING_URL:-wss://$FLOCK_DOMAIN/signal} FLOCK_RELEASE=${PWD##*/}
+        export FLOCK_SIGNALING_URL=${FLOCK_SIGNALING_URL:-wss://$FLOCK_DOMAIN/signal} FLOCK_RELEASE=$(basename "$(pwd -P)")
       fi
       [[ -z "${STT_URL:-}" ]] || export FLOCK_PROCESSING_POOL=captions
       exec node packages/server/dist/index.js
