@@ -86,10 +86,11 @@ Start with 2 vCPU and 8 GB for Control, the largest preset plan for the Frappe i
 
 **Cut over**, with no active rooms:
 1. Lower the DNS TTL a day ahead.
-2. Stop the old gateway, let usage finish delivering, and take a final backup.
-3. Restore it on the new Control site, with the recordings that have not been collected and the provisioner token hashes.
-4. Point `flock.frappe.cloud` at the new Control VM. Suite and Suite Cloud need no change.
-5. Make a real call, and check join, captions, transcript and recording.
+2. Block new joins at the old host's proxy, then wait with the gateway still running until `/metrics` shows no peers and both `flock_metering_pending` and `flock_metering_deferred` at 0. Closing a gateway delivers only one batch, so usage left in its local spool would be lost with the host.
+3. Stop the old gateway. If its spool gained records while closing, start it again until they are delivered. Then stop it and take a final backup.
+4. Restore the backup on the new Control site, with the provisioner token hashes. `flockctl backup` leaves out recordings, so copy those not yet collected separately and compare their checksums.
+5. Point `flock.frappe.cloud` at the new Control VM. Suite and Suite Cloud need no change.
+6. Make a real call, and check join, captions, transcript and recording.
 
 **Roll back** by pointing DNS at the old host and starting it. Anything written after the cutover is lost, so decide within the first hours. Keep the old host for two weeks.
 
