@@ -740,9 +740,8 @@ export async function start(
     });
   }
   const enforced = new Map<string,string>();
-  let polling = false;
-  let deliveryFlight:Promise<void>|undefined;
-  let pollAgain = false;
+  let authorityTail:Promise<void> = Promise.resolve();
+  let pollQueued = false;
   const pollOnce = async () => {
     try {
       const renewedRooms=new Set<Room>();
@@ -770,6 +769,7 @@ export async function start(
         if(row.payload.reason==='role_changed'||row.payload.reason==='lobby_changed'){
           const room=rooms.get(roomKey(row.payload.project,row.payload.room));
           if(room&&row.payload.session===room.session&&row.payload.role&&row.payload.subject)applyRole(room,row.payload.subject,row.payload.role);
+          if(row.payload.reason==='role_changed'&&[...attachments].some(pending=>pending.project===row.payload.project&&pending.session===row.payload.session))continue;
           notifyLobby(row.payload.project,row.payload.room);
           wakeLobbyWaiters(row.payload.project,row.payload.room);
           await store.call('receipt',{id:row.id,project:row.payload.project,generation:room?[...room.shards][0]?.generation??'lobby':'lobby'});
@@ -802,17 +802,18 @@ export async function start(
       await store.call("reconcile", {sessions});
     } catch (e) { console.error("Authority delivery pending", errorMessage(e)); }
   };
-  const pollAuthority = (): Promise<void> => {
-    if (polling && deliveryFlight) { pollAgain = true; return deliveryFlight; }
-    polling = true;
-    deliveryFlight = (async () => {
-      do { pollAgain = false; await pollOnce(); } while (pollAgain && !closing);
-      polling = false;
-    })();
-    return deliveryFlight;
+  const serializeAuthority = <T>(run: () => Promise<T>): Promise<T> => {
+    const result = authorityTail.then(run);
+    authorityTail = result.then(() => {}, () => {});
+    return result;
+  };
+  const pollAuthority = () => {
+    if (pollQueued) return;
+    pollQueued = true;
+    void serializeAuthority(async () => { pollQueued = false; if (!closing) await pollOnce(); });
   };
   const maintenance=mode==='media'?undefined:startMaintenance(store,row=>meter.completeProcessing(row));
-  const delivery=setInterval(()=>{if(!polling)void pollAuthority();},1000);
+  const delivery=setInterval(pollAuthority,1000);
   let lastLagAlarmAt = 0;
   let lastStuckClosureAlarmAt = 0;
   const countStuckClosures = () => {
@@ -841,7 +842,7 @@ export async function start(
     return {p50, p99, max, lifetimeMax, alarm};
   };
   const readMeterHealth=()=>meter.health();
-  const backend=backendRoutes(store,()=>void pollAuthority());
+  const backend=backendRoutes(store,pollAuthority);
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
@@ -1595,13 +1596,16 @@ export async function start(
                 case 'lobbySnapshot': return await store.call('lobby-snapshot',{connection:peer.grant.connection});
                 case 'decideLobby': {
                   const decided=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});
-                  void pollAuthority();
+                  pollAuthority();
                   return decided;
                 }
                 case 'setRole': {
-                  const roleResult=await store.call('lobby-role',{connection:peer.grant.connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
-                  await pollAuthority();
-                  return roleResult;
+                  const currentRoom=room,connection=peer.grant.connection;
+                  return await serializeAuthority(async()=>{
+                    const roleResult=await store.call<{current:NonNullable<Grant['role']>}>('lobby-role',{connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
+                    applyRole(currentRoom,b.subject,roleResult.current);
+                    return roleResult;
+                  });
                 }
                 case 'createPoll': case 'votePoll': case 'closePoll': case 'pinChat': {
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
@@ -2098,7 +2102,7 @@ export async function start(
       await stopWebhooks();
       clearInterval(delivery);
       await maintenance?.stop();
-      await deliveryFlight;
+      await authorityTail;
       for(const room of rooms.values()){room.captions.close();ownCleanup(room.transcription.stop('source_interrupted'));}
       await processing?.close();
       await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));

@@ -4,6 +4,7 @@ import hashlib
 import json
 import time
 import uuid
+from contextlib import suppress
 import frappe
 from frappe.utils import get_datetime
 from . import sessions, endpoints
@@ -202,7 +203,8 @@ def set_role(b):
         save(claims['project'],claims['room'],state)
         notify(claims, 'role_changed', b['operation_id'], target)
         return dict(subject=target,role=selected)
-    return execute_fast(claims['project'],b['operation_id'],dict(kind='set_role',payload=b),apply)
+    result = execute_fast(claims['project'],b['operation_id'],dict(kind='set_role',payload=b),apply)
+    return dict(result, current=state['roles'][target])
 
 def approve(b):
     claims, state = actor(b)
@@ -240,7 +242,8 @@ def moderate(b):
     if b.get('kind') not in ('remove_participant','ban_subject'): raise ControlError('invalid_request')
     replayed = frappe.db.exists('Operation', digest([claims['project'], b['operation_id']]))
     result = enforcement.moderate(claims['project'],dict(kind=b['kind'],room=claims['room'],session=claims['session'],subject=b['subject'],operation_id=b['operation_id']))
-    if not replayed: notify(claims, 'lobby_changed', b['operation_id'])
+    if not replayed:
+        with suppress(frappe.DuplicateEntryError): notify(claims, 'lobby_changed', b['operation_id'])
     return result
 
 
