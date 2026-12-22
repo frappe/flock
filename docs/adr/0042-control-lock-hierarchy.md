@@ -20,7 +20,7 @@ Control's WSGI request boundary and background workers run contended transaction
 
 ## Contention-safe SQL patterns
 
-- **Upsert instead of insert-then-lock**: Creating rows on hot keys (`tabRoom`, `tabWebhook Stream`) uses `INSERT ... ON DUPLICATE KEY UPDATE name=name` followed by `SELECT ... FOR UPDATE`, avoiding the simultaneous S-to-X duplicate-key deadlock caused by `INSERT IGNORE` + `FOR UPDATE`.
+- **Upsert instead of insert-then-lock**: Creating rows on hot keys (`tabRoom`, `tabWebhook Stream`, `jb_processing_pool`) uses `INSERT ... ON DUPLICATE KEY UPDATE name=name` followed by `SELECT ... FOR UPDATE`, avoiding the simultaneous S-to-X duplicate-key deadlock caused by `INSERT IGNORE` + `FOR UPDATE`.
 - **Keyed worker pruning**: `_prune_workers()` selects stale `jb_transcription_worker` IDs in a non-locking read and deletes by primary key (`id`), avoiding locking scans across live workers' heartbeat rows on an unindexed `seen` column.
 - **Scoped link-check opt-out**: `operations.insert()` keeps Frappe Link validation enabled by default (`ignore_links=False`); `execute()` (which locks `Project FOR UPDATE`) and authority grant/intent hot paths (which validate `Project` via `backend()` — `Project` rows are never deleted — and lock `Room`/`Session`/`Grant` in the same transaction) opt into `ignore_links=True`.
 
