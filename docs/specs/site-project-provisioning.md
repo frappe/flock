@@ -120,7 +120,7 @@ Suite Cloud calls the gateway with its provisioner token. Each route is
 | `/v1/provisioning/suspend` | `site_uuid`, `environment` | `project`, `status: suspended` |
 | `/v1/provisioning/resume` | `site_uuid`, `environment` | `project`, `status: active` |
 | `/v1/provisioning/archive` | `site_uuid`, `environment` | `project`, `status: archived` |
-| `/v1/provisioning/limits` | `site_uuid`, `environment`, `limits` (`max_room_participants`, `max_concurrent_connections`, `max_turn_allocations`, `max_concurrent_recordings`, `monthly_budget_minutes`, `budget_alert_percent`) | `project`, `limits` |
+| `/v1/provisioning/limits` | `site_uuid`, `environment`, `limits` (`max_room_participants`, `max_concurrent_connections`, `max_turn_allocations`, `max_concurrent_recordings`, `monthly_budget_minutes`, `monthly_speech_minutes`, `budget_alert_percent`) | `project`, `limits` |
 | `/v1/provisioning/ping` | none | `provisioner` |
 
 ```sh
@@ -141,6 +141,13 @@ projects cannot). Per-project limits (`max_room_participants`, `max_concurrent_c
 and recovery rejoins for an existing participant in an active session are never cut off.
 Monthly budget enforcement reads measured `connected_milliseconds` for the current open
 UTC month from `tabUsage Ledger Entry` (open months are never archived by finalized retention).
+
+`monthly_speech_minutes` is the exception that reaches running calls. It counts measured
+`caption` and `transcription` samples together for the current UTC month. Once used up, new
+captions and transcripts are refused with `project_speech_limit` and running captions stop;
+the call, video recording and transcripts already being captured continue. 0 falls back to
+the host's `FLOCK_PROJECT_SPEECH_MINUTES`, or to no limit when that is unset; -1 is unlimited whatever
+the host default is. See ADR 0059.
 
 The secret appears in exactly one response, the one that created it. Repeat and
 recovery follow the CLI rules above: a retried `operation_id` answers

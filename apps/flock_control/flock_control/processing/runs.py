@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import frappe
 
-from flock_control.authority import sessions
+from flock_control.authority import limits, sessions
 from flock_control.authority.operations import ControlError, digest
 
 LEASE_MS = 3000
@@ -121,8 +121,6 @@ def _view(row, now):
 
 
 def start(body):
-    pool = _pool(body, create=True)
-    now = milliseconds()
     gateway = _value(body, 'gateway', r'[a-f0-9]{32}')
     run = _value(body, 'run', r'[a-f0-9]{32}')
     url = _value(body, 'url', r'[!-~]{1,512}')
@@ -141,6 +139,9 @@ def start(body):
         raise ControlError('invalid_processing_request')
     configuration = json.dumps(dict(gateway_url=url, room=room), sort_keys=True)
     outputs = json.dumps(dict(captions='ephemeral'))
+    exhausted = limits.speech_exhausted_recently(project)
+    pool = _pool(body, create=True)
+    now = milliseconds()
     existing = _run(body, pool)
     if existing:
         if (existing.project, existing.session, existing.gateway, existing.configuration) != (project, session, gateway, configuration):
@@ -148,6 +149,8 @@ def start(body):
         _refresh(existing, now)
         return _view(existing, now)
     sessions.require_active(project, room, session, e2ee_error='captions_encrypted')
+    if exhausted:
+        raise ControlError('project_speech_limit')
     live = _live(pool)
     for row in live:
         _refresh(row, now)
@@ -211,9 +214,14 @@ def _gateway_row(body):
 
 
 def touch(body):
+    project = frappe.db.sql('select project from jb_processing_run where id=%s', _value(body, 'run', r'[a-f0-9]{32}'))
+    exhausted = bool(project) and limits.speech_exhausted_recently(project[0][0])
     row = _gateway_row(body)
     now = milliseconds()
     _refresh(row, now)
+    if row.state in LIVE_STATES and exhausted:
+        _cancel(row, 'speech_limit', now)
+        return dict(_view(row, now), reason='speech_limit')
     if row.state in LIVE_STATES:
         frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + OWNER_MS, row.id))
     return _view(row, now)

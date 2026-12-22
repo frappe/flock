@@ -19,6 +19,7 @@ _RATE_LIMIT_CODES = frozenset({
     'project_turn_limit',
     'project_budget_exceeded',
     'project_recording_limit',
+    'project_speech_limit',
 })
 
 _UNAVAILABLE_CODES = frozenset({

@@ -190,7 +190,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 if lost.is_set():
                     return
                 control.call('checkpoint', dict(fence, source=source.source_id, text=text,
-                                                transcribed=transcribed))
+                                                transcribed=transcribed, samples=len(heard) // 2))
             except Exception as exc:
                 incomplete = True
                 if getattr(exc, 'transient', False):

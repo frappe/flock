@@ -1,6 +1,10 @@
 """Per-project admission limits and monthly usage budget enforcement."""
+import os
+import re
+from contextlib import suppress
 from datetime import datetime, UTC
 import frappe
+from redis.exceptions import RedisError
 from .operations import ControlError, digest
 from . import webhooks
 
@@ -10,11 +14,15 @@ LIMIT_FIELDS = (
     'max_turn_allocations',
     'max_concurrent_recordings',
     'monthly_budget_minutes',
+    'monthly_speech_minutes',
     'budget_alert_percent',
 )
 DEFAULT_BUDGET_ALERT_PERCENT = 80
 MAX_LIMIT_VALUE = 1_000_000_000
+UNLIMITED = -1
 SWEEP_BATCH_SIZE = 100
+SPEECH_SAMPLES_PER_MINUTE = 24_000 * 60
+SPEECH_RECHECK_S = 30
 _sweep_cursor = ''
 
 
@@ -35,7 +43,8 @@ def validate_limits(values):
     if not isinstance(values, dict) or not values or set(values) - set(LIMIT_FIELDS):
         raise ControlError('invalid_request')
     for key, value in values.items():
-        if type(value) is not int or (not 1 <= value <= 100 if key == 'budget_alert_percent' else not 0 <= value <= MAX_LIMIT_VALUE):
+        low, high = {'budget_alert_percent': (1, 100), 'monthly_speech_minutes': (UNLIMITED, MAX_LIMIT_VALUE)}.get(key, (0, MAX_LIMIT_VALUE))
+        if type(value) is not int or not low <= value <= high:
             raise ControlError('invalid_request')
     return dict(values)
 
@@ -52,6 +61,33 @@ def monthly_usage_ms(project, period=None):
         (project, period or datetime.now(UTC).strftime('%Y-%m')),
     )
     return int(rows[0][0] or 0) if rows else 0
+
+
+def speech_exhausted(project):
+    default = re.fullmatch(r'\s*(\d+)\s*(?:#.*)?', os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES', ''))
+    limit = get_limits(project)['monthly_speech_minutes'] or int(default[1] if default else 0)
+    if limit <= 0:
+        return False
+    used = frappe.db.sql(
+        """SELECT COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0)
+           FROM `tabUsage Ledger Entry`
+           WHERE project=%s AND period=%s AND leg_type IN ('caption', 'transcription') AND disposition='measured'""",
+        (project, datetime.now(UTC).strftime('%Y-%m')),
+    )[0][0]
+    return int(used) >= limit * SPEECH_SAMPLES_PER_MINUTE
+
+
+def speech_exhausted_recently(project):
+    """Caption runs poll twice a second, so all control processes share one answer for a while."""
+    key = 'speech_exhausted:' + project
+    exhausted = None
+    with suppress(RedisError):
+        exhausted = frappe.cache.get_value(key, expires=True, use_local_cache=False)
+    if exhausted is None:
+        exhausted = speech_exhausted(project)
+        with suppress(RedisError):
+            frappe.cache.set_value(key, exhausted, expires_in_sec=SPEECH_RECHECK_S)
+    return exhausted
 
 
 def budget_status(project, policy=None, *, period=None):

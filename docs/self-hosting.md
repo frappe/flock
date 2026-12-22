@@ -119,6 +119,8 @@ Live captions and after-call transcripts need a speech gateway. Flock sends the 
 
 One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two transcription workers handle after-call transcripts. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
 
+To cap what one project can spend, set `FLOCK_PROJECT_SPEECH_MINUTES` in `/etc/flock/flock.env` and run the installer again. It is the number of minutes of captions and transcripts together that each project gets per calendar month (UTC). A project's own `monthly_speech_minutes` limit replaces it, and `-1` there means unlimited. When the minutes run out, captions stop within about a minute, even during a call, and new transcripts are refused. Calls and video recording carry on, and a transcript already being captured is finished. A host who asks for video and a transcript together is refused, and can start the video alone. Flock counts the audio it sent, which is a little less than the gateway bills for captions, so set the cap somewhat below your real budget.
+
 ## Run it
 
 | Task | Command |

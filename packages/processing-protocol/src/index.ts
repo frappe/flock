@@ -4,7 +4,7 @@ export type CaptionStatus = typeof captionStatuses[number];
 export type SpeechHints = {names:string[]; title:string; vocabulary_version:string};
 
 export type RunView =
- | {run:string; state:'queued'|'retry_wait'|'cancelled'}
+ | {run:string; state:'queued'|'retry_wait'|'cancelled'; reason?:'speech_limit'}
  | {run:string; state:'running'; attempt:string; remaining_ms:number};
 export type Claim = Extract<RunView,{state:'running'}> & {
  pool:string; credential:string; kind:'live_speech'; url:string;

@@ -15,6 +15,7 @@ from flock_control.api import _error_status
         ('project_turn_limit', '429 Too Many Requests'),
         ('project_budget_exceeded', '429 Too Many Requests'),
         ('project_recording_limit', '429 Too Many Requests'),
+        ('project_speech_limit', '429 Too Many Requests'),
         ('control_unavailable', '503 Service Unavailable'),
         ('recording_capacity', '503 Service Unavailable'),
         ('recording_storage_limit', '503 Service Unavailable'),

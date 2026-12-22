@@ -118,6 +118,7 @@ class LiveSpeechRun {
   if(!active)return;
   const channelAtRequest=this.channel;
   const started=performance.now();
+  let delay=500;
   active.flight=(async()=>{
    try{
     const result=active.registered
@@ -125,6 +126,7 @@ class LiveSpeechRun {
      : await this.store.call<RunView>('processing-start',{...this.body(active.run),...this.scope,url:this.url});
     if(this.active!==active)return;
     active.registered=true;
+    const ended=result.state==='cancelled'&&result.reason==='speech_limit'?'capacity':'unavailable';
     const channel=this.channel;
     if(channel&&channel===channelAtRequest){
      if(result.state==='running'&&result.attempt===channel.attempt){
@@ -134,10 +136,10 @@ class LiveSpeechRun {
        if(!stream)this.add(channel,track);
        else this.updateHints(channel,stream);
       }
-     }else this.detach(channel);
+     }else this.detach(channel,ended);
     }
     if(result.state==='cancelled'){
-     this.status('unavailable');
+     this.status(ended);
      void this.stop();
      this.setDemand(true);
     }
@@ -145,9 +147,10 @@ class LiveSpeechRun {
     if(this.active!==active)return;
     if(this.channel)this.detach(this.channel);
     const code=typeof error==='object'&&error!==null&&'code' in error?error.code:undefined;
-    this.status(code==='processing_capacity'?'capacity':'unavailable');
+    if(code==='project_speech_limit')delay=5000;
+    this.status(code==='processing_capacity'||code==='project_speech_limit'?'capacity':'unavailable');
    }finally{
-    if(this.active===active)active.timer=setTimeout(()=>this.poll(),500).unref();
+    if(this.active===active)active.timer=setTimeout(()=>this.poll(),delay).unref();
    }
   })();
  }
