@@ -62,6 +62,13 @@ if [[ -n ${FLOCK_QDISC_MAX_BURST:-} && ! $FLOCK_QDISC_MAX_BURST =~ ^[1-9][0-9]{0
   die 'FLOCK_QDISC_MAX_BURST must be a positive packet count of up to nine digits'
 fi
 
+STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_CAPTION_WORKERS=${FLOCK_CAPTION_WORKERS:-2}
+if [[ -n "${STT_URL:-}" ]]; then
+  [[ "$STT_URL" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'STT_URL must use https outside this host'
+  [[ -s "$STT_API_KEY_FILE" ]] || die "STT_URL needs the speech gateway key in $STT_API_KEY_FILE"
+  [[ "$FLOCK_CAPTION_WORKERS" =~ ^([1-9]|1[0-6])$ ]] || die 'FLOCK_CAPTION_WORKERS must be 1 to 16'
+fi
+
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 
@@ -84,9 +91,30 @@ switch_to() {
   [[ -z "$current" ]] || ln -sfn "$current" "$PREFIX/previous"
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
 }
+configure_captions() {
+  local key=$STATE/data/processing-workers/captions n
+  systemctl stop 'flock-captions@*.service'
+  rm -f /etc/systemd/system/flock.target.wants/flock-captions@*.service
+  systemctl daemon-reload
+  [[ -n "${STT_URL:-}" ]] || return 0
+  chown root:flock "$STT_API_KEY_FILE"
+  chmod 640 "$STT_API_KEY_FILE"
+  as_flock install -d -m 700 "$(dirname "$key")"
+  [[ -s "$key" ]] || openssl rand -hex 32 | write_as_flock "$key"
+  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
+    systemctl enable --quiet "flock-captions@$n.service"
+  done
+}
+start_captions() {
+  local n
+  [[ -n "${STT_URL:-}" ]] || return 0
+  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do systemctl start "flock-captions@$n.service"; done
+}
 restart_app() {
+  configure_captions
   systemctl restart flock-redis.service flock-control.service
   systemctl restart flock-turn.service flock-gateway.service
+  start_captions
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
 }
@@ -125,7 +153,7 @@ if [[ -n "$activate" ]]; then
 fi
 
 log 'Installing system packages'
-packages=(build-essential pkg-config git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
+packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
 [[ -z "${FLOCK_DOMAIN:-}" ]] || packages+=(nginx libnginx-mod-stream certbot)
 DEBIAN_FRONTEND=noninteractive apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
@@ -224,6 +252,7 @@ if [[ ! -f "$release/.complete" ]]; then
     export MEDIASOUP_WORKER_BIN=$release/node_modules/mediasoup/worker/out/Release/mediasoup-worker
     ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --silent
     ./scripts/fetch-mediasoup.sh
+    python3 scripts/install-caption-decoder.py
     yarn --silent build
     coturn_key=$( (cat scripts/turn-sources.json scripts/build-coturn.sh; printf '%s\n%s\n' "${TURN_USE_SYSTEM_OPENSSL:-0}" "$(uname -m)") | sha256sum | cut -c1-16 )
     coturn_home=$VENDOR/coturn-$coturn_key

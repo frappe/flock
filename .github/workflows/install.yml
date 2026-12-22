@@ -7,6 +7,7 @@ on:
       - .github/workflows/install.yml
       - scripts/build-coturn.sh
       - scripts/fetch-mediasoup.sh
+      - scripts/install-caption-decoder.py
       - scripts/configure-turn.mjs
       - scripts/turn-config.mjs
       - scripts/turn-session-supervisor.py
@@ -90,6 +91,28 @@ jobs:
         run: |
           sudo /opt/flock/current/deploy/install.sh
           test "$(ls /opt/flock/releases | wc -l)" = 1
+      - name: Turn live captions on and off
+        shell: sudo bash -euo pipefail {0}
+        run: |
+          test -z "$(systemctl list-units --plain --no-legend 'flock-captions@*')"
+          echo 'STT_URL=http://127.0.0.1:9/v1' >>/etc/flock/flock.env
+          if /opt/flock/current/deploy/install.sh; then echo 'Installed captions without a key' >&2; exit 1; fi
+          (umask 077; echo stand-in >/etc/flock/stt-key)
+          /opt/flock/current/deploy/install.sh
+          test "$(stat -c %U:%G:%a /etc/flock/stt-key)" = root:flock:640
+          for n in 1 2; do
+            for _ in {1..30}; do journalctl -u "flock-captions@$n" --no-pager | grep -q 'Live speech worker ready' && break; sleep 1; done
+            journalctl -u "flock-captions@$n" --no-pager | grep -q 'Live speech worker ready'
+          done
+          sudo -u flock /opt/flock/current/.dev/captions/bin/ffmpeg -version | head -1
+          sed -i 's/^STT_URL=/# STT_URL=/' /etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          test -z "$(systemctl list-units --plain --no-legend --state=active 'flock-captions@*')"
+          sed -i 's/^# STT_URL=http:/STT_URL=http:/' /etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          systemctl restart flock.target
+          flockctl wait
+          systemctl is-active flock-captions@1 flock-captions@2
       - name: Upgrade from an unpacked source archive
         run: |
           archive=$(mktemp -d)

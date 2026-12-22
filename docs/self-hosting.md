@@ -108,12 +108,23 @@ join(wss://flock.example.com/signal, grant)  ───────────�
 - **Browser.** Install the Finch SDK (see [Install the SDK](developers/README.md#install-the-sdk)) and join with `wss://flock.example.com/signal`. The [SDK reference](developers/sdk-reference.md) covers plain TypeScript, React and Vue. Pass `recovery.freshGrant` so calls can last longer than one grant.
 - **Origin check.** The gateway does not check the browser's `Origin`. A grant is single-use and tied to one participant, so a page on another site cannot join without a grant from your server. If you want the check anyway, proxy `/signal` through your own server as the [developer guide](developers/grant-flow.md#proxying-signaling) describes, and point the SDK at your server's URL.
 
+## Turn on live captions
+
+Captions are off until you connect a speech gateway. Flock sends the audio of people who are speaking to an OpenAI-compatible realtime transcription service, such as Pathway with `morph/transcribe-live`. Rooms with end-to-end encryption cannot use captions.
+
+1. Put the gateway's API key in `/etc/flock/stt-key`.
+2. Set `STT_URL` in `/etc/flock/flock.env` to the gateway's base URL, including any path, for example `https://pathway.example.com/openai/v1`.
+3. Run `sudo /opt/flock/current/deploy/install.sh`. Calls in progress end.
+4. Check that `sudo flockctl status` shows the `flock-captions` workers as active.
+
+One key serves every project on the host, so captions stop for all of them if its credit runs out. Each worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed.
+
 ## Run it
 
 | Task | Command |
 | --- | --- |
 | Status and health | `sudo flockctl status` |
-| Follow logs | `sudo flockctl logs gateway` (also `control`, `turn`, `mariadb`, `redis`) |
+| Follow logs | `sudo flockctl logs gateway` (also `captions`, `control`, `turn`, `mariadb`, `redis`) |
 | Stop or start everything | `sudo systemctl stop flock.target`, `sudo systemctl start flock.target` |
 | Show a project | `sudo flockctl project describe my-app` |
 | Replace a project's secret | `sudo flockctl project rotate my-app`. The old secret stops working at once; update your app |
