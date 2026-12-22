@@ -329,6 +329,8 @@ export class Call {
     turnTransport?: "udp" | "tcp" | "tls";
     videoCodec?: VideoCodecPreference;
     audioPtime?: 20 | 40 | 60;
+    onRtpSender?: (sender: RTCRtpSender, media: {source: Source}) => void;
+    onRtpReceiver?: (receiver: RTCRtpReceiver, media: {producerId: string; kind: "audio" | "video"}) => void;
     requestTimeoutMs?: number;
     recovery?: {
       reconnectBudgetMs?: number;
@@ -1905,9 +1907,10 @@ export class Call {
     const batch=this.consumeBatch.get(recv);
     if(!batch?.length)return;
     this.consumeBatch.delete(recv);
+    const {onRtpReceiver}=this.options;
     for(const {options,resolve,reject} of batch){
       let consumer:Promise<types.Consumer>;
-      try{consumer=recv.consume(options);}catch(error){reject(toError(error));continue;}
+      try{consumer=recv.consume(onRtpReceiver?{...options,onRtpReceiver:receiver=>onRtpReceiver(receiver,{producerId:options.producerId!,kind:options.kind!})}:options);}catch(error){reject(toError(error));continue;}
       consumer.then(resolve,reject);
     }
   }
@@ -2178,6 +2181,8 @@ export class Call {
         const plan = selectVideoPublishPlan({source, preference: this.options.videoCodec ?? "auto", roomVideoCodecs: this.negotiatedVideoCodecs, sendCaps: this.transports.sendRtpCapabilities, handlerName: this.detectedHandlerName, screenSimulcast: Boolean(screenOpts?.simulcast)});
         produceOpts.encodings = plan.encodings; if (plan.codec) produceOpts.codec = plan.codec;
       }
+      const {onRtpSender} = this.options;
+      if (onRtpSender) produceOpts.onRtpSender = sender => onRtpSender(sender, {source});
       const producer = await send.produce(produceOpts);
       if (muted) producer.pause();
       if (source === "screen" && producer.rtpSender) {

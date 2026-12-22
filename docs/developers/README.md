@@ -102,4 +102,4 @@ Run `yarn install` again in the app to drop the links and go back to the publish
 
 - Running Flock on a server: see [Self-hosting](../self-hosting.md). Project provisioning through Central is not covered.
 - Webhooks, recording, transcription and live captions. These exist for the pilots but are not yet a documented developer surface. See ADRs [0017](../adr/0017-sdk-platform-hooks.md) (webhooks) and [0023](../adr/0023-live-caption-processing.md)–[0026](../adr/0026-shared-stage-recording.md).
-- End-to-end encryption. Requests with `e2ee_required: true` are rejected with `e2ee_unsupported` ([ADR 0031](../adr/0031-e2ee-deferred.md)).
+- Built-in end-to-end encryption. Requests with `e2ee_required: true` are rejected with `e2ee_unsupported`. Apps can encrypt media themselves with [`onRtpSender` and `onRtpReceiver`](sdk-reference.md#transforming-media) ([ADR 0062](../adr/0062-app-owned-media-encryption.md)).
