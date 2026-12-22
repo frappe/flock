@@ -59,7 +59,7 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 3. `tern`: package what `scripts/turn-host.sh` does today as systemd units, with TLS on 443.
 4. Bind Control's internal API to the private address, and refuse to start it on a public one.
 5. Make Control installable by Pilot: declare its Frappe version range, and declare the internal API, API gateway, recorder and transcription workers as Pilot app processes. Flock pins a Frappe 17 development revision, and Central's nightly image tracks `develop`, so run the Control tests against the revision in that image before using it.
-6. Support the Ubuntu release in Central's images. The installer is tested only on 24.04; Central's docs name 24.04 and Cargo's name 26.04, so check on a real server.
+6. Support Ubuntu 26.04 for Control, because Central's Frappe images are built on it. Media and Tern Nodes can use Central's plain 24.04 image, which the installer is already tested on.
 
 **Done when** three clean machines installed by role carry a call, including one relayed participant, captions, a transcript and a recording.
 
@@ -80,7 +80,7 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 5. Give each node a DNS name under `flock.frappe.cloud` and its own certificate.
 6. Test with a separate project: a call with captions, a transcript and a recording, then a drain and a killed node.
 
-Start with 4 vCPU and 8 GB for Control and Media Nodes, and 2 vCPU and 4 GB for Tern. These are guesses to be corrected from real load.
+Start with 2 vCPU and 8 GB for Control, the largest preset plan for the Frappe image, 4 vCPU and 16 GB for each Media Node, and 1 vCPU and 4 GB for Tern. These are guesses to be corrected from real load.
 
 **Cut over**, with no active rooms:
 1. Lower the DNS TTL a day ahead.
@@ -119,5 +119,7 @@ Not needed for Suite, in likely order:
 | Where do off-host backups and the backup key go? | Flock | Phase 0 |
 | Do Flock's Control tests pass on the Frappe revision in the nightly image? | Flock | Phase 2 |
 | Are public IPv4 and firewalls turned on for the Flock team, and what does an IPv4 cost? Both are behind Central feature flags. | Central | Phase 3 |
+| How is transfer beyond the included amount billed, and is that amount per server or per team? Media Nodes send far more than a site does. | Central | Phase 3 |
+| Can the team's spending limit be raised to cover all four servers? | Central | Phase 3 |
 | Can the two Media Nodes be kept on different hosts, and what throughput limit does each size get? | Atlas | Phase 3 |
 | Can Flock's servers be kept from being moved to another host during calls? | Atlas | Phase 3 |
