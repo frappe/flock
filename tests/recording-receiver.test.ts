@@ -29,7 +29,8 @@ test('recorder is scoped to its authorized projection and has no participant mut
  let attached=0;
  server.on('connection',ws=>acceptRecorder(ws,async action=>{
   if(action==='attach')attached++;
-  return {capture:'capture',project:'project',room:'authorized-room',session:'session',remaining_ms:3000};
+  return {capture:'capture',project:'project',room:'authorized-room',session:'session',remaining_ms:3000,
+   content_share:{title:'Plan',sharer_name:'Ana',kind:'document'}};
  },grant=>{
   assert.equal(grant.room,'authorized-room');
   assert.equal(grant.capture,'capture');
@@ -47,6 +48,7 @@ test('recorder is scoped to its authorized projection and has no participant mut
   await once(socket,'open');
   const snapshot=await ask('snapshot',{room:'different-room'});
   assert.deepEqual(snapshot.result.members,[{connection:'human',name:'Host'}]);
+  assert.deepEqual(snapshot.result.contentShare,{title:'Plan',sharer_name:'Ana',kind:'document'});
   assert.equal(attached,1);
   for(const method of ['join','produce','roomDataWrite','moderate','toggleCapture'])
    assert.equal((await ask(method)).error,'action_denied');

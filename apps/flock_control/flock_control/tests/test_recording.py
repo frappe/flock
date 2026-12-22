@@ -241,3 +241,28 @@ def test_captured_heartbeat_frees_capture_slot_and_bounds_finalizing(session, mo
     monkeypatch.setenv('FLOCK_RECORDING_STORAGE_BYTES', str(4 * 1024**2))
 
     assert capture.dispatch('start', second)['outputs']['video'] is True
+
+
+def test_recorder_sees_only_its_sessions_newest_content_share(session, monkeypatch, capture_storage):
+    from flock_control.processing import recording
+
+    worker = dict(pool='recording', worker=uuid4().hex)
+    recording.dispatch('claim', worker)
+    capture.dispatch('start', {**session, 'outputs': dict(video=True, transcription=False), 'recording_url': 'ws://127.0.0.1:8300/signal'})
+    grant = {**recording.dispatch('claim', worker), 'gateway': session['gateway']}
+    card = dict(title='Plan', sharer_name='Ana', kind='document')
+
+    def tell(sequence, share, project=session['project']):
+        return recording.application('content-share', project, dict(session=session['session'], sequence=sequence, share=share))
+
+    tell(5, card)
+    assert recording.dispatch('attach', grant)['content_share'] == card
+    tell(4, None)
+    assert recording.dispatch('verify', grant)['content_share'] == card
+    tell(6, None)
+    assert recording.dispatch('verify', grant)['content_share'] is None
+    with pytest.raises(ControlError, match='not_found'):
+        tell(7, card, project='someone-else')
+    for bad in (dict(card, title='x' * 201), dict(card, kind='video'), dict(card, link='https://drive.example/secret')):
+        with pytest.raises(ControlError, match='invalid_content_share'):
+            tell(8, bad)

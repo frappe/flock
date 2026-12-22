@@ -1024,8 +1024,8 @@ export async function start(
         let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw new AuthError('invalid_request','Body too large');}
         res.end(JSON.stringify(await store.call(url.pathname==='/v1/webhooks'?'webhook-configure':'ensure-room',{backend_authorization:req.headers.authorization,request:JSON.parse(body)})));return;
       }
-      if(req.method==='POST' && ['/v1/recording/artifact','/v1/recording/ack','/v1/recording/delete','/v1/recording/delivery-status'].includes(url.pathname)){
-        let body='';for await(const chunk of req){body+=chunk;if(body.length>2048)throw new AuthError('invalid_request','Body too large');}
+      if(req.method==='POST' && ['/v1/recording/artifact','/v1/recording/ack','/v1/recording/delete','/v1/recording/delivery-status','/v1/recording/content-share'].includes(url.pathname)){
+        let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw new AuthError('invalid_request','Body too large');}
         const request=JSON.parse(body), action=url.pathname.split('/').at(-1);
         const result=await store.call<{attempt:string;bytes:number;state:string;duration_ms:number}>('recording-'+action,
           {backend_authorization:req.headers.authorization,request});

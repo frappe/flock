@@ -18,7 +18,8 @@ export type Projection={
  stage:string[];
  publications:Publication[];
 };
-type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number};
+type ContentShare={title:string;sharer_name:string;kind:string};
+type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number;content_share?:ContentShare|null};
 type LayerPreference={producerId:string;spatialLayer:number;temporalLayer:number};
 type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities;layers?:unknown};
 
@@ -134,7 +135,7 @@ export function acceptRecorder(
    case 'snapshot':
     if(b.rtpCapabilities&&grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
     return {version:1,revision:++revision,observedMs:Date.now(),members:view.members,spotlight:view.spotlight,
-     activeSpeaker:view.activeSpeaker,stage:view.stage,publications:view.publications.map(({producer,connection,shard})=>({
+     activeSpeaker:view.activeSpeaker,stage:view.stage,contentShare:grant?.content_share??null,publications:view.publications.map(({producer,connection,shard})=>({
       id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
      }))};
    case 'transport': {

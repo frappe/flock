@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+from contextlib import suppress
 from datetime import datetime, UTC
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from uuid import uuid4
 import frappe
 from frappe.query_builder import Case
 from frappe.query_builder.functions import Coalesce, Count, Sum
+from redis.exceptions import RedisError
 
 from flock_control.authority import webhooks
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
@@ -22,9 +24,11 @@ from flock_control.processing import runs, transcription as capture
 POOL = 'recording'
 WORKER_ACTIONS = {'claim', 'heartbeat', 'ready', 'finish'}
 GATEWAY_ACTIONS = {'attach', 'verify', 'status', 'maintain', 'usage', 'usage-ack'}
-APPLICATION_ACTIONS = {'artifact', 'ack', 'delete', 'delivery-status'}
+APPLICATION_ACTIONS = {'artifact', 'ack', 'delete', 'delivery-status', 'content-share'}
 MAX_ATTEMPTS = 4
 WORKER_TTL = 5_000
+CONTENT_SHARE_TTL_S = 90
+CONTENT_SHARE_KINDS = ('document', 'spreadsheet', 'presentation', 'whiteboard')
 PEAK_BITS_PER_SECOND = 650_000 + 64_000
 CAPTURE_BYTES = PEAK_BITS_PER_SECOND // 8 * capture.CAP_MS // 1000 * 11 // 10
 STORAGE_BYTES = 4 * 1024**3
@@ -379,11 +383,36 @@ def dispatch(action, body):
         if action == 'attach':
             frappe.db.sql('update jb_recording set attached=1 where run=%s', run.id)
             runs._audit(run, 'recorder_attached', now)
-        return dict(**runs._view(run, now), capture=row.id, project=row.project, room=row.room, session=run.session)
+        return dict(**runs._view(run, now), capture=row.id, project=row.project, room=row.room, session=run.session,
+                    content_share=_content_share(run.session).get('share'))
     return _worker(action, body, now)
 
 
+def _content_share(session):
+    with suppress(RedisError):
+        return frappe.cache.get_value('content_share:' + session, expires=True, use_local_cache=False) or {}
+    return {}
+
+
+def _set_content_share(project, body):
+    session, sequence, share = body.get('session'), body.get('sequence'), body.get('share')
+    if type(sequence) is not int or sequence < 0 or not isinstance(session, str):
+        raise ControlError('invalid_content_share')
+    if share is not None and not (
+        isinstance(share, dict) and set(share) == {'title', 'sharer_name', 'kind'} and share['kind'] in CONTENT_SHARE_KINDS
+        and all(isinstance(share[key], str) and 0 < len(share[key]) <= limit for key, limit in (('title', 200), ('sharer_name', 140)))
+    ):
+        raise ControlError('invalid_content_share')
+    if not frappe.db.exists('Session', dict(name=session, project=project, status='active')):
+        raise ControlError('not_found')
+    if sequence >= _content_share(session).get('sequence', 0):
+        frappe.cache.set_value('content_share:' + session, dict(sequence=sequence, share=share), expires_in_sec=CONTENT_SHARE_TTL_S)
+    return dict(ok=True)
+
+
 def application(action, project, body):
+    if action == 'content-share':
+        return _set_content_share(project, body)
     runs._pool({'pool': POOL}, create=True)
     row = capture._capture(capture._key(body, 'capture'))
     if not row or row.project != project:

@@ -2,8 +2,9 @@ import {Device,type types} from 'mediasoup-client';
 
 type Member={connection:string;name:string};
 type Publication={id:string;connection:string;shard:string;kind:'audio'|'video';source:string};
+type ContentShare={title:string;sharer_name:string;kind:string};
 type Snapshot={version:1;revision:number;observedMs:number;members:Member[];stage:string[];
- spotlight:string|null;activeSpeaker:string|null;publications:Publication[]};
+ spotlight:string|null;activeSpeaker:string|null;contentShare?:ContentShare|null;publications:Publication[]};
 type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
 
 type Feed={consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement};
@@ -71,14 +72,15 @@ function cameraLayerForTile(w:number,h:number):number{
 
 function tileLayout(state:Snapshot){
  const shares=state.publications.filter(p=>p.source==='screen'&&p.kind==='video');
+ const focused=shares.length>0||!!state.contentShare;
  const camera=new Map(state.publications.filter(p=>state.stage.includes(p.id)).map(p=>[p.connection,p.id]));
  const priority=[...new Set([state.spotlight,...state.stage].filter(Boolean))];
  const order=(member:Member)=>{const i=priority.indexOf(camera.get(member.connection)??'');return i<0?priority.length:i;};
  const members=[...state.members].sort((a,b)=>order(a)-order(b));
- const visible=members.slice(0,shares.length?6:25);
- const columns=visible.length?(shares.length?1:Math.ceil(Math.sqrt(visible.length))):1;
+ const visible=members.slice(0,focused?6:25);
+ const columns=visible.length?(focused?1:Math.ceil(Math.sqrt(visible.length))):1;
  const rows=visible.length?Math.ceil(visible.length/columns):1;
- const x=shares.length?1000:12;
+ const x=focused?1000:12;
  const w=(1268-x)/columns,h=696/rows;
  return {shares,camera,members,visible,columns,rows,x,w,h};
 }
@@ -131,6 +133,35 @@ function drawTile(member:Member,video:HTMLVideoElement|undefined,x:number,y:numb
  context.fillText(member.name,x+10,y+height-10,width-20);
 }
 
+const clipped=new Map<string,string>();
+
+function clip(text:string,width:number){
+ const key=context.font+text;
+ let result=clipped.get(key);
+ if(result===undefined){
+  result=text;
+  const letters=Array.from(new Intl.Segmenter().segment(text),part=>part.segment);
+  while(letters.length&&context.measureText(result).width>width){letters.pop();result=letters.join('')+'…';}
+  clipped.set(key,result);
+ }
+ return result;
+}
+
+function drawContentShare(share:ContentShare){
+ context.fillStyle=TILE;
+ context.fillRect(12,12,978,696);
+ context.textAlign='center';
+ context.fillStyle=INITIAL;
+ context.font='20px system-ui';
+ context.fillText('Shared '+share.kind,501,308);
+ context.fillStyle=NAME;
+ context.font='600 38px system-ui';
+ context.fillText(clip(share.title,880),501,364);
+ context.fillStyle=INITIAL;
+ context.font='20px system-ui';
+ context.fillText(clip(share.sharer_name+' is sharing this',880),501,408);
+}
+
 function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame){
  ctx.fillStyle=PAGE;
  ctx.fillRect(0,0,1280,720);
@@ -139,7 +170,7 @@ function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame)
   const share=shares[0];
   const owner=members.find(m=>m.connection===share.connection);
   drawTile({connection:share.connection,name:(owner?.name??'Participant')+' · Screen share'},videos.get(share.id),12,12,978,696,false);
- }
+ }else if(state.contentShare)drawContentShare(state.contentShare);
  if(!visible.length)return;
  visible.forEach((member,i)=>drawTile(member,videos.get(camera.get(member.connection)??''),x+(i%columns)*w,
   12+Math.floor(i/columns)*h,w-8,h-8,state.activeSpeaker===member.connection));
