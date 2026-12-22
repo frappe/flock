@@ -113,6 +113,7 @@ jobs:
           /opt/flock/current/deploy/install.sh
           systemctl restart flock.target
           flockctl wait
+          timeout 90 bash -c "until curl -fsS http://127.0.0.1:7880/metrics | grep -qx 'flock_transcription_healthy_workers 2'; do sleep 3; done"
           test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
       - name: Upgrade from an unpacked source archive
         run: |

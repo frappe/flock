@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 from uuid import uuid4
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from gateway import Gateway, NoRedirect
@@ -34,7 +34,10 @@ class Control:
         try:
             with self.opener.open(req, timeout=9) as response:
                 return json.loads(response.read(24 * 1024 * 1024))
-        except (HTTPError, URLError, OSError, ValueError):
+        except HTTPError as error:
+            error.close()
+            raise WorkError('control_refused', transient=error.code not in (403, 404)) from None
+        except (OSError, ValueError):
             raise WorkError('control_unavailable', transient=True) from None
 
 
@@ -99,7 +102,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
             stats['failed_jobs'] += 1
         return
     if stall_timeout_s is None:
-        stall_timeout_s = float(os.environ.get('FLOCK_TRANSCRIPTION_STALL_S', '180'))
+        stall_timeout_s = float(os.environ.get('FLOCK_TRANSCRIPTION_STALL_S', '300'))
     if hard_exit_grace_s is None:
         hard_exit_grace_s = float(os.environ.get('FLOCK_TRANSCRIPTION_HARD_EXIT_S', '30'))
     done = threading.Event()
@@ -150,9 +153,9 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
 
     renewal = threading.Thread(target=renew, daemon=True)
     renewal.start()
+    uploaded = 0
     try:
         incomplete = False
-        uploaded = 0
         sources = job.get('sources')
         if not isinstance(sources, list):
             incomplete = True
@@ -172,7 +175,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 if transcribed:
                     transcribe_started[0] = time.monotonic()
                     try:
-                        text = recognizer.transcribe(heard, source.sample_rate)
+                        text = recognizer.transcribe(heard, source.sample_rate, lost)
                         uploaded += len(heard)
                     finally:
                         transcribe_started[0] = None
@@ -186,7 +189,6 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 incomplete = True
                 if getattr(exc, 'transient', False):
                     break
-        print(json.dumps({'transcriptionUsage': {'run': claim['run'], 'seconds': round(uploaded / 48000)}}), flush=True)
         if not lost.is_set() and not (stopping is not None and stopping.is_set()):
             control.call('finish', dict(fence, retry=incomplete))
             if stats is not None:
@@ -206,6 +208,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
     finally:
         done.set()
         renewal.join()
+        print(json.dumps({'transcriptionUsage': {'run': claim['run'], 'seconds': round(uploaded / 48000)}}), flush=True)
 
 
 def _wait(stopping, seconds):
