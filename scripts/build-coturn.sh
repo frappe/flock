@@ -20,7 +20,7 @@ const skip=new Set((process.env.TURN_SKIP_SOURCES??'').split(',').filter(Boolean
 for(const s of JSON.parse(readFileSync('scripts/turn-sources.json'))){
  if(skip.has(s.name))continue;
  const f=`.dev/sources/${s.name}-${s.version}.tar.gz`;
- if(!existsSync(f)) execFileSync('curl',['--fail','--location','--retry','3','--connect-timeout','30','--speed-limit','1024','--speed-time','60',s.url,'-o',f],{stdio:'inherit'});
+ if(!existsSync(f)) execFileSync('curl',['--fail','--location','--retry','3','--connect-timeout','30','--speed-limit','1024','--speed-time','60','--max-time','900','--retry-max-time','900',s.url,'-o',f],{stdio:'inherit'});
  if(createHash('sha256').update(readFileSync(f)).digest('hex')!==s.sha256)throw Error(`Checksum mismatch: ${f}`);
  execFileSync('tar',['xf',f,'-C',process.env.TURN_BUILD_DIR],{stdio:'inherit'});
 }

@@ -234,7 +234,7 @@ fi
 
 fetch() {
   local url=$1 digest=$2 out=$3
-  curl --fail --silent --show-error --location --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$url" --output "$out"
+  curl --fail --silent --show-error --location --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 --max-time 900 --retry-max-time 900 "$url" --output "$out"
   printf '%s  %s\n' "$digest" "$out" | sha256sum --check --strict --quiet
 }
 unpack() { tar --no-same-owner --no-same-permissions "$@"; }

@@ -30,7 +30,7 @@ if [[ -f "$cache/$asset" ]]; then
   archive="$cache/$asset"
 else
   archive="$stage/$asset"
-  curl --fail --silent --show-error --location --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+  curl --fail --silent --show-error --location --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 --max-time 900 --retry-max-time 900 \
     "https://github.com/versatica/mediasoup/releases/download/$version/$asset" --output "$archive"
 fi
 
