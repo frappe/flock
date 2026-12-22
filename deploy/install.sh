@@ -91,16 +91,19 @@ switch_to() {
   [[ -z "$current" ]] || ln -sfn "$current" "$PREFIX/previous"
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
 }
-configure_captions() {
-  local key=$STATE/data/processing-workers/captions n
-  systemctl stop 'flock-captions@*.service'
-  systemctl reset-failed 'flock-captions@*.service'
-  rm -f /etc/systemd/system/flock.target.wants/flock-captions@*.service
-  systemctl daemon-reload
+prepare_captions() {
   [[ -n "${STT_URL:-}" ]] || return 0
   chown root:flock "$STT_API_KEY_FILE"
   chmod 640 "$STT_API_KEY_FILE"
   as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
+  python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
+}
+configure_captions() {
+  local key=$STATE/data/processing-workers/captions n
+  systemctl stop 'flock-captions@*.service'
+  rm -f /etc/systemd/system/flock.target.wants/flock-captions@*.service
+  systemctl daemon-reload
+  [[ -n "${STT_URL:-}" ]] || return 0
   as_flock install -d -m 700 "$(dirname "$key")"
   [[ -s "$key" ]] || openssl rand -hex 32 | write_as_flock "$key"
   for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
@@ -113,14 +116,14 @@ start_captions() {
   for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do systemctl start "flock-captions@$n.service"; done
 }
 check_captions() {
-  local n unit
+  local n unit deadline=$((SECONDS + 30))
   [[ -n "${STT_URL:-}" ]] || return 0
-  sleep 3
   for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
     unit=flock-captions@$n.service
-    if ! systemctl is-active --quiet "$unit" || [[ "$(systemctl show -p NRestarts --value "$unit")" != 0 ]]; then
-      die "$unit did not stay up; see journalctl -u $unit"
-    fi
+    until [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *'Live speech worker ready'* ]]; do
+      (( SECONDS < deadline )) || die "$unit did not become ready; see journalctl -u $unit"
+      sleep 1
+    done
   done
 }
 restart_app() {
@@ -156,6 +159,7 @@ drain_gateway() {
 if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
+  prepare_captions
   install_units
   if (( drain == 1 )); then
     drain_gateway
@@ -266,7 +270,6 @@ if [[ ! -f "$release/.complete" ]]; then
     export MEDIASOUP_WORKER_BIN=$release/node_modules/mediasoup/worker/out/Release/mediasoup-worker
     ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --silent
     ./scripts/fetch-mediasoup.sh
-    python3 scripts/install-caption-decoder.py || { sleep 5; python3 scripts/install-caption-decoder.py; }
     yarn --silent build
     coturn_key=$( (cat scripts/turn-sources.json scripts/build-coturn.sh; printf '%s\n%s\n' "${TURN_USE_SYSTEM_OPENSSL:-0}" "$(uname -m)") | sha256sum | cut -c1-16 )
     coturn_home=$VENDOR/coturn-$coturn_key
@@ -416,6 +419,7 @@ EOF
   systemctl reload-or-restart nginx
 }
 
+prepare_captions
 log 'Writing service configuration'
 pool=${CONTROL_DB_BUFFER_POOL_SIZE:-512M} pool_max=${CONTROL_DB_BUFFER_POOL_MAX:-2G}
 cat >"$ETC/mariadb.cnf" <<EOF

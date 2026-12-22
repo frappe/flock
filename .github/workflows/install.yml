@@ -100,14 +100,12 @@ jobs:
           (umask 077; echo stand-in >/etc/flock/stt-key)
           /opt/flock/current/deploy/install.sh
           test "$(stat -c %U:%G:%a /etc/flock/stt-key)" = root:flock:640
-          for n in 1 2; do
-            for _ in {1..30}; do journalctl -u "flock-captions@$n" --no-pager | grep -q 'Live speech worker ready' && break; sleep 1; done
-            journalctl -u "flock-captions@$n" --no-pager | grep -q 'Live speech worker ready'
-          done
           sudo -u flock /opt/flock/current/.dev/captions/bin/ffmpeg -version | head -1
           tr '\0' '\n' <"/proc/$(systemctl show -p MainPID --value flock-gateway)/environ" | grep -qx FLOCK_PROCESSING_POOL=captions
           printf 'two\nlines\n' >/etc/flock/stt-key
-          if /opt/flock/current/deploy/install.sh; then echo 'Installed with crashing caption workers' >&2; exit 1; fi
+          log=$(mktemp)
+          if /opt/flock/current/deploy/install.sh 2>"$log"; then echo 'Installed with crashing caption workers' >&2; exit 1; fi
+          grep 'did not become ready' "$log"
           echo stand-in >/etc/flock/stt-key
           sed -i 's/^STT_URL=/# STT_URL=/' /etc/flock/flock.env
           /opt/flock/current/deploy/install.sh

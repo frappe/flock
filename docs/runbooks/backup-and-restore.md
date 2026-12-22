@@ -31,7 +31,7 @@ Store `/etc/flock/backup-key` in your secret manager (separate from the backup b
 
 ## Clean-host restore
 
-1. Provision a clean Ubuntu 24.04 host, configure `/etc/flock/flock.env`, and run `sudo deploy/install.sh`.
+1. Provision a clean Ubuntu 24.04 host, configure `/etc/flock/flock.env`, copy `/etc/flock/stt-key` if you use live captions (neither file is in the backup), and run `sudo deploy/install.sh`.
 2. Copy the saved backup encryption key to `/etc/flock/backup-key` (`chmod 600`, `root:root`).
 3. Download the latest `flock-backup-*.tar.gz.enc` and the `binlogs/` directory from off-machine storage to a local `0700` directory.
 4. Run the restore:
