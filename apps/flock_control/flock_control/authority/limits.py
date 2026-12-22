@@ -16,6 +16,7 @@ LIMIT_FIELDS = (
 )
 DEFAULT_BUDGET_ALERT_PERCENT = 80
 MAX_LIMIT_VALUE = 1_000_000_000
+UNLIMITED = -1
 SWEEP_BATCH_SIZE = 100
 SPEECH_SAMPLES_PER_MINUTE = 24_000 * 60
 SPEECH_RECHECK_S = 30
@@ -39,7 +40,8 @@ def validate_limits(values):
     if not isinstance(values, dict) or not values or set(values) - set(LIMIT_FIELDS):
         raise ControlError('invalid_request')
     for key, value in values.items():
-        if type(value) is not int or (not 1 <= value <= 100 if key == 'budget_alert_percent' else not 0 <= value <= MAX_LIMIT_VALUE):
+        low, high = {'budget_alert_percent': (1, 100), 'monthly_speech_minutes': (UNLIMITED, MAX_LIMIT_VALUE)}.get(key, (0, MAX_LIMIT_VALUE))
+        if type(value) is not int or not low <= value <= high:
             raise ControlError('invalid_request')
     return dict(values)
 

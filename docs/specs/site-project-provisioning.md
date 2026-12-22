@@ -146,7 +146,8 @@ UTC month from `tabUsage Ledger Entry` (open months are never archived by finali
 `caption` and `transcription` samples together for the current UTC month. Once used up, new
 captions and transcripts are refused with `project_speech_limit` and running captions stop;
 the call, video recording and transcripts already being captured continue. 0 falls back to
-the host's `FLOCK_PROJECT_SPEECH_MINUTES`, or to no limit when that is unset. See ADR 0059.
+the host's `FLOCK_PROJECT_SPEECH_MINUTES`, or to no limit when that is unset; -1 is unlimited whatever
+the host default is. See ADR 0059.
 
 The secret appears in exactly one response, the one that created it. Repeat and
 recovery follow the CLI rules above: a retried `operation_id` answers

@@ -260,6 +260,9 @@ def test_speech_cap_stops_captions_and_refuses_transcripts_but_not_video(control
     assert not limits.speech_exhausted(other)
     use_other('caption', 1)
     assert limits.speech_exhausted(other)
+    frappe.db.set_value('Project', other, 'monthly_speech_minutes', limits.UNLIMITED)
+    assert not limits.speech_exhausted(other)
+    frappe.db.set_value('Project', other, 'monthly_speech_minutes', 0)
     monkeypatch.delenv('FLOCK_PROJECT_SPEECH_MINUTES')
     assert captions(outsider)[1] == 'queued'
 
@@ -275,6 +278,7 @@ def test_provisioning_set_limits_and_describe(control_site):
     updated = provisioning.set_limits(**identity, limits=expected)
     assert updated == dict(project=created['project'], limits=expected)
     assert provisioning.describe(**identity)['limits'] == expected
-    for bad in (dict(budget_alert_percent=0), dict(max_room_participants=-1), dict(max_room_participants=True), dict(unknown_limit=10)):
+    assert provisioning.set_limits(**identity, limits=dict(monthly_speech_minutes=-1))['limits']['monthly_speech_minutes'] == -1
+    for bad in (dict(monthly_speech_minutes=-2), dict(budget_alert_percent=0), dict(max_room_participants=-1), dict(max_room_participants=True), dict(unknown_limit=10)):
         with pytest.raises(ControlError, match='invalid_request'):
             provisioning.set_limits(**identity, limits=bad)
