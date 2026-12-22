@@ -133,6 +133,7 @@ type WorkerObservation = WorkerSnapshotRow & {
   endpointTransports: number | null;
   endpointConsumers: number | null;
 };
+const MAX_PENDING_SESSIONS=1024;
 type PendingAuthorityRow = {
   id: string;
   payload: {
@@ -360,7 +361,7 @@ export async function start(
   const stallTrace = openStallTrace();
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const lobbyWaiters = new Map<string, Set<WebSocket>>();
-  const lobbySessions = new Map<string, {project:string;room:string;session:string}>();
+  const lobbySessions = new Map<string, {project:string;room:string;session:string;seen:Set<string>}>();
   const addLobbyWaiter = (project: unknown, id: unknown, ws: WebSocket) => {
     const key = roomKey(String(project), String(id));
     let set = lobbyWaiters.get(key);
@@ -754,7 +755,7 @@ export async function start(
       const sessions=[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session}));
       for(const pending of attachments.values())if(!sessions.some(row=>row.project===pending.project&&row.session===pending.session))sessions.push({project:pending.project,room:pending.room,session:pending.session});
       for(const cached of roomDataSessions.values())if(!sessions.some(s=>s.session===cached.session))sessions.push({project:cached.project,room:cached.room,session:cached.session});
-      for(const waiting of lobbySessions.values())if(!sessions.some(s=>s.session===waiting.session))sessions.push(waiting);
+      for(const {project,room,session} of lobbySessions.values())if(sessions.length<MAX_PENDING_SESSIONS&&!sessions.some(s=>s.session===session))sessions.push({project,room,session});
       const rows=await store.call<PendingAuthorityRow[]>('pending',{sessions});
       for(const row of rows){
         if(row.payload.session&&['end_session','end_room'].includes(row.payload.reason))roomDataSessions.delete(row.payload.session);
@@ -767,12 +768,17 @@ export async function start(
           continue;
         }
         if(row.payload.reason==='role_changed'||row.payload.reason==='lobby_changed'){
-          const room=rooms.get(roomKey(row.payload.project,row.payload.room));
-          if(room&&row.payload.session===room.session&&row.payload.role&&row.payload.subject)applyRole(room,row.payload.subject,row.payload.role);
+          const key=roomKey(row.payload.project,row.payload.room),room=rooms.get(key);
+          if(!room||row.payload.session!==room.session){
+            const seen=lobbySessions.get(key)?.seen;
+            if(seen&&!seen.has(row.id)){seen.add(row.id);wakeLobbyWaiters(row.payload.project,row.payload.room);}
+            continue;
+          }
+          if(row.payload.role&&row.payload.subject)applyRole(room,row.payload.subject,row.payload.role);
           if(row.payload.reason==='role_changed'&&[...attachments].some(pending=>pending.project===row.payload.project&&pending.session===row.payload.session))continue;
           notifyLobby(row.payload.project,row.payload.room);
           wakeLobbyWaiters(row.payload.project,row.payload.room);
-          await store.call('receipt',{id:row.id,project:row.payload.project,generation:room?[...room.shards][0]?.generation??'lobby':'lobby'});
+          await store.call('receipt',{id:row.id,project:row.payload.project,generation:[...room.shards][0]?.generation??'lobby'});
           continue;
         }
         const room=rooms.get(roomKey(row.payload.project,row.payload.room));
@@ -1313,7 +1319,7 @@ export async function start(
               if(firstEntry && lobbyResult.status==='waiting')notifyLobby(b.project,b.room);
               if(lobbyResult.status==='waiting'){
                 addLobbyWaiter(b.project,b.room,ws);
-                lobbySessions.set(roomKey(b.project,b.room),{project:b.project,room:b.room,session:lobbyResult.session});
+                lobbySessions.set(roomKey(b.project,b.room),{project:b.project,room:b.room,session:lobbyResult.session,seen:lobbySessions.get(roomKey(b.project,b.room))?.seen??new Set()});
               }
               else removeLobbyWaiter(b.project,b.room,ws);
               lobbyGrant={token:b.token,project:b.project,room:b.room,session:b.session,incarnation:b.incarnation};
