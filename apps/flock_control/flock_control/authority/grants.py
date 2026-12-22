@@ -7,7 +7,7 @@ import time
 import uuid
 import frappe
 from frappe.utils import get_datetime
-from flock_control.authority import sessions, endpoints, limits
+from flock_control.authority import sessions, endpoints, limits, nodes
 from flock_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock, lock_room, lock_session
 
 
@@ -69,6 +69,7 @@ def issue(project, b):
         if ('manage_data' in actions and role not in ('host', 'cohost')) or (role == 'guest' and 'moderate_hands' in actions): raise ControlError('action_denied')
         granted = [a for a in actions if role in ('host', 'cohost') or a not in ('capture_video', 'capture_transcription')]
         endpoints.require_open(project, sid, subject, endpoint)
+        signaling_url = nodes.place(project, sid)
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
         claims = dict(v=1, iss='flock-local', aud='flock-participant', project=project, room=room,
@@ -82,6 +83,8 @@ def issue(project, b):
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
         result = dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
+        if signaling_url:
+            result['signaling_url'] = signaling_url
         if lobby_admitted:
             result['admission'] = dict(status='admitted', role=role)
         return result

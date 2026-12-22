@@ -1,0 +1,45 @@
+{
+  "doctype": "DocType",
+  "name": "Media Node",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "status",
+      "label": "Status",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "signaling_url",
+      "label": "Signaling URL",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "participants",
+      "label": "Participants",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "workers",
+      "label": "Workers",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "release",
+      "label": "Release",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "heartbeat_at",
+      "label": "Heartbeat At",
+      "fieldtype": "Datetime"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

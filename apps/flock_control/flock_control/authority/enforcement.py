@@ -9,7 +9,7 @@ from frappe.utils import get_datetime
 from .delivery import ENFORCEMENT_TOPICS
 from .operations import ControlError, default_session_id, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
-from . import sessions, endpoints
+from . import sessions, endpoints, nodes
 
 def moderate(project, b):
     kind = b.get('kind')
@@ -89,6 +89,7 @@ def lease(b):
     lock_session(session)
     if frappe.db.get_value('Session',session,'project') != project: raise ControlError('scope_mismatch')
     row = frappe.get_doc('Session', session)
+    nodes.require_owner(row.node, b['node_id'])
     room = frappe.db.get_value('Room',row.room,'room_id')
     allowed(project,room,'')
     assignments = frappe.get_all('Execution Assignment',filters=dict(project=project,session=session),fields=['*'])

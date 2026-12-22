@@ -7,7 +7,7 @@ from time import perf_counter, sleep
 from pathlib import Path
 from functools import partial
 import frappe
-from flock_control.authority import grants, enforcement, sessions, lobby, webhooks
+from flock_control.authority import grants, enforcement, sessions, lobby, nodes, webhooks
 from flock_control.processing import recording, runs, transcription
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
 from flock_control.metering import ledger
@@ -24,6 +24,7 @@ _RATE_LIMIT_CODES = frozenset({
 
 _UNAVAILABLE_CODES = frozenset({
     'control_unavailable',
+    'media_capacity',
     'recording_capacity',
     'recording_storage_limit',
     'capture_busy',
@@ -106,6 +107,7 @@ _INTERNAL_ROUTES = {
     'release-connection': grants.release,
     'admit': grants.admit,
     'moderate': _backend_call(enforcement.moderate),
+    'node-heartbeat': nodes.heartbeat,
     'lease': enforcement.lease,
     'activate': enforcement.activate,
     'pending': enforcement.pending,
