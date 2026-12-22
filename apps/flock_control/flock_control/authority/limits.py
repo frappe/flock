@@ -64,7 +64,7 @@ def monthly_usage_ms(project, period=None):
 
 
 def speech_exhausted(project):
-    default = re.match(r'\s*(\d+)', os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES', ''))
+    default = re.fullmatch(r'\s*(\d+)\s*(?:#.*)?', os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES', ''))
     limit = get_limits(project)['monthly_speech_minutes'] or int(default[1] if default else 0)
     if limit <= 0:
         return False

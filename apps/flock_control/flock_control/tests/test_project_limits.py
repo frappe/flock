@@ -274,7 +274,7 @@ def test_speech_cap_stops_captions_and_refuses_transcripts_but_not_video(control
     frappe.db.set_value('Project', other, 'monthly_speech_minutes', limits.UNLIMITED)
     assert not limits.speech_exhausted(other)
     frappe.db.set_value('Project', other, 'monthly_speech_minutes', 0)
-    for value, exhausted in (('3 # cap', True), ('4', False), ('abc', False), ('', False)):
+    for value, exhausted in (('3 # cap', True), ('4', False), ('abc', False), ('1,000', False), ('1.5', False), ('', False)):
         monkeypatch.setenv('FLOCK_PROJECT_SPEECH_MINUTES', value)
         assert limits.speech_exhausted(other) is exhausted
     monkeypatch.delenv('FLOCK_PROJECT_SPEECH_MINUTES')
