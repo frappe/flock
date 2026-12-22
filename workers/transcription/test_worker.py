@@ -1,5 +1,5 @@
-import copy
 import hashlib
+import io
 import json
 import math
 import struct
@@ -7,15 +7,16 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
+import wave
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-import worker
-from protocol import CONFIGURATION, MODEL, REVISION
-from recognizer import TrelisRecognizer
-from worker import FRAME, check_health, drain, main, process, speech
+from gateway import Gateway
+from protocol import WorkError
+from worker import check_health, drain, main, process, speech
 
 
 class Control:
@@ -32,7 +33,7 @@ class Recognizer:
     def __init__(self):
         self.heard = []
 
-    def transcribe(self, pcm, sample_rate, *, hints=None, speaker_name=''):
+    def transcribe(self, pcm, sample_rate):
         self.heard.append(len(pcm) / 2 / sample_rate)
         return 'I felt it in my bones'
 
@@ -81,103 +82,9 @@ class WorkerTests(unittest.TestCase):
     def test_speech_spread_across_a_source_is_recognized_whole(self):
         self.assertEqual(len(speech(audio((1, 4000), (8, 0), (1, 4000)))), 10 * 24000 * 2)
 
-    def test_speech_edge_cases_and_numpy_stdlib_parity(self):
-        class FakeArray:
-            def __init__(self, data):
-                self._data = data
-
-            def __len__(self):
-                return len(self._data)
-
-            def __getitem__(self, item):
-                return FakeArray(self._data[item])
-
-            def reshape(self, _rows, cols):
-                return FakeArray([self._data[i:i + cols] for i in range(0, len(self._data), cols)])
-
-            def _cmp(self, fn):
-                if self._data and isinstance(self._data[0], list):
-                    return FakeArray([[fn(x) for x in row] for row in self._data])
-                return FakeArray([fn(x) for x in self._data])
-
-            def __gt__(self, value):
-                return self._cmp(lambda x: x > value)
-
-            def __lt__(self, value):
-                return self._cmp(lambda x: x < value)
-
-            def __or__(self, other):
-                if self._data and isinstance(self._data[0], list):
-                    return FakeArray([
-                        [a or b for a, b in zip(r1, r2, strict=True)]
-                        for r1, r2 in zip(self._data, other._data, strict=True)
-                    ])
-                return FakeArray([a or b for a, b in zip(self._data, other._data, strict=True)])
-
-            def any(self, axis=None):
-                if axis == 1:
-                    return FakeArray([any(row) for row in self._data])
-                return any(self._data)
-
-            def sum(self):
-                return sum(1 for x in self._data if x)
-
-        class FakeNumpy:
-            @staticmethod
-            def frombuffer(buf, dtype='<i2'):
-                assert dtype == '<i2'
-                return FakeArray(list(memoryview(buf).cast('h')))
-
-            @staticmethod
-            def flatnonzero(arr):
-                return [i for i, v in enumerate(arr._data) if v]
-
-        def pack(samples):
-            return struct.pack(f'<{len(samples)}h', *samples)
-
-        trailing_partial = pack([0] * (FRAME * 30) + ([500] + [0] * (FRAME - 1)) * 12 + [0] * 10 + [-32768] + [0] * 50)
-        int16_min_only = pack([0] * (FRAME * 30) + ([-32768] + [0] * (FRAME - 1)) * 13 + [0] * (FRAME * 30))
-        boundary_silent = pack(([128, -128] + [0] * (FRAME - 2)) * 20)
-        short_partial = pack([-32768] * 100)
-        cases = [
-            b'',
-            trailing_partial,
-            int16_min_only,
-            boundary_silent,
-            short_partial,
-            audio((8.5, 0), (1.5, 4000)),
-            audio((9.86, 0), (0.14, 1600)),
-        ]
-        real_np = worker._np
-        np_impls = [FakeNumpy] + ([real_np] if real_np is not None else [])
-        for pcm in cases:
-            with mock.patch.object(worker, '_np', None):
-                expected = speech(pcm)
-            for impl in np_impls:
-                with mock.patch.object(worker, '_np', impl):
-                    self.assertEqual(speech(pcm), expected)
-
-        with mock.patch.object(worker, '_np', None):
-            self.assertEqual(speech(b''), b'')
-            self.assertEqual(speech(boundary_silent), b'')
-            self.assertEqual(speech(short_partial), b'')
-            self.assertGreater(len(speech(trailing_partial)), 0)
-            self.assertGreater(len(speech(int16_min_only)), 0)
-
     def claim(self):
         return {'run': 'run', 'attempt': 'attempt', 'credential': 'fixture-credential',
-                'work': {'model': {'identifier': MODEL, 'revision': REVISION, 'precision': 'float16',
-                                   'configuration': copy.deepcopy(CONFIGURATION)},
-                         'sources': [], 'hints': {}}}
-
-    def test_mismatching_pinned_model_cannot_fetch_any_source(self):
-        control = Control()
-        claim = self.claim()
-        claim['work']['model']['configuration']['num_beams'] = 2
-        claim['work']['sources'] = [{'complete': False}]
-        process(control, None, claim)
-        self.assertEqual([action for action, _, _ in control.actions], ['finish'])
-        self.assertIs(control.actions[0][1]['unsupported_model'], True)
+                'work': {'model': {'identifier': 'Trelis/whisper-hinglish-preview'}, 'sources': [], 'hints': {}}}
 
     def test_completed_sources_do_not_invoke_recognition_again(self):
         control = Control()
@@ -252,14 +159,6 @@ class WorkerTests(unittest.TestCase):
             self.assertFalse(check_health(str(health), max_age_s=60)[0])
             health.write_text(json.dumps({'model_ready': True, 'last_ok_at': int((time.time() - 120) * 1000)}), encoding='utf-8')
             self.assertFalse(check_health(str(health), max_age_s=60)[0])
-
-    def test_malformed_claim_without_model_is_retryable_not_unsupported_model(self):
-        control = Control()
-        claim = {'run': 'r', 'attempt': 'a', 'credential': 'c', 'work': {}}
-        process(control, None, claim)
-        self.assertEqual([action for action, _, _ in control.actions], ['finish'])
-        self.assertIs(control.actions[0][1].get('retry'), True)
-        self.assertNotIn('unsupported_model', control.actions[0][1])
 
     def test_stalled_recognizer_drops_lease_and_stops_refreshing_health(self):
         pcm = audio((1.5, 4000))
@@ -389,67 +288,73 @@ class WorkerTests(unittest.TestCase):
             env = {
                 'FLOCK_TRANSCRIPTION_CONTROL': 'http://127.0.0.1:18464',
                 'FLOCK_TRANSCRIPTION_KEY_FILE': str(key),
-                'FLOCK_TRANSCRIPTION_MODEL_CACHE': tmp,
+                'STT_URL': 'http://127.0.0.1:9/v1',
+                'STT_API_KEY_FILE': str(key),
             }
             for result, code in ((True, 0), (False, 1)):
                 with (mock.patch.dict('os.environ', env), mock.patch.object(sys, 'argv', ['worker.py', '--drain']),
-                      mock.patch('worker.TrelisRecognizer', return_value=Recognizer()),
                       mock.patch('worker.drain', return_value=result)):
                     self.assertEqual(main(), code)
 
-    def test_recognizer_encodes_features_once_across_language_detection_and_generation(self):
-        encoder_out = object()
-        encoder = mock.Mock(return_value=encoder_out)
-        tokenizer = mock.Mock(
-            convert_ids_to_tokens=mock.Mock(return_value='<|en|>'),
-            convert_tokens_to_ids=mock.Mock(side_effect={'<|startoftranscript|>': 1, '<|transcribe|>': 3, '<|notimestamps|>': 4}.__getitem__),
-            get_prompt_ids=mock.Mock(return_value=types.SimpleNamespace(tolist=lambda: [8, 9])),
-            decode=mock.Mock(return_value='Hello'),
-        )
-        prefix = [8, 9, 1, 2, CONFIGURATION['mixedcode_token_id'], 3, 4]
+    def test_a_refusing_gateway_stops_the_job_and_a_bad_clip_does_not(self):
+        pcm = audio((1.5, 4000))
+        for transient, calls in ((True, 1), (False, 2)):
+            control, claim = Control(pcm), self.claim()
+            claim['work']['sources'] = [self.source(pcm), dict(self.source(pcm), source_id='t')]
+            recognizer = mock.Mock(transcribe=mock.Mock(side_effect=WorkError('gateway_refused', transient=transient)))
+            process(control, recognizer, claim)
+            self.assertEqual(recognizer.transcribe.call_count, calls)
+            self.assertIs(control.actions[-1][1]['retry'], True)
 
-        class Sliceable(list):
-            def __getitem__(self, item):
-                value = super().__getitem__(item)
-                return Sliceable(value) if isinstance(item, slice) else value
 
-            def tolist(self):
-                return list(self)
+class GatewayTests(unittest.TestCase):
+    def setUp(self):
+        self.answers, self.requests = [], []
+        test = self
 
-        class FakeArray:
-            def astype(self, *_args):
-                return self
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['content-length']))
+                test.requests.append((self.path, self.headers, body))
+                status, answer = test.answers.pop(0)
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(answer)
 
-            def __truediv__(self, _value):
-                return [0.1]
+            def log_message(self, *_args):
+                pass
 
-        inputs = types.SimpleNamespace(input_features=object(), attention_mask=object(), to=lambda *_, **__: inputs)
-        fake_torch = types.SimpleNamespace(
-            from_numpy=lambda value: types.SimpleNamespace(numpy=lambda: value),
-            inference_mode=lambda: mock.MagicMock(__enter__=lambda *_: None, __exit__=lambda *_: False),
-            tensor=lambda value, **_: value,
-        )
-        fake_np = types.SimpleNamespace(int16='int16', float32='float32', frombuffer=lambda *_, **__: FakeArray())
-        fake_ta_fn = types.SimpleNamespace(resample=lambda waveform, *_: waveform)
-        fake_ta = types.SimpleNamespace(functional=fake_ta_fn)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        key = Path(directory.name) / 'key'
+        key.write_text('fixture\n', encoding='utf-8')
+        self.gateway = Gateway(f'http://127.0.0.1:{server.server_port}/openai/v1/', key, waits=(0, 0))
 
-        rec = TrelisRecognizer.__new__(TrelisRecognizer)
-        rec.torch = fake_torch
-        rec.processor = mock.Mock(return_value=inputs, tokenizer=tokenizer)
-        rec.model = mock.Mock(
-            device='cuda:0', dtype='float16',
-            config=types.SimpleNamespace(max_target_positions=448),
-            generation_config=types.SimpleNamespace(lang_to_id={'<|en|>': 2}, eos_token_id=5),
-            get_encoder=mock.Mock(return_value=encoder),
-            detect_language=mock.Mock(return_value=[2]),
-            generate=mock.Mock(return_value=types.SimpleNamespace(sequences=[Sliceable([*prefix, 42, 5])])),
-        )
-        with mock.patch.dict(sys.modules, {'numpy': fake_np, 'torchaudio': fake_ta, 'torchaudio.functional': fake_ta_fn}):
-            text = rec.transcribe(b'\x01\x00' * 240, 24000, hints={'title': 'Standup', 'participant_names': [], 'vocabulary_version': CONFIGURATION['vocabulary_version']})
+    def test_uploads_a_wav_and_returns_its_text(self):
+        pcm = audio((0.5, 4000))
+        self.answers = [(200, b'{"text": " Hello. "}')]
+        self.assertEqual(self.gateway.transcribe(pcm, 24000), 'Hello.')
+        [(path, headers, body)] = self.requests
+        self.assertEqual((path, headers['authorization']), ('/openai/v1/audio/transcriptions', 'Bearer fixture'))
+        form = BytesParser().parsebytes(b'content-type: ' + headers['content-type'].encode() + b'\r\n\r\n' + body)
+        model, clip = form.get_payload()
+        self.assertEqual(model.get_payload(), 'morph/transcribe')
+        with wave.open(io.BytesIO(clip.get_payload(decode=True))) as sound:
+            self.assertEqual((sound.getframerate(), sound.getnchannels(), sound.readframes(-1)), (24000, 1, pcm))
 
-        self.assertEqual(text, 'Hello')
-        encoder.assert_called_once_with(inputs.input_features)
-        self.assertIs(rec.model.detect_language.call_args.kwargs['encoder_outputs'], encoder_out)
-        self.assertNotIn('input_features', rec.model.detect_language.call_args.kwargs)
-        self.assertIs(rec.model.generate.call_args.kwargs['encoder_outputs'], encoder_out)
-        self.assertNotIn('input_features', rec.model.generate.call_args.kwargs)
+    def test_waits_out_a_rate_limit_but_not_a_refusal(self):
+        self.answers = [(429, b''), (503, b''), (200, b'{"text": "Hi"}')]
+        self.assertEqual(self.gateway.transcribe(b'\0\0', 24000), 'Hi')
+        for status, transient, calls in ((503, True, 3), (402, True, 1), (400, False, 1)):
+            self.requests, self.answers = [], [(status, b'')] * calls
+            with self.assertRaises(WorkError) as caught:
+                self.gateway.transcribe(b'\0\0', 24000)
+            self.assertEqual((caught.exception.transient, len(self.requests)), (transient, calls))
+
+
+if __name__ == '__main__':
+    unittest.main()

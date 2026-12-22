@@ -145,7 +145,7 @@ def test_fair_claim_checkpoint_retry_and_retention(session, monkeypatch):
     assert tx.dispatch('finish', {**retry, 'retry': True})['capture'] == first
 
     now += 60_000
-    for _ in range(9):
+    for _ in range(12):
         retry = tx.dispatch('claim', {'pool': tx.POOL})
         if retry:
             tx.dispatch('finish', {**retry, 'retry': True})
