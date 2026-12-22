@@ -121,20 +121,30 @@ One key serves every project on the host, so captions and transcripts stop for a
 
 To cap what one project can spend, set `FLOCK_PROJECT_SPEECH_MINUTES` in `/etc/flock/flock.env` and run the installer again. It is the number of minutes of captions and transcripts together that each project gets per calendar month (UTC). A project's own `monthly_speech_minutes` limit replaces it, and `-1` there means unlimited. When the minutes run out, captions stop within about a minute, even during a call, and new transcripts are refused. Calls and video recording carry on, and a transcript already being captured is finished. A host who asks for video and a transcript together is refused, and can start the video alone. Flock counts the audio it sent, which is a little less than the gateway bills for captions, so set the cap somewhat below your real budget.
 
+## Turn on video recording
+
+Recording needs a worker that joins the call with its own browser and encodes the video on this server.
+
+1. Set `FLOCK_RECORDING=1` in `/etc/flock/flock.env`.
+2. Run `sudo /opt/flock/current/deploy/install.sh`. It installs ffmpeg and a browser. Calls in progress end.
+3. Check that `sudo flockctl status` shows `flock-recording` as active.
+
+One worker records one call at a time and uses up to 2 CPU cores and 2 GB of memory. Finished files stay in `/var/lib/flock/data/recordings` until your app collects them. Set `FLOCK_RECORDING=0` and run the installer again to turn it off.
+
 ## Run it
 
 | Task | Command |
 | --- | --- |
 | Status and health | `sudo flockctl status` |
-| Follow logs | `sudo flockctl logs gateway` (also `captions`, `transcription`, `control`, `turn`, `mariadb`, `redis`) |
+| Follow logs | `sudo flockctl logs gateway` (also `captions`, `transcription`, `recording`, `control`, `turn`, `mariadb`, `redis`) |
 | Stop or start everything | `sudo systemctl stop flock.target`, `sudo systemctl start flock.target` |
 | Show a project | `sudo flockctl project describe my-app` |
 | Replace a project's secret | `sudo flockctl project rotate my-app`. The old secret stops working at once; update your app |
 | Upgrade | `sudo flockctl upgrade --ref <tag-or-commit>` |
-| Apply changes to `/etc/flock/flock.env` | `sudo /opt/flock/current/deploy/install.sh`. After changing `CONTROL_DB_BUFFER_POOL_*`, also `sudo systemctl restart flock-mariadb` |
+| Apply changes to `/etc/flock/flock.env` | `sudo /opt/flock/current/deploy/install.sh` |
 | Go back one release | `sudo flockctl rollback` |
 
-An upgrade builds the new release next to the running one, updates the service files and nginx, points `/opt/flock/current` at the new release, migrates the database, and restarts Redis, control, TURN, the gateway and any speech workers. MariaDB keeps running. Calls in progress end. If the migration fails, control or the gateway does not answer afterwards, or a speech worker does not become ready, the installer switches back to the previous release. It does not check TURN, so look at `/health` after every upgrade. Flock's database changes only add tables and columns, so the previous release still runs after a rollback. A rollback restores the release, its service files and `flockctl`, but not nginx or MariaDB settings.
+An upgrade builds the new release next to the running one, updates the service files and nginx, points `/opt/flock/current` at the new release, migrates the database, and restarts Redis, control, TURN, the gateway and any speech or recording workers. MariaDB restarts only when its settings changed. Calls in progress end. If the migration fails, control or the gateway does not answer afterwards, or a speech or recording worker does not become ready, the installer switches back to the previous release. It does not check TURN, so look at `/health` after every upgrade. Flock's database changes only add tables and columns, so the previous release still runs after a rollback. A rollback restores the release, its service files and `flockctl`, but not nginx or MariaDB settings.
 
 Run the installer from `/opt/flock/current/deploy/` as above, not from an old checkout: an older checkout installs its own, older release.
 

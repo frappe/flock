@@ -27,7 +27,7 @@ Usage: flockctl <command>
   upgrade --source <dir> [--drain] [--drain-timeout <sec>]
                                build and switch to a local checkout or unpacked source tree
   rollback                     switch back to the previous release
-  logs [service]               follow logs (gateway, captions, transcription, control, turn, mariadb, redis)
+  logs [service]               follow logs (gateway, captions, transcription, recording, control, turn, mariadb, redis)
 EOF
   exit 2
 }
@@ -65,12 +65,18 @@ if [[ "${1:-}" == run ]]; then
       export FLOCK_TRANSCRIPTION_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/transcription STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key}
       exec "$STATE/control/env/bin/python" workers/transcription/worker.py
       ;;
+    recording)
+      install -d -m 700 "$FLOCK_DATA_DIR/recordings"
+      export FFMPEG_PATH=${FFMPEG_PATH:-/usr/bin/ffmpeg} FFPROBE_PATH=${FFPROBE_PATH:-/usr/bin/ffprobe}
+      export PLAYWRIGHT_BROWSERS_PATH=$PREFIX/vendor/playwright PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64
+      exec node_modules/.bin/tsx workers/recording/worker.ts
+      ;;
     turn-config) exec node scripts/configure-turn.mjs ;;
     turn)
       exec "$STATE/control/env/bin/python" scripts/turn-session-supervisor.py run "${TURN_CLI_PORT:-5766}" \
         "$FLOCK_DATA_DIR/turn-cli-password" "$TURN_HEALTH_FILE" "$PWD/.turn/bin/turnserver" "$TURN_CONFIG_FILE"
       ;;
-    *) echo 'Usage: flockctl run gateway|captions|transcription|turn-config|turn' >&2; exit 2 ;;
+    *) echo 'Usage: flockctl run gateway|captions|transcription|recording|turn-config|turn' >&2; exit 2 ;;
   esac
 fi
 [[ $EUID == 0 ]] || { echo 'flockctl: run as root' >&2; exit 1; }
@@ -136,6 +142,7 @@ case "${1:-}" in
         printf '%-16s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
       done
     fi
+    [[ "${FLOCK_RECORDING:-0}" != 1 ]] || printf '%-16s %s\n' flock-recording "$(systemctl is-active flock-recording 2>/dev/null || true)"
     if control_healthy; then echo 'control          healthy'; else echo 'control          not answering'; fi
     if gateway_healthy; then echo 'gateway          healthy'; else echo 'gateway          not answering'; fi
     ;;
@@ -245,7 +252,7 @@ PY
     binlog_file=$(credential_field "$stage/manifest.json" binlog_file 2>/dev/null || true)
     binlog_pos=$(credential_field "$stage/manifest.json" binlog_pos 2>/dev/null || echo 0)
 
-    systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' flock-gateway.service flock-turn.service flock-control.service flock-redis.service || true
+    systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' flock-recording.service flock-gateway.service flock-turn.service flock-control.service flock-redis.service || true
     systemctl start flock-mariadb.service
     for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && break; sleep .2; done
     db_root mariadb-admin ping >/dev/null
@@ -357,6 +364,7 @@ PY
     for kind in captions transcription; do
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done
+    [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
   logs)

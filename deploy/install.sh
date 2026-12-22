@@ -73,6 +73,11 @@ if [[ -n "${STT_URL:-}" ]]; then
   [[ "$FLOCK_CAPTION_WORKERS" =~ ^([1-9]|1[0-6])$ ]] || die 'FLOCK_CAPTION_WORKERS must be 1 to 16'
 fi
 
+[[ ${FLOCK_RECORDING:-0} =~ ^[01]$ ]] || die 'FLOCK_RECORDING must be 0 or 1'
+if [[ -z "${FLOCK_RECORDING:-}" ]] && systemctl is-enabled --quiet flock-recording.service 2>/dev/null; then
+  die "this host already runs a recording worker; set FLOCK_RECORDING=1 in $ETC/flock.env to keep it, or 0 to remove it"
+fi
+
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 
@@ -93,6 +98,7 @@ stop_unsupported() {
   for kind in captions transcription; do
     [[ -f "$1/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
   done
+  [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
 }
 switch_to() {
   local target=$1 current
@@ -109,40 +115,64 @@ prepare_speech() {
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
 }
-speech_units() {
-  [[ -n "${STT_URL:-}" ]] || return 0
-  seq -f 'flock-captions@%g.service' "$FLOCK_CAPTION_WORKERS"
-  seq -f 'flock-transcription@%g.service' 2
+prepare_recording() {
+  [[ "${FLOCK_RECORDING:-0}" == 1 && ! -f "$release/.recording-ready" ]] || return 0
+  (
+    cd "$release"
+    timeout 900 env PLAYWRIGHT_BROWSERS_PATH="$VENDOR/playwright" PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 \
+      "$VENDOR/node/bin/node" node_modules/@playwright/test/cli.js install --with-deps --only-shell chromium >"$stage/playwright.log" 2>&1 ||
+      { tail -n 40 "$stage/playwright.log" >&2; echo 'flock install: could not install the recording browser' >&2; exit 1; }
+    env PATH="$VENDOR/node/bin:$PATH" node_modules/.bin/esbuild workers/recording/renderer.ts --bundle --format=iife --log-level=warning \
+      --outfile=.dev/recording-renderer/renderer.js
+  )
+  chmod -R go-w,a+rX "$VENDOR/playwright" "$release/.dev"
+  touch "$release/.recording-ready"
 }
-configure_speech() {
-  local keys=$STATE/data/processing-workers pool
-  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
+worker_units() {
+  if [[ -n "${STT_URL:-}" ]]; then
+    seq -f 'flock-captions@%g.service' "$FLOCK_CAPTION_WORKERS"
+    seq -f 'flock-transcription@%g.service' 2
+  fi
+  [[ "${FLOCK_RECORDING:-0}" != 1 ]] || echo flock-recording.service
+}
+configure_workers() {
+  local keys=$STATE/data/processing-workers pool pools=()
+  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' flock-recording.service
+  systemctl disable --quiet flock-recording.service
   rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service
   systemctl daemon-reload
-  [[ -n "${STT_URL:-}" ]] || return 0
+  [[ -z "${STT_URL:-}" ]] || pools+=(captions transcription)
+  [[ "${FLOCK_RECORDING:-0}" != 1 ]] || pools+=(recording)
+  ((${#pools[@]})) || return 0
   as_flock install -d -m 700 "$keys"
-  for pool in captions transcription; do
+  for pool in "${pools[@]}"; do
     [[ -s "$keys/$pool" ]] || openssl rand -hex 32 | write_as_flock "$keys/$pool"
   done
-  speech_units | xargs systemctl enable --quiet
+  worker_units | xargs systemctl enable --quiet
 }
-check_speech() {
+check_workers() {
   local unit deadline=$((SECONDS + 30))
-  for unit in $(speech_units); do
+  for unit in $(worker_units); do
     until systemctl is-active --quiet "$unit" && [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *' worker ready'* ]]; do
       (( SECONDS < deadline )) || die "$unit did not become ready; see journalctl -u $unit"
       sleep 1
     done
   done
 }
+restart_changed_database() {
+  ! cmp -s "$ETC/mariadb.cnf" "$STATE/run/mariadb.cnf" || return 0
+  log 'Restarting MariaDB with its new settings'
+  systemctl restart flock-mariadb.service
+  wait_for_database
+}
 restart_app() {
-  configure_speech
+  configure_workers
   systemctl restart flock-redis.service flock-control.service
   systemctl restart flock-turn.service flock-gateway.service
-  speech_units | xargs --no-run-if-empty systemctl start
+  worker_units | xargs --no-run-if-empty systemctl start
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
-  check_speech
+  check_workers
 }
 drain_gateway() {
   systemctl is-active --quiet flock-gateway.service || return 0
@@ -169,6 +199,7 @@ if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
   prepare_speech
+  prepare_recording
   install_units
   if (( drain == 1 )); then
     drain_gateway
@@ -182,7 +213,10 @@ fi
 log 'Installing system packages'
 packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
 [[ -z "${FLOCK_DOMAIN:-}" ]] || packages+=(nginx libnginx-mod-stream certbot)
-DEBIAN_FRONTEND=noninteractive apt-get update -qq
+[[ "${FLOCK_RECORDING:-0}" != 1 ]] || packages+=(ffmpeg)
+DEBIAN_FRONTEND=noninteractive timeout 900 apt-get update -qq || die 'could not refresh the package lists within 15 minutes; run this again'
+DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-recommends --download-only "${packages[@]}" >/dev/null ||
+  die 'could not download the system packages within 15 minutes; run this again'
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
@@ -200,7 +234,7 @@ fi
 
 fetch() {
   local url=$1 digest=$2 out=$3
-  curl --fail --silent --show-error --location --retry 3 "$url" --output "$out"
+  curl --fail --silent --show-error --location --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 --max-time 900 --retry-max-time 900 "$url" --output "$out"
   printf '%s  %s\n' "$digest" "$out" | sha256sum --check --strict --quiet
 }
 unpack() { tar --no-same-owner --no-same-permissions "$@"; }
@@ -429,9 +463,10 @@ EOF
 }
 
 prepare_speech
+prepare_recording
 log 'Writing service configuration'
 pool=${CONTROL_DB_BUFFER_POOL_SIZE:-512M} pool_max=${CONTROL_DB_BUFFER_POOL_MAX:-2G}
-cat >"$ETC/mariadb.cnf" <<EOF
+cat >"$stage/mariadb.cnf" <<EOF
 [mysqld]
 basedir=$VENDOR/mariadb
 datadir=$STATE/mariadb
@@ -456,7 +491,7 @@ max-binlog-size=100M
 socket=$STATE/run/mariadb.sock
 port=3320
 EOF
-chmod 644 "$ETC/mariadb.cnf"
+cmp -s "$stage/mariadb.cnf" "$ETC/mariadb.cnf" || install -m 644 "$stage/mariadb.cnf" "$ETC/mariadb.cnf"
 configure_udp_buffers
 install_units
 
@@ -471,8 +506,11 @@ db_root() {
   [[ ! -f "$ETC/mariadb-root-password" ]] || password=$(cat "$ETC/mariadb-root-password")
   MYSQL_PWD=$password "$1" --defaults-file="$ETC/mariadb.cnf" --user=root "${@:2}"
 }
-for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && break; sleep .2; done
-db_root mariadb-admin ping >/dev/null || die 'MariaDB did not start; see journalctl -u flock-mariadb'
+wait_for_database() {
+  for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && return 0; sleep .2; done
+  die 'MariaDB did not start; see journalctl -u flock-mariadb'
+}
+wait_for_database
 if [[ ! -f "$ETC/mariadb-root-password" ]]; then
   (umask 077; openssl rand -hex 32 >"$ETC/mariadb-root-password.new")
   password=$(cat "$ETC/mariadb-root-password.new")
@@ -522,7 +560,7 @@ log 'Starting Flock'
 previous=$(readlink "$PREFIX/current")
 switch_to "$release"
 set +e
-(set -e; /usr/local/sbin/flockctl migrate; restart_app)
+(set -e; restart_changed_database; /usr/local/sbin/flockctl migrate; restart_app)
 started=$?
 set -e
 if (( started != 0 )); then

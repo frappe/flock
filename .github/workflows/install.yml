@@ -8,6 +8,7 @@ on:
       - scripts/build-coturn.sh
       - scripts/fetch-mediasoup.sh
       - scripts/install-caption-decoder.py
+      - workers/recording/**
       - scripts/configure-turn.mjs
       - scripts/turn-config.mjs
       - scripts/turn-session-supervisor.py
@@ -115,6 +116,39 @@ jobs:
           flockctl wait
           timeout 90 bash -c "until curl -fsS http://127.0.0.1:7880/metrics | grep -qx 'flock_transcription_healthy_workers 2'; do sleep 3; done"
           test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
+      - name: Restart MariaDB only when its settings change
+        shell: sudo bash -euo pipefail {0}
+        run: |
+          before=$(systemctl show -p MainPID --value flock-mariadb)
+          /opt/flock/current/deploy/install.sh
+          test "$(systemctl show -p MainPID --value flock-mariadb)" = "$before"
+          systemctl restart flock-mariadb
+          before=$(systemctl show -p MainPID --value flock-mariadb)
+          sed -i 's/^CONTROL_DB_BUFFER_POOL_SIZE=.*/CONTROL_DB_BUFFER_POOL_SIZE=192M/' /etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          test "$(systemctl show -p MainPID --value flock-mariadb)" != "$before"
+          size=$(MYSQL_PWD=$(cat /etc/flock/mariadb-root-password) /opt/flock/vendor/mariadb/bin/mariadb \
+            --defaults-file=/etc/flock/mariadb.cnf --user=root -Ne 'select @@innodb_buffer_pool_size')
+          test "$size" = $((192 * 1024 * 1024))
+      - name: Turn the recording worker on and off
+        shell: sudo bash -euo pipefail {0}
+        run: |
+          if systemctl is-active --quiet flock-recording; then echo 'Recording runs without being asked for' >&2; exit 1; fi
+          sed -i 's/^FLOCK_RECORDING=.*/FLOCK_RECORDING=1/' /etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          flockctl status | grep -E '^flock-recording +active$'
+          before=$(systemctl show -p MainPID --value flock-recording)
+          sed -i 's/^FLOCK_RECORDING=.*/# &/' /etc/flock/flock.env
+          if /opt/flock/current/deploy/install.sh; then echo 'Dropped an enabled recording worker silently' >&2; exit 1; fi
+          test "$(systemctl show -p MainPID --value flock-recording)" = "$before"
+          sed -i 's/^# FLOCK_RECORDING=.*/FLOCK_RECORDING=0/' /etc/flock/flock.env
+          systemctl add-wants multi-user.target flock-recording.service
+          /opt/flock/current/deploy/install.sh
+          if systemctl is-active --quiet flock-recording; then echo 'The recording worker was not removed' >&2; exit 1; fi
+          test ! -e /etc/systemd/system/multi-user.target.wants/flock-recording.service
+          sed -i 's/^FLOCK_RECORDING=0/FLOCK_RECORDING=1/' /etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          test "$(systemctl show -p MainPID --value flock-recording)" != "$before"
       - name: Upgrade from an unpacked source archive
         run: |
           archive=$(mktemp -d)
@@ -123,6 +157,7 @@ jobs:
           readlink /opt/flock/current | grep -q '/releases/source-'
           sudo flockctl upgrade --source "$archive"
           test "$(ls /opt/flock/releases | wc -l)" = 2
+          systemctl is-active --quiet flock-recording
           test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
           sudo flockctl rollback
           test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
