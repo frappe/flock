@@ -13,6 +13,9 @@ Usage: flockctl <command>
   project create <label>       create a project and write its credential file
   project describe <label>     show a project
   project rotate <label>       replace a project's secret
+  node list                    show media nodes and the sessions running on each
+  node drain|activate|retire <name>
+                               stop or resume giving a media node new sessions
   migrate                      apply control database migrations
   retention                    prune expired metering data per retention policy
   backup                       write an encrypted database and state backup
@@ -46,6 +49,10 @@ if [[ "${1:-}" == run ]]; then
         urls+=",turns:$FLOCK_DOMAIN:${TURN_TLS_PORT:-5349}?transport=tcp"
       fi
       export TURN_URLS=${TURN_URLS:-$urls}
+      if [[ "${FLOCK_MEDIA_NODES:-0}" == 1 ]]; then
+        [[ -n "${FLOCK_SIGNALING_URL:-${FLOCK_DOMAIN:-}}" ]] || { echo 'FLOCK_MEDIA_NODES needs FLOCK_DOMAIN or FLOCK_SIGNALING_URL' >&2; exit 1; }
+        export FLOCK_SIGNALING_URL=${FLOCK_SIGNALING_URL:-wss://$FLOCK_DOMAIN/signal} FLOCK_RELEASE=${PWD##*/}
+      fi
       [[ -z "${STT_URL:-}" ]] || export FLOCK_PROCESSING_POOL=captions
       exec node packages/server/dist/index.js
       ;;
@@ -136,6 +143,18 @@ case "${1:-}" in
     for _ in {1..120}; do control_healthy && gateway_healthy && exit 0; sleep 1; done
     echo 'Flock did not become healthy; see journalctl -u flock-control -u flock-gateway' >&2
     exit 1
+    ;;
+  node)
+    case "${2:-}" in
+      list) cli_args=(execute flock_control.authority.nodes.listing) ;;
+      drain|activate|retire)
+        [[ "${3:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
+        declare -A node_status=([drain]=Draining [activate]=Active [retire]=Retired)
+        cli_args=(execute flock_control.authority.nodes.set_status --kwargs "{\"node\":\"$3\",\"status\":\"${node_status[$2]}\"}")
+        ;;
+      *) usage ;;
+    esac
+    frappe_cli
     ;;
   migrate)
     run_migrate
