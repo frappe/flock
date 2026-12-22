@@ -1,0 +1,57 @@
+"""Changes made through one gateway reach the gateway that runs the Session."""
+import uuid
+
+import frappe
+import pytest
+
+from flock_control.authority import lobby
+from flock_control.authority.enforcement import pending, receipt
+from flock_control.authority.grants import issue
+from flock_control.authority.operations import execute_fast
+from flock_control.metering import retention
+
+from .test_join_concurrency import connect
+
+
+@pytest.fixture
+def call(storm_room):
+    connect()
+    project, room = storm_room
+    session = issue(project, dict(room=room, subject='member', role='member'))['session']
+    yield project, room, session
+    frappe.db.rollback()
+    frappe.destroy()
+
+
+def notices(call):
+    project, room, session = call
+    return pending(dict(sessions=[dict(project=project, room=room, session=session)]))
+
+
+def set_role(call, role, operation_id=None):
+    project, room, session = call
+    operation_id = operation_id or uuid.uuid4().hex
+
+    def apply():
+        state = lobby.load(project, room)
+        state['roles']['member'] = role
+        lobby.save(project, room, state)
+        return dict(subject='member', role=role)
+    execute_fast(project, operation_id, dict(kind='set_role', payload=role), apply)
+    lobby.notify(project, dict(action='role', room=room, session=session, subject='member', operation_id=operation_id))
+
+
+def test_a_late_notice_carries_the_current_role(call):
+    set_role(call, 'cohost')
+    set_role(call, 'member')
+    assert [row['payload']['role'] for row in notices(call)] == ['member', 'member']
+
+
+def test_a_repeated_operation_is_announced_once_and_removed_after_delivery(call):
+    set_role(call, 'cohost', 'same')
+    set_role(call, 'cohost', 'same')
+    [row] = notices(call)
+    assert retention.expire_outbox(call[0], 'role_changed', limit=10) == 0
+    assert receipt(dict(id=row['id'], project=call[0], generation='g1'))['delivered']
+    assert notices(call) == []
+    assert retention._expire_outbox('role_changed', 10, None, project=call[0], delivered=True)[0] == 1

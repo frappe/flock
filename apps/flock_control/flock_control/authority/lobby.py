@@ -7,7 +7,7 @@ import uuid
 import frappe
 from frappe.utils import get_datetime
 from . import sessions, endpoints
-from .operations import ControlError, digest, execute_fast
+from .operations import ControlError, digest, execute_fast, insert
 
 ROLES = ('host', 'cohost', 'member', 'guest')
 WAITING_EXPIRY_GRACE_SECONDS = 3600
@@ -245,8 +245,20 @@ def manage(project, b):
     command = dict(b, connection=connection)
     action = b.get('action')
     handler = {'snapshot':snapshot,'decide':decide,'role':set_role,'moderate':moderate,'approve':approve}.get(action)
-    if handler: return dict(handler(command), project=project)
-    raise ControlError('invalid_request')
+    if not handler: raise ControlError('invalid_request')
+    result = handler(command)
+    if action != 'snapshot': notify(project, b)
+    return dict(result, project=project)
+
+
+def notify(project, b):
+    """Tell the gateway running the Session. The backend may have called another one."""
+    topic = 'role_changed' if b['action'] == 'role' else 'lobby_changed'
+    identity = digest([project, b['operation_id'], 'notice'])
+    if frappe.db.exists('Outbox', identity): return
+    insert('Outbox', identity, project=project, operation=digest([project, b['operation_id']]), topic=topic,
+        session_id=b['session'], payload=json.dumps(dict(reason=topic, project=project, room=b['room'],
+            session=b['session'], subject=b.get('subject'), assignments={})))
 
 
 def finish_waiters(project,room,subject=None,session=None,expired=False,endpoint=None):

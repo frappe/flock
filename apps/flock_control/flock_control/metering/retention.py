@@ -6,7 +6,7 @@ from time import monotonic
 import frappe
 from frappe.utils import get_datetime
 
-from flock_control.authority.delivery import NO_DELIVERY_TOPICS
+from flock_control.authority.delivery import NO_DELIVERY_TOPICS, NOTICE_TOPICS
 from flock_control.authority.operations import digest
 from flock_control.metering import finalized_retention, receipts
 
@@ -72,7 +72,7 @@ def _delete_names(table, names):
 
 
 def _expire_outbox(topic, limit, cutoff, *, project=None, delivered=False):
-    if topic not in NO_DELIVERY_TOPICS:
+    if topic not in NO_DELIVERY_TOPICS and not (delivered and topic in NOTICE_TOPICS):
         return 0, 0
     rows = _outbox_batch(topic, limit, cutoff, project=project, delivered=delivered)
     operations = 0
@@ -109,8 +109,8 @@ def run(*, batch_size=2000, seconds=30, created_before=None):
     if frappe.db.sql('SELECT GET_LOCK(%s, 0)', lock_name)[0][0] != 1:
         return dict(running=True)
     try:
-        for topic in NO_DELIVERY_TOPICS:
-            for delivered in (False, True):
+        for topic in (*NO_DELIVERY_TOPICS, *NOTICE_TOPICS):
+            for delivered in ((True,) if topic in NOTICE_TOPICS else (False, True)):
                 while monotonic() < deadline:
                     rows, operations = _expire_outbox(topic, batch_size, cutoff, delivered=delivered)
                     frappe.db.commit()

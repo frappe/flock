@@ -6,7 +6,7 @@ import time
 from datetime import datetime, UTC
 import frappe
 from frappe.utils import get_datetime
-from .delivery import ENFORCEMENT_TOPICS
+from .delivery import ENFORCEMENT_TOPICS, NOTICE_TOPICS
 from .operations import ControlError, default_session_id, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
 from . import sessions, endpoints, nodes
@@ -140,6 +140,8 @@ def activate(b):
 RECONCILE_BATCH_LIMIT = 200
 
 
+DELIVERED_TOPICS = (*ENFORCEMENT_TOPICS, *NOTICE_TOPICS)
+
 def pending(b):
     if 'sessions' in b:
         selected = b['sessions']
@@ -153,22 +155,27 @@ def pending(b):
             else:
                 clauses.append("(project=%s and JSON_VALUE(payload,'$.session')=%s)")
                 values.extend([row['project'], row['session']])
-        topics = ','.join(['%s'] * len(ENFORCEMENT_TOPICS))
+        topics = ','.join(['%s'] * len(DELIVERED_TOPICS))
         session_ids = list(dict.fromkeys(row['session'] for row in selected))
         sids = ','.join(['%s'] * len(session_ids))
         rows=frappe.db.sql(f"""select name,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
             and topic in ({topics})
             and session_id in ({sids})
-            order by creation asc limit 100""", [*ENFORCEMENT_TOPICS, *session_ids], as_dict=True)
+            order by creation asc limit 100""", [*DELIVERED_TOPICS, *session_ids], as_dict=True)
         legacy=frappe.db.sql(f"""select name,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
             and topic in ({topics})
             and session_id is null
-            and ("""+' or '.join(clauses)+") order by creation asc limit 100", [*ENFORCEMENT_TOPICS, *values], as_dict=True)
+            and ("""+' or '.join(clauses)+") order by creation asc limit 100", [*DELIVERED_TOPICS, *values], as_dict=True)
         merged = {row.name: row for row in (*legacy, *rows)}
         rows = sorted(merged.values(), key=lambda row: row.creation)[:100]
     else:
-        rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',ENFORCEMENT_TOPICS]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
-    return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
+        rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',DELIVERED_TOPICS]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
+    result = [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
+    for payload in (row['payload'] for row in result):
+        if payload['reason'] == 'role_changed':
+            admission = frappe.db.get_value('Room', digest([payload['project'], payload['room']]), 'admission')
+            payload['role'] = json.loads(admission or '{}').get('roles', {}).get(payload['subject'])
+    return result
 
 def receipt(b):
     project=b.get('project')

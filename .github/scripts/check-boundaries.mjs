@@ -12,7 +12,7 @@ const ALLOWED_METERING_FROM_AUTHORITY = {
     'insert',
     'lock',
   ],
-  'flock_control.authority.delivery': ['NO_DELIVERY_TOPICS'],
+  'flock_control.authority.delivery': ['NO_DELIVERY_TOPICS', 'NOTICE_TOPICS'],
 }
 
 function gitFiles(...patterns) {

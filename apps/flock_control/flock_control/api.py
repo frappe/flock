@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import random
+from datetime import UTC, datetime
 from time import perf_counter, sleep
 from pathlib import Path
 from functools import partial
@@ -65,7 +66,10 @@ def _room(b):
     row = frappe.db.get_value('Room', digest([project, b.get('room')]), ['project', 'room_id'], as_dict=True)
     if not row:
         raise ControlError('not_found')
-    return dict(project=project, id=row.room_id)
+    session = frappe.db.get_value('Session', dict(project=project, room=digest([project, row.room_id])), 'name', order_by='incarnation desc')
+    participants = frappe.db.count('Connection Intent', dict(project=project, session=session, status='active',
+        expires_at=['>', datetime.now(UTC).replace(tzinfo=None)])) if session else 0
+    return dict(project=project, id=row.room_id, participants=participants)
 
 
 def _operation(b):
