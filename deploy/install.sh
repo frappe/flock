@@ -121,7 +121,7 @@ check_captions() {
   [[ -n "${STT_URL:-}" ]] || return 0
   for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
     unit=flock-captions@$n.service
-    until [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *'Live speech worker ready'* ]]; do
+    until systemctl is-active --quiet "$unit" && [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *'Live speech worker ready'* ]]; do
       (( SECONDS < deadline )) || die "$unit did not become ready; see journalctl -u $unit"
       sleep 1
     done
