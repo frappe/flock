@@ -109,7 +109,6 @@ def set_status(node, status):
 def listing():
     rows = frappe.get_all('Media Node', order_by='name', limit_page_length=0,
         fields=['name', 'status', 'signaling_url', 'participants', 'workers', 'release', 'heartbeat_at'])
-    live = dict(frappe.db.sql("""select s.node, count(distinct s.name) from `tabSession` s
-        join `tabExecution Assignment` a on a.session = s.name
-        where a.status != 'retired' and a.lease_expires_at > %s and s.node is not null group by s.node""", _now()))
+    live = dict(frappe.db.sql("""select a.node_id, count(distinct a.session) from `tabExecution Assignment` a
+        where a.status != 'retired' and a.lease_expires_at > %s group by a.node_id""", _now()))
     return [dict(row, heartbeat_at=str(row.heartbeat_at or ''), live_sessions=live.get(row.name, 0)) for row in rows]

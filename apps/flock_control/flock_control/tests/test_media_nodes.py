@@ -79,6 +79,7 @@ def test_turning_placement_off_and_on_follows_the_running_node(placed, monkeypat
     with pytest.raises(ControlError, match='media_capacity'):
         grant(project, room)
     beat('second')
+    assert {row['name']: row['live_sessions'] for row in nodes.listing() if row['name'] in ('first', 'second')} == {'first': 0, 'second': 1}
     assert grant(project, room)['signaling_url'] == 'wss://second.example.com/signal'
     own(project, session, 'second')
 
