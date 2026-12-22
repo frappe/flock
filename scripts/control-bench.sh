@@ -124,7 +124,7 @@ if [[ "${1:-status}" == start && "${FLOCK_CONTROL_SERVICE:-0}" != 1 ]]; then
     env FLOCK_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" stop
   fi
   control_env=(FLOCK_CONTROL_SERVICE=1)
-  for name in PATH LD_LIBRARY_PATH FLOCK_DATA_DIR FLOCK_RECORDING_REALM CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS CONTROL_DB_BUFFER_POOL_SIZE CONTROL_DB_BUFFER_POOL_MAX CONTROL_WORKERS CONTROL_GUNICORN_TIMEOUT; do
+  for name in PATH LD_LIBRARY_PATH FLOCK_DATA_DIR FLOCK_RECORDING_REALM CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS CONTROL_DB_BUFFER_POOL_SIZE CONTROL_DB_BUFFER_POOL_MAX CONTROL_WORKERS CONTROL_GUNICORN_TIMEOUT FLOCK_PROJECT_SPEECH_MINUTES; do
     [[ ! -v "$name" ]] || control_env+=("$name=${!name}")
   done
   exec systemd-run --user --quiet --collect --unit="$control_unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=15s env "${control_env[@]}" "$ROOT/scripts/control-bench.sh" start
@@ -257,7 +257,7 @@ stop)
       for _ in {1..100}; do alive "$name" || break; sleep .1; done
     fi
   done
-  if systemctl --user show "$control_unit" --property=LoadState --value 2>/dev/null | grep -qx loaded; then
+  if [[ "$(systemctl --user show "$control_unit" --property=LoadState --value 2>/dev/null)" == loaded ]]; then
     systemctl --user stop "$control_unit"
   fi
   ;;

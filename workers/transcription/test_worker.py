@@ -73,6 +73,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len(heard), 1)
         self.assertAlmostEqual(heard[0], 2.0, delta=0.05)
         self.assertIs(checkpoint['transcribed'], True)
+        self.assertEqual(checkpoint['samples'], round(heard[0] * 24000))
 
     def test_room_noise_ending_in_a_breath_is_silence(self):
         heard, checkpoint = self.recognize(audio((9.86, 0), (0.14, 1600)))

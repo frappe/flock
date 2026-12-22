@@ -62,6 +62,10 @@ if [[ -n ${FLOCK_QDISC_MAX_BURST:-} && ! $FLOCK_QDISC_MAX_BURST =~ ^[1-9][0-9]{0
   die 'FLOCK_QDISC_MAX_BURST must be a positive packet count of up to nine digits'
 fi
 
+if [[ ! ${FLOCK_PROJECT_SPEECH_MINUTES:-0} =~ ^[0-9]{1,9}$ ]]; then
+  die 'FLOCK_PROJECT_SPEECH_MINUTES must be a whole number of minutes'
+fi
+
 STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_CAPTION_WORKERS=${FLOCK_CAPTION_WORKERS:-2}
 if [[ -n "${STT_URL:-}" ]]; then
   [[ "$STT_URL" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'STT_URL must use https outside this host'

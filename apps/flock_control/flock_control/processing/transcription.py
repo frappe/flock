@@ -465,6 +465,9 @@ def _worker(action, body, now):
     if entry.transcript is not None and entry.transcript != text:
         raise ControlError('checkpoint_conflict')
     if entry.transcript is None and body.get('transcribed') is True:
+        sent = body.get('samples', entry.size // 2)
+        if type(sent) is not int or not 0 < sent <= entry.size // 2:
+            raise ControlError('invalid_capture_request')
         frappe.db.sql('insert into jb_transcription_rate values (%s,%s) on duplicate key update samples=samples+values(samples)',
                       (now // 60_000, entry.size // 2))
         binding = _row('select * from jb_capture_source_binding where capture=%s and source=%s', (row.id, source))
@@ -473,7 +476,7 @@ def _worker(action, body, now):
             observed = observed.replace('T', ' ').removesuffix('+00:00')
             payload = dict(project=row.project, connection=binding.connection, execution_generation=binding.generation,
                            source_id='transcription-' + source, boot_id=row.id, leg_type='transcription',
-                           cumulative=str(entry.size // 2), window_start=observed, window_end=observed)
+                           cumulative=str(sent), window_start=observed, window_end=observed)
             frappe.db.sql('insert into jb_transcription_usage values (%s,%s)', (source, json.dumps(payload)))
     frappe.db._cursor.execute('update jb_capture_source set transcript=%s where capture=%s and id=%s', (text, row.id, source))
     return dict(checkpointed=True)

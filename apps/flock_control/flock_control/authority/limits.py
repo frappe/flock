@@ -1,7 +1,9 @@
 """Per-project admission limits and monthly usage budget enforcement."""
 import os
+from contextlib import suppress
 from datetime import datetime, UTC
 import frappe
+from redis.exceptions import RedisError
 from .operations import ControlError, digest
 from . import webhooks
 
@@ -61,7 +63,7 @@ def monthly_usage_ms(project, period=None):
 
 
 def speech_exhausted(project):
-    limit = get_limits(project)['monthly_speech_minutes'] or int(os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES') or 0)
+    limit = get_limits(project)['monthly_speech_minutes'] or int(os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES', '').split('#')[0].strip() or 0)
     if limit <= 0:
         return False
     used = frappe.db.sql(
@@ -76,10 +78,13 @@ def speech_exhausted(project):
 def speech_exhausted_recently(project):
     """Caption runs poll twice a second, so all control processes share one answer for a while."""
     key = 'speech_exhausted:' + project
-    exhausted = frappe.cache.get_value(key, expires=True, use_local_cache=False)
+    exhausted = None
+    with suppress(RedisError):
+        exhausted = frappe.cache.get_value(key, expires=True, use_local_cache=False)
     if exhausted is None:
         exhausted = speech_exhausted(project)
-        frappe.cache.set_value(key, exhausted, expires_in_sec=SPEECH_RECHECK_S)
+        with suppress(RedisError):
+            frappe.cache.set_value(key, exhausted, expires_in_sec=SPEECH_RECHECK_S)
     return exhausted
 
 
