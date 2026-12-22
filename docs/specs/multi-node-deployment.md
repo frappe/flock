@@ -77,8 +77,9 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 | Tern Node | TCP 80 and 443; TURN port over UDP and TCP; UDP relay range | Health endpoint from Media Nodes |
 
 4. Check that each server's throughput limit is well above expected traffic, since Atlas drops the excess.
-5. Give each node a DNS name under `flock.frappe.cloud` and its own certificate.
-6. Test with a separate project: a call with captions, a transcript and a recording, then a drain and a killed node.
+5. Turn on Pilot's scheduled site backups and connect object storage. Until that is connected, backups stay on the Control server.
+6. Give each node a DNS name under `flock.frappe.cloud` and its own certificate.
+7. Test with a separate project: a call with captions, a transcript and a recording, then a drain and a killed node.
 
 Start with 2 vCPU and 8 GB for Control, the largest preset plan for the Frappe image, 4 vCPU and 16 GB for each Media Node, and 1 vCPU and 4 GB for Tern. These are guesses to be corrected from real load.
 
