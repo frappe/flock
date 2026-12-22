@@ -1,25 +1,42 @@
-import {randomUUID} from 'node:crypto';
 import type {CaptionStatus,SpeechHints,WorkerEvent} from '@flock/processing-protocol';
 import {AudioTap} from './audio-tap.js';
-import {CaptionProcessor} from './processor.js';
+import type {CaptionServer} from './config.js';
+import {CaptionConnection} from './connection.js';
+import type {CaptionHealth} from './health.js';
 import {SpeechGate} from './speech-gate.js';
 import {SileroSpeechDetector} from './speech-detector.js';
 
 type Send=(event:WorkerEvent)=>boolean;
+export type Speech={server:CaptionServer;health:CaptionHealth;disconnected:(connectedMs:number)=>void};
 
-const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>=0?value:3000;})();
+export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
+const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:10000;})();
+const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 
 export class LiveSpeechStream {
  private readonly lifetime=new AbortController();
  private readonly transport=new AbortController();
+ private readonly connection:CaptionConnection;
+ private readonly stopHealth:()=>void;
  private tap?:AudioTap;
  private total=0;
- private retry?:NodeJS.Timeout;
- private stopProcessor?:()=>void;
+ private status?:CaptionStatus;
+ private failure=false;
+ private restart?:NodeJS.Timeout;
+ private stopListening?:()=>void;
  private readonly opening:Promise<void>;
 
  constructor(private stream:number,private payloadType:number,private hints:SpeechHints,
-             private server:{url:string;key:string;language:string},private send:Send,private leased:()=>boolean){
+             private speech:Speech,private send:Send,private leased:()=>boolean){
+  this.connection=new CaptionConnection({
+   server:speech.server,hints:()=>this.hints,retryMs,idleMs,
+   onSamples:samples=>{this.total+=samples;this.send({type:'samples',stream:this.stream,total:this.total});},
+   onTranscript:text=>{this.send({type:'text',stream:this.stream,text});},
+   onFailure:status=>{this.failure=true;this.report(status);},
+   onRecovery:()=>{this.failure=false;this.settle();},
+   onDisconnect:speech.disconnected,leased,
+  });
+  this.stopHealth=speech.health.subscribe(()=>this.settle());
   this.opening=this.open();
  }
  update(hints:SpeechHints){this.hints=hints;}
@@ -28,65 +45,56 @@ export class LiveSpeechStream {
  private async open(){
   try{
    this.tap=await AudioTap.open(this.payloadType,()=>{
-    this.send({type:'status',stream:this.stream,status:'unavailable'});
+    this.report('unavailable');
     this.transport.abort();
    },this.lifetime.signal,{lowLatency:true});
    if(this.lifetime.signal.aborted){await this.tap.close();return;}
    this.send({type:'receive',stream:this.stream});
-   this.connect();
+   void this.listen();
   }catch{
    if(!this.lifetime.signal.aborted){
-    this.send({type:'status',stream:this.stream,status:'unavailable'});
+    this.report('unavailable');
     this.transport.abort();
    }
   }
  }
  get failed(){return this.transport.signal;}
 
- private connect(){
-  if(this.lifetime.signal.aborted)return;
-  const prefix=randomUUID();
-  let active=true,gate:SpeechGate|undefined,stopTap:(()=>void)|undefined,idle:NodeJS.Timeout|undefined;
-  const stop=()=>{
-   if(!active)return;
-   active=false;
-   stopTap?.();
-   clearInterval(idle);
-   gate?.close();
-   processor.close();
+ private report(status:CaptionStatus){
+  if(this.lifetime.signal.aborted||this.status===status)return;
+  this.status=status;
+  this.send({type:'status',stream:this.stream,status});
+ }
+ private settle(){
+  const available=this.connection.connected||this.speech.health.available;
+  if(this.stopListening&&!this.failure&&available!==undefined)this.report(available?'ready':'unavailable');
+ }
+
+ private async listen(){
+  const retry=(status:CaptionStatus)=>{
+   if(this.lifetime.signal.aborted)return;
+   this.stopListening?.();
+   this.stopListening=undefined;
+   this.report(status);
+   this.restart=setTimeout(()=>void this.listen(),retryMs()).unref();
   };
-  const fail=(status:CaptionStatus)=>{
-   if(!active||this.lifetime.signal.aborted)return;
-   this.send({type:'status',stream:this.stream,status});
-   stop();
-   this.retry=setTimeout(()=>this.connect(),status==='expired'?0:retryBase+Math.random()*retryBase*0.6).unref();
-  };
-  const processor=new CaptionProcessor({
-   ...this.server,hints:()=>this.hints,
-   onStatus:status=>{
-    if(status==='ready'||status==='connecting')this.send({type:'status',stream:this.stream,status});
-    else fail(status);
-   },
-   onSamples:samples=>{this.total+=samples;this.send({type:'samples',stream:this.stream,total:this.total});},
-   onTranscript:text=>{this.send({type:'text',stream:this.stream,text:{...text,id:prefix+':'+text.id}});},
-  });
-  this.stopProcessor=stop;
-  void (async()=>{
-   try{
-    const detector=await SileroSpeechDetector.create();
-    if(!active)return;
-    await processor.connect();
-    if(!active)return;
-    gate=new SpeechGate(detector,pcm=>active&&this.leased()&&processor.append(pcm),()=>{if(this.leased())processor.commit();});
-    stopTap=this.tap!.subscribe(frame=>gate!.write(frame.pcm),()=>fail('overloaded'));
-    idle=setInterval(()=>gate?.idle(),200).unref();
-   }catch{fail('unavailable');}
-  })();
+  try{
+   const detector=await SileroSpeechDetector.create();
+   if(this.lifetime.signal.aborted)return;
+   const gate=new SpeechGate(detector,
+    pcm=>this.connection.append(pcm),()=>this.connection.commit());
+   const stopTap=this.tap!.subscribe(frame=>gate.write(frame.pcm),()=>retry('overloaded'));
+   const idle=setInterval(()=>gate.idle(),200).unref();
+   this.stopListening=()=>{clearInterval(idle);stopTap();gate.close();};
+   this.settle();
+  }catch{retry('unavailable');}
  }
  async close(){
   this.lifetime.abort();
-  clearTimeout(this.retry);
-  this.stopProcessor?.();
+  clearTimeout(this.restart);
+  this.stopHealth();
+  this.connection.close();
+  this.stopListening?.();
   await this.opening;
   await this.tap?.close();
  }
