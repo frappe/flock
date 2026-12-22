@@ -1,9 +1,16 @@
+import threading
+from unittest.mock import Mock
 from uuid import uuid4
 
+import frappe
 import pytest
+from redis.client import Pipeline
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeout
 
+from flock_control.authority import sessions
 from flock_control.authority.operations import ControlError
 from flock_control.processing import runs, transcription as capture
+from flock_control.tests.test_join_concurrency import connect, run_concurrent
 
 
 @pytest.fixture
@@ -241,3 +248,83 @@ def test_captured_heartbeat_frees_capture_slot_and_bounds_finalizing(session, mo
     monkeypatch.setenv('FLOCK_RECORDING_STORAGE_BYTES', str(4 * 1024**2))
 
     assert capture.dispatch('start', second)['outputs']['video'] is True
+
+
+def test_recorder_sees_only_its_sessions_newest_content_share(session, monkeypatch, capture_storage):
+    from flock_control.processing import recording
+
+    worker = dict(pool='recording', worker=uuid4().hex)
+    recording.dispatch('claim', worker)
+    capture.dispatch('start', {**session, 'outputs': dict(video=True, transcription=False), 'recording_url': 'ws://127.0.0.1:8300/signal'})
+    grant = {**recording.dispatch('claim', worker), 'gateway': session['gateway']}
+    card = dict(title='Plan', sharer_name='Ana', kind='document')
+
+    def tell(sequence, share, project=session['project']):
+        return recording.application('content-share', project, dict(session=session['session'], sequence=sequence, share=share))
+
+    tell(5, card)
+    assert recording.dispatch('attach', grant)['content_share'] == card
+    tell(4, None)
+    assert recording.dispatch('verify', grant)['content_share'] == card
+    with monkeypatch.context() as broken:
+        broken.setattr(Pipeline, 'execute', Mock(side_effect=RedisConnectionError))
+        with pytest.raises(ControlError, match='control_unavailable'):
+            tell(6, None)
+    renamed = dict(card, title='Plan 2')
+    tell(5, renamed)
+    assert recording.dispatch('verify', grant)['content_share'] == renamed
+    tell(6, None)
+    assert recording.dispatch('verify', grant)['content_share'] is None
+    with pytest.raises(ControlError, match='not_found'):
+        tell(7, card, project='someone-else')
+    frappe.cache.delete_value('content_share:' + session['session'])
+    tell(5, card)
+    assert recording.dispatch('verify', grant)['content_share'] is None
+    with monkeypatch.context() as broken:
+        broken.setattr(frappe.cache, 'get', Mock(side_effect=RedisTimeout))
+        with pytest.raises(ControlError, match='control_unavailable'):
+            tell(5, card)
+    assert recording.dispatch('verify', grant)['content_share'] is None
+    for body in (None, [], dict(session=session['session'], sequence=9), dict(session=session['session'], sequence=9, share=None, link='x')):
+        with pytest.raises(ControlError, match='invalid_content_share'):
+            recording.application('content-share', session['project'], body)
+    for bad in (dict(card, title='x' * 201), dict(card, kind='video'), dict(card, link='https://drive.example/secret')):
+        with pytest.raises(ControlError, match='invalid_content_share'):
+            tell(8, bad)
+
+
+def test_a_content_share_removed_during_an_older_update_stays_removed(storm_room, monkeypatch):
+    from flock_control.processing import recording
+
+    project, room = storm_room
+    connect()
+    session = sessions.ensure(project, dict(room=room, operation_id='ensure'))['session']
+    frappe.db.commit()
+    frappe.destroy()
+    card = dict(title='Plan', sharer_name='Ana', kind='document')
+    older_read, newer_done = threading.Event(), threading.Event()
+    read = frappe.cache.get
+
+    def slow_first_read(key):
+        value = read(key)
+        if b'content_share_sequence:' in key and not older_read.is_set():
+            older_read.set()
+            newer_done.wait(1)
+        return value
+
+    monkeypatch.setattr(frappe.cache, 'get', slow_first_read)
+
+    def older():
+        return recording.application('content-share', project, dict(session=session, sequence=5, share=card))
+
+    def newer():
+        assert older_read.wait(10)
+        recording.application('content-share', project, dict(session=session, sequence=6, share=None))
+        newer_done.set()
+
+    assert [status for status, _ in run_concurrent([older, newer])] == ['ok', 'ok']
+    connect()
+    try:
+        assert recording._content_share(session) is None
+    finally:
+        frappe.destroy()

@@ -170,6 +170,19 @@ Returns `{"status": "accepted", "result": {...}, "enforcement": {...} | null}` f
 
 Returns `{"project": "alpha", "id": "standup", "participants": 2}`. `participants` counts live connections on this gateway. `:project` must be the credential's own Project (`scope_mismatch` otherwise). An unknown room returns `not_found`.
 
+### `POST /v1/recording/content-share`
+
+Shows a card in the recording for something your app shares outside Flock, such as a document. Flock's recorder cannot see it, so it draws the title, the sharer's name and the kind in the main tile. A real screen share takes that tile instead.
+
+```json
+{"session": "…", "sequence": 1797940789600, "share": {"title": "Plan", "sharer_name": "Ana", "kind": "document"}}
+```
+
+- `kind` is `document`, `spreadsheet`, `presentation` or `whiteboard`. `title` has up to 200 characters and `sharer_name` up to 140.
+- `"share": null` removes the card.
+- `sequence` is a whole number that grows with each change, such as a timestamp. An older one is ignored.
+- A card lapses after 90 seconds. Send it again every 30 seconds while the share is open. This also covers a recording that starts later.
+
 ### Other routes
 
 `/v1/rooms/ensure`, `/v1/rooms/policy`, `/v1/rooms/manage`, `/v1/webhooks` and the recording and transcription routes exist for the pilots. They are not covered here yet.
