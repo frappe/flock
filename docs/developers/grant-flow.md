@@ -125,8 +125,10 @@ Response (pass it to the SDK unchanged):
 
 ```json
 {"token": "<opaque>", "project": "alpha", "room": "standup", "session": "<opaque id>",
- "incarnation": 1, "protocol": 1, "lobbyProtocol": 1, "signaling_url": "wss://media-1.example.com/signal"}
+ "incarnation": 1, "protocol": 1, "lobbyProtocol": 1}
 ```
+
+With several Media Nodes, the response also has `"signaling_url": "wss://media-1.example.com/signal"`.
 
 Admission rules for roles:
 
