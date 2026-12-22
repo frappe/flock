@@ -165,6 +165,10 @@ See [Backup and restore runbook](runbooks/backup-and-restore.md) for the full pr
 - `PUBLIC_IP` is the address browsers reach. On clouds with a private address on the network interface, keep `PUBLIC_IP` set to the public one;
 - `/health` shows `"turnAvailable":true`. If it is `false`, read `sudo flockctl logs turn`.
 
+**Large meetings show UDP send errors.** If a kernel packet trace reports `QDISC_BURST_DROP` at the time of the errors, check `sysctl net.core.qdisc_max_burst`. Linux limits the temporary queue used when senders contend for the network device. Increasing the UDP socket buffer does not raise that limit.
+
+On a dedicated media host with this setting, record the current value, set `FLOCK_QDISC_MAX_BURST=2048` in `/etc/flock/flock.env`, and reapply the installer. It sets a host-wide minimum in `/etc/sysctl.d/99-flock.conf`, preserves higher limits and skips unsupported kernels with a warning. Verify the live value with `sysctl net.core.qdisc_max_burst`. Monitor latency and drops under load since the larger queue can delay packets during congestion. To undo the change, remove the setting, reapply the installer and restore the recorded value with `sysctl -w net.core.qdisc_max_burst=VALUE` as root.
+
 **It works at home but not on an office network.** That network probably blocks UDP. Open `TURN_PORT` over TCP in your firewall (and `TURN_TLS_PORT` when `FLOCK_TURN_DOMAIN` is not set); Flock already offers TURN over TCP. If the network blocks everything except 443, point a second name at `PUBLIC_IP`, set `FLOCK_TURN_DOMAIN`, and run `sudo /opt/flock/current/deploy/install.sh`.
 
 For what each `/health` field means, see the [gateway health runbook](runbooks/gateway-health.md).

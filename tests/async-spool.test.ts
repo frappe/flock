@@ -180,7 +180,7 @@ test('a transport closed while the spool is dead finishes after respawn instead 
     while (Date.now() < respawned && !meter.health().spoolAlive) await new Promise(r => setTimeout(r, 50));
     assert.equal(meter.health().spoolAlive, true, 'spool did not respawn');
     await meter.tick();
-    await meter.checkpoint();
+    await meter.checkpoint('c');
     const source = 'recovered-' + new Date().toISOString().slice(0, 7);
     const delivered = Date.now() + 10_000;
     while (Date.now() < delivered && !rows.some(row => row.source_id === source && row.reason === 'unprovable_close_tail')) {
@@ -189,7 +189,7 @@ test('a transport closed while the spool is dead finishes after respawn instead 
     assert.ok(rows.some(row => row.source_id === source && row.reason === 'unprovable_close_tail'), 'closed transport never emitted an unprovable close tail');
     const before = rows.filter(row => row.source_id === source).length;
     await meter.tick();
-    await meter.checkpoint();
+    await meter.checkpoint('c');
     await new Promise(r => setTimeout(r, 700));
     assert.equal(rows.filter(row => row.source_id === source).length, before, 'closed transport remained active after its close tail');
   } finally {

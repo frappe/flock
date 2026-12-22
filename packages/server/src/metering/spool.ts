@@ -56,6 +56,14 @@ export class Spool {
    CREATE TABLE IF NOT EXISTS delivery_rejection(id INTEGER PRIMARY KEY, code TEXT NOT NULL, since INTEGER NOT NULL);
    CREATE TABLE IF NOT EXISTS active(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS deferred(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+   BEGIN IMMEDIATE;
+   CREATE TABLE IF NOT EXISTS deferred_capacity(id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL CHECK(total>=0));
+   INSERT INTO deferred_capacity SELECT 1,(SELECT COUNT(*) FROM deferred) WHERE NOT EXISTS(SELECT 1 FROM deferred_capacity);
+   CREATE TRIGGER IF NOT EXISTS deferred_insert AFTER INSERT ON deferred BEGIN
+    UPDATE deferred_capacity SET total=total+1 WHERE id=1; END;
+   CREATE TRIGGER IF NOT EXISTS deferred_delete AFTER DELETE ON deferred BEGIN
+    UPDATE deferred_capacity SET total=total-1 WHERE id=1; END;
+   COMMIT;
    CREATE INDEX IF NOT EXISTS deferred_source ON deferred(json_extract(body,'$.source_id'),id);
    CREATE INDEX IF NOT EXISTS active_source ON active(json_extract(body,'$.source_id'));
    CREATE TABLE IF NOT EXISTS restart_tails(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -128,7 +136,7 @@ export class Spool {
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
- observeMany(samples:MeteringSample[],force=false,promptConnections:ReadonlySet<string>=new Set()){
+ observeMany(samples:MeteringSample[],force=false,promptConnections:ReadonlySet<string>=new Set(),changedConnections:ReadonlySet<string>=new Set()){
   this.db.exec('BEGIN IMMEDIATE');
   try{
    let obsCount:number|undefined;
@@ -146,7 +154,7 @@ export class Spool {
     }
     const start=duration?body.window_start:(old?.checkpoint_start??sample.window_end);
     if(!duration)body.checkpoint_start=start;
-    if(force || (duration&&(body.observations?.length??0)>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
+    if(force || changedConnections.has(String(sample.connection)) || (duration&&(body.observations?.length??0)>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
      const {checkpoint_start:_checkpointStart,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
     }
     if(!prior){if((obsCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM observations')?.n??0)>=(this.limits.maxActive??10000))throw Error('metering_active_full');obsCount++;}
@@ -156,14 +164,15 @@ export class Spool {
   }catch(error){this.db.exec('ROLLBACK');throw error;}
   this.drainDeferred();
  }
- checkpoint(){return this.flushObservations(undefined,false);}
- private flushObservations(source?:string,retire=true){
+ checkpoint(connections?:string[]){return this.flushObservations(undefined,false,connections && new Set(connections));}
+ private flushObservations(source?:string,retire=true,connections?:ReadonlySet<string>){
   let changed=0;
   this.db.exec('BEGIN IMMEDIATE');
   try{
    const rows=this.rows<{identity:string;body:string}>(retire?"SELECT identity,body FROM observations":"SELECT identity,body FROM observations WHERE body!='null'");
    for(const row of rows){
     const body=row.body==='null'?null:this.parseSample(row.body);
+    if(connections && (!body?.connection || !connections.has(body.connection)))continue;
     const identityValues:unknown=JSON.parse(row.identity);
     const identitySource=Array.isArray(identityValues)?identityValues[1]:undefined;
     if(source && body?.source_id!==source && identitySource!==source)continue;
@@ -337,13 +346,13 @@ export class Spool {
  }
  health(){
   const pending=this.row<{pending:number}>('SELECT pending FROM capacity WHERE id=1')?.pending??0;
-  const row=this.row<{id:number;code:string;since:number;windowEnd:string|null}>("SELECT d.*,json_extract(r.body,'$.window_end') AS windowEnd FROM delivery_rejection d JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY r.id LIMIT 1");
+  const row=this.row<{id:number;code:string;since:number;windowEnd:string|null}>("SELECT d.*,json_extract(r.body,'$.window_end') AS windowEnd FROM delivery_rejection d CROSS JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY d.id LIMIT 1");
   const end=typeof row?.windowEnd==='string'?Date.parse(row.windowEnd.replace(' ','T')+(/(?:Z|[+-]\d\d:\d\d)$/.test(row.windowEnd)?'':'Z')):NaN;
   const oldest=this.row<{end:string|null}>("SELECT json_extract(body,'$.window_end') AS end FROM records WHERE ack=0 ORDER BY id LIMIT 1");
   const oldestMs=typeof oldest?.end==='string'?Date.parse(oldest.end.replace(' ','T')+(/(?:Z|[+-]\d\d:\d\d)$/.test(oldest.end)?'':'Z')):NaN;
   const used=this.cursorsCount();
   const limit=this.limits.maxCursors??100000;
-  const deferred=this.row<{n:number}>('SELECT COUNT(*) AS n FROM deferred')?.n??0;
+  const deferred=this.row<{n:number}>('SELECT total AS n FROM deferred_capacity WHERE id=1')?.n??0;
   return {pending,cursors:{used,limit,full:used>=limit},lastBatch:this.lastBatch,deferred,deferredBlocked:this.deferredBlocked,oldestPendingAgeSeconds:Number.isFinite(oldestMs)?Math.max(0,(Date.now()-oldestMs)/1000):null,deliveryRecordsPerSecond:this.delivered/Math.max(1,(Date.now()-this.deliveryStarted)/1000),rejected:row?{id:row.id,code:row.code,windowEnd:row.windowEnd,windowAgeSeconds:Number.isFinite(end)?Math.max(0,(Date.now()-end)/1000):undefined,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file>'}:null};
  }
  close(){this.stmts.clear();this.db.close();}

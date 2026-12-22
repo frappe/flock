@@ -58,6 +58,10 @@ set +a
 [[ -n "${PUBLIC_IP:-}" ]] || die "set PUBLIC_IP in $ETC/flock.env"
 [[ -z "${FLOCK_DOMAIN:-}" || -n "${LETSENCRYPT_EMAIL:-}" ]] || die 'FLOCK_DOMAIN needs LETSENCRYPT_EMAIL'
 
+if [[ -n ${FLOCK_QDISC_MAX_BURST:-} && ! $FLOCK_QDISC_MAX_BURST =~ ^[1-9][0-9]{0,8}$ ]]; then
+  die 'FLOCK_QDISC_MAX_BURST must be a positive packet count of up to nine digits'
+fi
+
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 
@@ -268,8 +272,16 @@ configure_udp_buffers() {
 net.core.rmem_max = $want_r
 net.core.wmem_max = $want_w
 EOF
+  if [[ -n ${FLOCK_QDISC_MAX_BURST:-} ]]; then
+    local current_burst
+    if current_burst=$(sysctl -n net.core.qdisc_max_burst 2>/dev/null) && [[ $current_burst =~ ^[0-9]+$ ]]; then
+      printf 'net.core.qdisc_max_burst = %s\n' "$(( current_burst > FLOCK_QDISC_MAX_BURST ? current_burst : FLOCK_QDISC_MAX_BURST ))" >>/etc/sysctl.d/99-flock.conf
+    else
+      echo 'Warning: net.core.qdisc_max_burst unavailable on this host' >&2
+    fi
+  fi
   chmod 644 /etc/sysctl.d/99-flock.conf
-  sysctl -q -p /etc/sysctl.d/99-flock.conf || true
+  sysctl -q -p /etc/sysctl.d/99-flock.conf || echo "Warning: could not apply all Flock network settings" >&2
 }
 
 configure_nginx() {

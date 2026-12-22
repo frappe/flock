@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import { test } from 'node:test';
 import {once} from 'node:events';
 import assert from 'node:assert/strict';
@@ -184,6 +185,21 @@ test('one delivery pass drains a backlog beyond the old 100-row tick bound',asyn
  let calls=0;const rows:any[]=[];
  await spool.flushBatch(async checkpoints=>{calls++;rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
  assert.equal(rows.length,300);assert.ok(calls<=10);assert.equal(spool.health().pending,0);
+});
+
+test('opening a legacy spool counts existing deferred checkpoints before delivery',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-upgrade-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,'spool.sqlite');
+ const db=new DatabaseSync(path);
+ db.exec('CREATE TABLE deferred(id INTEGER PRIMARY KEY,body TEXT NOT NULL)');
+ db.prepare('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify({project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'}));
+ db.close();
+ const spool=new Spool(path);
+ try{
+  assert.equal(spool.health().deferred,1);
+  await spool.flushBatch(async rows=>({results:rows.map(()=>({accepted:true}))}));
+  assert.equal(spool.health().deferred,0);
+ }finally{spool.close();}
 });
 
 test('full sampling custody survives restart with exact duration windows and FIFO replay',async(t)=>{

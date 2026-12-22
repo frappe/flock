@@ -26,7 +26,7 @@ export async function metering(store:MeteringStore,instance:string) {
  const durations=new Map<string,{counter:ConnectionDuration;jti:string}>();
  const promptUntil=new Map<string,number>();
  let closing=false;
- let stateDirty=false;
+ const dirtyConnections=new Map<string,number>();
  let stateVersion=0;
  let sampleOffset=0;
  const pendingFinishes=new Map<string,(()=>void)|undefined>();
@@ -62,10 +62,10 @@ export async function metering(store:MeteringStore,instance:string) {
   try {await flight;} finally {flight=undefined;}
  }
  async function sample(force=false) {
-  const sampledAt=Date.now(),end=utc(),version=stateVersion;
+  const sampledAt=Date.now(),end=utc();
   try {
    if(!(await drainPendingFinishes()))return;
-   const flushNow=force||stateDirty;
+   const changed=new Map(dirtyConnections);
    const samples:MeteringSample[]=[],live:[string,Tracked][]=[];
    const rollovers:[string,Tracked][]=[],closed:string[]=[],liveConnections=new Set<string>();
    for(const [,r] of tracked)if(!r.t.closed)liveConnections.add(r.b.connection+'-'+r.period);
@@ -147,9 +147,13 @@ export async function metering(store:MeteringStore,instance:string) {
    for(const jti of bindings.keys())if(!activeJtis.has(jti))bindings.delete(jti);
    for(const [connection,until] of promptUntil)if(until<Date.now())promptUntil.delete(connection);
    if(!(await drainPendingFinishes()))return;
-   if(flushNow){await spool.checkpoint();if(stateVersion===version)stateDirty=false;}
+   if(force)await spool.checkpoint();
+   else if(changed.size)await spool.checkpoint([...changed.keys()]);
    try{await processing.checkpoint(force||closing);}catch(error){console.error('Caption metering pending:',errorText(error));}
-   await spool.observeMany(checkpoints,closing||force||flushNow,new Set(promptUntil.keys()));
+   await spool.observeMany(checkpoints,closing||force,new Set(promptUntil.keys()),[...changed.keys()]);
+   for(const [connection,version] of changed){
+    if(dirtyConnections.get(connection)===version)dirtyConnections.delete(connection);
+   }
   } catch(e) {console.error('Metering pending:',errorText(e));}
 
  }
@@ -161,15 +165,11 @@ export async function metering(store:MeteringStore,instance:string) {
    .finally(()=>{delivery=undefined;});
   return delivery;
  }
- async function checkpoint(){
+ async function checkpoint(connection:string){
   if(closing)return;
-  const version=stateVersion;
-  try{await spool.checkpoint();if(stateVersion===version)stateDirty=false;void deliver();}catch(error){console.error('Metering pending:',errorText(error));}
+  try{await spool.checkpoint([connection]);void deliver();}catch(error){console.error('Metering pending:',errorText(error));}
  }
- function markStateChanged(){
-  if(closing)return;
-  stateDirty=true;stateVersion++;
- }
+
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
   checkpoint,
@@ -183,6 +183,7 @@ export async function metering(store:MeteringStore,instance:string) {
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
    const row:Tracked={t,b,c:new EgressCounter(),epoch:0,start:utc(),period:utc().slice(0,7),milliseconds:0n};tracked.set(t.id,row);
+   const markStateChanged=()=>{if(!closing)dirtyConnections.set(b.connection,++stateVersion);};
    t.on('iceselectedtuplechange',markStateChanged);
    const connectivityChanged=()=>{
     if(t.dtlsState!=='connected'||!['connected','completed'].includes(t.iceState))row.epoch++;

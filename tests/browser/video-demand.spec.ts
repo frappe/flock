@@ -59,10 +59,11 @@ test('hidden camera keeps base upload and a pin restores full demand through the
     expect(uploadAfter[0].height).toBe(180);expect(uploadAfter[0].bytes).toBeGreaterThan(uploadBefore[0].bytes);
     expect(uploadAfter[0].frames).toBeGreaterThan(uploadBefore[0].frames);expect((uploadAfter[0].frames-uploadBefore[0].frames)*1000/(uploadAfter[0].at-uploadBefore[0].at)).toBeGreaterThan(24);
   }else{
+    expect((await encodings()).find((e:any)=>e.active)).toMatchObject({scale:4,maxBitrate:80000,maxFramerate:15});
     let advancing=0;
     for(const before of uploadBefore){
       const after=uploadAfter.find((r:any)=>r.ssrc===before.ssrc);expect(after).toBeTruthy();
-      if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);expect((after.frames-before.frames)*1000/(after.at-before.at)).toBeGreaterThan(24);}
+      if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);const fps=(after.frames-before.frames)*1000/(after.at-before.at);expect(fps).toBeGreaterThanOrEqual(10);expect(fps).toBeLessThanOrEqual(17);}
       else {expect(after.bytes).toBe(before.bytes);expect(after.frames).toBe(before.frames);}
     }
     expect(advancing).toBe(1);
