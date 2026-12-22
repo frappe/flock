@@ -18,12 +18,12 @@ type CallInternals = {
   createMediaDevice: () => Promise<{load(): Promise<void>; createSendTransport(): unknown; sendRtpCapabilities?: unknown}>; transports: {prepare: (...args: unknown[]) => Promise<void>; receive: () => unknown; rtpCapabilities: unknown};
 };
 const internals = (call: Call): CallInternals => call as never;
-async function attachSend(call: Call, onProduce?: (opts: {encodings?: unknown[]; codec?: {mimeType?: string}; trackEnabledAtCall: boolean; contentHint: string}) => void, id = 'p', sendRtpCapabilities?: unknown, onSetParams?: (params: RTCRtpSendParameters) => void) {
+async function attachSend(call: Call, onProduce?: (opts: {codecOptions?: {opusPtime?: number}; encodings?: unknown[]; codec?: {mimeType?: string}; trackEnabledAtCall: boolean; contentHint: string}) => void, id = 'p', sendRtpCapabilities?: unknown, onSetParams?: (params: RTCRtpSendParameters) => void) {
   let seq = 0;
   const send = Object.assign(new EventEmitter(), {
     id: 'send', direction: 'send', closed: false, observer: new EventEmitter(), close() { this.closed = true; this.observer.emit('close'); },
-    produce: async (opts: {track: FakeTrack; encodings?: Array<{scalabilityMode?: string}>; codec?: {mimeType?: string}; appData?: Record<string, unknown>}): Promise<FakeProducer> => {
-      onProduce?.({encodings: opts.encodings, codec: opts.codec, trackEnabledAtCall: opts.track.enabled, contentHint: opts.track.contentHint});
+    produce: async (opts: {track: FakeTrack; codecOptions?: {opusPtime?: number}; encodings?: Array<{scalabilityMode?: string}>; codec?: {mimeType?: string}; appData?: Record<string, unknown>}): Promise<FakeProducer> => {
+      onProduce?.({codecOptions: opts.codecOptions, encodings: opts.encodings, codec: opts.codec, trackEnabledAtCall: opts.track.enabled, contentHint: opts.track.contentHint});
       const reply = await new Promise<{id?: string}>((resolve, reject) => send.listenerCount('produce') ? send.emit('produce', {kind: opts.track.kind, rtpParameters: {}, appData: opts.appData ?? {}}, resolve, reject) : resolve({id: `${id}-${++seq}`}));
       const senderParams: RTCRtpSendParameters = {transactionId: '1', codecs: [], headerExtensions: [], rtcp: {}, encodings: (opts.encodings ?? [{}]).map(e => ({active: true, ...e}))};
       const mimeType = opts.codec?.mimeType ?? (opts.track.kind === 'video' ? 'video/VP8' : 'audio/opus');
@@ -46,7 +46,7 @@ test('setMuted soft-mutes, serializes overlapping toggles, replays dirty mute, p
     return m === 'produce' ? {id: `mic-${++prodSeq}`} : {};
   }) as never);
   t.mock.method(call as never, 'sendSignalRequest' as never, (async (m: string, d: unknown) => (rpcs.push([m, d]), m === 'mediaInventory' ? {producers: [{id: 'mic-1'}], consumers: []} : {})) as never);
-  await attachSend(call, opts => { trackEnabledAtCall = opts.trackEnabledAtCall; }, 'mic'); await call.publish('mic'); const p1 = internals(call).publications.get('mic')!;
+  await attachSend(call, opts => { assert.equal(opts.codecOptions?.opusPtime, 40); trackEnabledAtCall = opts.trackEnabledAtCall; }, 'mic'); await call.publish('mic'); const p1 = internals(call).publications.get('mic')!;
   await call.setMuted('mic', true); assert.deepEqual([p1.track.enabled, p1.paused, p1.closed, p1.track.stops, call.isMuted('mic'), rpcs.at(-1)], [false, true, false, 0, true, ['pauseProducer', {producerId: 'mic-1'}]]);
   await call.setMuted('mic', false); assert.deepEqual([p1.track.enabled, p1.paused, call.isMuted('mic'), rpcs.at(-1)], [true, false, false, ['resumeProducer', {producerId: 'mic-1'}]]);
   rpcs.length = 0; releasePause = () => {};
@@ -177,4 +177,23 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
   await sync.join({token: 't', project: 'p', room: 'r', session: 's', incarnation: 1});
   assert.deepEqual([rpcs.find(([m]) => m === 'join')?.[1]?.codecNegotiation, 'recvRtpCapabilities' in (rpcs.find(([m]) => m === 'join')?.[1] ?? {}), rpcs.some(([m]) => m === 'setReceiveCapabilities')], [1, false, true]);
   await sync.leave();
+});
+
+test('microphone packet duration respects gateway and client ceilings', async t => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', {configurable:true, value:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[new FakeTrack('audio')]})}}});
+  t.after(()=>{Object.defineProperty(globalThis,'navigator',nav);});
+  for(const [gateway, audioPtime, expected] of [[60,undefined,60],[60,20,20],[60,40,40],[40,60,40]] as const){
+    const call=new Call({audioPtime});
+    Reflect.set(call,'state','connected');
+    t.mock.method(call as never,'request' as never,(async(method:string)=>method==='join'?{
+      session:'s',incarnation:1,connection:'present',actions:[],rtpCapabilities:{codecs:[{mimeType:'audio/opus',parameters:{ptime:gateway}}]},
+    }:{id:'mic'}) as never);
+    await call.join({project:'alpha',room:'voice',token:'fixture',session:'s',incarnation:1});
+    let duration:number|undefined;
+    await attachSend(call,opts=>{duration=opts.codecOptions?.opusPtime;});
+    await call.publish('mic');
+    assert.equal(duration,expected);
+    await call.leave();
+  }
 });

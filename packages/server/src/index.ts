@@ -1,3 +1,4 @@
+import {AdmissionPacer} from './admission-pacer.js';
 import {openCaptureDecoder} from './transcription/decoder.js';
 import {opusEncoder} from './transcription/opus.js';
 import {RtpTap} from './captions/rtp-tap.js';
@@ -10,7 +11,7 @@ import {deliverWebhooks} from './webhooks.js';
 import {RoomData} from "./room-data.js";
 import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
-import {ExecutionPool,type ExecutionShard} from './execution.js';
+import {ExecutionPool,opusPtime,type ExecutionShard} from './execution.js';
 import {AudioSelection, ORDINARY_AUDIO_ROOM_SIZE} from "./selection.js";
 import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
@@ -265,6 +266,8 @@ export async function start(
   const admissionConcurrency = options.testAdmissionConcurrency ?? Number(process.env.FLOCK_ADMISSION_CONCURRENCY ?? 8);
   if (!Number.isSafeInteger(admissionConcurrency) || admissionConcurrency < 1 || admissionConcurrency > 32)
     throw new Error("admissionConcurrency must be an integer from 1 to 32");
+  const pacer = new AdmissionPacer(Number(process.env.FLOCK_ADMISSION_PER_SECOND ?? 0), () =>
+    loopDelay.count ? loopDelay.percentile(99) > 100e6 : lagWindow.p99 > 100);
   const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.FLOCK_MAX_VISIBLE_CAMERAS ?? 16);
   if (!Number.isSafeInteger(maxVisibleCameras) || maxVisibleCameras < 1 || maxVisibleCameras > 49)
     throw new Error("maxVisibleCameras must be an integer from 1 to 49");
@@ -616,7 +619,7 @@ export async function start(
     if(owners.size>captionMaxSpeakers&&room.captions.hasAuthorizedSubscribers())room.captions.reconcile();
   }
   function reconcileAudio(room:Room){
-    room.audio.tuneForRoomSize(room.peers.size);
+    room.audio.tuneForRoomSize(room.peers.size,opusPtime);
     const owners=audioOwners(room),ownerIds=[...owners.keys()];
     const now=performance.now(),ranked=room.audio.rank(ownerIds,now).slice(0,4);
     for(const peer of room.peers){
@@ -875,7 +878,7 @@ export async function start(
         if(!pool.authorityAvailable)res.statusCode=503;
         const {p50, p99, max, lifetimeMax, alarm} = readEventLoopLag();
         const eventLoopLagMs={p50, p99, max, lifetimeMax};
-        res.end(JSON.stringify({ status, ready, spoolAlive:mh.spoolAlive, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:mh, protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        res.end(JSON.stringify({ status, ready, spoolAlive:mh.spoolAlive, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, admission:{delayed:pacer.delayed,expired:pacer.expired}, stuckNativeClosures, transcription:transcriptionMetrics, recording:recordingMetrics, metering:mh, protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
       if (req.method === "GET" && req.url === "/v1/rtp-capabilities") {
@@ -1279,6 +1282,7 @@ export async function start(
   };
   const reservations = new Map<string,number>();
   wss.on("connection", (ws,req) => {
+    const admissionAbort=new AbortController();
     socketAlive.set(ws, true);
     ws.on("pong", () => { socketAlive.set(ws, true); });
     ws.on("message", () => { socketAlive.set(ws, true); });
@@ -1490,6 +1494,7 @@ export async function start(
               try{
                 await laneEnter(admissionKey);
                 try{
+                  if(!await pacer.enter(admissionStarted+750,admissionAbort.signal))throw new AuthError("room_busy","Admission pacing budget exceeded; retry with jitter");
                   if(ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
@@ -2184,6 +2189,7 @@ export async function start(
         .catch(() => ws.close(1011)).finally(()=>{queued--;});
     });
     ws.on("close", (code) => {
+      admissionAbort.abort();
       clearTimeout(authDeadline);clearTimeout(lobbyTimer);
       ownCleanup(queue.finally(() => {
         if (lobbyGrant) {
@@ -2221,6 +2227,7 @@ export async function start(
     server,
     store,
     close() {return closing??=(async()=>{
+      pacer.close();
       clearInterval(wsPingTimer);
       clearInterval(lagWindowTimer);
       loopDelay.disable();

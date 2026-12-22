@@ -6,6 +6,9 @@ import {createServer} from 'node:http';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('queued join returns typed overload before socket timeout and leaves its proof unconsumed',async(t)=>{
+ const rate=process.env.FLOCK_ADMISSION_PER_SECOND;
+ t.after(()=>{if(rate===undefined)delete process.env.FLOCK_ADMISSION_PER_SECOND;else process.env.FLOCK_ADMISSION_PER_SECOND=rate;});
+ process.env.FLOCK_ADMISSION_PER_SECOND='2';
  const original=process.env.CONTROL_URL;let entered!:()=>void;
  const blocked=new Promise<void>(r=>entered=r);let firstConsume=true;
  const proxy=createServer(async(req,res)=>{
@@ -27,6 +30,21 @@ test('queued join returns typed overload before socket timeout and leaves its pr
   const waiting=c2.request(1,'join',g2);
   const response=await Promise.race([waiting,new Promise<any>(r=>{timer=setTimeout(()=>r({error:{code:'timeout'}}),6000)})]);
   assert.equal(response.error?.code,'room_busy');assert.ok(performance.now()-queuedAt<1000,'Queued proof must return to SDK retry pacing within 1000ms');assert.ok((await first).result);
+  const third=await mint('third'),abandoned=await client(),replacement=await client();
   const retry=await client();assert.ok((await retry.request(1,'join',g2)).result,'Expired queued proof must remain usable');
+  const health=async()=> (await (await fetch('http://127.0.0.1:7855/health')).json()).admission;
+  const before=await health();
+  abandoned.ws.send(JSON.stringify({id:1,method:'join',data:third}));
+  const deadline=performance.now()+500;
+  while((await health()).delayed===before.delayed){
+   assert.ok(performance.now()<deadline,'third join should be queued');
+   await new Promise(r=>setTimeout(r,10));
+  }
+  const closed=new Promise<void>(resolve=>abandoned.ws.once('close',()=>resolve()));
+  abandoned.ws.close();
+  await closed;
+  const joined=await replacement.request(1,'join',third);
+  assert.ok(joined.result,'disconnect must release the lane and pacing slot without consuming the proof');
+  assert.equal((await health()).expired,before.expired);
   assert.equal((await c2.request(2,'mediaInventory',{})).error.code,'not_joined','Expired queued call must not allocate later');
 });

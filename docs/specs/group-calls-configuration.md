@@ -40,3 +40,21 @@ The managed TURN defaults budget 12 allocations per credential and 12,000 total.
 The default UDP relay range is 20000–32000, below Linux’s default ephemeral
 range starting at 32768. A smaller configured range can reduce
 the concurrent relay allocation budget.
+
+## Gateway join pacing
+
+`FLOCK_ADMISSION_PER_SECOND` accepts 0–1000. Zero disables pacing by default. A positive value spaces join starts across all rooms on one gateway, after per-room admission and before grant inspection. At 40, starts are at least 25 ms apart. When gateway event-loop p99 exceeds 100 ms the spacing doubles. A delayed timer starts at most one join before waiting again. This signal does not measure NIC congestion.
+
+The per-room lane and gateway queue share the existing 750 ms wait budget. A join that cannot start in time receives `room_busy` and can retry with the same proof. Health reports cumulative pacing counters in `admission.delayed` and `admission.expired`. A delayed request can subsequently expire. These counters exclude per-room lane timeouts.
+
+## Opus packet duration
+
+`FLOCK_OPUS_PTIME_MS` accepts 40 (default) or 60. The gateway advertises the preference through the Opus router capability. Updated Finch clients use that preference when publishing microphones with an optional caller ceiling of `audioPtime` of 20, 40 or 60. Missing preferences fall back to 40. Verify browser packet rates before relying on savings.
+
+The default gateway keeps 460 ms observer windows staggered by 230 ms. A 60 ms gateway uses 700 ms windows staggered by 350 ms for all clients. The SDK caps packet duration at the advertised preference so speakers remain detectable. See ADR 0057 for latency and loss tradeoffs.
+
+At 60 ms, retain measured speakers for 450 ms in rooms of up to 25 people and 1,050 ms in larger rooms. This accommodates the 350 ms stagger and delayed reports. Default gateways retain the 300 and 800 ms limits.
+
+For a simultaneous reconnect, budget at least twice the expected reconnect count divided by the recovery window in seconds to allow for the overload slowdown. For 1,500 clients in 60 seconds that gives a lower bound of 50 starts per second before retries and other traffic. Validate recovery separately from steady-state capacity. Shutdown cancels pending admissions and disconnected clients release their slots.
+
+Initial joins have a three-second SDK budget. At 40 starts per second, at most about 120 simultaneous callers can start in that window, or 60 during overload. Allow additional headroom for network and grant latency. Stage arrivals or leave pacing disabled when the expected burst exceeds that capacity.
