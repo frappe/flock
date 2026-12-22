@@ -1,5 +1,5 @@
 [Unit]
-Description=Flock recording transcription worker %i
+Description=Flock transcription worker %i
 StartLimitIntervalSec=0
 PartOf=flock.target
 ConditionPathExists=@PREFIX@/current/deploy/systemd/flock-transcription@.service
