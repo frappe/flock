@@ -17,17 +17,18 @@ async function until(check:()=>boolean){
  }
 }
 async function fixture(run:(f:{standIn:StandIn;connection:CaptionConnection;texts:{id:string;text:string;final:boolean}[];
- failures:string[];recovered:()=>number;samples:()=>number;connected:number[];lease:(held:boolean)=>void})=>Promise<void>,maxQueuedBytes?:number){
+ failures:string[];recovered:boolean[];samples:()=>number;connected:number[];lease:(held:boolean)=>void})=>Promise<void>,maxQueuedBytes?:number){
  const standIn=await captionStandIn();
  const texts:{id:string;text:string;final:boolean}[]=[],failures:string[]=[],connected:number[]=[];
- let recoveries=0,samples=0,leased=true;
+ const recovered:boolean[]=[];
+ let samples=0,leased=true;
  const connection=new CaptionConnection({
   server:server(standIn),hints:()=>({names:['Ada'],title:'',vocabulary_version:'frappe-v1'}),
   onTranscript:text=>texts.push(text),onSamples:count=>{samples+=count;},
-  onFailure:status=>failures.push(status),onRecovery:()=>{recoveries++;},onDisconnect:ms=>connected.push(ms),leased:()=>leased,
+  onFailure:status=>failures.push(status),onRecovery:()=>recovered.push(connection.connected),onDisconnect:ms=>connected.push(ms),leased:()=>leased,
   retryMs:()=>40,idleMs:80,maxQueuedBytes,
  });
- try{await run({standIn,connection,texts,failures,connected,recovered:()=>recoveries,samples:()=>samples,lease:held=>{leased=held;}});}
+ try{await run({standIn,connection,texts,failures,connected,recovered,samples:()=>samples,lease:held=>{leased=held;}});}
  finally{connection.close();await standIn.close();}
 }
 
@@ -43,7 +44,7 @@ test('a connection opens on speech, keeps the opening audio and closes once idle
  assert.equal(f.standIn.active(),1);
  await until(()=>f.standIn.active()===0);
  assert.equal(f.connected.length,1);
- assert.equal(f.recovered(),2);
+ assert.deepEqual(f.recovered,[true,false]);
  f.connection.append(chunk);
  f.connection.commit();
  await until(()=>f.texts.filter(text=>text.final).length===2);
@@ -73,20 +74,20 @@ test('a refused connection drops its audio and recovers only once a later one op
  assert.equal(f.connection.append(chunk),false);
  f.standIn.mode('ready');
  await wait(80);
- assert.equal(f.recovered(),0);
+ assert.equal(f.recovered.length,0);
  f.connection.append(chunk);
  f.connection.commit();
  await until(()=>f.texts.some(text=>text.final));
- assert.equal(f.recovered(),1);
+ assert.equal(f.recovered.length,1);
  assert.equal(f.standIn.audio.samples,2400);
  assert.equal(f.samples(),2400);
 }));
 
 test('a dropped session recovers after the backoff without speech',async()=>fixture(async f=>{
  f.connection.append(chunk);
- await until(()=>f.recovered()===1);
+ await until(()=>f.recovered.length===1);
  f.standIn.mode('disconnect');
- await until(()=>f.recovered()===2);
+ await until(()=>f.recovered.length===2);
  assert.deepEqual(f.failures,['unavailable']);
 }));
 
@@ -95,6 +96,7 @@ test('audio waiting for a connection is not sent once the lease ends',async()=>f
  f.lease(false);
  await until(()=>f.connected.length===1);
  assert.equal(f.standIn.audio.samples,0);
+ assert.deepEqual(f.recovered,[]);
  assert.deepEqual(f.failures,[]);
 }));
 

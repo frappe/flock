@@ -62,6 +62,7 @@ export class CaptionConnection {
 
  private flush(processor:CaptionProcessor){
   if(this.processor!==processor)return;
+  if(!this.options.leased()){this.release();return;}
   const pending=this.queue;
   this.queue=[];
   this.queued=0;
