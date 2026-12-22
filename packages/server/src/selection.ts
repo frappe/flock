@@ -2,11 +2,11 @@ export const ORDINARY_AUDIO_ROOM_SIZE = 25;
 
 export class AudioSelection {
   constructor(private challengerHoldMs=200,private challengerMarginDb=6,private freshnessMs=800){}
-  tuneForRoomSize(participants: number, intervalMs=460) {
+  tuneForRoomSize(participants: number, ptime:40|60=40) {
     const ordinary = participants <= ORDINARY_AUDIO_ROOM_SIZE;
     this.challengerHoldMs = ordinary ? 0 : 200;
     this.challengerMarginDb = ordinary ? 3 : 6;
-    this.freshnessMs = ordinary ? (intervalMs === 700 ? 450 : 300) : (intervalMs === 700 ? 1050 : 800);
+    this.freshnessMs = ordinary ? (ptime === 60 ? 450 : 300) : (ptime === 60 ? 1050 : 800);
   }
   private levels=new Map<string,{db:number;at:number;epoch:number;shard:string}>();
   private shardEpochs=new Map<string,number>();

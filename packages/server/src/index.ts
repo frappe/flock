@@ -11,7 +11,7 @@ import {deliverWebhooks} from './webhooks.js';
 import {RoomData} from "./room-data.js";
 import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
-import {ExecutionPool,AUDIO_OBSERVER_INTERVAL_MS,type ExecutionShard} from './execution.js';
+import {ExecutionPool,opusPtime,type ExecutionShard} from './execution.js';
 import {AudioSelection, ORDINARY_AUDIO_ROOM_SIZE} from "./selection.js";
 import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
@@ -619,7 +619,7 @@ export async function start(
     if(owners.size>captionMaxSpeakers&&room.captions.hasAuthorizedSubscribers())room.captions.reconcile();
   }
   function reconcileAudio(room:Room){
-    room.audio.tuneForRoomSize(room.peers.size,AUDIO_OBSERVER_INTERVAL_MS);
+    room.audio.tuneForRoomSize(room.peers.size,opusPtime);
     const owners=audioOwners(room),ownerIds=[...owners.keys()];
     const now=performance.now(),ranked=room.audio.rank(ownerIds,now).slice(0,4);
     for(const peer of room.peers){

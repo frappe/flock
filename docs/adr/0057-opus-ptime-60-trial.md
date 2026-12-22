@@ -1,6 +1,6 @@
 # 0057. Trial 60 ms Opus packets for high fan-out rooms
 
-Status — experimental, limited to the capacity branch.
+Status — opt-in, pending production validation.
 
 With three continuous microphones forwarded to 1,455 listeners, moving from 25 to 16.67 packets per second per track saves about 36,375 outgoing packets per second before retransmits. The single transmit queue on the Helsinki test host dropped packets during admission despite available bandwidth. Admission pacing also changed for this trial, so the load test cannot isolate the effect of packetization.
 

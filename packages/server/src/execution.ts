@@ -62,10 +62,11 @@ function withChannelTimeout<T>(work:Promise<T>,ms:number,label:string,pauseGrace
  });
 }
 
-const opusPtime=Number(process.env.FLOCK_OPUS_PTIME_MS||40);
-if(opusPtime!==40&&opusPtime!==60)throw new RangeError('FLOCK_OPUS_PTIME_MS must be 40 or 60');
+const configuredPtime=Number(process.env.FLOCK_OPUS_PTIME_MS||40);
+if(configuredPtime!==40&&configuredPtime!==60)throw new RangeError('FLOCK_OPUS_PTIME_MS must be 40 or 60');
+export const opusPtime:40|60=configuredPtime;
 export const audioObserverInterval=(ptime:40|60)=>ptime===60?700:460;
-export const AUDIO_OBSERVER_INTERVAL_MS=audioObserverInterval(opusPtime);
+const AUDIO_OBSERVER_INTERVAL_MS=audioObserverInterval(opusPtime);
 const AUDIO_OBSERVER_STAGGER_MS=AUDIO_OBSERVER_INTERVAL_MS/2;
 
 async function createStaggeredAudioObserver(router:mediasoup.types.Router):Promise<AudioLevelObserverHandle>{

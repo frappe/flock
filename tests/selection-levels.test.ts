@@ -99,7 +99,7 @@ test('rankActive stays empty before first volume observation and ranks observed 
 for (const [participants, missed, stale] of [[25,350,700],[26,850,1200]]) {
  test(`60 ms Opus tolerates missed reports with ${participants} participants`,()=>{
   const selection=new AudioSelection(), ids=['a','b','c','quiet'];
-  selection.tuneForRoomSize(participants,700);
+  selection.tuneForRoomSize(participants,60);
   const others=[{id:'b',db:-20},{id:'c',db:-30},{id:'quiet',db:-60}];
   selection.observe([{id:'a',db:-10},...others],0);
   assert.deepEqual(selection.select('receiver',ids,0),['a','b','c']);

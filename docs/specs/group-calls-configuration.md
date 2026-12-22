@@ -56,3 +56,5 @@ The default gateway keeps 460 ms observer windows staggered by 230 ms. A 60 ms g
 At 60 ms, retain measured speakers for 450 ms in rooms of up to 25 people and 1,050 ms in larger rooms. This accommodates the 350 ms stagger and delayed reports. Default gateways retain the 300 and 800 ms limits.
 
 For a simultaneous reconnect, budget at least twice the expected reconnect count divided by the recovery window in seconds to allow for the overload slowdown. For 1,500 clients in 60 seconds that gives a lower bound of 50 starts per second before retries and other traffic. Validate recovery separately from steady-state capacity. Shutdown cancels pending admissions and disconnected clients release their slots.
+
+Initial joins have a three-second SDK budget. At 40 starts per second, at most about 120 simultaneous callers can start in that window, or 60 during overload. Allow additional headroom for network and grant latency. Stage arrivals or leave pacing disabled when the expected burst exceeds that capacity.
