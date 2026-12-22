@@ -16,6 +16,22 @@ _Avoid_: Flock SDK, Jetbridge SDK
 Flock's TURN relay deployment.
 _Avoid_: Jetbridge TURN
 
+**Control**:
+The Frappe site that owns Flock's durable authority and manages its nodes.
+_Avoid_: Control plane server, gateway
+
+**Media Node**:
+A machine that runs a gateway and its mediasoup Workers, and carries the Media Sessions Control assigns to it.
+_Avoid_: SFU server, Home Worker
+
+**Tern Node**:
+A machine that runs Tern for one or more Media Nodes.
+_Avoid_: TURN server
+
+**Node Draining**:
+A node's state while it takes no new Media Sessions and keeps the ones it has until they end.
+_Avoid_: Shutdown, retirement
+
 **Project**:
 An isolated collection of realtime resources with its own credentials and quotas.
 _Avoid_: Suite site, billing account

@@ -1,0 +1,128 @@
+# Multi-node deployment plan
+
+How hosted Flock moves from one host to one Control site with separate Media Nodes and Tern Nodes. The decisions and their reasons are in [ADR 0063](../adr/0063-control-and-media-nodes.md).
+
+```text
+Suite backend ──HTTPS──► API gateway ─┐
+                                      ├─ Control VM: Frappe site, MariaDB, Redis,
+                                      │  recorder, transcription workers ──► Pathway
+                                      │
+                       private network│ grants, leases, usage
+                    ┌─────────────────┴─────────────────┐
+                    ▼                                   ▼
+              Media Node 1                        Media Node 2 ──captions──► Pathway
+                    ▲                                   ▲
+                    └──── signaling and media ──────────┘
+                                   │
+Browser ───────────────────────────┴──── or relayed through ────► Tern Node
+```
+
+Each phase ships on its own and leaves production working. Phases 1 and 2 change no infrastructure.
+
+## Phase 0: protect what runs today
+
+1. Send backups off the host (`FLOCK_BACKUP_UPLOAD_CMD`), and store the backup key somewhere other than the backups.
+2. Make `install.sh` restart MariaDB when `mariadb.cnf` changes. Today it does not, which left binary logging off and every nightly backup failing.
+3. Make the recorder part of the installer. Production runs it from a hand-written unit that upgrades do not restart, so it keeps running old code.
+4. Restore a backup on a clean machine. Phase 3 depends on this working.
+
+**Done when** a backup from the previous night, fetched from off the host, restores and starts.
+
+## Phase 1: make Flock node-aware, still on one host
+
+**Control**
+- Add a `Media Node` DocType: name, signaling URL, status (`Active`, `Draining`, `Retired`), last heartbeat, load, release. The secret hash and `Pending` come with node secrets.
+- Add an internal `node-heartbeat` call that reports load and release, and returns the node's status.
+- Add a node field to `Session`, set when its first grant is issued. Pick the `Active` node with a recent heartbeat and the least load. With no node available, refuse with `media_capacity`.
+- Return `signaling_url` from `issue-grant`. `FLOCK_MEDIA_NODES=1` turns placement on; without it, grants stay as they are and any gateway may run a session.
+- When the assigned node is no longer available, choose another as soon as its leases have expired.
+- Accept a node's own secret, and refuse session calls from a node that is not assigned to the session. Accept the fleet secret until every node has its own.
+
+**Gateway**
+- Add an API-only mode that starts no media Workers, and serves `/v1/*`.
+- Run transcription and recording maintenance and recording usage only in that mode. `webhook-claim` already skips rows another caller has locked, and `pending` is already limited to the caller's sessions.
+- Carry role changes and lobby decisions made through the API gateway to the node that runs the session. Today only the gateway that receives the request tells its clients.
+- Draining needs no gateway code: Control stops naming the node in new grants.
+
+**Finch and Suite**
+- Finch: let `freshGrant` return a signaling URL, and use it when reconnecting. Today it always reconnects to the first URL.
+- Suite: use `signaling_url` from the grant. The backend builds it from `flock_url` today, and `usePlatformConnection.ts` rejects a fresh grant whose URL changed.
+
+**Done when** production runs this as one node, and a local test with two gateways shows that:
+- a room's participants all reach the same node
+- a drained node gets no new rooms while its call continues
+- after a node is killed, its participants meet again on the other one
+
+## Phase 2: install roles separately
+
+1. Add `install.sh --role control|media|tern`. No role keeps installing everything, for self-hosting.
+2. `media`: gateway, Workers and caption workers. Takes the Control URL, node name and node secret; installs no MariaDB, Redis or Python app.
+3. `tern`: package what `scripts/turn-host.sh` does today as systemd units, with TLS on 443.
+4. Bind Control's internal API to the private address, and refuse to start it on a public one.
+5. Make Control installable by Pilot: declare its Frappe version range, and declare the internal API, API gateway, recorder and transcription workers as Pilot app processes. Flock pins a Frappe 17 development revision, and Central's nightly image tracks `develop`, so run the Control tests against the revision in that image before using it.
+6. Test the installer on Ubuntu 26.04 in CI. Central's Frappe images are built on it, and production already runs on it, but CI covers only 24.04. Media and Tern Nodes can use Central's plain 24.04 image.
+
+**Done when** three clean machines installed by role carry a call, including one relayed participant, captions, a transcript and a recording.
+
+## Phase 3: move production to Frappe Cloud
+
+**Set up**
+1. Create a Flock team in Central and an API key with only `Servers: Write`. Keys last at most a year, so record who renews it.
+2. Create four servers in Central: Control from the nightly Frappe image, and two Media Nodes and one Tern Node from the Ubuntu image. Give Media and Tern Nodes a public IPv4 each. Turn on termination protection and turn off idle sleep. Ask Atlas to keep the Media Nodes on different hosts.
+3. Set the firewalls:
+
+| Server | Open to everyone | Open to Flock's private network |
+|---|---|---|
+| Control | TCP 80 and 443 | Internal API from Media Nodes |
+| Media Node | TCP 80 and 443; UDP and TCP media ports | Recorder connections from Control |
+| Tern Node | TCP 80 and 443; TURN port over UDP and TCP; UDP relay range | Health endpoint from Media Nodes |
+
+4. Check that each server's throughput limit is well above expected traffic, since Atlas drops the excess.
+5. Turn on Pilot's scheduled site backups and connect object storage. Until that is connected, backups stay on the Control server.
+6. Give each node a DNS name under `flock.frappe.cloud` and its own certificate.
+7. Test with a separate project: a call with captions, a transcript and a recording, then a drain and a killed node.
+
+Start with 2 vCPU and 8 GB for Control, the largest preset plan for the Frappe image, 4 vCPU and 16 GB for each Media Node, and 1 vCPU and 4 GB for Tern. These are guesses to be corrected from real load.
+
+**Cut over**, with no active rooms:
+1. Lower the DNS TTL a day ahead.
+2. Block new joins at the old host's proxy, then wait with the gateway still running until `/metrics` shows no peers and both `flock_metering_pending` and `flock_metering_deferred` at 0. Closing a gateway delivers only one batch, so usage left in its local spool would be lost with the host.
+3. Stop the old gateway. If its spool gained records while closing, start it again until they are delivered. Then stop it and take a final backup.
+4. Restore the backup on the new Control site, with the provisioner token hashes. `flockctl backup` leaves out recordings, so copy those not yet collected separately and compare their checksums.
+5. Point `flock.frappe.cloud` at the new Control VM. Suite and Suite Cloud need no change.
+6. Make a real call, and check join, captions, transcript and recording.
+
+**Roll back** by pointing DNS at the old host and starting it. Anything written after the cutover is lost, so decide within the first hours. Keep the old host for two weeks.
+
+**Done when** production has run on Frappe Cloud for two weeks and the old host is gone.
+
+## Phase 4: manage nodes from Control
+
+1. Add a Central client that creates, reads and terminates servers and sets their firewalls, using the team's API key. Server actions run in the background, so poll each one until it finishes.
+2. Create a node from Desk: server, address, DNS, certificate, install, health check, then `Active`. Record each step so a failed one can be retried without creating a second server. Reusing the same `request_key` makes Central return the first server instead of creating another.
+3. Retire a node: drain, wait for its sessions to end, deliver its usage, then delete it.
+4. Upgrade node by node: drain, upgrade, check, reactivate. Stop at the first failure.
+
+**Done when** a node can be added, upgraded and removed during live calls without a shell or a dropped participant.
+
+## Later
+
+Not needed for Suite, in likely order:
+1. A second Tern Node.
+2. Metrics to Datum, with Beacon alerts for silent nodes, event-loop lag, packet loss and failed backups.
+3. A standby for Control.
+4. A production Pathway URL and key, before any customer other than Suite.
+5. Flock as a billed service in Central: a `Service` entry with its meters, and signed usage reports.
+6. A second region.
+
+## Open questions
+
+| Question | Who | Blocks |
+|---|---|---|
+| Where do off-host backups and the backup key go? | Flock | Phase 0 |
+| Do Flock's Control tests pass on the Frappe revision in the nightly image? | Flock | Phase 2 |
+| Are public IPv4 and firewalls turned on for the Flock team, and what does an IPv4 cost? Both are behind Central feature flags. | Central | Phase 3 |
+| How is transfer beyond the included amount billed, and is that amount per server or per team? Media Nodes send far more than a site does. | Central | Phase 3 |
+| Can the team's spending limit be raised to cover all four servers? | Central | Phase 3 |
+| Can the two Media Nodes be kept on different hosts, and what throughput limit does each size get? | Atlas | Phase 3 |
+| Can Flock's servers be kept from being moved to another host during calls? | Atlas | Phase 3 |
