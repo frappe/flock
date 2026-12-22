@@ -260,6 +260,11 @@ type RejectedOffer={kind?:string;mid?:string;ssrcs:number[]};
 class SendTransportReplaced extends Error {
   constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
 }
+function requireSync(hook: string, result: unknown): void {
+  if (typeof result !== "object" || result === null || !("then" in result)) return;
+  void Promise.resolve(result).catch(() => {});
+  throw new TypeError(`${hook} must not be async`);
+}
 export class Call {
   transcription?:TranscriptionState;
   onTranscription?: (state:TranscriptionState|undefined)=>void;
@@ -329,6 +334,8 @@ export class Call {
     turnTransport?: "udp" | "tcp" | "tls";
     videoCodec?: VideoCodecPreference;
     audioPtime?: 20 | 40 | 60;
+    onRtpSender?: (sender: RTCRtpSender, media: {source: Source}) => void;
+    onRtpReceiver?: (receiver: RTCRtpReceiver, media: {producerId: string; kind: "audio" | "video"; connection?: string}) => void;
     requestTimeoutMs?: number;
     recovery?: {
       reconnectBudgetMs?: number;
@@ -1963,10 +1970,17 @@ export class Call {
           offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap(e => [e.ssrc, e.rtx?.ssrc]).filter((x): x is number => typeof x === 'number')};
           if (!current() || attempt.evicted) { this.endConsumeRequest(recv); return; }
           this.offersInFlight.add(offered);
+          const {onRtpReceiver} = this.options;
+          let refused: Error | undefined;
+          if (onRtpReceiver) {
+            const media = {producerId: id, kind: options.kind!, connection: connection ?? this.announced.get(id)?.connection};
+            options.onRtpReceiver = receiver => { try { requireSync("onRtpReceiver", onRtpReceiver(receiver, media)); } catch (error) { refused = toError(error); } };
+          }
           const batched = this.queueConsumer(recv, options);
           this.endConsumeRequest(recv);
           consumer = await this.measureHealthPhase(options.id,'consume',()=>batched);
           this.receivingConsumers.add(consumer);
+          if (refused) throw refused;
           if (!current() || attempt.evicted) return;
           await this.queueResume(consumer.id, generation);
           if (!current() || attempt.evicted) return;
@@ -2178,6 +2192,10 @@ export class Call {
         const plan = selectVideoPublishPlan({source, preference: this.options.videoCodec ?? "auto", roomVideoCodecs: this.negotiatedVideoCodecs, sendCaps: this.transports.sendRtpCapabilities, handlerName: this.detectedHandlerName, screenSimulcast: Boolean(screenOpts?.simulcast)});
         produceOpts.encodings = plan.encodings; if (plan.codec) produceOpts.codec = plan.codec;
       }
+      const {onRtpSender} = this.options;
+      if (onRtpSender) produceOpts.onRtpSender = sender => {
+        requireSync("onRtpSender", onRtpSender(sender, {source}));
+      };
       const producer = await send.produce(produceOpts);
       if (muted) producer.pause();
       if (source === "screen" && producer.rtpSender) {
