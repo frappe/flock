@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, UTC
 import json
 import os
+from unittest import mock
 from uuid import uuid4
 
 import frappe
@@ -252,8 +253,9 @@ def test_speech_cap_stops_captions_and_refuses_transcripts_but_not_video(control
         capture.dispatch('start', transcript(second))
     recheck(project)
     with monkeypatch.context() as broken:
-        broken.setattr(frappe.cache, 'get', lambda *_a, **_k: (_ for _ in ()).throw(RedisError()))
-        broken.setattr(frappe.cache, 'set', lambda *_a, **_k: (_ for _ in ()).throw(RedisError()))
+        for name in ('get', 'set'):
+            broken.setattr(frappe.cache, name, mock.Mock(side_effect=RedisError))
+        assert not limits.speech_exhausted_recently(other)
         stopped = runs.touch(live)
     assert (stopped['state'], stopped['reason']) == ('cancelled', 'speech_limit')
     with pytest.raises(ControlError, match='project_speech_limit'):
@@ -272,6 +274,9 @@ def test_speech_cap_stops_captions_and_refuses_transcripts_but_not_video(control
     frappe.db.set_value('Project', other, 'monthly_speech_minutes', limits.UNLIMITED)
     assert not limits.speech_exhausted(other)
     frappe.db.set_value('Project', other, 'monthly_speech_minutes', 0)
+    for value, exhausted in (('3 # cap', True), ('4', False), ('abc', False), ('', False)):
+        monkeypatch.setenv('FLOCK_PROJECT_SPEECH_MINUTES', value)
+        assert limits.speech_exhausted(other) is exhausted
     monkeypatch.delenv('FLOCK_PROJECT_SPEECH_MINUTES')
     assert captions(outsider)[1] == 'queued'
 

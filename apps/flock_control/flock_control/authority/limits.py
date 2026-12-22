@@ -1,5 +1,6 @@
 """Per-project admission limits and monthly usage budget enforcement."""
 import os
+import re
 from contextlib import suppress
 from datetime import datetime, UTC
 import frappe
@@ -63,7 +64,8 @@ def monthly_usage_ms(project, period=None):
 
 
 def speech_exhausted(project):
-    limit = get_limits(project)['monthly_speech_minutes'] or int(os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES', '').split('#')[0].strip() or 0)
+    default = re.match(r'\s*(\d+)', os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES', ''))
+    limit = get_limits(project)['monthly_speech_minutes'] or int(default[1] if default else 0)
     if limit <= 0:
         return False
     used = frappe.db.sql(
