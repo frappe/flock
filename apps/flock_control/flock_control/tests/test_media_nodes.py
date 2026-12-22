@@ -76,9 +76,12 @@ def test_turning_placement_off_and_on_follows_the_running_node(placed, monkeypat
     own(project, session, 'second')
     monkeypatch.setenv('FLOCK_MEDIA_NODES', '1')
     own(project, session, 'second')
+    frappe.db.savepoint('before_refusal')
     with pytest.raises(ControlError, match='media_capacity'):
         grant(project, room)
+    frappe.db.rollback(save_point='before_refusal')
     beat('second')
+    assert frappe.db.get_value('Session', session, 'node') == 'first'
     assert {row['name']: row['live_sessions'] for row in nodes.listing() if row['name'] in ('first', 'second')} == {'first': 0, 'second': 1}
     assert grant(project, room)['signaling_url'] == 'wss://second.example.com/signal'
     own(project, session, 'second')

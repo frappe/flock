@@ -11,7 +11,7 @@ import {WebSocket} from 'ws';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 type Grant={token:string;project:string;room:string;session:string;signaling_url:string};
-const nodes=[{id:'test-node-a',port:7895,rtc:50111},{id:'test-node-b',port:7896,rtc:50112}] as const;
+const nodes=[{id:'test-node-a',port:7821,rtc:50111},{id:'test-node-b',port:7822,rtc:50112}] as const;
 const urlOf=(node:typeof nodes[number])=>`ws://127.0.0.1:${node.port}/signal`;
 
 async function setStatus(node:string,status:string){
