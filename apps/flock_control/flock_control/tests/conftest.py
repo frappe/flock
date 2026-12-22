@@ -4,7 +4,7 @@ import uuid
 import frappe
 import pytest
 
-from flock_control.authority import sessions
+from flock_control.authority import sessions, webhooks
 from flock_control.authority.operations import insert
 
 
@@ -42,3 +42,14 @@ def storm_room():
     frappe.db.commit()
     frappe.destroy()
     return project, 'storm'
+
+
+@pytest.fixture
+def webhooks_claimed_first(monkeypatch):
+    def insert_oldest(doctype, name, **values):
+        inserted = insert(doctype, name, **values)
+        if doctype == 'Webhook Event':
+            frappe.db.sql("update `tabWebhook Event` set creation='2000-01-01' where name=%s", name)
+        return inserted
+
+    monkeypatch.setattr(webhooks, 'insert', insert_oldest)

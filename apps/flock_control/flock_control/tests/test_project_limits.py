@@ -150,7 +150,7 @@ def test_recording_limit_per_project_refuses_new_starts_and_isolates_projects(co
     assert capture.dispatch('start', dict(**common, run=uuid4().hex, project=project_b, room='rec-room-1', session=sess_b1))['outputs']['video'] is True
 
 
-def test_budget_alert_fires_at_threshold_and_cap_stops_new_joins_without_cutting_running_calls(control_site):
+def test_budget_alert_fires_at_threshold_and_cap_stops_new_joins_without_cutting_running_calls(control_site, webhooks_claimed_first):
     project = _make_project('budget')
     frappe.db.set_value('Project', project, dict(monthly_budget_minutes=100, budget_alert_percent=80))
     webhooks.configure(project, dict(url='https://example.invalid/flock-hook', secret='s' * 40))
@@ -188,7 +188,7 @@ def test_budget_alert_fires_at_threshold_and_cap_stops_new_joins_without_cutting
     assert _admit(project, 'room-budget', 'u1', gen)['subject'] == 'u1'
 
 
-def test_budget_sweep_emits_threshold_and_exceeded_without_joins(control_site):
+def test_budget_sweep_emits_threshold_and_exceeded_without_joins(control_site, webhooks_claimed_first):
     project = _make_project('sweep')
     frappe.db.set_value('Project', project, dict(monthly_budget_minutes=10, budget_alert_percent=80))
     webhooks.configure(project, dict(url='https://example.invalid/flock-sweep', secret='s' * 40))
