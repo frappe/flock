@@ -130,7 +130,9 @@ def test_fair_claim_checkpoint_retry_and_retention(session, monkeypatch):
     other, source = enqueue({**session, 'project': other_project, 'session': other_session['session']})
 
     job = tx.dispatch('claim', {'pool': tx.POOL})
+    retry_at = 'select retry_at from jb_processing_run where id=%s'
     assert tx.dispatch('finish', {**job, 'retry': True}) == {'capture': first, 'state': 'retry_wait'}
+    assert frappe.db.sql(retry_at, job['run'])[0][0] == now + 30_000
     alternate = tx.dispatch('claim', {'pool': tx.POOL})
     assert alternate['work']['sources'][0]['source_id'] == source
     with pytest.raises(ControlError, match='not_found'):
@@ -143,9 +145,10 @@ def test_fair_claim_checkpoint_retry_and_retention(session, monkeypatch):
     assert retry['run'] == job['run']
     assert retry['attempt'] != job['attempt']
     assert tx.dispatch('finish', {**retry, 'retry': True})['capture'] == first
+    assert frappe.db.sql(retry_at, job['run'])[0][0] == now + 120_000
 
     now += 60_000
-    for _ in range(9):
+    for _ in range(12):
         retry = tx.dispatch('claim', {'pool': tx.POOL})
         if retry:
             tx.dispatch('finish', {**retry, 'retry': True})

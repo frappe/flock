@@ -108,23 +108,23 @@ join(wss://flock.example.com/signal, grant)  ───────────�
 - **Browser.** Install the Finch SDK (see [Install the SDK](developers/README.md#install-the-sdk)) and join with `wss://flock.example.com/signal`. The [SDK reference](developers/sdk-reference.md) covers plain TypeScript, React and Vue. Pass `recovery.freshGrant` so calls can last longer than one grant.
 - **Origin check.** The gateway does not check the browser's `Origin`. A grant is single-use and tied to one participant, so a page on another site cannot join without a grant from your server. If you want the check anyway, proxy `/signal` through your own server as the [developer guide](developers/grant-flow.md#proxying-signaling) describes, and point the SDK at your server's URL.
 
-## Turn on live captions
+## Turn on captions and transcripts
 
-Captions are off until you connect a speech gateway. Flock sends the audio of people who are speaking to an OpenAI-compatible realtime transcription service, such as Pathway with `morph/transcribe-live`. Rooms with end-to-end encryption cannot use captions.
+Live captions and recording transcripts need a speech gateway. Flock sends the audio of people who are speaking to an OpenAI-compatible transcription service, such as Pathway with `morph/transcribe-live` and `morph/transcribe`. Rooms with end-to-end encryption can use neither.
 
 1. Put the gateway's API key in `/etc/flock/stt-key`, readable only by root. The installer lets the `flock` group read it.
 2. Set `STT_URL` in `/etc/flock/flock.env` to the gateway's base URL, including any path, for example `https://pathway.example.com/openai/v1`.
 3. Run `sudo /opt/flock/current/deploy/install.sh`. Calls in progress end.
-4. Check that `sudo flockctl status` shows the `flock-captions` workers as active.
+4. Check that `sudo flockctl status` shows the `flock-captions` and `flock-transcription` workers as active.
 
-One key serves every project on the host, so captions stop for all of them if its credit runs out. Each worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed. To turn captions off, remove `STT_URL` and run the installer again.
+One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two workers handle recordings. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
 
 ## Run it
 
 | Task | Command |
 | --- | --- |
 | Status and health | `sudo flockctl status` |
-| Follow logs | `sudo flockctl logs gateway` (also `captions`, `control`, `turn`, `mariadb`, `redis`) |
+| Follow logs | `sudo flockctl logs gateway` (also `captions`, `transcription`, `control`, `turn`, `mariadb`, `redis`) |
 | Stop or start everything | `sudo systemctl stop flock.target`, `sudo systemctl start flock.target` |
 | Show a project | `sudo flockctl project describe my-app` |
 | Replace a project's secret | `sudo flockctl project rotate my-app`. The old secret stops working at once; update your app |
@@ -132,7 +132,7 @@ One key serves every project on the host, so captions stop for all of them if it
 | Apply changes to `/etc/flock/flock.env` | `sudo /opt/flock/current/deploy/install.sh`. After changing `CONTROL_DB_BUFFER_POOL_*`, also `sudo systemctl restart flock-mariadb` |
 | Go back one release | `sudo flockctl rollback` |
 
-An upgrade builds the new release next to the running one, updates the service files and nginx, points `/opt/flock/current` at the new release, migrates the database, and restarts Redis, control, TURN, the gateway and any caption workers. MariaDB keeps running. Calls in progress end. If the migration fails, control or the gateway does not answer afterwards, or a caption worker does not become ready, the installer switches back to the previous release. It does not check TURN, so look at `/health` after every upgrade. Flock's database changes only add tables and columns, so the previous release still runs after a rollback. A rollback restores the release, its service files and `flockctl`, but not nginx or MariaDB settings.
+An upgrade builds the new release next to the running one, updates the service files and nginx, points `/opt/flock/current` at the new release, migrates the database, and restarts Redis, control, TURN, the gateway and any speech workers. MariaDB keeps running. Calls in progress end. If the migration fails, control or the gateway does not answer afterwards, or a speech worker does not become ready, the installer switches back to the previous release. It does not check TURN, so look at `/health` after every upgrade. Flock's database changes only add tables and columns, so the previous release still runs after a rollback. A rollback restores the release, its service files and `flockctl`, but not nginx or MariaDB settings.
 
 Run the installer from `/opt/flock/current/deploy/` as above, not from an old checkout: an older checkout installs its own, older release.
 

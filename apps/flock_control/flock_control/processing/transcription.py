@@ -25,18 +25,7 @@ MAX_SEGMENTS = 10_000
 OPUS_BYTES_PER_SECOND = 4_000
 CAPTURE_BYTES = CAP_MS // 1000 * 5 * OPUS_BYTES_PER_SECOND * 11 // 10
 RATE = 24000
-MODEL = {
-    'identifier': 'Trelis/whisper-hinglish-preview',
-    'revision': 'eab1188fd2d0e91f2584229b32b3bfe1901c896c',
-    'precision': 'float16',
-    'configuration': {
-        'language': 'auto', 'task': 'transcribe', 'mixedcode_token_id': 51866,
-        'sample_rate': RATE, 'inference_sample_rate': 16000, 'encoding': 'pcm_s16le',
-        'decoding_version': 'trelis-auto-mixedcode-greedy-hints-v1',
-        'vocabulary_version': 'frappe-v1', 'max_hint_tokens': 64, 'max_new_tokens': 440,
-        'num_beams': 1, 'do_sample': False, 'condition_on_prev_tokens': False,
-    },
-}
+MODEL = {'identifier': 'morph/transcribe', 'configuration': {'vocabulary_version': 'frappe-v1'}}
 WORKER_ACTIONS = {'claim', 'heartbeat', 'source', 'checkpoint', 'finish'}
 GATEWAY_ACTIONS = {'metrics', 'start', 'touch', 'append', 'gap', 'audio-interrupted', 'stop', 'maintain', 'usage', 'usage-ack'}
 
@@ -376,7 +365,7 @@ def _retry(run, row, now, attempt_state):
     runs._end_attempt(run, attempt_state, now)
     if run.attempt_count >= 4:
         return _publish(run, row, now)
-    retry_at = now + 1000 * 2 ** (run.attempt_count - 1)
+    retry_at = now + 30_000 * 4 ** (run.attempt_count - 1)
     frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
                   (retry_at, run.id))
     runs._audit(run, 'retry_scheduled', now)

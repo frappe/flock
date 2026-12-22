@@ -8,21 +8,12 @@ import threading
 import time
 from pathlib import Path
 from uuid import uuid4
-from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.error import HTTPError
+from http.client import HTTPException
+from urllib.request import Request, build_opener
 
-from protocol import Source, WorkError, origin, validate_model
-from recognizer import TrelisRecognizer
-
-try:
-    import numpy as _np
-except ImportError:
-    _np = None
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+from gateway import Gateway, NoRedirect
+from protocol import Source, WorkError, origin
 
 
 class Control:
@@ -44,7 +35,10 @@ class Control:
         try:
             with self.opener.open(req, timeout=9) as response:
                 return json.loads(response.read(24 * 1024 * 1024))
-        except (HTTPError, URLError, OSError, ValueError):
+        except HTTPError as error:
+            error.close()
+            raise WorkError('control_refused', transient=error.code not in (403, 404)) from None
+        except (OSError, HTTPException, ValueError):
             raise WorkError('control_unavailable', transient=True) from None
 
 
@@ -66,28 +60,6 @@ def speech(pcm: bytes) -> bytes:
     """
     if not pcm:
         return b''
-    if _np is not None:
-        arr = _np.frombuffer(pcm, dtype='<i2')
-        full = (len(arr) // FRAME) * FRAME
-        if full > 0:
-            frames = arr[:full].reshape(-1, FRAME)
-            hits = ((frames > LEVEL) | (frames < -LEVEL)).any(axis=1)
-        else:
-            hits = None
-        tail_hit = bool(((arr[full:] > LEVEL) | (arr[full:] < -LEVEL)).any()) if len(arr) > full else False
-        count = (int(hits.sum()) if hits is not None else 0) + (1 if tail_hit else 0)
-        if count < MIN_SOUNDING_FRAMES:
-            return b''
-        if hits is not None and bool(hits.any()):
-            nz = _np.flatnonzero(hits)
-            first = int(nz[0]) * FRAME
-            last = full if tail_hit else int(nz[-1]) * FRAME
-        else:
-            first = full
-            last = full
-        start = max(0, first - PAD_FRAMES * FRAME)
-        end = min(len(arr), last + FRAME + PAD_FRAMES * FRAME)
-        return pcm[2 * start:2 * end]
     signal = memoryview(pcm).cast('h')
     sounding = [i for i in range(0, len(signal), FRAME) if max(map(abs, signal[i:i + FRAME])) > LEVEL]
     if len(sounding) < MIN_SOUNDING_FRAMES:
@@ -122,31 +94,24 @@ def check_health(path_str, max_age_s=60):
 
 
 def process(control, recognizer, claim, stats=None, health_file=None, stopping=None,
-            job_timeout_s=None, stall_timeout_s=None, hard_exit_grace_s=None, on_hard_exit=None):
+            stall_timeout_s=None, hard_exit_grace_s=None, on_hard_exit=None):
     fence = {key: claim[key] for key in ('run', 'attempt', 'credential')}
     job = claim.get('work')
-    if not isinstance(job, dict) or not isinstance(job.get('model'), dict):
+    if not isinstance(job, dict):
         control.call('finish', dict(fence, retry=True))
         if stats is not None:
             stats['failed_jobs'] += 1
         return
-    try:
-        validate_model(job['model'])
-    except (WorkError, KeyError, TypeError):
-        control.call('finish', dict(fence, unsupported_model=True))
-        if stats is not None:
-            stats['failed_jobs'] += 1
-        return
-    if job_timeout_s is None:
-        job_timeout_s = float(os.environ.get('FLOCK_TRANSCRIPTION_JOB_TIMEOUT_S', '600'))
     if stall_timeout_s is None:
-        stall_timeout_s = float(os.environ.get('FLOCK_TRANSCRIPTION_STALL_S', '180'))
+        stall_timeout_s = float(os.environ.get('FLOCK_TRANSCRIPTION_STALL_S', '300'))
     if hard_exit_grace_s is None:
         hard_exit_grace_s = float(os.environ.get('FLOCK_TRANSCRIPTION_HARD_EXIT_S', '30'))
     done = threading.Event()
     lost = threading.Event()
-    job_started = time.monotonic()
     transcribe_started = [None]
+
+    def gone(seconds=0):
+        return lost.wait(seconds) or (stopping is not None and stopping.is_set())
 
     def _hard_exit_after_grace(reason):
         if hard_exit_grace_s > 0 and not done.wait(hard_exit_grace_s):
@@ -167,11 +132,6 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                     if transcribe_started[0] is not None:
                         _hard_exit_after_grace('stopping while recognizer active')
                     return
-                if now_mono - job_started >= job_timeout_s:
-                    print('Transcription job wall-clock deadline exceeded; dropping lease', file=sys.stderr, flush=True)
-                    lost.set()
-                    _hard_exit_after_grace('job deadline exceeded')
-                    return
                 active_since = transcribe_started[0]
                 if active_since is not None and now_mono - active_since >= stall_timeout_s:
                     print('Transcription recognizer stalled; dropping lease and health refresh', file=sys.stderr, flush=True)
@@ -187,8 +147,10 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                         _write_health(health_file, stats)
                 except Exception as exc:
                     print(f'Transcription heartbeat error: {type(exc).__name__}', file=sys.stderr, flush=True)
-                    if time.monotonic() - last_ok >= 20.0:
+                    if not getattr(exc, 'transient', True) or time.monotonic() - last_ok >= 20.0:
                         lost.set()
+                        if transcribe_started[0] is not None:
+                            _hard_exit_after_grace('lost its lease while recognizer active')
                         return
                     interval = 2.0
         finally:
@@ -197,6 +159,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
 
     renewal = threading.Thread(target=renew, daemon=True)
     renewal.start()
+    uploaded = 0
     try:
         incomplete = False
         sources = job.get('sources')
@@ -204,7 +167,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
             incomplete = True
             sources = []
         for entry in sources:
-            if lost.is_set() or (stopping is not None and stopping.is_set()):
+            if gone():
                 return
             if entry.get('complete'):
                 continue
@@ -218,19 +181,21 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 if transcribed:
                     transcribe_started[0] = time.monotonic()
                     try:
-                        text = recognizer.transcribe(heard, source.sample_rate, hints=job['hints'],
-                                                     speaker_name=source.speaker_name)
+                        text = recognizer.transcribe(heard, source.sample_rate, gone)
+                        uploaded += len(heard)
                     finally:
                         transcribe_started[0] = None
                 else:
                     text = ''
-                if lost.is_set() or (stopping is not None and stopping.is_set()):
+                if lost.is_set():
                     return
                 control.call('checkpoint', dict(fence, source=source.source_id, text=text,
                                                 transcribed=transcribed))
-            except Exception:
+            except Exception as exc:
                 incomplete = True
-        if not lost.is_set() and not (stopping is not None and stopping.is_set()):
+                if getattr(exc, 'transient', False):
+                    break
+        if not gone():
             control.call('finish', dict(fence, retry=incomplete))
             if stats is not None:
                 if incomplete:
@@ -249,6 +214,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
     finally:
         done.set()
         renewal.join()
+        print(json.dumps({'transcriptionUsage': {'run': claim['run'], 'seconds': round(uploaded / 48000)}}), flush=True)
 
 
 def _wait(stopping, seconds):
@@ -266,6 +232,10 @@ def drain(control, recognizer, *, stats=None, health_file=None, stopping=None,
     while stopping is None or not stopping.is_set():
         try:
             claim = control.call('claim', {})
+            if stats is not None and stats['last_ok_at'] is None:
+                stats['last_ok_at'] = int(time.time() * 1000)
+                _write_health(health_file, stats)
+                print('Transcription worker ready', flush=True)
             if not claim:
                 errors = 0
                 if stats is not None:
@@ -314,15 +284,9 @@ def main():
         'consecutive_errors': 0,
         'last_ok_at': None,
     }
-    try:
-        recognizer = TrelisRecognizer(os.environ['FLOCK_TRANSCRIPTION_MODEL_CACHE'], allocator_gib=5)
-    except Exception:
-        _write_health(health_file, stats)
-        print('Transcription model initialization failed', file=sys.stderr, flush=True)
-        return 1
+    recognizer = Gateway(os.environ['STT_URL'], os.environ['STT_API_KEY_FILE'],
+                         os.environ.get('STT_BATCH_MODEL') or 'morph/transcribe')
     stats['model_ready'] = True
-    stats['last_ok_at'] = int(time.time() * 1000)
-    _write_health(health_file, stats)
     stopping = threading.Event()
 
     def handle_stop(*_args):
@@ -330,9 +294,6 @@ def main():
 
     signal.signal(signal.SIGTERM, handle_stop)
     signal.signal(signal.SIGINT, handle_stop)
-    print('Transcription worker ready', flush=True)
-    if sys.argv[1:] == ["--check-model"]:
-        return 0
     if sys.argv[1:] == ["--drain"]:
         return 0 if drain(control, recognizer, stats=stats, health_file=health_file, stopping=stopping,
                           empty_polls=6, poll_interval=1.0, error_delay=2.0, max_errors=3) else 1
