@@ -89,6 +89,15 @@ test('audio waiting for a connection is not sent once the lease ends',async()=>f
  assert.deepEqual(f.failures,[]);
 }));
 
+test('closing while connecting leaves no session or failure',async()=>fixture(async f=>{
+ f.connection.append(chunk);
+ f.connection.close();
+ await wait(80);
+ assert.equal(f.standIn.active(),0);
+ assert.deepEqual(f.failures,[]);
+ assert.equal(f.connection.append(chunk),false);
+}));
+
 test('audio waiting for a connection is bounded',async()=>fixture(async f=>{
  assert.equal(f.connection.append(chunk),true);
  assert.equal(f.connection.append(chunk),true);
