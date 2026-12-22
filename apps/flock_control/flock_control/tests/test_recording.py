@@ -1,8 +1,10 @@
 import threading
+from unittest.mock import Mock
 from uuid import uuid4
 
 import frappe
 import pytest
+from redis.exceptions import TimeoutError as RedisTimeout
 
 from flock_control.authority import sessions
 from flock_control.authority.operations import ControlError
@@ -270,6 +272,11 @@ def test_recorder_sees_only_its_sessions_newest_content_share(session, monkeypat
     frappe.cache.delete_value('content_share:' + session['session'])
     tell(5, card)
     assert recording.dispatch('verify', grant)['content_share'] is None
+    with monkeypatch.context() as broken:
+        broken.setattr(frappe.cache, 'get', Mock(side_effect=RedisTimeout))
+        with pytest.raises(ControlError, match='control_unavailable'):
+            tell(5, card)
+    assert recording.dispatch('verify', grant)['content_share'] is None
     for body in (None, [], dict(session=session['session'], sequence=9), dict(session=session['session'], sequence=9, share=None, link='x')):
         with pytest.raises(ControlError, match='invalid_content_share'):
             recording.application('content-share', session['project'], body)
@@ -288,16 +295,16 @@ def test_a_content_share_removed_during_an_older_update_stays_removed(storm_room
     frappe.destroy()
     card = dict(title='Plan', sharer_name='Ana', kind='document')
     older_read, newer_done = threading.Event(), threading.Event()
-    cached = recording._cached
+    read = frappe.cache.get
 
     def slow_first_read(key):
-        value = cached(key)
-        if not older_read.is_set():
+        value = read(key)
+        if b'content_share_sequence:' in key and not older_read.is_set():
             older_read.set()
             newer_done.wait(1)
         return value
 
-    monkeypatch.setattr(recording, '_cached', slow_first_read)
+    monkeypatch.setattr(frappe.cache, 'get', slow_first_read)
 
     def older():
         return recording.application('content-share', project, dict(session=session, sequence=5, share=card))
@@ -310,6 +317,6 @@ def test_a_content_share_removed_during_an_older_update_stays_removed(storm_room
     assert [status for status, _ in run_concurrent([older, newer])] == ['ok', 'ok']
     connect()
     try:
-        assert cached('content_share:' + session) is None
+        assert recording._cached('content_share:' + session) is None
     finally:
         frappe.destroy()

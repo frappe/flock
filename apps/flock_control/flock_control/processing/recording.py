@@ -408,9 +408,13 @@ def _set_content_share(project, body):
         raise ControlError('invalid_content_share')
     if not frappe.db.get_value('Session', dict(name=session, project=project, status='active'), for_update=True):
         raise ControlError('not_found')
-    if sequence >= (_cached('content_share_sequence:' + session) or 0):
-        frappe.cache.set_value('content_share_sequence:' + session, sequence, expires_in_sec=CONTENT_SHARE_SEQUENCE_TTL_S)
-        frappe.cache.set_value('content_share:' + session, share, expires_in_sec=CONTENT_SHARE_TTL_S)
+    newest = frappe.cache.make_key('content_share_sequence:' + session)
+    try:
+        if sequence >= int(frappe.cache.get(newest) or 0):
+            frappe.cache.set(newest, sequence, ex=CONTENT_SHARE_SEQUENCE_TTL_S)
+            frappe.cache.set_value('content_share:' + session, share, expires_in_sec=CONTENT_SHARE_TTL_S)
+    except RedisError as error:
+        raise ControlError('control_unavailable') from error
     return dict(ok=True)
 
 
