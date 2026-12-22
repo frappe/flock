@@ -1591,6 +1591,7 @@ export async function start(
                   const moderated=await store.call('lobby-moderate',{connection:peer.grant.connection,subject:b.subject,kind:b.kind,operation_id:b.operation_id});
                   for(const target of room.peers)if(target.grant.subject===b.subject){target.captionRevoked=true;room.captions.remove(target.grant.connection);}
                   room.captions.reconcile();
+                  pollAuthority();
                   return moderated;
                 }
                 case 'lobbySnapshot': return await store.call('lobby-snapshot',{connection:peer.grant.connection});
