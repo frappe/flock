@@ -135,7 +135,7 @@ jobs:
           if systemctl is-active --quiet flock-recording; then echo 'Recording runs without being asked for' >&2; exit 1; fi
           sed -i 's/^FLOCK_RECORDING=.*/FLOCK_RECORDING=1/' /etc/flock/flock.env
           /opt/flock/current/deploy/install.sh
-          flockctl status | grep -qE '^flock-recording +active$'
+          flockctl status | grep -E '^flock-recording +active$'
           before=$(systemctl show -p MainPID --value flock-recording)
           sed -i 's/^FLOCK_RECORDING=.*/# &/' /etc/flock/flock.env
           if /opt/flock/current/deploy/install.sh; then echo 'Dropped an enabled recording worker silently' >&2; exit 1; fi
