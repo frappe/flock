@@ -9,7 +9,8 @@ import { ProcessingMeter } from './processing.js';
 import { EgressCounter } from './counters.js';
 
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
-type Tracked={t:types.WebRtcTransport;b:Binding;c:EgressCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
+type StatsObserver=(stats:types.WebRtcTransportStat)=>void;
+type Tracked={t:types.WebRtcTransport;b:Binding;c:EgressCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint;observe?:StatsObserver};
 type MeteringStore={
  call(method:'usage-checkpoints',body:{checkpoints:MeteringCheckpoint[]},observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void):Promise<FlushBatchResult>;
  call(method:'usage-retirement',body:{sources:RetirementCursor[]},observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void):Promise<{retired:RetirementCursor[]}>;
@@ -104,6 +105,7 @@ export async function metering(store:MeteringStore,instance:string) {
     sampled+=results.length;
     for(const {id,r,epoch,stats} of results){
      if(!stats||r.t.closed)continue;
+     r.observe?.(stats);
      if(!Number.isSafeInteger(stats.bytesSent)){queueFinish(id+'-'+r.period);tracked.delete(id);continue;}
      const now=sampledAt;
      const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
@@ -180,9 +182,9 @@ export async function metering(store:MeteringStore,instance:string) {
   spoolAlive:()=>spool.health().spoolAlive,
   health:()=>({...spool.health(),controlTiming}),
   testKillSpoolWorker:()=>spool.testTerminateWorker(),
-  track(t:types.WebRtcTransport,b:Binding){
+  track(t:types.WebRtcTransport,b:Binding,observe?:StatsObserver){
    bindings.set(b.jti,b);
-   const row:Tracked={t,b,c:new EgressCounter(),epoch:0,start:utc(),period:utc().slice(0,7),milliseconds:0n};tracked.set(t.id,row);
+   const row:Tracked={t,b,c:new EgressCounter(),epoch:0,start:utc(),period:utc().slice(0,7),milliseconds:0n,observe};tracked.set(t.id,row);
    const markStateChanged=()=>{if(!closing)dirtyConnections.set(b.connection,++stateVersion);};
    t.on('iceselectedtuplechange',markStateChanged);
    const connectivityChanged=()=>{
