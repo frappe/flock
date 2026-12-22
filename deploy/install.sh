@@ -65,7 +65,7 @@ fi
 STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_CAPTION_WORKERS=${FLOCK_CAPTION_WORKERS:-2}
 if [[ -n "${STT_URL:-}" ]]; then
   [[ "$STT_URL" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'STT_URL must use https outside this host'
-  [[ -s "$STT_API_KEY_FILE" ]] || die "STT_URL needs the speech gateway key in $STT_API_KEY_FILE"
+  grep -qs '[^[:space:]]' "$STT_API_KEY_FILE" || die "STT_URL needs the speech gateway key in $STT_API_KEY_FILE"
   [[ "$FLOCK_CAPTION_WORKERS" =~ ^([1-9]|1[0-6])$ ]] || die 'FLOCK_CAPTION_WORKERS must be 1 to 16'
 fi
 
@@ -252,7 +252,7 @@ if [[ ! -f "$release/.complete" ]]; then
     export MEDIASOUP_WORKER_BIN=$release/node_modules/mediasoup/worker/out/Release/mediasoup-worker
     ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --silent
     ./scripts/fetch-mediasoup.sh
-    python3 scripts/install-caption-decoder.py
+    python3 scripts/install-caption-decoder.py || { sleep 5; python3 scripts/install-caption-decoder.py; }
     yarn --silent build
     coturn_key=$( (cat scripts/turn-sources.json scripts/build-coturn.sh; printf '%s\n%s\n' "${TURN_USE_SYSTEM_OPENSSL:-0}" "$(uname -m)") | sha256sum | cut -c1-16 )
     coturn_home=$VENDOR/coturn-$coturn_key
@@ -494,9 +494,14 @@ fi
 log 'Starting Flock'
 previous=$(readlink "$PREFIX/current")
 switch_to "$release"
-if ! /usr/local/sbin/flockctl migrate || ! restart_app; then
+set +e
+(set -e; /usr/local/sbin/flockctl migrate; restart_app)
+started=$?
+set -e
+if (( started != 0 )); then
   if [[ -n "$previous" && "$previous" != "$release" ]]; then
     echo 'Starting the new release failed; switching back' >&2
+    systemctl stop 'flock-captions@*.service'
     "$previous/deploy/install.sh" --activate "$previous" || true
   fi
   die 'install failed; see journalctl -u "flock-*"'

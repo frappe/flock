@@ -112,7 +112,7 @@ jobs:
           /opt/flock/current/deploy/install.sh
           systemctl restart flock.target
           flockctl wait
-          systemctl is-active flock-captions@1 flock-captions@2
+          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
       - name: Upgrade from an unpacked source archive
         run: |
           archive=$(mktemp -d)
@@ -121,6 +121,8 @@ jobs:
           readlink /opt/flock/current | grep -q '/releases/source-'
           sudo flockctl upgrade --source "$archive"
           test "$(ls /opt/flock/releases | wc -l)" = 2
+          sudo flockctl rollback
+          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
           rm -rf "$archive"
       - name: Backup, off-machine binlog archive, and clean-host restore drill
         shell: sudo bash -euo pipefail {0}
@@ -157,6 +159,7 @@ jobs:
           flockctl restore "$offhost/$(basename "$backup_file")" --binlog-dir "$offhost/binlogs"
 
           flockctl status
+          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
           flockctl project describe smoke | grep -q '"label": "smoke"'
           gateway=http://127.0.0.1:7880
           for s in "$smoke_secret" "$after_secret"; do
