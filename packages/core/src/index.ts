@@ -2553,6 +2553,7 @@ export class Call {
     if (!event.persisted && this.state === "joined") this.socket?.close(4008, "leave");
   };
   private dispose(reason?: Error) {
+    this.gatewayPtime = 40;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.leaveOnPageHide);
     this.releasePreview();
     this.releaseProcessing('camera');this.releaseProcessing('mic');

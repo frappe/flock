@@ -178,3 +178,22 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
   assert.deepEqual([rpcs.find(([m]) => m === 'join')?.[1]?.codecNegotiation, 'recvRtpCapabilities' in (rpcs.find(([m]) => m === 'join')?.[1] ?? {}), rpcs.some(([m]) => m === 'setReceiveCapabilities')], [1, false, true]);
   await sync.leave();
 });
+
+test('microphone packet duration respects gateway and client ceilings', async t => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', {configurable:true, value:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[new FakeTrack('audio')]})}}});
+  t.after(()=>{Object.defineProperty(globalThis,'navigator',nav);});
+  for(const [gateway, audioPtime, expected] of [[60,undefined,60],[60,20,20],[60,40,40],[40,60,40]] as const){
+    const call=new Call({audioPtime});
+    Reflect.set(call,'state','connected');
+    t.mock.method(call as never,'request' as never,(async(method:string)=>method==='join'?{
+      session:'s',incarnation:1,connection:'present',actions:[],rtpCapabilities:{codecs:[{mimeType:'audio/opus',parameters:{ptime:gateway}}]},
+    }:{id:'mic'}) as never);
+    await call.join({project:'alpha',room:'voice',token:'fixture',session:'s',incarnation:1});
+    let duration:number|undefined;
+    await attachSend(call,opts=>{duration=opts.codecOptions?.opusPtime;});
+    await call.publish('mic');
+    assert.equal(duration,expected);
+    await call.leave();
+  }
+});
