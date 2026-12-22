@@ -27,10 +27,11 @@ test('recorder ICE address supports remote announced IP while preserving loopbac
 test('recorder is scoped to its authorized projection and has no participant mutations',async()=>{
  const server=new WebSocketServer({port:0,host:'127.0.0.1'});
  let attached=0;
+ let contentShare:{title:string;sharer_name:string;kind:string}|null={title:'Plan',sharer_name:'Ana',kind:'document'};
  server.on('connection',ws=>acceptRecorder(ws,async action=>{
   if(action==='attach')attached++;
   return {capture:'capture',project:'project',room:'authorized-room',session:'session',remaining_ms:3000,
-   content_share:{title:'Plan',sharer_name:'Ana',kind:'document'}};
+   content_share:contentShare};
  },grant=>{
   assert.equal(grant.room,'authorized-room');
   assert.equal(grant.capture,'capture');
@@ -50,6 +51,12 @@ test('recorder is scoped to its authorized projection and has no participant mut
   assert.deepEqual(snapshot.result.members,[{connection:'human',name:'Host'}]);
   assert.deepEqual(snapshot.result.contentShare,{title:'Plan',sharer_name:'Ana',kind:'document'});
   assert.equal(attached,1);
+  contentShare=null;
+  const deadline=Date.now()+5000;
+  while((await ask('snapshot')).result.contentShare!==null){
+   assert.ok(Date.now()<deadline,'the removed card stayed');
+   await new Promise(resolve=>setTimeout(resolve,50));
+  }
   for(const method of ['join','produce','roomDataWrite','moderate','toggleCapture'])
    assert.equal((await ask(method)).error,'action_denied');
   assert.equal((await ask('transport',{publication:'other-room-producer'})).error,'recording_fenced');

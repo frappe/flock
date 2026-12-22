@@ -1,9 +1,13 @@
+import threading
 from uuid import uuid4
 
+import frappe
 import pytest
 
+from flock_control.authority import sessions
 from flock_control.authority.operations import ControlError
 from flock_control.processing import runs, transcription as capture
+from flock_control.tests.test_join_concurrency import connect, run_concurrent
 
 
 @pytest.fixture
@@ -263,6 +267,49 @@ def test_recorder_sees_only_its_sessions_newest_content_share(session, monkeypat
     assert recording.dispatch('verify', grant)['content_share'] is None
     with pytest.raises(ControlError, match='not_found'):
         tell(7, card, project='someone-else')
+    frappe.cache.delete_value('content_share:' + session['session'])
+    tell(5, card)
+    assert recording.dispatch('verify', grant)['content_share'] is None
+    for body in (None, [], dict(session=session['session'], sequence=9), dict(session=session['session'], sequence=9, share=None, link='x')):
+        with pytest.raises(ControlError, match='invalid_content_share'):
+            recording.application('content-share', session['project'], body)
     for bad in (dict(card, title='x' * 201), dict(card, kind='video'), dict(card, link='https://drive.example/secret')):
         with pytest.raises(ControlError, match='invalid_content_share'):
             tell(8, bad)
+
+
+def test_a_content_share_removed_during_an_older_update_stays_removed(storm_room, monkeypatch):
+    from flock_control.processing import recording
+
+    project, room = storm_room
+    connect()
+    session = sessions.ensure(project, dict(room=room, operation_id='ensure'))['session']
+    frappe.db.commit()
+    frappe.destroy()
+    card = dict(title='Plan', sharer_name='Ana', kind='document')
+    older_read, newer_done = threading.Event(), threading.Event()
+    cached = recording._cached
+
+    def slow_first_read(key):
+        value = cached(key)
+        if not older_read.is_set():
+            older_read.set()
+            newer_done.wait(1)
+        return value
+
+    monkeypatch.setattr(recording, '_cached', slow_first_read)
+
+    def older():
+        return recording.application('content-share', project, dict(session=session, sequence=5, share=card))
+
+    def newer():
+        assert older_read.wait(10)
+        recording.application('content-share', project, dict(session=session, sequence=6, share=None))
+        newer_done.set()
+
+    assert [status for status, _ in run_concurrent([older, newer])] == ['ok', 'ok']
+    connect()
+    try:
+        assert cached('content_share:' + session) is None
+    finally:
+        frappe.destroy()

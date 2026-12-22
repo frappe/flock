@@ -28,6 +28,7 @@ APPLICATION_ACTIONS = {'artifact', 'ack', 'delete', 'delivery-status', 'content-
 MAX_ATTEMPTS = 4
 WORKER_TTL = 5_000
 CONTENT_SHARE_TTL_S = 90
+CONTENT_SHARE_SEQUENCE_TTL_S = 86_400
 CONTENT_SHARE_KINDS = ('document', 'spreadsheet', 'presentation', 'whiteboard')
 PEAK_BITS_PER_SECOND = 650_000 + 64_000
 CAPTURE_BYTES = PEAK_BITS_PER_SECOND // 8 * capture.CAP_MS // 1000 * 11 // 10
@@ -384,18 +385,20 @@ def dispatch(action, body):
             frappe.db.sql('update jb_recording set attached=1 where run=%s', run.id)
             runs._audit(run, 'recorder_attached', now)
         return dict(**runs._view(run, now), capture=row.id, project=row.project, room=row.room, session=run.session,
-                    content_share=_content_share(run.session).get('share'))
+                    content_share=_cached('content_share:' + run.session))
     return _worker(action, body, now)
 
 
-def _content_share(session):
+def _cached(key):
     with suppress(RedisError):
-        return frappe.cache.get_value('content_share:' + session, expires=True, use_local_cache=False) or {}
-    return {}
+        return frappe.cache.get_value(key, expires=True, use_local_cache=False)
+    return None
 
 
 def _set_content_share(project, body):
-    session, sequence, share = body.get('session'), body.get('sequence'), body.get('share')
+    if not isinstance(body, dict) or set(body) != {'session', 'sequence', 'share'}:
+        raise ControlError('invalid_content_share')
+    session, sequence, share = body['session'], body['sequence'], body['share']
     if type(sequence) is not int or sequence < 0 or not isinstance(session, str):
         raise ControlError('invalid_content_share')
     if share is not None and not (
@@ -403,10 +406,11 @@ def _set_content_share(project, body):
         and all(isinstance(share[key], str) and 0 < len(share[key]) <= limit for key, limit in (('title', 200), ('sharer_name', 140)))
     ):
         raise ControlError('invalid_content_share')
-    if not frappe.db.exists('Session', dict(name=session, project=project, status='active')):
+    if not frappe.db.get_value('Session', dict(name=session, project=project, status='active'), for_update=True):
         raise ControlError('not_found')
-    if sequence >= _content_share(session).get('sequence', 0):
-        frappe.cache.set_value('content_share:' + session, dict(sequence=sequence, share=share), expires_in_sec=CONTENT_SHARE_TTL_S)
+    if sequence >= (_cached('content_share_sequence:' + session) or 0):
+        frappe.cache.set_value('content_share_sequence:' + session, sequence, expires_in_sec=CONTENT_SHARE_SEQUENCE_TTL_S)
+        frappe.cache.set_value('content_share:' + session, share, expires_in_sec=CONTENT_SHARE_TTL_S)
     return dict(ok=True)
 
 
