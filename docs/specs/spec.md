@@ -59,7 +59,7 @@ Mediasoup native ingress/egress/send checks and an independent supervisor enforc
 
 E2EE is fixed per session. Reuse and independently qualify the existing MLS direction; authenticate endpoint identity and key possession. Membership removal fences transport and rekeys. Affected outgoing media pauses until keys are ready; a thirty-second rekey attempt timeout exposes error and authorized recovery, not plaintext fallback. Past received content cannot be erased. Device loss requires fresh enrollment and does not inherit prior verification.
 
-Launch amendment — Flock media E2EE is deferred under [decision 0031](../adr/0031-e2ee-deferred.md).
+Launch amendment — Flock media E2EE is deferred under [decision 0031](../adr/0031-e2ee-deferred.md). Apps can encrypt media themselves under [decision 0062](../adr/0062-app-owned-media-encryption.md).
 
 Managed recording/transcription is unavailable in E2EE sessions initially. Future processing requires an explicitly admitted decrypting endpoint, honest notice/trust policy and protected outputs. Local processing can be an extension, but no server secretly obtains meeting keys.
 
