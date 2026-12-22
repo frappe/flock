@@ -8,17 +8,23 @@ test('caption configuration is optional and requires paired URL/key-file configu
  assert.equal(captionConfig({}),undefined);assert.throws(()=>captionConfig({STT_URL:'http://localhost'}));
  assert.throws(()=>captionConfig({STT_URL:'http://inline:credential@localhost',STT_API_KEY_FILE:'/does-not-exist'}),/Invalid STT_URL/);
 });
-test('caption configuration loads a key only from its file and strips URL paths',()=>{
- const dir=mkdtempSync(join(tmpdir(),'flock-caption-config-'));
- try{const path=join(dir,'key');writeFileSync(path,'stand-in\n',{mode:0o600});assert.deepEqual(captionConfig({STT_URL:'ws://127.0.0.1:1234/v1/realtime',STT_API_KEY_FILE:path}),{url:'ws://127.0.0.1:1234',key:'stand-in',language:'auto'});}finally{rmSync(dir,{recursive:true});}
-});
-
-test('caption configuration accepts an explicit language shared with Meet',()=>{
+test('caption configuration keeps a path prefix, defaults the model and reads a rotated key',()=>{
  const dir=mkdtempSync(join(tmpdir(),'flock-caption-config-'));
  try{
   const path=join(dir,'key');
-  writeFileSync(path,'stand-in',{mode:0o600});
-  const env={STT_URL:'http://127.0.0.1',STT_API_KEY_FILE:path};
-  assert.equal(captionConfig({...env,NEMOTRON_LANGUAGE:'en-US'})?.language,'en-US');
+  writeFileSync(path,'first\n',{mode:0o600});
+  const env={STT_API_KEY_FILE:path};
+  const server=captionConfig({...env,STT_URL:'https://gateway.example/openai/v1/'})!;
+  assert.equal(server.url,'https://gateway.example/openai/v1');
+  assert.equal(server.model,'morph/transcribe-live');
+  assert.equal(server.language,undefined);
+  assert.equal(server.key(),'first');
+  writeFileSync(path,'second');
+  assert.equal(server.key(),'second');
+  assert.equal(captionConfig({...env,STT_URL:'http://127.0.0.1:1234'})?.url,'http://127.0.0.1:1234/v1');
+  const chosen=captionConfig({...env,STT_URL:'http://127.0.0.1:1234',STT_MODEL:'other/live',STT_LANGUAGE:'en-US'});
+  assert.deepEqual([chosen?.model,chosen?.language],['other/live','en-US']);
+  writeFileSync(path,'');
+  assert.throws(()=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234'}),/Invalid caption key file/);
  }finally{rmSync(dir,{recursive:true});}
 });

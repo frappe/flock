@@ -19,12 +19,12 @@ case "${1:-status}" in
   start)
     "${BASH_SOURCE[0]}" provision "$profile"
     systemctl --user is-active --quiet "$unit" && exit 0
-    : "${STT_URL:?Set the caption server origin}" "${STT_API_KEY_FILE:?Set the caption key file path}"
+    : "${STT_URL:?Set the speech gateway base URL}" "${STT_API_KEY_FILE:?Set the caption key file path}"
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \
       --property=Restart=on-failure --property=RestartSec=1s --property=KillMode=control-group \
       env "PATH=$PATH" "FLOCK_PROCESSING_POOL=$profile" "CONTROL_URL=$control" \
       "FLOCK_PROCESSING_KEY_FILE=$data/processing-workers/$profile" "STT_URL=$STT_URL" \
-      "STT_API_KEY_FILE=$STT_API_KEY_FILE" "FFMPEG_PATH=${FFMPEG_PATH:-$PWD/.dev/captions/bin/ffmpeg}" \
+      "STT_API_KEY_FILE=$STT_API_KEY_FILE" "STT_MODEL=${STT_MODEL:-}" "STT_LANGUAGE=${STT_LANGUAGE:-}" "FFMPEG_PATH=${FFMPEG_PATH:-$PWD/.dev/captions/bin/ffmpeg}" \
       "$(command -v node)" "$PWD/packages/live-speech/dist/index.js"
     ;;
   stop) systemctl --user stop "$unit" ;;
