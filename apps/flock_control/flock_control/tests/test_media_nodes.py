@@ -55,6 +55,31 @@ def test_grants_carry_no_url_until_placement_is_enabled(placed, monkeypatch):
     own(project, issued['session'], 'any-host')
 
 
+def test_a_call_that_started_before_placement_keeps_its_node(placed, monkeypatch):
+    project, room = placed
+    monkeypatch.delenv('FLOCK_MEDIA_NODES')
+    session = grant(project, room)['session']
+    own(project, session, 'first')
+    monkeypatch.setenv('FLOCK_MEDIA_NODES', '1')
+    beat('first', participants=50)
+    beat('second')
+    assert grant(project, room)['signaling_url'] == 'wss://first.example.com/signal'
+    with pytest.raises(ControlError, match='replacement_unavailable'):
+        own(project, session, 'second', generation='g2')
+
+
+def test_turning_placement_off_and_on_follows_the_running_node(placed, monkeypatch):
+    project, room = placed
+    beat('first')
+    session = grant(project, room)['session']
+    monkeypatch.delenv('FLOCK_MEDIA_NODES')
+    own(project, session, 'second')
+    monkeypatch.setenv('FLOCK_MEDIA_NODES', '1')
+    beat('second')
+    assert grant(project, room)['signaling_url'] == 'wss://second.example.com/signal'
+    own(project, session, 'second')
+
+
 def test_everyone_in_a_room_gets_the_least_loaded_node(placed):
     project, room = placed
     beat('busy', participants=40)
@@ -126,7 +151,8 @@ def test_grants_are_refused_without_a_usable_node(placed, unavailable):
 
 @pytest.mark.parametrize('values', [
     dict(node='bad name'), dict(node=''), dict(signaling_url='ws://public.example.com/signal'),
-    dict(signaling_url='https://a.example.com'), dict(signaling_url='wss://user:pass@a.example.com/signal'),
+    dict(signaling_url='https://a.example.com'), dict(signaling_url='wss://a.example.com/other'),
+    dict(signaling_url='wss://a.example.com:99999/signal'), dict(signaling_url='wss://user:pass@a.example.com/signal'),
     dict(participants=-1), dict(workers=True), dict(release=1),
 ])
 def test_malformed_heartbeats_are_refused(placed, values):

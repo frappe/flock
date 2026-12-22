@@ -37,7 +37,7 @@ def _count(value):
 def _signaling_url(value):
     try:
         parsed = urlsplit(value if isinstance(value, str) and len(value) <= 140 else '')
-        host = parsed.hostname
+        host = parsed.hostname if parsed.port != 0 and parsed.path == '/signal' else None
     except ValueError:
         host = None
     if (not host or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -72,8 +72,11 @@ def place(project, session):
     if not placement_enabled():
         return None
     current = frappe.db.get_value('Session', session, 'node')
-    if not sessions.execution_stopped(project, session):
-        return frappe.db.get_value('Media Node', current, 'signaling_url') if current else None
+    running = sessions.live_assignments(project, session)
+    if running:
+        if running[0].node_id != current:
+            frappe.db.set_value('Session', session, 'node', running[0].node_id)
+        return frappe.db.get_value('Media Node', running[0].node_id, 'signaling_url')
     available = frappe.get_all('Media Node',
         filters=dict(status='Active', heartbeat_at=['>', _now() - HEARTBEAT_TIMEOUT], workers=['>', 0]),
         fields=['name', 'signaling_url', 'participants', 'workers'], limit_page_length=0)
@@ -87,7 +90,7 @@ def place(project, session):
 
 
 def require_owner(session_node, node):
-    if session_node and session_node != node:
+    if placement_enabled() and session_node and session_node != node:
         raise ControlError('replacement_unavailable')
 
 
