@@ -9,7 +9,7 @@ async function placement(t:TestContext, count=4, extra:{workerVideoBudget?:numbe
   return {execution_protocols:[2],execution_cohorts:true} as T;
  }};
  const options={
-  base:58170,count,fixture:true,receive:1048576,send:1048576,
+  base:19500,count,fixture:true,receive:1048576,send:1048576,
   placementMetrics:{
    videoConsumers:(index:number)=>video[index],
    cpuPercent:(index:number)=>cpu[index],
@@ -167,7 +167,7 @@ test('the video budget and assumed tiles are configurable',async t=>{
 
 test('invalid placement settings are refused',async()=>{
  const store={async call<T>():Promise<T>{return {execution_protocols:[2],execution_cohorts:true} as T;}};
- const base={base:58170,count:1,fixture:true,receive:1048576,send:1048576};
+ const base={base:19500,count:1,fixture:true,receive:1048576,send:1048576};
  for(const [name,value] of [['FLOCK_WORKER_VIDEO_CONSUMER_BUDGET','0'],['FLOCK_PLACEMENT_ASSUMED_TILES','1.5']] as const){
   const before=process.env[name];
   process.env[name]=value;
@@ -234,7 +234,7 @@ test('watching viewers in small Rooms reserve only what those Rooms can show',as
 
 test('real mediasoup Consumers drive per-Room accounting on participant transports only',async t=>{
  const pool=await ExecutionPool.create({async call<T>():Promise<T>{return {execution_protocols:[2],execution_cohorts:true} as T;}},
-  {base:58190,count:1,fixture:true,receive:1048576,send:1048576});
+  {base:19520,count:1,fixture:true,receive:1048576,send:1048576});
  t.after(()=>pool.close());
  const {shard}=await pool.reserve('placement','real');
  const room=JSON.stringify(['placement','real']);
