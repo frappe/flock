@@ -117,12 +117,11 @@ prepare_speech() {
 }
 prepare_recording() {
   [[ "${FLOCK_RECORDING:-0}" == 1 && ! -f "$release/.recording-ready" ]] || return 0
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
   (
     cd "$release"
-    env PLAYWRIGHT_BROWSERS_PATH="$VENDOR/playwright" PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 \
+    timeout 900 env PLAYWRIGHT_BROWSERS_PATH="$VENDOR/playwright" PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 \
       "$VENDOR/node/bin/node" node_modules/@playwright/test/cli.js install --with-deps --only-shell chromium >"$stage/playwright.log" 2>&1 ||
-      { tail -n 40 "$stage/playwright.log" >&2; exit 1; }
+      { tail -n 40 "$stage/playwright.log" >&2; echo 'flock install: could not install the recording browser' >&2; exit 1; }
     env PATH="$VENDOR/node/bin:$PATH" node_modules/.bin/esbuild workers/recording/renderer.ts --bundle --format=iife --log-level=warning \
       --outfile=.dev/recording-renderer/renderer.js
   )
@@ -215,7 +214,10 @@ fi
 log 'Installing system packages'
 packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
 [[ -z "${FLOCK_DOMAIN:-}" ]] || packages+=(nginx libnginx-mod-stream certbot)
+[[ "${FLOCK_RECORDING:-0}" != 1 ]] || packages+=(ffmpeg)
 DEBIAN_FRONTEND=noninteractive apt-get update -qq
+DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-recommends --download-only "${packages[@]}" >/dev/null ||
+  die 'could not download the system packages within 15 minutes; run this again'
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
