@@ -91,10 +91,10 @@ jobs:
         run: |
           sudo /opt/flock/current/deploy/install.sh
           test "$(ls /opt/flock/releases | wc -l)" = 1
-      - name: Turn live captions on and off
+      - name: Turn speech workers on and off
         shell: sudo bash -euo pipefail {0}
         run: |
-          test -z "$(systemctl list-units --plain --no-legend 'flock-captions@*')"
+          test -z "$(systemctl list-units --plain --no-legend 'flock-captions@*' 'flock-transcription@*')"
           echo 'STT_URL=http://127.0.0.1:9/v1' >>/etc/flock/flock.env
           if /opt/flock/current/deploy/install.sh; then echo 'Installed captions without a key' >&2; exit 1; fi
           (umask 077; echo stand-in >/etc/flock/stt-key)
@@ -108,12 +108,12 @@ jobs:
           echo stand-in >/etc/flock/stt-key
           sed -i 's/^STT_URL=/# STT_URL=/' /etc/flock/flock.env
           /opt/flock/current/deploy/install.sh
-          test -z "$(systemctl list-units --plain --no-legend --state=active 'flock-captions@*')"
+          test -z "$(systemctl list-units --plain --no-legend --state=active 'flock-captions@*' 'flock-transcription@*')"
           sed -i 's/^# STT_URL=http:/STT_URL=http:/' /etc/flock/flock.env
           /opt/flock/current/deploy/install.sh
           systemctl restart flock.target
           flockctl wait
-          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
+          test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
       - name: Upgrade from an unpacked source archive
         run: |
           archive=$(mktemp -d)
@@ -122,9 +122,9 @@ jobs:
           readlink /opt/flock/current | grep -q '/releases/source-'
           sudo flockctl upgrade --source "$archive"
           test "$(ls /opt/flock/releases | wc -l)" = 2
-          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
+          test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
           sudo flockctl rollback
-          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
+          test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
           rm -rf "$archive"
       - name: Backup, off-machine binlog archive, and clean-host restore drill
         shell: sudo bash -euo pipefail {0}
@@ -161,7 +161,7 @@ jobs:
           flockctl restore "$offhost/$(basename "$backup_file")" --binlog-dir "$offhost/binlogs"
 
           flockctl status
-          test "$(systemctl is-active flock-captions@1 flock-captions@2)" = $'active\nactive'
+          test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
           flockctl project describe smoke | grep -q '"label": "smoke"'
           gateway=http://127.0.0.1:7880
           for s in "$smoke_secret" "$after_secret"; do

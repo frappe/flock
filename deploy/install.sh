@@ -84,6 +84,12 @@ install_units() {
   done
   systemctl daemon-reload
 }
+stop_unsupported() {
+  local kind
+  for kind in captions transcription; do
+    [[ -f "$1/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
+  done
+}
 switch_to() {
   local target=$1 current
   current=$(readlink "$PREFIX/current" 2>/dev/null || true)
@@ -91,7 +97,7 @@ switch_to() {
   [[ -z "$current" ]] || ln -sfn "$current" "$PREFIX/previous"
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
 }
-prepare_captions() {
+prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
   chown root:flock "$STT_API_KEY_FILE"
   chmod 640 "$STT_API_KEY_FILE"
@@ -99,42 +105,40 @@ prepare_captions() {
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
 }
-configure_captions() {
-  local key=$STATE/data/processing-workers/captions n
-  systemctl stop 'flock-captions@*.service'
-  rm -f /etc/systemd/system/flock.target.wants/flock-captions@*.service
+speech_units() {
+  [[ -n "${STT_URL:-}" ]] || return 0
+  seq -f 'flock-captions@%g.service' "$FLOCK_CAPTION_WORKERS"
+  seq -f 'flock-transcription@%g.service' 2
+}
+configure_speech() {
+  local keys=$STATE/data/processing-workers pool
+  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
+  rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service
   systemctl daemon-reload
   [[ -n "${STT_URL:-}" ]] || return 0
-  as_flock install -d -m 700 "$(dirname "$key")"
-  [[ -s "$key" ]] || openssl rand -hex 32 | write_as_flock "$key"
-  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
-    systemctl enable --quiet "flock-captions@$n.service"
+  as_flock install -d -m 700 "$keys"
+  for pool in captions transcription; do
+    [[ -s "$keys/$pool" ]] || openssl rand -hex 32 | write_as_flock "$keys/$pool"
   done
+  speech_units | xargs systemctl enable --quiet
 }
-start_captions() {
-  local n
-  [[ -n "${STT_URL:-}" ]] || return 0
-  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do systemctl start "flock-captions@$n.service"; done
-}
-check_captions() {
-  local n unit deadline=$((SECONDS + 30))
-  [[ -n "${STT_URL:-}" ]] || return 0
-  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
-    unit=flock-captions@$n.service
-    until systemctl is-active --quiet "$unit" && [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *'Live speech worker ready'* ]]; do
+check_speech() {
+  local unit deadline=$((SECONDS + 30))
+  for unit in $(speech_units); do
+    until systemctl is-active --quiet "$unit" && [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *' worker ready'* ]]; do
       (( SECONDS < deadline )) || die "$unit did not become ready; see journalctl -u $unit"
       sleep 1
     done
   done
 }
 restart_app() {
-  configure_captions
+  configure_speech
   systemctl restart flock-redis.service flock-control.service
   systemctl restart flock-turn.service flock-gateway.service
-  start_captions
+  speech_units | xargs --no-run-if-empty systemctl start
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
-  check_captions
+  check_speech
 }
 drain_gateway() {
   systemctl is-active --quiet flock-gateway.service || return 0
@@ -160,7 +164,7 @@ drain_gateway() {
 if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
-  prepare_captions
+  prepare_speech
   install_units
   if (( drain == 1 )); then
     drain_gateway
@@ -420,7 +424,7 @@ EOF
   systemctl reload-or-restart nginx
 }
 
-prepare_captions
+prepare_speech
 log 'Writing service configuration'
 pool=${CONTROL_DB_BUFFER_POOL_SIZE:-512M} pool_max=${CONTROL_DB_BUFFER_POOL_MAX:-2G}
 cat >"$ETC/mariadb.cnf" <<EOF
@@ -520,7 +524,7 @@ set -e
 if (( started != 0 )); then
   if [[ -n "$previous" && "$previous" != "$release" ]]; then
     echo 'Starting the new release failed; switching back' >&2
-    [[ -f "$previous/deploy/systemd/flock-captions@.service" ]] || systemctl stop 'flock-captions@*.service'
+    stop_unsupported "$previous"
     "$previous/deploy/install.sh" --activate "$previous" || true
   fi
   die 'install failed; see journalctl -u "flock-*"'
