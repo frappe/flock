@@ -172,7 +172,7 @@ Returns `{"status": "accepted", "result": {...}, "enforcement": {...} | null}` f
 
 ### `GET /v1/projects/:project/rooms/:room`
 
-Returns `{"project": "alpha", "id": "standup", "participants": 2}`. `participants` counts live connections on this gateway. `:project` must be the credential's own Project (`scope_mismatch` otherwise). An unknown room returns `not_found`.
+Returns `{"project": "alpha", "id": "standup", "participants": 2}`. `participants` counts the connections in the Room's current session, on whichever gateway runs it. `:project` must be the credential's own Project (`scope_mismatch` otherwise). An unknown room returns `not_found`.
 
 ### `POST /v1/recording/content-share`
 

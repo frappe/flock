@@ -16,6 +16,8 @@ This runbook maps gateway `/health` states and Prometheus `/metrics` gauges to o
 | `degraded` | 200 / 503 | Authority supervisor live, but zero mediasoup worker slots are live (all dead or respawning). | Inspect `workers[]`; check host ulimits, UDP ports (`ss -uan`), and Control reachability. Drain traffic if no slot becomes live within 30 s. |
 | `authority_unavailable` | 503 / 503 | Independent deadline watchdog / heartbeat thread exited or failed. Gateway has failed closed (`replacement_unavailable`). | Verify `status` returns to `ok` within ~5 s. If it stays `503`, check gateway stderr for `Media authority supervisor` errors and Control `/internal/v1/health`. Drain traffic from this node until `status == "ok"`. |
 
+With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degraded` with 503 when its metering spool is down, and only the metering, transcription and recording metrics exist.
+
 ## Key Alarms & Thresholds
 
 - **`flock_event_loop_lag_alarm == 1` (`eventLoopLagMs.p99 > 100 ms`)**:

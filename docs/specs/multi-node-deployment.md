@@ -39,9 +39,10 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 - Accept a node's own secret, and refuse session calls from a node that is not assigned to the session. Accept the fleet secret until every node has its own.
 
 **Gateway**
-- Add an API-only mode that starts no media Workers, and serves `/v1/*`.
-- Run transcription and recording maintenance and recording usage only in that mode. `webhook-claim` already skips rows another caller has locked, and `pending` is already limited to the caller's sessions.
-- Carry role changes and lobby decisions made through the API gateway to the node that runs the session. Today only the gateway that receives the request tells its clients.
+- `FLOCK_GATEWAY_MODE=api` starts no media Workers and serves `/v1/*`. `media` serves signaling and answers no backend request except `/v1/rtp-capabilities`. The default, `all`, does both.
+- Only `api` and `all` deliver webhooks and run transcription and recording maintenance and usage. Run exactly one of them.
+- Control puts role changes and lobby decisions made through `/v1/rooms/manage` in its Outbox, and the gateway that runs the session tells its clients. It polls every second, or at once when it received the request itself.
+- A `media` gateway gives the recorder its own signaling URL, since the recorder runs on another machine.
 - Draining needs no gateway code: Control stops naming the node in new grants.
 
 **Finch and Suite**
