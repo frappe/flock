@@ -39,9 +39,9 @@ upper bound doubles, up to five seconds. Each delay is drawn from the upper
 half of that interval. A browser `online` event can bring a pending retry forward.
 
 The deadline starts when the SDK needs a fresh grant. It covers waiting,
-grant acquisition, admission and recapture. The default is 60 seconds, or
-70 seconds from the same start for gateway takeover to allow the old lease to
-expire. Set `recovery.reconnectBudgetMs` to override both. Forward the optional
+grant acquisition, admission and recapture. The default is 90 seconds, so that
+a call can outlast the lease of a gateway that stopped and move to another one.
+Set `recovery.reconnectBudgetMs` to override it. Forward the optional
 abort signal to your grant request so Leave and the deadline can cancel the
 fetch. Map a denied or expired login to `AuthorizationError` to stop immediately
 with `authority_required`. A deadline produces `exhausted`. Success produces

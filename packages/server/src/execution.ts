@@ -1,11 +1,12 @@
 import {readFileSync} from 'node:fs';
 import {once} from 'node:events';
 import {AuthError} from './auth.js';
-import {availableParallelism,hostname} from 'node:os';
+import {availableParallelism} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import * as mediasoup from 'mediasoup';
 import {bootMs,createAuthorityWorker} from './authority/native.js';
 import {AuthoritySupervisor} from './authority/supervisor.js';
+import {nodeId} from './node-heartbeat.js';
 import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
 type Store={call<T=unknown>(method:string,body:unknown):Promise<T>};
 type VolumeListener=(rows:mediasoup.types.AudioLevelObserverVolume[])=>void;
@@ -13,7 +14,6 @@ export type AudioLevelObserverHandle={on(event:'volumes',listener:VolumeListener
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:AudioLevelObserverHandle;lease:number;index:number;participants:number};
 type SlotState='spawning'|'live'|'evicting'|'dead';
 class ChannelTimeoutError extends Error{}
-const nodeIdentity=process.env.FLOCK_NODE_ID||(hostname()||'local').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,64)||'local';
 
 function configuredCount(name:string,fallback:number){
  const raw=process.env[name];
@@ -133,7 +133,7 @@ export type PoolDeps={
  delay:(ms:number)=>Promise<void>;
 };
 type PoolOptions={
- base:number;count?:number;roomWorkerParticipantLimit?:number;placementMetrics?:PlacementMetrics;
+ base:number;node?:string;count?:number;roomWorkerParticipantLimit?:number;placementMetrics?:PlacementMetrics;
  workerVideoBudget?:number;placementAssumedTiles?:number;
  fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;
  channelTimeoutMs?:number;supervisorRestartMs?:number;pauseGraceMs?:number;retryBaseMs?:number;
@@ -643,7 +643,7 @@ export class ExecutionPool{
   this.assertAuthority();
   const before=bootMs();
   if(shard.lease&&before>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
-  await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:nodeIdentity,worker_id:String(shard.worker.pid),shard_id:shard.id,cohort_id:this.cohort,execution_protocol:2});
+  await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:this.options.node??nodeId(),worker_id:String(shard.worker.pid),shard_id:shard.id,cohort_id:this.cohort,execution_protocol:2});
   this.assertAuthority();
   if(shard.lease&&bootMs()>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
   shard.lease=before+(this.options.nativeLeaseMs??60000)-100;

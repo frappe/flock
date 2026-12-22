@@ -65,6 +65,8 @@ The browser needs a WebSocket URL that reaches the gateway's `/signal` path. Bec
 - The grant travels inside the `join` message, never in the URL. Do not add it as a query parameter.
 - Use `wss://` when your page is served over HTTPS.
 
+If your Flock runs several Media Nodes, each grant names the node that runs the session in `signaling_url`. Browsers must connect to that URL, so connect them directly or forward each one to the node its grant names. If you proxy signaling, remove `signaling_url` from the grant you give the browser, because Finch reconnects to it.
+
 ## Endpoints
 
 Every endpoint takes and returns JSON. Request bodies are limited to 8,192 bytes. Room, Subject and endpoint names must match `[a-zA-Z0-9_-]{1,80}`.
@@ -125,6 +127,8 @@ Response (pass it to the SDK unchanged):
 {"token": "<opaque>", "project": "alpha", "room": "standup", "session": "<opaque id>",
  "incarnation": 1, "protocol": 1, "lobbyProtocol": 1}
 ```
+
+With several Media Nodes, the response also has `"signaling_url": "wss://media-1.example.com/signal"`.
 
 Admission rules for roles:
 

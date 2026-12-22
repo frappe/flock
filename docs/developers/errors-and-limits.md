@@ -19,6 +19,7 @@ Returned by `/v1/sessions/*`, `/v1/grants`, `/v1/moderation` and the read routes
 | `scope_mismatch` | The request names another Project, or a `session`/`incarnation` that is not the Room's current session | Call `sessions/ensure` again and use the session it returns |
 | `session_required` | The Room is past its first session and the grant or moderation request has no `session` | Always pass `session` and `incarnation` from `sessions/ensure` |
 | `session_ending` | The previous session is still shutting down | Retry `sessions/ensure` after a short delay with backoff |
+| `media_capacity` | No Media Node can take the session | Retry the grant after a short delay with backoff |
 | `session_ended` | The session is no longer active | Call `sessions/ensure` to start or select the current session |
 | `room_ended` | The Room was ended with `end_room` | Rooms do not reopen. Use a new room name |
 | `subject_banned` | The Subject is banned from this Room | Do not retry. Tell the user |
@@ -111,7 +112,7 @@ Defaults for the local stack. Operators can change the configurable ones.
 | Gateway join starts per second | Disabled | `FLOCK_ADMISSION_PER_SECOND` (0–1000, halved under high event-loop lag) |
 | Forwarded cameras per receiver | 16 visible (`visibleCameraLimit`), plus personal pins (up to 49) and scoped recorder demand | `FLOCK_MAX_VISIBLE_CAMERAS` |
 | Automatic renewal | 30 s before expiry (halfway for grants shorter than that) | grant `ttl` |
-| Recovery deadline | 60 s (70 s for gateway takeover) | `recovery.reconnectBudgetMs` |
+| Recovery deadline | 90 s | `recovery.reconnectBudgetMs` |
 
 A full 1,000-person room needs at least five Workers at the default per-Worker limit. See [group-call configuration](../specs/group-calls-configuration.md).
 

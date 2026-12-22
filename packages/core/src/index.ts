@@ -88,7 +88,7 @@ const authCodes = new Set([
   "project_budget_exceeded",
 ]);
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
-export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1;admission?:AdmissionState}> & SessionIdentity;
+export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1;admission?:AdmissionState;signaling_url?:string}> & SessionIdentity;
 export type ChatMessage=Readonly<{id:string;connection:string;subject:string;time:number;text:string}>;
 export type RaisedHand=Readonly<{subject:string;endpoint:string;connection:string;time:number;order:number}>;
 export type ReactionEmoji='👍'|'👏'|'❤️'|'😂'|'🎉';
@@ -2480,11 +2480,11 @@ export class Call {
     this.recovering = true;
     const started = performance.now();
     const expired = new FinchError("reconnect_timeout", "Fresh-grant recovery deadline exceeded");
-    const deadline = () => started + (config.reconnectBudgetMs ?? (takeover ? 70_000 : 60_000));
+    const budget = config.reconnectBudgetMs ?? 90_000;
     const expire = () => controller.abort(expired);
-    let timer = setTimeout(expire, deadline() - started);
+    const timer = setTimeout(expire, budget);
     const check = () => {
-      if (performance.now() >= deadline()) expire();
+      if (performance.now() >= started + budget) expire();
       signal.throwIfAborted();
     };
     const stopped = new Promise<never>((_, reject) => {
@@ -2499,7 +2499,7 @@ export class Call {
           const grant = await config.freshGrant("reconnect", signal);
           check();
           this.validateRecoveryGrant(grant);
-          await this.connect(this.signalingUrl!);
+          await this.connect(grant.signaling_url ?? this.signalingUrl!);
           check();
           await this.join({...grant,initialReceiverDemand:this.currentDemand()});
           check();
@@ -2514,14 +2514,7 @@ export class Call {
         } catch (error) {
           check();
           this.socket?.close(); this.dispose();
-          if (error instanceof AuthorizationError) {
-            if (error.code !== "replacement_unavailable") throw error;
-            if (!takeover) {
-              takeover = true;
-              clearTimeout(timer);
-              timer = setTimeout(expire, Math.max(0, deadline() - performance.now()));
-            }
-          }
+          if (error instanceof AuthorizationError && error.code !== "replacement_unavailable") throw error;
           backoff = Math.min(5000, backoff * 2);
         }
       }

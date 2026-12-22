@@ -46,6 +46,7 @@ import { createProducerStatsCache } from "./producer-stats-cache.js";
 import { metering } from "./metering/gateway.js";
 import { openStallTrace } from "./stall-trace.js";
 import { FALLBACK_VIDEO_CODECS, hasRtpCodecs, intersectRoomVideoCodecs, routerVideoCodecs, sameCodecList, supportedVideoCodecs } from "./codecs.js";
+import { nodeId, startHeartbeat, type NodeIdentity } from "./node-heartbeat.js";
 type Transport = mediasoup.types.WebRtcTransport;
 
 const HTTP_429_CODES = new Set([
@@ -58,6 +59,7 @@ const HTTP_429_CODES = new Set([
 ]);
 const HTTP_503_CODES = new Set([
   "control_unavailable",
+  "media_capacity",
   "recording_capacity",
   "recording_storage_limit",
   "capture_busy",
@@ -139,7 +141,7 @@ type Peer = {
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
 type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}> };
-type StartOptions = { port?: number; rtcPort?: number; fixture?: boolean; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number };
+type StartOptions = { port?: number; rtcPort?: number; fixture?: boolean; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number; node?: NodeIdentity };
 type ServerHandle = {
   server: ReturnType<typeof createServer>;
   store: ReturnType<typeof openStore>;
@@ -298,6 +300,7 @@ export async function start(
 
   const turn = turnAuthority();
   const store = openStore();
+  const node = {id: nodeId(options.node?.id), signalingUrl: options.node?.signalingUrl ?? process.env.FLOCK_SIGNALING_URL?.trim()};
   const processing=process.env.FLOCK_PROCESSING_POOL?await ProcessingGateway.start(store,{
     pool:process.env.FLOCK_PROCESSING_POOL,
     port:process.env.FLOCK_PROCESSING_PORT?Number(process.env.FLOCK_PROCESSING_PORT):undefined,
@@ -376,7 +379,7 @@ export async function start(
     ownCleanup(connectionReleases);
   };
   let pool:ExecutionPool;
-  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT===undefined?undefined:Number(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT)),count:options.workerCount??Number(process.env.FLOCK_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture,tcp:rtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
+  try{pool=await ExecutionPool.create(store,{base:rtcPort,node:node.id,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT===undefined?undefined:Number(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT)),count:options.workerCount??Number(process.env.FLOCK_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture,tcp:rtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
     console.error('Media authority supervisor unavailable');
     for(const room of Array.from(rooms.values()))for(const peer of Array.from(room.peers))expire(peer,room,'replacement_unavailable');
   },onFailure:async shards=>{
@@ -2239,10 +2242,15 @@ export async function start(
   console.log(
     `Flock signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
+  const stopHeartbeat = await startHeartbeat(store, node, () => ({
+    participants: [...rooms.values()].reduce((total, room) => total + room.peers.size + room.inflight, 0),
+    workers: pool.authorityAvailable ? pool.slotStates().filter(slot => slot.available).length : 0,
+  }));
   const handle: ServerHandle = {
     server,
     store,
     close() {return closing??=(async()=>{
+      await stopHeartbeat();
       pacer.close();
       clearInterval(wsPingTimer);
       clearInterval(lagWindowTimer);

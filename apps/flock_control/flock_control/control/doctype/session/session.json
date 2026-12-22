@@ -54,6 +54,11 @@
       "label": "Caption Title",
       "fieldtype": "Data",
       "length": 160
+    },
+    {
+      "fieldname": "node",
+      "label": "Node",
+      "fieldtype": "Data"
     }
   ],
   "permissions": [],

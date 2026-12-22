@@ -67,12 +67,16 @@ def _current(project, room):
     return row
 
 
-def execution_stopped(project, session):
+def live_assignments(project, session):
     _, skew = lease_settings()
-    assignments = frappe.get_all('Execution Assignment', filters=dict(project=project, session=session),
-                                 fields=['status', 'lease_expires_at'])
-    return all(a.status == 'retired' or (a.lease_expires_at and
-               get_datetime(a.lease_expires_at).replace(tzinfo=UTC).timestamp() + skew <= time.time()) for a in assignments)
+    assignments = frappe.get_all('Execution Assignment', filters=dict(project=project, session=session, status=['!=', 'retired']),
+                                 fields=['node_id', 'lease_expires_at'])
+    return [a for a in assignments if not a.lease_expires_at or
+            get_datetime(a.lease_expires_at).replace(tzinfo=UTC).timestamp() + skew > time.time()]
+
+
+def execution_stopped(project, session):
+    return not live_assignments(project, session)
 
 
 def mark_ended(project, room, row):
