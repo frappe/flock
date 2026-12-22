@@ -2,7 +2,7 @@
 
 Your backend admits participants. It authenticates its own user, chooses the Room, Subject and permissions, and asks Flock for a single-use **grant**. The browser presents that grant over signaling. Flock never trusts project, room or subject values sent by the browser.
 
-All routes on this page are served by the gateway at `http://127.0.0.1:$SERVER_PORT` (default `7880`, loopback only). They are protocol 1.
+All routes on this page are served by the gateway at `http://127.0.0.1:$SERVER_PORT` (default `7880`, loopback only). They are protocol 1. With several gateways, send them to the one running with `FLOCK_GATEWAY_MODE=api`; a `media` gateway answers only `/v1/rtp-capabilities`.
 
 ## Credentials
 

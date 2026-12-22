@@ -1,8 +1,11 @@
 import {nodeControl} from './fixtures/node-control.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import type {AddressInfo} from 'node:net';
+import {resolve} from 'node:path';
+import {promisify} from 'node:util';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 import {startApiGateway} from '../packages/server/src/api-gateway.js';
@@ -13,9 +16,15 @@ type Fields=Partial<{subject:string;role:string;meeting_type:string;approved:boo
 const fixture=await nodeControl(import.meta.url);
 const baseOf=(app:{server:{address():unknown}})=>`http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 
+async function announce(grant:Fields){
+ await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-c',
+  "import sys,uuid,frappe;from flock_control.authority import lobby;from flock_control.authority.operations import execute_fast;frappe.init(site='control.localhost',sites_path='.');frappe.connect();op=uuid.uuid4().hex;claims=dict(zip(('project','room','session'),sys.argv[1:]));execute_fast(claims['project'],op,dict(kind='lobby_decision',payload=op),lambda:lobby.notify(claims,'lobby_changed',op) or {});frappe.db.commit();frappe.destroy()",
+  grant.project??'',grant.room??'',grant.session??''],{cwd:resolve('.dev/control-bench/sites')});
+}
+
 test('an API gateway manages a call that runs on a media gateway',async()=>{
- const api=await startApiGateway({port:0});
- const media=await start({port:0,rtcPort:50113,mode:'media'}).catch(async error=>{await api.close();throw error;});
+ const api=await startApiGateway({port:7823});
+ const media=await start({port:7824,rtcPort:50113,mode:'media'}).catch(async error=>{await api.close();throw error;});
  const room='split-'+randomUUID(),sockets:WebSocket[]=[];
  const post=(base:string,path:string,body:Fields)=>fetch(base+path,{method:'POST',
   headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,...body})});
@@ -27,7 +36,7 @@ test('an API gateway manages a call that runs on a media gateway',async()=>{
   let id=0;
   const replies=new Map<number,(reply:any)=>void>();
   ws.on('message',raw=>{const message=JSON.parse(decodeRawData(raw));if(message.event)events.push(message);else replies.get(message.id)?.(message);});
-  return {events,
+  return {ws,events,
    rpc:(method:string,data:Fields={})=>new Promise<any>(reply=>{replies.set(++id,reply);ws.send(JSON.stringify({id,method,data}));}),
    async event(name:string){
     for(let left=100;left;left--){
@@ -69,6 +78,15 @@ test('an API gateway manages a call that runs on a media gateway',async()=>{
   const summary=await fetch(`${baseOf(api)}/v1/projects/${fixture.alpha.id}/rooms/${room}`,{headers:{authorization:'Bearer '+fixture.alpha.secret}});
   assert.equal((await summary.json()).participants,3);
   assert.equal(member.events.filter(message=>message.event==='roleChanged').length,1);
+
+  const late=await socket();
+  assert.equal((await late.rpc('enterLobby',await issue('late',{role:'guest'}))).result.status,'waiting');
+  for(const participant of [host,member,guest])participant.ws.close(4008,'leave');
+  const health=async()=>(await fetch(baseOf(media)+'/metrics')).text();
+  for(let left=60;left&&!/^flock_rooms_active 0$/m.test(await health());left--)await new Promise(wait=>setTimeout(wait,50));
+  assert.match(await health(),/^flock_rooms_active 0$/m);
+  await announce(hostGrant);
+  await late.event('lobbyWake');
  }finally{
   for(const ws of sockets)ws.terminate();
   await media.close();

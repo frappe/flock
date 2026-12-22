@@ -147,7 +147,7 @@ type PendingAuthorityRow = {
   };
 };
 type LobbyGrant = { token: unknown; project: unknown; room: unknown; session?: unknown; incarnation?: unknown };
-type LobbyEnterReply = { status: string; expires_at?: unknown };
+type LobbyEnterReply = { status: string; session: string; expires_at?: unknown };
 type ScaleTiming = { queueMs: number; admit?: unknown };
 type RosterMemberInput = Parameters<Roster['change']>[0];
 type JoinReply = {
@@ -360,6 +360,7 @@ export async function start(
   const stallTrace = openStallTrace();
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const lobbyWaiters = new Map<string, Set<WebSocket>>();
+  const lobbySessions = new Map<string, {project:string;room:string;session:string}>();
   const addLobbyWaiter = (project: unknown, id: unknown, ws: WebSocket) => {
     const key = roomKey(String(project), String(id));
     let set = lobbyWaiters.get(key);
@@ -371,7 +372,7 @@ export async function start(
     const set = lobbyWaiters.get(key);
     if (!set) return;
     set.delete(ws);
-    if (!set.size) lobbyWaiters.delete(key);
+    if (!set.size) { lobbyWaiters.delete(key); lobbySessions.delete(key); }
   };
   const LOBBY_CHANGED_BROADCAST = prepareBroadcast({ event: 'lobbyChanged', data: {} });
   const ROOM_DATA_CHANGED_BROADCAST = prepareBroadcast({ event: 'roomDataChanged', data: {} });
@@ -741,9 +742,8 @@ export async function start(
   const enforced = new Map<string,string>();
   let polling = false;
   let deliveryFlight:Promise<void>|undefined;
-  const pollAuthority = async () => {
-    if (polling) return;
-    polling = true;
+  let pollAgain = false;
+  const pollOnce = async () => {
     try {
       const renewedRooms=new Set<Room>();
       for(const room of rooms.values())for(const shard of room.shards){
@@ -755,6 +755,7 @@ export async function start(
       const sessions=[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session}));
       for(const pending of attachments.values())if(!sessions.some(row=>row.project===pending.project&&row.session===pending.session))sessions.push({project:pending.project,room:pending.room,session:pending.session});
       for(const cached of roomDataSessions.values())if(!sessions.some(s=>s.session===cached.session))sessions.push({project:cached.project,room:cached.room,session:cached.session});
+      for(const waiting of lobbySessions.values())if(!sessions.some(s=>s.session===waiting.session))sessions.push(waiting);
       const rows=await store.call<PendingAuthorityRow[]>('pending',{sessions});
       for(const row of rows){
         if(row.payload.session&&['end_session','end_room'].includes(row.payload.reason))roomDataSessions.delete(row.payload.session);
@@ -768,11 +769,10 @@ export async function start(
         }
         if(row.payload.reason==='role_changed'||row.payload.reason==='lobby_changed'){
           const room=rooms.get(roomKey(row.payload.project,row.payload.room));
-          if(!room||row.payload.session!==room.session)continue;
-          if(row.payload.role&&row.payload.subject)applyRole(room,row.payload.subject,row.payload.role);
+          if(room&&row.payload.session===room.session&&row.payload.role&&row.payload.subject)applyRole(room,row.payload.subject,row.payload.role);
           notifyLobby(row.payload.project,row.payload.room);
           wakeLobbyWaiters(row.payload.project,row.payload.room);
-          await store.call('receipt',{id:row.id,project:row.payload.project,generation:[...room.shards][0]?.generation??'lobby'});
+          await store.call('receipt',{id:row.id,project:row.payload.project,generation:room?[...room.shards][0]?.generation??'lobby':'lobby'});
           continue;
         }
         const room=rooms.get(roomKey(row.payload.project,row.payload.room));
@@ -801,10 +801,18 @@ export async function start(
       }
       await store.call("reconcile", {sessions});
     } catch (e) { console.error("Authority delivery pending", errorMessage(e)); }
-    finally { polling = false; }
+  };
+  const pollAuthority = (): Promise<void> => {
+    if (polling && deliveryFlight) { pollAgain = true; return deliveryFlight; }
+    polling = true;
+    deliveryFlight = (async () => {
+      do { pollAgain = false; await pollOnce(); } while (pollAgain && !closing);
+      polling = false;
+    })();
+    return deliveryFlight;
   };
   const maintenance=mode==='media'?undefined:startMaintenance(store,row=>meter.completeProcessing(row));
-  const delivery=setInterval(()=>{if(!polling)deliveryFlight=pollAuthority();},1000);
+  const delivery=setInterval(()=>{if(!polling)void pollAuthority();},1000);
   let lastLagAlarmAt = 0;
   let lastStuckClosureAlarmAt = 0;
   const countStuckClosures = () => {
@@ -833,7 +841,7 @@ export async function start(
     return {p50, p99, max, lifetimeMax, alarm};
   };
   const readMeterHealth=()=>meter.health();
-  const backend=backendRoutes(store,()=>{if(!polling)deliveryFlight=pollAuthority();});
+  const backend=backendRoutes(store,()=>void pollAuthority());
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
@@ -1302,7 +1310,10 @@ export async function start(
               try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',b);}catch(error){if(addedPre)removeLobbyWaiter(b.project,b.room,ws);throw error;}
               if(ws.readyState!==WebSocket.OPEN){removeLobbyWaiter(b.project,b.room,ws);return lobbyResult;}
               if(firstEntry && lobbyResult.status==='waiting')notifyLobby(b.project,b.room);
-              if(lobbyResult.status==='waiting')addLobbyWaiter(b.project,b.room,ws);
+              if(lobbyResult.status==='waiting'){
+                addLobbyWaiter(b.project,b.room,ws);
+                lobbySessions.set(roomKey(b.project,b.room),{project:b.project,room:b.room,session:lobbyResult.session});
+              }
               else removeLobbyWaiter(b.project,b.room,ws);
               lobbyGrant={token:b.token,project:b.project,room:b.room,session:b.session,incarnation:b.incarnation};
               clearTimeout(authDeadline);clearTimeout(lobbyTimer);
@@ -1584,12 +1595,12 @@ export async function start(
                 case 'lobbySnapshot': return await store.call('lobby-snapshot',{connection:peer.grant.connection});
                 case 'decideLobby': {
                   const decided=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});
-                  notifyLobby(peer.grant.project,peer.grant.room);wakeLobbyWaiters(peer.grant.project,peer.grant.room);
+                  void pollAuthority();
                   return decided;
                 }
                 case 'setRole': {
                   const roleResult=await store.call('lobby-role',{connection:peer.grant.connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
-                  applyRole(room,b.subject,b.role);
+                  await pollAuthority();
                   return roleResult;
                 }
                 case 'createPoll': case 'votePoll': case 'closePoll': case 'pinChat': {

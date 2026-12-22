@@ -1,14 +1,17 @@
 """Bounded Control maintenance for rows outside the delivery contract."""
 
 import json
+from datetime import timedelta
 from time import monotonic
 
 import frappe
-from frappe.utils import get_datetime
+from frappe.utils import get_datetime, now_datetime
 
 from flock_control.authority.delivery import NO_DELIVERY_TOPICS, NOTICE_TOPICS
 from flock_control.authority.operations import digest
 from flock_control.metering import finalized_retention, receipts
+
+NOTICE_LIFETIME = timedelta(days=1)
 
 
 def _outbox_batch(topic, limit, cutoff, *, after='', project=None, delivered=False):
@@ -72,7 +75,7 @@ def _delete_names(table, names):
 
 
 def _expire_outbox(topic, limit, cutoff, *, project=None, delivered=False):
-    if topic not in NO_DELIVERY_TOPICS and not (delivered and topic in NOTICE_TOPICS):
+    if topic not in NO_DELIVERY_TOPICS and topic not in NOTICE_TOPICS:
         return 0, 0
     rows = _outbox_batch(topic, limit, cutoff, project=project, delivered=delivered)
     operations = 0
@@ -101,6 +104,7 @@ def run(*, batch_size=2000, seconds=30, created_before=None):
         raise ValueError('invalid_maintenance_budget')
     deadline = monotonic() + seconds
     cutoff = get_datetime(created_before) if created_before else None
+    notice_cutoff = now_datetime() - NOTICE_LIFETIME
     counts = dict(outbox={}, checkpoint_operations=0, archived_evidence=0)
     lock_name = 'flock-retention-' + digest(frappe.local.site)[:24]
     frappe.db.sql('SET SESSION innodb_lock_wait_timeout=2')
@@ -110,9 +114,10 @@ def run(*, batch_size=2000, seconds=30, created_before=None):
         return dict(running=True)
     try:
         for topic in (*NO_DELIVERY_TOPICS, *NOTICE_TOPICS):
-            for delivered in ((True,) if topic in NOTICE_TOPICS else (False, True)):
+            for delivered in (False, True):
+                before = min(filter(None, (cutoff, notice_cutoff))) if topic in NOTICE_TOPICS and not delivered else cutoff
                 while monotonic() < deadline:
-                    rows, operations = _expire_outbox(topic, batch_size, cutoff, delivered=delivered)
+                    rows, operations = _expire_outbox(topic, batch_size, before, delivered=delivered)
                     frappe.db.commit()
                     counts['checkpoint_operations'] += operations
                     if rows:

@@ -158,16 +158,16 @@ def pending(b):
         topics = ','.join(['%s'] * len(DELIVERED_TOPICS))
         session_ids = list(dict.fromkeys(row['session'] for row in selected))
         sids = ','.join(['%s'] * len(session_ids))
-        rows=frappe.db.sql(f"""select name,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
+        rows=frappe.db.sql(f"""select name,topic,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
             and topic in ({topics})
             and session_id in ({sids})
-            order by creation asc limit 100""", [*DELIVERED_TOPICS, *session_ids], as_dict=True)
-        legacy=frappe.db.sql(f"""select name,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
+            order by topic in ('role_changed','lobby_changed'), creation limit 100""", [*DELIVERED_TOPICS, *session_ids], as_dict=True)
+        legacy=frappe.db.sql(f"""select name,topic,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
             and topic in ({topics})
             and session_id is null
             and ("""+' or '.join(clauses)+") order by creation asc limit 100", [*DELIVERED_TOPICS, *values], as_dict=True)
         merged = {row.name: row for row in (*legacy, *rows)}
-        rows = sorted(merged.values(), key=lambda row: row.creation)[:100]
+        rows = sorted(merged.values(), key=lambda row: (row.topic in NOTICE_TOPICS, row.creation))[:100]
     else:
         rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',DELIVERED_TOPICS]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
     result = [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
