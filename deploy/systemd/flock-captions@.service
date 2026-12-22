@@ -1,0 +1,23 @@
+[Unit]
+Description=Flock live caption worker %i
+StartLimitIntervalSec=0
+PartOf=flock.target
+ConditionPathExists=@PREFIX@/current/deploy/systemd/flock-captions@.service
+After=flock-control.service flock-gateway.service
+
+[Service]
+User=flock
+Group=flock
+UMask=0077
+Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin NODE_ENV=production FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@ CONTROL_URL=http://127.0.0.1:8020
+EnvironmentFile=@ETC@/flock.env
+ExecStart=@PREFIX@/current/deploy/flockctl run captions
+KillMode=mixed
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+Nice=5
+CPUWeight=50
+
+[Install]
+WantedBy=flock.target

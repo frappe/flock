@@ -62,6 +62,13 @@ if [[ -n ${FLOCK_QDISC_MAX_BURST:-} && ! $FLOCK_QDISC_MAX_BURST =~ ^[1-9][0-9]{0
   die 'FLOCK_QDISC_MAX_BURST must be a positive packet count of up to nine digits'
 fi
 
+STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_CAPTION_WORKERS=${FLOCK_CAPTION_WORKERS:-2}
+if [[ -n "${STT_URL:-}" ]]; then
+  [[ "$STT_URL" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'STT_URL must use https outside this host'
+  grep -qs '[^[:space:]]' "$STT_API_KEY_FILE" || die "STT_URL needs the speech gateway key in $STT_API_KEY_FILE"
+  [[ "$FLOCK_CAPTION_WORKERS" =~ ^([1-9]|1[0-6])$ ]] || die 'FLOCK_CAPTION_WORKERS must be 1 to 16'
+fi
+
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 
@@ -84,11 +91,50 @@ switch_to() {
   [[ -z "$current" ]] || ln -sfn "$current" "$PREFIX/previous"
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
 }
+prepare_captions() {
+  [[ -n "${STT_URL:-}" ]] || return 0
+  chown root:flock "$STT_API_KEY_FILE"
+  chmod 640 "$STT_API_KEY_FILE"
+  as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
+  python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
+  as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
+}
+configure_captions() {
+  local key=$STATE/data/processing-workers/captions n
+  systemctl stop 'flock-captions@*.service'
+  rm -f /etc/systemd/system/flock.target.wants/flock-captions@*.service
+  systemctl daemon-reload
+  [[ -n "${STT_URL:-}" ]] || return 0
+  as_flock install -d -m 700 "$(dirname "$key")"
+  [[ -s "$key" ]] || openssl rand -hex 32 | write_as_flock "$key"
+  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
+    systemctl enable --quiet "flock-captions@$n.service"
+  done
+}
+start_captions() {
+  local n
+  [[ -n "${STT_URL:-}" ]] || return 0
+  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do systemctl start "flock-captions@$n.service"; done
+}
+check_captions() {
+  local n unit deadline=$((SECONDS + 30))
+  [[ -n "${STT_URL:-}" ]] || return 0
+  for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
+    unit=flock-captions@$n.service
+    until systemctl is-active --quiet "$unit" && [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *'Live speech worker ready'* ]]; do
+      (( SECONDS < deadline )) || die "$unit did not become ready; see journalctl -u $unit"
+      sleep 1
+    done
+  done
+}
 restart_app() {
+  configure_captions
   systemctl restart flock-redis.service flock-control.service
   systemctl restart flock-turn.service flock-gateway.service
+  start_captions
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
+  check_captions
 }
 drain_gateway() {
   systemctl is-active --quiet flock-gateway.service || return 0
@@ -114,6 +160,7 @@ drain_gateway() {
 if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
+  prepare_captions
   install_units
   if (( drain == 1 )); then
     drain_gateway
@@ -125,7 +172,7 @@ if [[ -n "$activate" ]]; then
 fi
 
 log 'Installing system packages'
-packages=(build-essential pkg-config git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
+packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
 [[ -z "${FLOCK_DOMAIN:-}" ]] || packages+=(nginx libnginx-mod-stream certbot)
 DEBIAN_FRONTEND=noninteractive apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
@@ -373,6 +420,7 @@ EOF
   systemctl reload-or-restart nginx
 }
 
+prepare_captions
 log 'Writing service configuration'
 pool=${CONTROL_DB_BUFFER_POOL_SIZE:-512M} pool_max=${CONTROL_DB_BUFFER_POOL_MAX:-2G}
 cat >"$ETC/mariadb.cnf" <<EOF
@@ -465,9 +513,14 @@ fi
 log 'Starting Flock'
 previous=$(readlink "$PREFIX/current")
 switch_to "$release"
-if ! /usr/local/sbin/flockctl migrate || ! restart_app; then
+set +e
+(set -e; /usr/local/sbin/flockctl migrate; restart_app)
+started=$?
+set -e
+if (( started != 0 )); then
   if [[ -n "$previous" && "$previous" != "$release" ]]; then
     echo 'Starting the new release failed; switching back' >&2
+    [[ -f "$previous/deploy/systemd/flock-captions@.service" ]] || systemctl stop 'flock-captions@*.service'
     "$previous/deploy/install.sh" --activate "$previous" || true
   fi
   die 'install failed; see journalctl -u "flock-*"'
