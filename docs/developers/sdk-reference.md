@@ -25,8 +25,8 @@ const call = new Call({ /* options, see below */ });
 | `turnTransport` | `"udp" \| "tcp" \| "tls"` | all offered | Keeps only TURN URLs of this transport (`tls` selects `turns:` URLs) |
 | `deviceStorage` | `{get(source), set(source, deviceId)}` | none | Remembers the chosen mic/camera between sessions, for example in `localStorage` |
 | `videoCodec` | `"auto" \| "vp9" \| "av1" \| "h264" \| "vp8"` | `"auto"` | Preferred video codec. Uses VP8 when the browser or the room can't use it |
-| `onRtpSender` | `(sender: RTCRtpSender, {source}) => void` | none | Runs for each new sender before any media is sent, again after a reconnect. See [Transforming media](#transforming-media) |
-| `onRtpReceiver` | `(receiver: RTCRtpReceiver, {producerId, kind}) => void` | none | Runs for each new receiver before any media arrives |
+| `onRtpSender` | `(sender: RTCRtpSender, {source}) => void` | none | Runs for each new sender before any media is sent, again after a reconnect or republish. See [Transforming media](#transforming-media) |
+| `onRtpReceiver` | `(receiver: RTCRtpReceiver, {producerId, kind, connection}) => void` | none | Runs for each new receiver before any media arrives, again after a reconnect or resubscribe |
 | `recovery.freshGrant` | `(reason: "reconnect" \| "renew", signal?) => Promise<JoinGrant>` | none | Enables automatic renewal and reconnection. Must return a **new** grant from your backend for the same session each time |
 | `recovery.recapture` | boolean | `false` | Consent to reacquire mic/camera after a reconnect. Screen share is never recaptured |
 | `recovery.reconnectBudgetMs` | positive integer | 60,000 | Deadline for one recovery attempt |
@@ -45,8 +45,9 @@ const call = new Call({
 });
 ```
 
-- Attach the transform before the hook returns. Finch does not wait for a promise, so media could go out untransformed.
-- If `onRtpSender` throws, `publish()` rejects and that track is not sent. Don't throw from `onRtpReceiver`: it can fail other tracks being received at the same time.
+- Attach the transform before the hook returns. If `onRtpSender` throws or returns a promise, `publish()` rejects and that track is not sent.
+- If `onRtpReceiver` throws, only that track fails. Finch tries three times, then reports the error to `onError`. If a key is missing, attach the transform anyway and drop frames until the key arrives.
+- Video that decodes nothing for a few seconds makes Finch resubscribe, so the hook can run again for the same `producerId`.
 - Encrypted video works with VP8 and VP9. In Chrome, AV1 and H264 gave no video when whole frames were encrypted.
 - Captions, transcription and recording can't read encrypted media, so turn them off for those calls.
 - Encrypt chat and room data yourself before sending them. Names, presence and audio levels stay visible to Flock.

@@ -330,7 +330,7 @@ export class Call {
     videoCodec?: VideoCodecPreference;
     audioPtime?: 20 | 40 | 60;
     onRtpSender?: (sender: RTCRtpSender, media: {source: Source}) => void;
-    onRtpReceiver?: (receiver: RTCRtpReceiver, media: {producerId: string; kind: "audio" | "video"}) => void;
+    onRtpReceiver?: (receiver: RTCRtpReceiver, media: {producerId: string; kind: "audio" | "video"; connection?: string}) => void;
     requestTimeoutMs?: number;
     recovery?: {
       reconnectBudgetMs?: number;
@@ -1907,10 +1907,9 @@ export class Call {
     const batch=this.consumeBatch.get(recv);
     if(!batch?.length)return;
     this.consumeBatch.delete(recv);
-    const {onRtpReceiver}=this.options;
     for(const {options,resolve,reject} of batch){
       let consumer:Promise<types.Consumer>;
-      try{consumer=recv.consume(onRtpReceiver?{...options,onRtpReceiver:receiver=>onRtpReceiver(receiver,{producerId:options.producerId!,kind:options.kind!})}:options);}catch(error){reject(toError(error));continue;}
+      try{consumer=recv.consume(options);}catch(error){reject(toError(error));continue;}
       consumer.then(resolve,reject);
     }
   }
@@ -1966,10 +1965,17 @@ export class Call {
           offered = {kind: options.kind ?? kind, mid: options.rtpParameters?.mid, ssrcs: (options.rtpParameters?.encodings ?? []).flatMap(e => [e.ssrc, e.rtx?.ssrc]).filter((x): x is number => typeof x === 'number')};
           if (!current() || attempt.evicted) { this.endConsumeRequest(recv); return; }
           this.offersInFlight.add(offered);
+          const {onRtpReceiver} = this.options;
+          let refused: Error | undefined;
+          if (onRtpReceiver) {
+            const media = {producerId: id, kind: options.kind!, connection: connection ?? this.announced.get(id)?.connection};
+            options.onRtpReceiver = receiver => { try { onRtpReceiver(receiver, media); } catch (error) { refused = toError(error); } };
+          }
           const batched = this.queueConsumer(recv, options);
           this.endConsumeRequest(recv);
           consumer = await this.measureHealthPhase(options.id,'consume',()=>batched);
           this.receivingConsumers.add(consumer);
+          if (refused) throw refused;
           if (!current() || attempt.evicted) return;
           await this.queueResume(consumer.id, generation);
           if (!current() || attempt.evicted) return;
@@ -2182,7 +2188,10 @@ export class Call {
         produceOpts.encodings = plan.encodings; if (plan.codec) produceOpts.codec = plan.codec;
       }
       const {onRtpSender} = this.options;
-      if (onRtpSender) produceOpts.onRtpSender = sender => onRtpSender(sender, {source});
+      if (onRtpSender) produceOpts.onRtpSender = sender => {
+        const attached: unknown = onRtpSender(sender, {source});
+        if (attached instanceof Promise) throw new TypeError("onRtpSender must not be async");
+      };
       const producer = await send.produce(produceOpts);
       if (muted) producer.pause();
       if (source === "screen" && producer.rtpSender) {
