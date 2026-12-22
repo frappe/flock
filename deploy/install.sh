@@ -138,7 +138,8 @@ worker_units() {
 configure_workers() {
   local keys=$STATE/data/processing-workers pool pools=()
   systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' flock-recording.service
-  rm -f /etc/systemd/system/flock.target.wants/flock-{captions@*,transcription@*,recording}.service
+  systemctl disable --quiet flock-recording.service
+  rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service
   systemctl daemon-reload
   [[ -z "${STT_URL:-}" ]] || pools+=(captions transcription)
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || pools+=(recording)
@@ -159,9 +160,7 @@ check_workers() {
   done
 }
 restart_changed_database() {
-  local started
-  started=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value flock-mariadb.service)" +%s)
-  (( $(stat -c %Y "$ETC/mariadb.cnf") > started )) || return 0
+  ! cmp -s "$ETC/mariadb.cnf" "$STATE/run/mariadb.cnf" || return 0
   log 'Restarting MariaDB with its new settings'
   systemctl restart flock-mariadb.service
   wait_for_database
@@ -235,7 +234,7 @@ fi
 
 fetch() {
   local url=$1 digest=$2 out=$3
-  curl --fail --silent --show-error --location --retry 3 "$url" --output "$out"
+  curl --fail --silent --show-error --location --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$url" --output "$out"
   printf '%s  %s\n' "$digest" "$out" | sha256sum --check --strict --quiet
 }
 unpack() { tar --no-same-owner --no-same-permissions "$@"; }

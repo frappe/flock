@@ -122,7 +122,8 @@ jobs:
           before=$(systemctl show -p MainPID --value flock-mariadb)
           /opt/flock/current/deploy/install.sh
           test "$(systemctl show -p MainPID --value flock-mariadb)" = "$before"
-          sleep 1
+          systemctl restart flock-mariadb
+          before=$(systemctl show -p MainPID --value flock-mariadb)
           sed -i 's/^CONTROL_DB_BUFFER_POOL_SIZE=.*/CONTROL_DB_BUFFER_POOL_SIZE=192M/' /etc/flock/flock.env
           /opt/flock/current/deploy/install.sh
           test "$(systemctl show -p MainPID --value flock-mariadb)" != "$before"
@@ -141,8 +142,10 @@ jobs:
           if /opt/flock/current/deploy/install.sh; then echo 'Dropped an enabled recording worker silently' >&2; exit 1; fi
           test "$(systemctl show -p MainPID --value flock-recording)" = "$before"
           sed -i 's/^# FLOCK_RECORDING=.*/FLOCK_RECORDING=0/' /etc/flock/flock.env
+          systemctl add-wants multi-user.target flock-recording.service
           /opt/flock/current/deploy/install.sh
           if systemctl is-active --quiet flock-recording; then echo 'The recording worker was not removed' >&2; exit 1; fi
+          test ! -e /etc/systemd/system/multi-user.target.wants/flock-recording.service
           sed -i 's/^FLOCK_RECORDING=0/FLOCK_RECORDING=1/' /etc/flock/flock.env
           /opt/flock/current/deploy/install.sh
           test "$(systemctl show -p MainPID --value flock-recording)" != "$before"

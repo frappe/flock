@@ -7,6 +7,7 @@ After=network.target
 Type=notify
 User=flock
 Group=flock
+ExecStartPre=/usr/bin/install -m 600 @ETC@/mariadb.cnf @STATE@/run/mariadb.cnf
 ExecStart=@PREFIX@/vendor/mariadb/bin/mariadbd --defaults-file=@ETC@/mariadb.cnf
 Restart=on-failure
 TimeoutStopSec=300
