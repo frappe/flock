@@ -100,7 +100,6 @@ jobs:
           (umask 077; echo stand-in >/etc/flock/stt-key)
           /opt/flock/current/deploy/install.sh
           test "$(stat -c %U:%G:%a /etc/flock/stt-key)" = root:flock:640
-          sudo -u flock /opt/flock/current/.dev/captions/bin/ffmpeg -version | head -1
           tr '\0' '\n' <"/proc/$(systemctl show -p MainPID --value flock-gateway)/environ" | grep -qx FLOCK_PROCESSING_POOL=captions
           printf 'two\nlines\n' >/etc/flock/stt-key
           log=$(mktemp)

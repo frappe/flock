@@ -97,6 +97,7 @@ prepare_captions() {
   chmod 640 "$STT_API_KEY_FILE"
   as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
+  as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
 }
 configure_captions() {
   local key=$STATE/data/processing-workers/captions n
@@ -519,7 +520,7 @@ set -e
 if (( started != 0 )); then
   if [[ -n "$previous" && "$previous" != "$release" ]]; then
     echo 'Starting the new release failed; switching back' >&2
-    systemctl stop 'flock-captions@*.service'
+    [[ -f "$previous/deploy/systemd/flock-captions@.service" ]] || systemctl stop 'flock-captions@*.service'
     "$previous/deploy/install.sh" --activate "$previous" || true
   fi
   die 'install failed; see journalctl -u "flock-*"'
