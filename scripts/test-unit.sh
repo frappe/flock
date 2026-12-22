@@ -12,6 +12,7 @@ exec tsx --test --test-reporter=tap \
   tests/authority-fencing.test.ts \
   tests/authority-supervisor.test.ts \
   tests/caption-config.test.ts \
+  tests/caption-connection.test.ts \
   tests/caption-processor.test.ts \
   tests/caption-room.test.ts \
   tests/caption-vad.test.ts \

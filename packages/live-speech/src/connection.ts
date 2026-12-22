@@ -1,0 +1,102 @@
+import {randomUUID} from 'node:crypto';
+import type {CaptionStatus,CaptionText,SpeechHints} from '@flock/processing-protocol';
+import type {CaptionServer} from './config.js';
+import {CaptionProcessor} from './processor.js';
+
+type Options={
+ server:CaptionServer;
+ hints:()=>SpeechHints;
+ onTranscript:(text:CaptionText)=>void;
+ onSamples:(samples:number)=>void;
+ onFailure:(status:CaptionStatus)=>void;
+ onRecovery:()=>void;
+ onDisconnect:(connectedMs:number)=>void;
+ retryMs:()=>number;
+ idleMs?:number;
+ maxQueuedBytes?:number;
+ timeoutMs?:number;
+};
+const STABLE_MS=60000;
+
+export class CaptionConnection {
+ private processor?:CaptionProcessor;
+ private ready=false;
+ private closed=false;
+ private queue:(Buffer|'commit')[]=[];
+ private queued=0;
+ private idle?:NodeJS.Timeout;
+ private retry?:NodeJS.Timeout;
+ constructor(private options:Options){}
+
+ append(pcm:Buffer){
+  if(this.closed||this.retry)return false;
+  clearTimeout(this.idle);
+  if(this.ready&&this.processor)return this.processor.append(pcm);
+  if(this.queued+pcm.length>(this.options.maxQueuedBytes??480000)){this.fail('overloaded');return false;}
+  this.queue.push(pcm);
+  this.queued+=pcm.length;
+  if(!this.processor)this.open();
+  return true;
+ }
+
+ commit(){
+  if(this.ready)this.processor?.commit();
+  else if(this.queue.length)this.queue.push('commit');
+ }
+
+ private open(){
+  const prefix=randomUUID();
+  const {server,hints,onSamples,timeoutMs}=this.options;
+  const processor:CaptionProcessor=this.processor=new CaptionProcessor({
+   server,hints,onSamples,timeoutMs,
+   onTranscript:text=>{if(this.processor===processor)this.options.onTranscript({...text,id:prefix+':'+text.id});},
+   onStatus:status=>{if(this.processor===processor&&status!=='connecting'&&status!=='ready')this.fail(status);},
+   onSettled:()=>{if(this.processor===processor)this.rest();},
+   onDisconnect:this.options.onDisconnect,
+  });
+  processor.connect().then(()=>this.flush(processor),()=>{if(this.processor===processor)this.fail('unavailable');});
+ }
+
+ private flush(processor:CaptionProcessor){
+  if(this.processor!==processor)return;
+  const pending=this.queue;
+  this.queue=[];
+  this.queued=0;
+  this.ready=true;
+  for(const item of pending){
+   if(this.processor!==processor)return;
+   if(item==='commit')processor.commit();
+   else processor.append(item);
+  }
+ }
+
+ private rest(){
+  clearTimeout(this.idle);
+  this.idle=setTimeout(()=>this.release(),this.options.idleMs??10000).unref();
+ }
+
+ private release(){
+  clearTimeout(this.idle);
+  const processor=this.processor;
+  this.processor=undefined;
+  this.ready=false;
+  this.queue=[];
+  this.queued=0;
+  processor?.close();
+  return processor;
+ }
+
+ private fail(status:CaptionStatus){
+  if(this.closed)return;
+  const processor=this.release();
+  if(status==='expired'&&processor&&processor.connectedMs>=STABLE_MS)return;
+  this.retry=setTimeout(()=>{this.retry=undefined;this.options.onRecovery();},this.options.retryMs()).unref();
+  this.options.onFailure(status);
+ }
+
+ close(){
+  this.closed=true;
+  clearTimeout(this.retry);
+  this.release();
+ }
+}

@@ -161,12 +161,7 @@ test('caption subscribers receive attributed partials and finals and one process
   await publish(a);await publish(b);
   await toggle(a,true);await toggle(b,true);
   await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready','ready']);
-  expect(f.standIn.active()).toBe(2);
-  expect(f.standIn.hints).toEqual(expect.arrayContaining([
-   expect.objectContaining({title:'Caption workshop',names:['Ada Example','Bilal Example','Casey Example'],vocabulary_version:'frappe-v1'}),
-   expect.objectContaining({title:'Caption workshop',names:['Bilal Example','Ada Example','Casey Example'],vocabulary_version:'frappe-v1'}),
-  ]));
-  expect(f.standIn.audio.samples).toBe(0);
+  expect(f.standIn.audio).toEqual({samples:0,commits:0,connections:0});
   const before=await packets(c);
   await Promise.all([play(a),play(b)]);
   await expect.poll(()=>packets(c)).toBeGreaterThan(before);
@@ -180,6 +175,10 @@ test('caption subscribers receive attributed partials and finals and one process
     expect((await state(page)).items.some(row=>row.id===partial.id&&!row.final)).toBe(false);
    }
   }
+  expect(f.standIn.hints).toEqual(expect.arrayContaining([
+   expect.objectContaining({title:'Caption workshop',names:['Ada Example','Bilal Example','Casey Example'],vocabulary_version:'frappe-v1'}),
+   expect.objectContaining({title:'Caption workshop',names:['Bilal Example','Ada Example','Casey Example'],vocabulary_version:'frappe-v1'}),
+  ]));
   expect(await events(c)).toEqual([]);
   await toggle(a,false);expect(f.standIn.active()).toBe(2);await toggle(b,false);
   await expect.poll(()=>f.standIn.active(),{intervals:[50]}).toBe(0);
@@ -195,10 +194,12 @@ test('capacity and disconnect report status without interrupting media, then pro
   const a=await f.join('Ada','host'),b=await f.join('Bilal','member'),c=await f.join('Casey','member');
   f.standIn.mode('capacity');
   await publish(a);await publish(b);await toggle(a,true);await toggle(b,true);
-  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['capacity','capacity']);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready','ready']);
   await Promise.all([play(a),play(b)]);
+  await expect.poll(async()=>new Set((await events(a)).flatMap(e=>e.type==='status'&&e.status==='capacity'?[e.producerId]:[])).size,{timeout:10000,intervals:[50]}).toBe(2);
   await expect.poll(()=>packets(c)).toBeGreaterThan(0);
   f.standIn.mode('ready');
+  await Promise.all([play(a),play(b)]);
   await expect.poll(()=>f.standIn.active(),{timeout:10000,intervals:[50]}).toBe(2);
   f.standIn.mode('disconnect');
   await expect.poll(async()=>Object.values((await state(b)).sources),{intervals:[50]}).toEqual(['unavailable','unavailable']);
@@ -225,7 +226,7 @@ test('capacity and disconnect report status without interrupting media, then pro
   console.log(JSON.stringify({workerKill:{statusMs,readyMs,finalMs:Math.round(performance.now()-killed)}}));
   expect(await events(c)).toEqual([]);
   await a.evaluate(()=>(window as any).finch.unpublish('mic'));
-  await expect.poll(()=>f.standIn.active(),{intervals:[50]}).toBe(1);
+  await expect.poll(()=>f.standIn.active(),{intervals:[50]}).toBe(0);
  }finally{await f.close();}
 });
 

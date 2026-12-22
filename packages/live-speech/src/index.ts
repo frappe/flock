@@ -6,8 +6,9 @@ import {
  MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,privateUrl,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
-import {captionConfig} from './config.js';
-import {LiveSpeechStream} from './stream.js';
+import {captionConfig,type CaptionServer} from './config.js';
+import {CaptionHealth} from './health.js';
+import {LiveSpeechStream,retryBase} from './stream.js';
 
 type Control={
  claim:()=>Promise<Claim|null>;
@@ -40,7 +41,7 @@ function options(){
  return {control,capacity,server};
 }
 
-async function handle(claim:Claim,control:Control,server:{url:string;key:string;language:string},until:number,
+async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;health:CaptionHealth},until:number,
                       signal:AbortSignal,reserve:()=>boolean,release:()=>void){
  const url=privateUrl(claim.url,'wss:','ws:');
  if(url.pathname!==TRACK_PATH||claim.kind!=='live_speech'||signal.aborted||performance.now()>=until)return;
@@ -50,6 +51,8 @@ async function handle(claim:Claim,control:Control,server:{url:string;key:string;
  });
  const tracks=new Map<number,LiveSpeechStream>();
  const cleanup=new Set<Promise<void>>();
+ const usage={connections:0,seconds:0};
+ const disconnected=(connectedMs:number)=>{usage.connections++;usage.seconds+=Math.ceil(connectedMs/1000);};
  const stop=()=>ws.terminate();
  let timer:NodeJS.Timeout|undefined,renew:NodeJS.Timeout|undefined;
  const fence=()=>{
@@ -99,7 +102,7 @@ async function handle(claim:Claim,control:Control,server:{url:string;key:string;
   const track=tracks.get(message.stream);
   if(message.type==='track'){
    if(track||!reserve()){send({type:'status',stream:message.stream,status:'capacity'});stop();return;}
-   const stream=new LiveSpeechStream(message.stream,message.payloadType,message.hints,server,send,live);
+   const stream=new LiveSpeechStream(message.stream,message.payloadType,message.hints,{...speech,disconnected},send,live);
    tracks.set(message.stream,stream);
    stream.failed.addEventListener('abort',stop,{once:true});
   }else if(message.type==='close')remove(message.stream);
@@ -112,10 +115,12 @@ async function handle(claim:Claim,control:Control,server:{url:string;key:string;
  signal.removeEventListener('abort',stop);
  for(const id of tracks.keys())remove(id);
  await Promise.all(cleanup);
+ if(usage.connections)console.log(JSON.stringify({captionUsage:{run:claim.run,...usage}}));
 }
 
 async function main(){
  const {control,capacity,server}=options();
+ const speech={server,health:new CaptionHealth(server,{retryMs:retryBase})};
  const lifetime=new AbortController();
  for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>lifetime.abort());
  const running=new Set<Promise<void>>();
@@ -129,7 +134,7 @@ async function main(){
     const claim=await control.claim();
     if(!reported){console.log('Live speech worker ready');reported=true;}
     if(claim&&!lifetime.signal.aborted){
-     const active=handle(claim,control,server,start+claim.remaining_ms,lifetime.signal,reserve,release)
+     const active=handle(claim,control,speech,start+claim.remaining_ms,lifetime.signal,reserve,release)
       .catch(()=>console.error('Live speech attempt unavailable')).finally(()=>running.delete(active));
      running.add(active);
      continue;

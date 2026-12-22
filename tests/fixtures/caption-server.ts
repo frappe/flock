@@ -3,16 +3,18 @@ import {WebSocketServer} from 'ws';
 import {decodeRawData} from '../../packages/server/src/ws-data.js';
 
 export async function captionStandIn(){
- const audio={samples:0,commits:0};
+ const audio={samples:0,commits:0,connections:0};
  const hints:unknown[]=[];
  let mode:'ready'|'capacity'|'disconnect'|'slow'='ready';
  let counter=0;
  const server=createServer((request,response)=>{
-  response.writeHead(request.url==='/health'?200:404,{'X-STT-Session-Ping':'1'}).end();
+  const known=request.url==='/v1/models'&&request.headers.authorization==='Bearer local-caption-fixture';
+  if(!known||mode==='disconnect'){response.writeHead(known?503:404).end();return;}
+  response.end(JSON.stringify({data:[{id:'morph/transcribe-live'}]}));
  });
  const sockets=new WebSocketServer({noServer:true});
  server.on('upgrade',(request,socket,head)=>{
-  if(request.url!=='/v1/realtime'||request.headers.authorization!=='Bearer local-caption-fixture'){
+  if(request.url!=='/v1/realtime?intent=transcription&model=morph%2Ftranscribe-live'||request.headers.authorization!=='Bearer local-caption-fixture'){
    socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');return;
   }
   if(mode==='capacity'){
@@ -24,6 +26,7 @@ export async function captionStandIn(){
   sockets.handleUpgrade(request,socket,head,ws=>sockets.emit('connection',ws));
  });
  sockets.on('connection',socket=>{
+  audio.connections++;
   let item='item-'+(++counter),started=false;
   type CaptionServerEvent={type:string;item_id?:string;delta?:string;transcript?:string};
   const send=(event:CaptionServerEvent)=>socket.send(JSON.stringify(event));
