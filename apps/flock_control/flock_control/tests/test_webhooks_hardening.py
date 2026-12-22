@@ -44,7 +44,7 @@ def test_configure_ssrf_guard(control_site, monkeypatch):
         assert exc.value.code == 'invalid_webhook'
     assert webhooks.configure(project, dict(url='https://example.invalid/hook', secret=secret))['configured'] is True
 
-def test_ack_dead_letters_and_unblocks_room(control_site, monkeypatch):
+def test_ack_dead_letters_and_unblocks_room(control_site, webhooks_claimed_first, monkeypatch):
     project = _make_project('dlq'); monkeypatch.setenv('FLOCK_WEBHOOK_MAX_ATTEMPTS', '2')
     webhooks.configure(project, dict(url='https://example.invalid/hook', secret='k' * 40))
     room, ev1, ev2 = 'room-' + uuid4().hex[:6], 'ev1-' + uuid4().hex[:8], 'ev2-' + uuid4().hex[:8]
@@ -62,7 +62,7 @@ def test_ack_dead_letters_and_unblocks_room(control_site, monkeypatch):
     dlq = frappe.db.get_value('Webhook Event', ev1, ['delivered', 'dead_lettered'], as_dict=True)
     assert (dlq.delivered, dlq.dead_lettered) == (1, 1) and [e['id'] for e in claim_pair()] == [ev2]
 
-def test_claim_skips_housekeeping_when_disabled(control_site, monkeypatch):
+def test_claim_skips_housekeeping_when_disabled(control_site, webhooks_claimed_first, monkeypatch):
     project, ev = _make_project('hk'), 'ev-' + uuid4().hex[:8]
     webhooks.configure(project, dict(url='https://example.invalid/hook', secret='m' * 40))
     webhooks.emit(project, 'room-1', 'room_started', dict(session='s1'), event_id=ev)
