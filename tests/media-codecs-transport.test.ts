@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildListenInfos, routerCodecs } from '../packages/server/src/execution.js';
-import { etagMatches } from '../packages/server/src/index.js';
+import { etagMatches } from '../packages/server/src/backend-routes.js';
 
 test('routerCodecs enables Opus FEC+DTX+ptime=40 without audio/red and keeps VP8 first before H264/VP9/AV1', () => {
   assert.equal(routerCodecs.some(c => c.mimeType === 'audio/red'), false);

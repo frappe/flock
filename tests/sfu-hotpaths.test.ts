@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {SignalingContinuity, prepareBroadcast, type ContinuityMessage} from '../packages/server/src/signaling-continuity.js';
 import {Daily} from '../packages/server/src/daily.js';
-import {formatWorkerMetrics, httpStatusForErrorCode, start} from '../packages/server/src/index.js';
+import {formatWorkerMetrics, start} from '../packages/server/src/index.js';
+import {httpStatusForErrorCode} from '../packages/server/src/http-errors.js';
 import {createProducerStatsCache, type MediaStatRow} from '../packages/server/src/producer-stats-cache.js';
 import type {Grant} from '../packages/server/src/auth.js';
 
