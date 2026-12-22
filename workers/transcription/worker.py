@@ -187,7 +187,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                         transcribe_started[0] = None
                 else:
                     text = ''
-                if gone():
+                if lost.is_set():
                     return
                 control.call('checkpoint', dict(fence, source=source.source_id, text=text,
                                                 transcribed=transcribed))

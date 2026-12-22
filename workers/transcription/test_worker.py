@@ -252,7 +252,7 @@ class WorkerTests(unittest.TestCase):
                 return super().transcribe(*args, **kwargs)
 
         self.assertTrue(drain(stop_control, StoppingRecognizer(), stopping=stopping, empty_polls=3, poll_interval=0))
-        self.assertEqual([a for a, _, _ in stop_control.actions].count('claim'), 1)
+        self.assertEqual([a for a, _, _ in stop_control.actions], ['claim', 'source', 'checkpoint'])
 
     def test_reports_ready_only_after_control_accepts_a_claim(self):
         pcm = audio((1.5, 4000))
@@ -321,7 +321,7 @@ class WorkerTests(unittest.TestCase):
 
 class GatewayTests(unittest.TestCase):
     def setUp(self):
-        self.answers, self.requests = [], []
+        self.answers, self.requests, self.answered = [], [], lambda: None
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -334,6 +334,7 @@ class GatewayTests(unittest.TestCase):
                     self.send_header('location', '/elsewhere')
                 self.end_headers()
                 self.wfile.write(answer)
+                test.answered()
 
             def do_GET(self):
                 test.requests.append((self.path, self.headers, b''))
@@ -402,7 +403,7 @@ class GatewayTests(unittest.TestCase):
 
         stopping = threading.Event()
         self.gateway.waits, self.answers = (0.5, 0.5), [(429, b'')] * 3
-        threading.Timer(0.3, stopping.set).start()
+        self.answered = lambda: threading.Timer(0.1, stopping.set).start()
         self.run_clip(Control(audio((1.5, 4000))), stopping)
         self.assertEqual(len(self.requests), 1)
 
@@ -428,6 +429,10 @@ class GatewayTests(unittest.TestCase):
             self.gateway.key_file.write_text(key, encoding='utf-8')
             with self.assertRaises(WorkError):
                 self.gateway.key()
+        self.gateway.key_file.unlink()
+        with self.assertRaises(WorkError):
+            self.gateway.transcribe(b'\0\0', 24000, lambda _wait: False)
+        self.assertEqual(self.requests, [])
 
     def test_control_refusing_one_source_is_not_an_outage(self):
         control = HttpControl(self.gateway.url.split('/openai')[0], 'fixture')

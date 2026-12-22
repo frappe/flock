@@ -33,7 +33,10 @@ class Gateway:
         self.key()
 
     def key(self):
-        value = self.key_file.read_text().strip()
+        try:
+            value = self.key_file.read_text().strip()
+        except (OSError, UnicodeError):
+            value = ''
         if not value or len(value) > 4096 or len(value.splitlines()) > 1:
             raise WorkError('invalid_gateway_key', transient=True)
         return value
