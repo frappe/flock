@@ -9,10 +9,10 @@ import {start} from '../packages/server/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('bounded lane admits concurrent joins through slow control without overload',async(t)=>{
-  const original=process.env.CONTROL_URL;let inflight=0,peak=0,release=()=>{};const overlap=new Promise<void>(r=>{release=r;setTimeout(r,2000).unref();});
+  const original=process.env.CONTROL_URL;let inflight=0,peak=0,release=()=>{};const overlap=new Promise<void>(r=>{release=r;});
   const proxy=createServer(async(req,res)=>{
     let body='';for await(const c of req)body+=c;
-    if(req.url?.endsWith('/admit')){peak=Math.max(peak,++inflight);if(inflight===4)release();await overlap;inflight--;}
+    if(req.url?.endsWith('/admit')){peak=Math.max(peak,++inflight);if(inflight===1)setTimeout(release,2000).unref();if(inflight===4)release();await overlap;inflight--;}
     const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1','content-type':'application/json'},body});
     res.statusCode=response.status;res.end(await response.text());
   });

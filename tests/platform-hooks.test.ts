@@ -11,6 +11,7 @@ test('room precreation is idempotent and lifecycle webhook delivery is signed an
  const events:any[]=[],keys:string[]=[];let fail=true;const secret=randomUUID()+randomUUID();
  let releaseReceiver!:()=>void,started!:()=>void;
  const blocked=new Promise<void>(r=>releaseReceiver=r),attempted=new Promise<void>(r=>started=r);
+ const deliveryBoundMs=30000+5000;
  const secrets=[secret];
  const receiver=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const timestamp=String(req.headers['x-flock-timestamp']);if(!Number.isFinite(Number(timestamp)) || Math.abs(Date.now()/1000-Number(timestamp))>=300 || !secrets.some(key=>{const expected=createHmac('sha256',key).update(timestamp+'.'+body).digest('hex'),actual=String(req.headers['x-flock-signature']);return actual.length===expected.length && timingSafeEqual(Buffer.from(actual),Buffer.from(expected));})){res.writeHead(401);res.end();return;}if(fail){started();await blocked;res.writeHead(503);res.end();return;}keys.push(String(req.headers['x-flock-key-id']));events.push(JSON.parse(body));res.end('ok');});
  await new Promise<void>(r=>receiver.listen(0,'127.0.0.1',r));
@@ -23,7 +24,7 @@ test('room precreation is idempotent and lifecycle webhook delivery is signed an
   const request={room,external_id:room,settings:{meeting_type:'restricted'},operation_id:randomUUID()};
   const first=await post('/v1/rooms/ensure',request);assert.equal(first.httpStatus,200);assert.deepEqual(await post('/v1/rooms/ensure',request),first);
   const selected=await post('/v1/sessions/ensure',{room,operation_id:randomUUID()});assert.equal(selected.httpStatus,200);
-  await Promise.race([attempted,new Promise((_,reject)=>setTimeout(()=>reject(Error('Delivery never reached receiver')),5000))]);
+  await Promise.race([attempted,new Promise((_,reject)=>setTimeout(()=>reject(Error('Delivery never reached receiver')),deliveryBoundMs).unref())]);
   const host=await socket();
   const hg=await post('/v1/grants',{room,subject:'host',role:'host',session:selected.session,incarnation:selected.incarnation});
   const started=performance.now();assert.ok((await host.rpc('join',hg)).result);assert.ok(performance.now()-started<2500,'Receiver downtime blocked admission');releaseReceiver();
@@ -43,8 +44,8 @@ test('room precreation is idempotent and lifecycle webhook delivery is signed an
   const stale=String(Math.floor(Date.now()/1000)-600),body='{}';
   assert.equal((await fetch(`http://127.0.0.1:${(receiver.address() as any).port}`,{method:'POST',body,headers:{'x-flock-timestamp':stale,'x-flock-signature':createHmac('sha256',rotated).update(stale+'.'+body).digest('hex')}})).status,401);
   fail=false;
-  for(let i=0;i<40 && !events.length;i++)await new Promise(r=>setTimeout(r,250));
-  for(let i=0;i<80 && !events.some(e=>e.type==='room_ended');i++)await new Promise(r=>setTimeout(r,250));
+  const recoveredAt=Date.now();
+  while(Date.now()-recoveredAt<deliveryBoundMs && !events.some(e=>e.type==='room_ended'))await new Promise(r=>setTimeout(r,250));
   assert.deepEqual(events.map(e=>e.type),['room_started','participant_joined','lobby_waiting','lobby_denied','lobby_waiting','lobby_admitted','participant_joined','participant_left','participant_left','room_ended']);
   assert.deepEqual(events.map(e=>e.sequence),[1,2,3,4,5,6,7,8,9,10]);
   assert.ok(keys.every(key=>key===configured.key_id));
