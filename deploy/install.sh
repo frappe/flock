@@ -99,6 +99,7 @@ configure_captions() {
   [[ -n "${STT_URL:-}" ]] || return 0
   chown root:flock "$STT_API_KEY_FILE"
   chmod 640 "$STT_API_KEY_FILE"
+  as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
   as_flock install -d -m 700 "$(dirname "$key")"
   [[ -s "$key" ]] || openssl rand -hex 32 | write_as_flock "$key"
   for ((n = 1; n <= FLOCK_CAPTION_WORKERS; n++)); do
@@ -117,6 +118,8 @@ restart_app() {
   start_captions
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
+  [[ -z "$(systemctl list-units --plain --no-legend --state=activating 'flock-captions@*')" ]] ||
+    die 'caption workers did not stay up; see journalctl -u "flock-captions@*"'
 }
 drain_gateway() {
   systemctl is-active --quiet flock-gateway.service || return 0

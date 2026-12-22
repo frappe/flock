@@ -112,12 +112,12 @@ join(wss://flock.example.com/signal, grant)  ───────────�
 
 Captions are off until you connect a speech gateway. Flock sends the audio of people who are speaking to an OpenAI-compatible realtime transcription service, such as Pathway with `morph/transcribe-live`. Rooms with end-to-end encryption cannot use captions.
 
-1. Put the gateway's API key in `/etc/flock/stt-key`.
+1. Put the gateway's API key in `/etc/flock/stt-key`, readable only by root. The installer lets the `flock` group read it.
 2. Set `STT_URL` in `/etc/flock/flock.env` to the gateway's base URL, including any path, for example `https://pathway.example.com/openai/v1`.
 3. Run `sudo /opt/flock/current/deploy/install.sh`. Calls in progress end.
 4. Check that `sudo flockctl status` shows the `flock-captions` workers as active.
 
-One key serves every project on the host, so captions stop for all of them if its credit runs out. Each worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed.
+One key serves every project on the host, so captions stop for all of them if its credit runs out. Each worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed. To turn captions off, remove `STT_URL` and run the installer again.
 
 ## Run it
 
