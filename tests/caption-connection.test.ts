@@ -43,6 +43,7 @@ test('a connection opens on speech, keeps the opening audio and closes once idle
  assert.equal(f.standIn.active(),1);
  await until(()=>f.standIn.active()===0);
  assert.equal(f.connected.length,1);
+ assert.equal(f.recovered(),2);
  f.connection.append(chunk);
  f.connection.commit();
  await until(()=>f.texts.filter(text=>text.final).length===2);
@@ -79,6 +80,14 @@ test('a refused connection drops its audio and recovers only once a later one op
  assert.equal(f.recovered(),1);
  assert.equal(f.standIn.audio.samples,2400);
  assert.equal(f.samples(),2400);
+}));
+
+test('a dropped session recovers after the backoff without speech',async()=>fixture(async f=>{
+ f.connection.append(chunk);
+ await until(()=>f.recovered()===1);
+ f.standIn.mode('disconnect');
+ await until(()=>f.recovered()===2);
+ assert.deepEqual(f.failures,['unavailable']);
 }));
 
 test('audio waiting for a connection is not sent once the lease ends',async()=>fixture(async f=>{

@@ -62,7 +62,6 @@ export class CaptionConnection {
 
  private flush(processor:CaptionProcessor){
   if(this.processor!==processor)return;
-  if(!this.options.leased()){this.release();return;}
   const pending=this.queue;
   this.queue=[];
   this.queued=0;
@@ -70,6 +69,7 @@ export class CaptionConnection {
   this.options.onRecovery();
   for(const item of pending){
    if(this.processor!==processor)return;
+   if(!this.options.leased()){this.release();return;}
    if(item==='commit')processor.commit();
    else processor.append(item);
   }
@@ -77,7 +77,7 @@ export class CaptionConnection {
 
  private rest(){
   clearTimeout(this.idle);
-  this.idle=setTimeout(()=>this.release(),this.options.idleMs??10000).unref();
+  this.idle=setTimeout(()=>{this.release();this.options.onRecovery();},this.options.idleMs??10000).unref();
  }
 
  private release(){
@@ -94,7 +94,7 @@ export class CaptionConnection {
  private fail(status:CaptionStatus){
   if(this.closed)return;
   const dropped=this.ready,processor=this.release();
-  if(status==='expired'&&processor&&processor.connectedMs>=STABLE_MS)return;
+  if(status==='expired'&&processor&&processor.connectedMs>=STABLE_MS){this.options.onRecovery();return;}
   this.retry=setTimeout(()=>{this.retry=undefined;if(dropped)this.options.onRecovery();},this.options.retryMs()).unref();
   this.options.onFailure(status);
  }

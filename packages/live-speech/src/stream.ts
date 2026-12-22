@@ -93,8 +93,8 @@ export class LiveSpeechStream {
   this.lifetime.abort();
   clearTimeout(this.restart);
   this.stopHealth();
-  this.stopListening?.();
   this.connection.close();
+  this.stopListening?.();
   await this.opening;
   await this.tap?.close();
  }

@@ -49,7 +49,7 @@ export class CaptionProcessor {
    const timeout=this.timer(()=>this.fail('unavailable'),this.options.timeoutMs??5000);
    ws.on('open',()=>{this.openedAt=performance.now();});
    ws.on('error',()=>this.fail('unavailable'));
-   ws.on('unexpected-response',(_,response)=>{response.resume();this.fail(response.statusCode===429?'capacity':'unavailable');});
+   ws.on('unexpected-response',(_,response)=>{response.resume();console.error('Caption gateway refused a session: HTTP '+response.statusCode);this.fail(response.statusCode===429?'capacity':'unavailable');});
    ws.on('close',(code)=>{if(!this.closed)this.fail(code===1013?'capacity':code===1000?'expired':'unavailable');});
    ws.on('message',raw=>{
     if(this.closed)return;

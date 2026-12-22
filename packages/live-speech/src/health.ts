@@ -32,6 +32,7 @@ export class CaptionHealth {
   this.timer=setTimeout(()=>void this.check(),healthy?this.options.intervalMs??10000:this.options.retryMs??3000).unref();
   if(state===this.state)return;
   this.state=state;
+  if(!state)console.error('Caption gateway health check failed for '+this.server.model);
   for(const listener of this.listeners)listener();
  }
 
