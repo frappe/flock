@@ -1597,7 +1597,7 @@ export async function start(
                 };
                 if (initialRoster) joinResult.roster = initialRoster;
                 if (options.testParticipantLimit) joinResult.scaleTiming = scaleTiming;
-                if (receive332) joinResult.separateReceiveKinds = true;
+                joinResult.separateReceiveKinds = true;
                 if (b.signalingContinuity === 1) {
                   const signaling = peer.signaling = new SignalingContinuity();
                   resumable.set(signaling.key, {peer, room});
@@ -1617,7 +1617,7 @@ export async function start(
                   }
                   const canPub = peer.grant.actions.some(a => a.startsWith("publish_"));
                   const canSub = peer.grant.actions.includes("subscribe");
-                  const splitRecv = receive332 && requested.has("recv-audio");
+                  const splitRecv = requested.has("recv-audio");
                   const descriptors: Array<{ slot: string; direction: "send" | "recv"; receiveKind?: "audio" | "video" }> = [];
                   if (canPub && requested.has("send")) descriptors.push({ slot: "send", direction: "send" });
                   if (canSub && requested.has("recv")) descriptors.push({ slot: "recv", direction: "recv", receiveKind: splitRecv ? "video" : undefined });
@@ -1815,7 +1815,7 @@ export async function start(
                     memberCount:room.peers.size,
                     producers:publicationsFor(room,peer),
                   };
-                  if (receive332) renewResult.separateReceiveKinds = true;
+                  renewResult.separateReceiveKinds = true;
                   return renewResult;
                 }
                 case "createTransport": {
@@ -1823,7 +1823,7 @@ export async function start(
                   if (b.direction === "send" && !peer.grant.actions.some(a=>a.startsWith("publish_"))) throw new AuthError("action_denied","publish");
                   const receiveKind = b.receiveKind;
                   if (receiveKind !== undefined &&
-                      (!receive332 || b.direction !== 'recv' || !['audio', 'video'].includes(receiveKind))) {
+                      (b.direction !== 'recv' || !['audio', 'video'].includes(receiveKind))) {
                     throw new Error("Invalid receive transport kind");
                   }
                   if (
