@@ -10,6 +10,7 @@ import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
 import {renewMedia, type MediaRenewalReply} from "./renewal.js";
 import {MediaHealth, sourceCounters, type ConnectionQualitySnapshot, type Evidence, type SenderRepair, type ReceiverRepair, type ProducerEvidence, type StatsRow} from "./media-health.js";
 export {computeConnectionQuality, type ConnectionQuality, type ConnectionQualitySnapshot} from "./media-health.js";
+import {probeUplink} from "./uplink-probe.js";
 import {VIDEO_CODEC_PREFERENCES, applySvcSenderDemand, isSpatialSvcProducer, producerVideoMimeType, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
 export type {VideoCodecPreference} from "./video-codecs.js";
 export class AuthorizationError extends Error {
@@ -2210,6 +2211,7 @@ export class Call {
       }
       if (this.pendingLocalTracks.get(source) === track) this.pendingLocalTracks.delete(source);
       this.publications.set(source, producer);if(source!=='screen')this.previews.delete(source);if(this.retained.get(source)===track)this.retained.delete(source);
+      if (source === 'camera') void probeUplink(producer, run => (this.senderDemandTail = this.senderDemandTail.then(run).catch(() => {})));
       if ((source === "camera" || source === "screen") && this.roomCodecsVersion !== codecsVersionAtPlan && !this.isVideoProducerAllowed(producer)) this.reconcileActiveVideoCodecs(generation);
       if (source !== "screen") {
         const nowMuted = this.muted.has(source);
