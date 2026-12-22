@@ -158,16 +158,19 @@ def pending(b):
         topics = ','.join(['%s'] * len(DELIVERED_TOPICS))
         session_ids = list(dict.fromkeys(row['session'] for row in selected))
         sids = ','.join(['%s'] * len(session_ids))
-        rows=frappe.db.sql(f"""select name,topic,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
+        running = {row['session'] for row in selected if row.get('running')}
+        running_sids = ','.join(['%s'] * len(running)) or 'null'
+        rows=frappe.db.sql(f"""select name,topic,session_id,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
             and topic in ({topics})
             and session_id in ({sids})
-            order by topic in ('role_changed','lobby_changed'), creation limit 100""", [*DELIVERED_TOPICS, *session_ids], as_dict=True)
-        legacy=frappe.db.sql(f"""select name,topic,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
+            order by case when topic not in ('role_changed','lobby_changed') then 0 when session_id in ({running_sids}) then 1 else 2 end, creation
+            limit 100""", [*DELIVERED_TOPICS, *session_ids, *running], as_dict=True)
+        legacy=frappe.db.sql(f"""select name,topic,session_id,payload,creation from `tabOutbox` FORCE INDEX (delivered_at_topic_session_id_index) where delivered_at is null
             and topic in ({topics})
             and session_id is null
             and ("""+' or '.join(clauses)+") order by creation asc limit 100", [*DELIVERED_TOPICS, *values], as_dict=True)
         merged = {row.name: row for row in (*legacy, *rows)}
-        rows = sorted(merged.values(), key=lambda row: (row.topic in NOTICE_TOPICS, row.creation))[:100]
+        rows = sorted(merged.values(), key=lambda row: (row.topic in NOTICE_TOPICS, row.session_id not in running if row.topic in NOTICE_TOPICS else False, row.creation))[:100]
     else:
         rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',DELIVERED_TOPICS]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
     result = [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]

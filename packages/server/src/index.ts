@@ -752,7 +752,7 @@ export async function start(
         }
       }
       for(const room of renewedRooms)await refreshOrigins(room);
-      const sessions=[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session}));
+      const sessions:{project:string;room:string;session:string;running?:boolean}[]=[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session,running:true}));
       for(const pending of attachments.values())if(!sessions.some(row=>row.project===pending.project&&row.session===pending.session))sessions.push({project:pending.project,room:pending.room,session:pending.session});
       for(const cached of roomDataSessions.values())if(!sessions.some(s=>s.session===cached.session))sessions.push({project:cached.project,room:cached.room,session:cached.session});
       for(const {project,room,session} of lobbySessions.values())if(sessions.length<MAX_PENDING_SESSIONS&&!sessions.some(s=>s.session===session))sessions.push({project,room,session});

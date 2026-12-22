@@ -56,3 +56,15 @@ def test_a_repeated_operation_stays_silent_even_after_its_notice_is_deleted(call
     assert retention._expire_outbox('role_changed', 10, None, project=call[0], delivered=True)[0] == 1
     set_role(call, 'cohost', 'same')
     assert notices(call) == []
+
+
+def test_notices_nobody_can_receive_do_not_hide_a_running_call(call):
+    project, room, session = call
+    waiting = dict(project=project, room='waiting', session='waiting-session')
+    for index in range(101):
+        execute_fast(project, f'waiting-{index}', dict(kind='lobby_decision', payload=index),
+            lambda index=index: lobby.notify(waiting, 'lobby_changed', f'waiting-{index}') or {})
+    set_role(call, 'cohost')
+    rows = pending(dict(sessions=[dict(project=project, room=room, session=session, running=True), waiting]))
+    assert len(rows) == 100
+    assert rows[0]['payload']['reason'] == 'role_changed'
