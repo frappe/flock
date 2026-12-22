@@ -103,6 +103,7 @@ export interface CreateGrantResponse {
   incarnation: number;
   protocol: number;
   lobbyProtocol: number;
+  signaling_url?: string;
   admission?: { status: string; role: RoomRole };
 }
 
