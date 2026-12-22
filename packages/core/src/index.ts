@@ -2173,7 +2173,7 @@ export class Call {
       if (source === "screen") this.screenSimulcastActive = Boolean(screenOpts?.simulcast);
       const codecsVersionAtPlan = this.roomCodecsVersion;
       const produceOpts: types.ProducerOptions = {track, stopTracks: false, appData: muted ? {source, paused: true} : {source}};
-      if (source === "mic") produceOpts.codecOptions = {opusPtime: this.options.audioPtime ?? this.gatewayPtime};
+      if (source === "mic") produceOpts.codecOptions = {opusPtime: Math.min(this.options.audioPtime ?? this.gatewayPtime, this.gatewayPtime)};
       if (source === "camera" || source === "screen") {
         const plan = selectVideoPublishPlan({source, preference: this.options.videoCodec ?? "auto", roomVideoCodecs: this.negotiatedVideoCodecs, sendCaps: this.transports.sendRtpCapabilities, handlerName: this.detectedHandlerName, screenSimulcast: Boolean(screenOpts?.simulcast)});
         produceOpts.encodings = plan.encodings; if (plan.codec) produceOpts.codec = plan.codec;

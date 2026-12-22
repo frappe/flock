@@ -49,6 +49,6 @@ The per-room lane and gateway queue share the existing 750 ms wait budget. A joi
 
 ## Opus packet duration
 
-`FLOCK_OPUS_PTIME_MS` accepts 40 (default) or 60. The gateway advertises the preference through the Opus router capability. Updated Finch clients use that preference when publishing microphones unless the caller explicitly chooses `audioPtime` of 20, 40 or 60. Missing preferences fall back to 40. Verify browser packet rates before relying on savings.
+`FLOCK_OPUS_PTIME_MS` accepts 40 (default) or 60. The gateway advertises the preference through the Opus router capability. Updated Finch clients use that preference when publishing microphones with an optional caller ceiling of `audioPtime` of 20, 40 or 60. Missing preferences fall back to 40. Verify browser packet rates before relying on savings.
 
-The two audio observers always use 700 ms windows staggered by 350 ms to support mixed packet durations. This can delay speaker changes even at 40 ms. See ADR 0057 for latency and loss tradeoffs.
+The default gateway keeps 460 ms observer windows staggered by 230 ms. A 60 ms gateway uses 700 ms windows staggered by 350 ms for all clients. The SDK caps packet duration at the advertised preference so speakers remain detectable. See ADR 0057 for latency and loss tradeoffs.

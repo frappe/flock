@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {Worker} from 'node:worker_threads';
 import * as mediasoup from 'mediasoup';
 
-import {AUDIO_OBSERVER_INTERVAL_MS} from '../packages/server/src/execution.js';
+import {audioObserverInterval} from '../packages/server/src/execution.js';
 
 const pacedSender=`
  const {parentPort,workerData}=require('node:worker_threads');
@@ -53,14 +53,15 @@ for(const stall of [0,350])test(`native audio observations honor the ${interval}
  }finally{clearTimeout(block);clearTimeout(sourceTimeout);await sender?.terminate();worker.close();}
 });
 
-for(const ptime of [40,60])test(`native audio observations emit reliably with ${ptime} ms RTP at the gateway interval`,async()=>{
+for(const ptime of [40,60] as const)test(`native audio observations emit reliably with ${ptime} ms RTP at the gateway interval`,async()=>{
+ assert.equal(audioObserverInterval(ptime),ptime===40?460:700);
  const worker=await mediasoup.createWorker({logLevel:'error'});
  let sender:Worker|undefined,sourceTimeout:ReturnType<typeof setTimeout>|undefined;
  try{
   const router=await worker.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]});
   const transport=await router.createPlainTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1'},rtcpMux:true,comedia:true});
   const producer=await transport.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],headerExtensions:[{uri:'urn:ietf:params:rtp-hdrext:ssrc-audio-level',id:1}],encodings:[{ssrc:234568}],rtcp:{cname:`level-window-${ptime}`}}});
-  const observer=await router.createAudioLevelObserver({maxEntries:1,threshold:-80,interval:AUDIO_OBSERVER_INTERVAL_MS});await observer.addProducer({producerId:producer.id});
+  const observer=await router.createAudioLevelObserver({maxEntries:1,threshold:-80,interval:audioObserverInterval(ptime)});await observer.addProducer({producerId:producer.id});
   const reports:number[]=[];observer.on('volumes',rows=>{if(rows.some(r=>r.producer.id===producer.id))reports.push(Date.now());});
   sender=new Worker(pacedSender,{eval:true,workerData:{port:transport.tuple.localPort,ptime,count:48,ssrc:234568}});
   let ready!:()=>void,readyFailed!:(error:Error)=>void,done!:(value:number[])=>void,failed!:(error:Error)=>void;let finished=false;
