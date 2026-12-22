@@ -8,7 +8,7 @@ const retryableMethods = new Set([
   'inspect-grant', 'usage-checkpoints', 'usage-retirement',
   'transcription-maintain', 'transcription-usage', 'transcription-usage-ack',
   'transcription-metrics', 'recording-maintain', 'recording-usage',
-  'recording-usage-ack', 'recording-status', 'release-connection',
+  'recording-usage-ack', 'recording-status', 'recording-verify', 'release-connection',
 ]);
 
 export function openStore() {

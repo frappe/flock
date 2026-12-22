@@ -1,4 +1,6 @@
-import {nodeControl} from './fixtures/node-control.js';
+import {createServer} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {closeHttp,nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,4 +32,28 @@ test('two control requests cannot consume the same grant', async () => {
   assert.equal(outcomes.filter(x => x.status === 'fulfilled').length, 1);
   const rejected = outcomes.find(x => x.status === 'rejected') as PromiseRejectedResult;
   assert.equal(rejected.reason.code, 'grant_replayed');
+});
+test('a recorder check survives one control failure, but an attach is never replayed', async t => {
+  const calls: string[] = [];
+  let failures = 1;
+  const control = createServer((req, res) => {
+    calls.push(String(req.url).split('/').at(-1)!);
+    const failed = failures-- > 0;
+    res.statusCode = failed ? 500 : 200;
+    res.end(JSON.stringify(failed ? {code: 'control_unavailable'} : {remaining_ms: 3000}));
+  });
+  const original = process.env.CONTROL_URL;
+  t.after(async () => {
+    if (original === undefined) delete process.env.CONTROL_URL; else process.env.CONTROL_URL = original;
+    await closeHttp(control);
+  });
+  await new Promise<void>(resolve => control.listen(0, '127.0.0.1', resolve));
+  process.env.CONTROL_URL = `http://127.0.0.1:${(control.address() as AddressInfo).port}`;
+  const store = openStore();
+  assert.deepEqual(await store.call('recording-verify', {}), {remaining_ms: 3000});
+  assert.deepEqual(calls, ['recording-verify', 'recording-verify']);
+  calls.length = 0;
+  failures = 1;
+  await assert.rejects(store.call('recording-attach', {}), {code: 'control_unavailable'});
+  assert.deepEqual(calls, ['recording-attach']);
 });

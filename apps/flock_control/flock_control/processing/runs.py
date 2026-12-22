@@ -50,7 +50,7 @@ def _value(body, field, pattern):
 def _pool(body, create=False):
     name = _value(body, 'pool', r'[a-zA-Z0-9_-]{1,64}')
     if create:
-        frappe.db.sql('insert ignore into jb_processing_pool (name) values (%s)', name)
+        frappe.db.sql('insert into jb_processing_pool (name) values (%s) on duplicate key update name=name', name)
     exists = frappe.db.sql('select name from jb_processing_pool where name=%s for update', name)
     return name if exists else None
 
