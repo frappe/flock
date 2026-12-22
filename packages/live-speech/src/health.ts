@@ -23,13 +23,6 @@ export class CaptionHealth {
   };
  }
 
- refresh(){
-  if(!this.listeners.size)return;
-  clearTimeout(this.timer);
-  this.flight?.abort();
-  void this.check();
- }
-
  private async check(){
   const flight=this.flight=new AbortController();
   const healthy=await this.probe(flight.signal);

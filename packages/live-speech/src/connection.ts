@@ -10,6 +10,7 @@ type Options={
  onSamples:(samples:number)=>void;
  onFailure:(status:CaptionStatus)=>void;
  onRecovery:()=>void;
+ leased:()=>boolean;
  onDisconnect:(connectedMs:number)=>void;
  retryMs:()=>number;
  idleMs?:number;
@@ -27,9 +28,10 @@ export class CaptionConnection {
  private idle?:NodeJS.Timeout;
  private retry?:NodeJS.Timeout;
  constructor(private options:Options){}
+ get connected(){return this.ready;}
 
  append(pcm:Buffer){
-  if(this.closed||this.retry)return false;
+  if(this.closed||this.retry||!this.options.leased())return false;
   clearTimeout(this.idle);
   if(this.ready&&this.processor)return this.processor.append(pcm);
   if(this.queued+pcm.length>(this.options.maxQueuedBytes??480000)){this.fail('overloaded');return false;}
@@ -40,6 +42,7 @@ export class CaptionConnection {
  }
 
  commit(){
+  if(!this.options.leased())return;
   if(this.ready)this.processor?.commit();
   else if(this.queue.length)this.queue.push('commit');
  }
@@ -59,10 +62,12 @@ export class CaptionConnection {
 
  private flush(processor:CaptionProcessor){
   if(this.processor!==processor)return;
+  if(!this.options.leased()){this.release();return;}
   const pending=this.queue;
   this.queue=[];
   this.queued=0;
   this.ready=true;
+  this.options.onRecovery();
   for(const item of pending){
    if(this.processor!==processor)return;
    if(item==='commit')processor.commit();
@@ -88,9 +93,9 @@ export class CaptionConnection {
 
  private fail(status:CaptionStatus){
   if(this.closed)return;
-  const processor=this.release();
+  const dropped=this.ready,processor=this.release();
   if(status==='expired'&&processor&&processor.connectedMs>=STABLE_MS)return;
-  this.retry=setTimeout(()=>{this.retry=undefined;this.options.onRecovery();},this.options.retryMs()).unref();
+  this.retry=setTimeout(()=>{this.retry=undefined;if(dropped)this.options.onRecovery();},this.options.retryMs()).unref();
   this.options.onFailure(status);
  }
 

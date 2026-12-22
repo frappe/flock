@@ -4,8 +4,8 @@ Flock no longer runs its own speech recognition. `packages/live-speech` sends ca
 
 - **Connect on speech**: `CaptionConnection` opens a session when `SpeechGate` first forwards audio, holds up to 10 s of audio while it connects, and closes it 10 s after the last final (`FLOCK_STT_IDLE_MS`). Connecting took about 1 s on 22 December 2026 and buffered audio was transcribed faster than real time, so opening words arrive late rather than being lost.
 - **Finals before closing**: every commit receives a `completed` event, including noise and silence, so a session is idle once no commit is outstanding. A commit without a final within 30 s fails the session.
-- **Ready means the gateway serves the model**: status no longer follows a socket. `CaptionHealth` polls `/models` once per worker process while captions are on and requires the configured model in the list. One failed check is tolerated; a failed session triggers a check at once.
-- **Failure drops audio**: a refused or lost session discards what was waiting for it, reports its status and backs off. A session that expires after a minute or more reopens on the next speech without a status change.
+- **Ready means the gateway serves the model**: an open session proves it; otherwise `CaptionHealth` polls `/models` once per worker process while captions are on and requires the configured model in the list. One failed check is tolerated.
+- **Failure drops audio**: a refused or lost session discards what was waiting for it, reports its status and backs off. A refused session, for example without credit, keeps that status until a later one opens, because `/models` can pass while realtime is refused. A session that expires after a minute or more reopens on the next speech without a status change.
 - **Key rotation**: the key file is read for every request, so replacing it needs no restart.
 - **Reconciliation**: metering still counts samples sent, which stays the basis for splitting cost between projects. When a run ends the worker logs `captionUsage` with its connections and connected seconds, each rounded up as Pathway does, for comparison with the bill.
 

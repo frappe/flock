@@ -32,9 +32,9 @@ export class LiveSpeechStream {
    server:speech.server,hints:()=>this.hints,retryMs,idleMs,
    onSamples:samples=>{this.total+=samples;this.send({type:'samples',stream:this.stream,total:this.total});},
    onTranscript:text=>{this.send({type:'text',stream:this.stream,text});},
-   onFailure:status=>{this.failure=true;this.report(status);speech.health.refresh();},
+   onFailure:status=>{this.failure=true;this.report(status);},
    onRecovery:()=>{this.failure=false;this.settle();},
-   onDisconnect:speech.disconnected,
+   onDisconnect:speech.disconnected,leased,
   });
   this.stopHealth=speech.health.subscribe(()=>this.settle());
   this.opening=this.open();
@@ -66,7 +66,7 @@ export class LiveSpeechStream {
   this.send({type:'status',stream:this.stream,status});
  }
  private settle(){
-  const {available}=this.speech.health;
+  const available=this.connection.connected||this.speech.health.available;
   if(this.stopListening&&!this.failure&&available!==undefined)this.report(available?'ready':'unavailable');
  }
 
@@ -82,7 +82,7 @@ export class LiveSpeechStream {
    const detector=await SileroSpeechDetector.create();
    if(this.lifetime.signal.aborted)return;
    const gate=new SpeechGate(detector,
-    pcm=>this.leased()&&this.connection.append(pcm),()=>{if(this.leased())this.connection.commit();});
+    pcm=>this.connection.append(pcm),()=>this.connection.commit());
    const stopTap=this.tap!.subscribe(frame=>gate.write(frame.pcm),()=>retry('overloaded'));
    const idle=setInterval(()=>gate.idle(),200).unref();
    this.stopListening=()=>{clearInterval(idle);stopTap();gate.close();};
