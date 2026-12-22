@@ -31,17 +31,18 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 ## Phase 1: make Flock node-aware, still on one host
 
 **Control**
-- Add a `Media Node` DocType: name, signaling URL, private URL, secret hash, status (`Pending`, `Active`, `Draining`, `Retired`), last heartbeat, load, release.
+- Add a `Media Node` DocType: name, signaling URL, status (`Active`, `Draining`, `Retired`), last heartbeat, load, release. The secret hash and `Pending` come with node secrets.
 - Add an internal `node-heartbeat` call that reports load and release, and returns the node's status.
-- Add a node field to `Session`, set when the session is created. Pick the `Active` node with a recent heartbeat and the least load. With no node available, refuse with `media_capacity`.
-- Return `signaling_url` from `issue-grant`.
+- Add a node field to `Session`, set when its first grant is issued. Pick the `Active` node with a recent heartbeat and the least load. With no node available, refuse with `media_capacity`.
+- Return `signaling_url` from `issue-grant`. `FLOCK_MEDIA_NODES=1` turns placement on; without it, grants stay as they are and any gateway may run a session.
 - When the assigned node is no longer available, choose another as soon as its leases have expired.
 - Accept a node's own secret, and refuse session calls from a node that is not assigned to the session. Accept the fleet secret until every node has its own.
 
 **Gateway**
 - Add an API-only mode that starts no media Workers, and serves `/v1/*`.
 - Run transcription and recording maintenance and recording usage only in that mode. `webhook-claim` already skips rows another caller has locked, and `pending` is already limited to the caller's sessions.
-- On `Draining`, take no new sessions and keep the current ones.
+- Carry role changes and lobby decisions made through the API gateway to the node that runs the session. Today only the gateway that receives the request tells its clients.
+- Draining needs no gateway code: Control stops naming the node in new grants.
 
 **Finch and Suite**
 - Finch: let `freshGrant` return a signaling URL, and use it when reconnecting. Today it always reconnects to the first URL.
@@ -59,7 +60,7 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 3. `tern`: package what `scripts/turn-host.sh` does today as systemd units, with TLS on 443.
 4. Bind Control's internal API to the private address, and refuse to start it on a public one.
 5. Make Control installable by Pilot: declare its Frappe version range, and declare the internal API, API gateway, recorder and transcription workers as Pilot app processes. Flock pins a Frappe 17 development revision, and Central's nightly image tracks `develop`, so run the Control tests against the revision in that image before using it.
-6. Support Ubuntu 26.04 for Control, because Central's Frappe images are built on it. Media and Tern Nodes can use Central's plain 24.04 image, which the installer is already tested on.
+6. Test the installer on Ubuntu 26.04 in CI. Central's Frappe images are built on it, and production already runs on it, but CI covers only 24.04. Media and Tern Nodes can use Central's plain 24.04 image.
 
 **Done when** three clean machines installed by role carry a call, including one relayed participant, captions, a transcript and a recording.
 
