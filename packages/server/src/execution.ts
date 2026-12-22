@@ -703,20 +703,6 @@ export class ExecutionPool{
    }
   }));
  }
- private cachedRtpCapabilities?:Promise<mediasoup.types.RtpCapabilities|undefined>;
- rtpCapabilities(){
-  if(this.cachedRtpCapabilities)return this.cachedRtpCapabilities;
-  const slot=this.slots.find(s=>s.state==='live'&&!s.worker.closed);
-  if(!slot)return Promise.resolve(undefined);
-  const pending=(async()=>{
-   const router=await slot.worker.createRouter({mediaCodecs:routerCodecs});
-   try{return router.rtpCapabilities;}
-   finally{router.close();}
-  })();
-  this.cachedRtpCapabilities=pending;
-  void pending.catch(()=>{if(this.cachedRtpCapabilities===pending)this.cachedRtpCapabilities=undefined;});
-  return pending;
- }
  async close(){
   this.closing=true;
   this.supervisorEpoch++;

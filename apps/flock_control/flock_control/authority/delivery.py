@@ -4,6 +4,8 @@ ENFORCEMENT_TOPICS = (
     'remove_participant', 'ban_subject', 'end_room', 'end_session', 'spotlight', 'close_endpoint',
 )
 
+NOTICE_TOPICS = ('role_changed', 'lobby_changed')
+
 NO_DELIVERY_TOPICS = (
     'issue_grant', 'consume_grant', 'admit', 'release_connection', 'ensure_session',
     'ensure_room', 'lobby_decision', 'set_role', 'approve_member',

@@ -1,0 +1,120 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { generateRouterRtpCapabilities } from 'mediasoup/ortc';
+import { AuthError } from './auth.js';
+import { routerCodecs } from './execution.js';
+import { repoRoot } from './paths.js';
+import type { openStore } from './store.js';
+
+type Store = Pick<ReturnType<typeof openStore>, 'call'>;
+type Artifact = { attempt: string; bytes: number; state: string; duration_ms: number };
+
+const BACKEND_POSTS = new Map([
+  ['/v1/grants', 'issue-grant'],
+  ['/v1/webhooks', 'webhook-configure'],
+  ['/v1/rooms/ensure', 'ensure-room'],
+  ['/v1/rooms/policy', 'room-policy'],
+  ['/v1/rooms/manage', 'room-manage'],
+  ['/v1/sessions/ensure', 'ensure-session'],
+  ['/v1/sessions/get', 'get-session'],
+  ['/v1/sessions/end', 'end-session'],
+  ['/v1/moderation', 'moderate'],
+]);
+
+export function etagMatches(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  return (Array.isArray(header) ? header.join(",") : header).split(",").some((p) => { const t = p.trim(); return t === "*" || t === etag || t === `W/${etag}`; });
+}
+
+async function readJson(req: IncomingMessage, limit: number) {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > limit) throw new AuthError('invalid_request', 'Body too large');
+  }
+  return JSON.parse(body);
+}
+
+async function sendRecording(res: ServerResponse, capture: string, artifact: Artifact) {
+  const path = resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings', capture, artifact.attempt + '.mp4');
+  const stream = createReadStream(path);
+  await new Promise<void>((opened, reject) => {
+    stream.once('open', () => opened());
+    stream.once('error', reject);
+  });
+  res.setHeader('Content-Type', 'video/mp4');
+  res.setHeader('Content-Disposition', 'attachment; filename="Recording.mp4"');
+  res.setHeader('Content-Length', artifact.bytes);
+  res.setHeader('X-Flock-Recording-State', artifact.state);
+  res.setHeader('X-Flock-Recording-Duration-Ms', artifact.duration_ms);
+  await pipeline(stream, res).catch(() => {});
+}
+
+let capabilities: { body: string; etag: string } | undefined;
+export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
+  if (req.method !== 'GET' || req.url !== '/v1/rtp-capabilities') return false;
+  if (!capabilities) {
+    const body = JSON.stringify(generateRouterRtpCapabilities(routerCodecs));
+    capabilities = { body, etag: `"${createHash('sha256').update(body).digest('base64url')}"` };
+  }
+  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('ETag', capabilities.etag);
+  if (etagMatches(req.headers['if-none-match'], capabilities.etag)) {
+    res.statusCode = 304;
+    res.end();
+  } else res.end(capabilities.body);
+  return true;
+}
+
+export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
+  async function post(req: IncomingMessage, res: ServerResponse, path: string) {
+    const authorization = { backend_authorization: req.headers.authorization };
+    const method = BACKEND_POSTS.get(path);
+    if (method) {
+      const result = await store.call(method, { ...authorization, request: await readJson(req, 8192) });
+      if (method === 'room-manage') onManaged();
+      res.end(JSON.stringify(result));
+      return true;
+    }
+    const provisioning = path.match(/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|limits|ping)$/);
+    if (provisioning) {
+      res.setHeader('Cache-Control', 'no-store');
+      const request = await readJson(req, 4096);
+      res.end(JSON.stringify(await store.call('provisioning-' + provisioning[1], { provisioner_authorization: req.headers.authorization, request })));
+      return true;
+    }
+    const recording = path.match(/^\/v1\/recording\/(artifact|ack|delete|delivery-status|content-share)$/);
+    if (recording) {
+      const request = await readJson(req, 8192);
+      const result = await store.call<Artifact>('recording-' + recording[1], { ...authorization, request });
+      res.setHeader('Cache-Control', 'no-store');
+      if (recording[1] === 'artifact') await sendRecording(res, request.capture, result);
+      else res.end(JSON.stringify(result));
+      return true;
+    }
+    const transcription = path.match(/^\/v1\/transcription\/(artifact|ack)$/);
+    if (transcription) {
+      const request = await readJson(req, 2048);
+      const result = await store.call('transcription-' + transcription[1], { ...authorization, request });
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify(result));
+      return true;
+    }
+    return false;
+  }
+
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (req.method === 'POST') return post(req, res, path);
+    if (req.method !== 'GET') return false;
+    const authorization = { backend_authorization: req.headers.authorization };
+    const operation = path.match(/^\/v1\/operations\/([^/]+)$/);
+    const room = path.match(/^\/v1\/projects\/([^/]+)\/rooms\/([^/]+)$/);
+    if (operation) res.end(JSON.stringify(await store.call('operation', { ...authorization, operation_id: operation[1] })));
+    else if (room) res.end(JSON.stringify(await store.call('room', { ...authorization, project: room[1], room: room[2] })));
+    else return false;
+    return true;
+  };
+}

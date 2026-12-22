@@ -4,10 +4,11 @@ import hashlib
 import json
 import time
 import uuid
+from contextlib import suppress
 import frappe
 from frappe.utils import get_datetime
 from . import sessions, endpoints
-from .operations import ControlError, digest, execute_fast
+from .operations import ControlError, digest, execute_fast, insert
 
 ROLES = ('host', 'cohost', 'member', 'guest')
 WAITING_EXPIRY_GRACE_SECONDS = 3600
@@ -129,7 +130,7 @@ def enter(b):
             save(claims['project'], claims['room'], state)
             from .webhooks import participant
             participant(dict(claims,presence=state['entries'][key]['presence']),'lobby_waiting')
-    return dict(status=selected, role=role(claims,state), expires_at=claims['exp'])
+    return dict(status=selected, role=role(claims,state), session=claims['session'], expires_at=claims['exp'])
 
 def actor(b):
     cid = b.get('connection')
@@ -139,6 +140,15 @@ def actor(b):
     state = load(claims['project'], claims['room'])
     require_admitted(claims, state=state)
     return claims, state
+
+def notify(claims, topic, operation_id, subject=None):
+    """Tell the gateway running the Session, whichever gateway took the request.
+    Call only when the operation first runs: a replay after retention must stay silent."""
+    project, operation = claims['project'], digest([claims['project'], operation_id])
+    insert('Outbox', digest([operation, 'notice']), ignore_links=True, project=project, operation=operation, topic=topic,
+        session_id=claims['session'], payload=json.dumps(dict(reason=topic, project=project, room=claims['room'],
+            session=claims['session'], subject=subject, assignments={})))
+
 
 def snapshot(b):
     claims, state = actor(b)
@@ -178,6 +188,7 @@ def decide(b):
             if b['decision']=='admit' and current['role']!='guest' and current['subject'] not in state['approved']: state['approved'].append(current['subject'])
             if b['decision']=='deny' and current['role']!='guest' and current['subject'] not in state['denied']: state['denied'].append(current['subject'])
         save(claims['project'],claims['room'],state)
+        notify(claims, 'lobby_changed', b['operation_id'])
         return dict(accepted=True)
     fence()
     return execute_fast(claims['project'], b['operation_id'], dict(kind='lobby_decision',payload=b), apply)
@@ -190,8 +201,10 @@ def set_role(b):
     def apply():
         state['roles'][target]=selected
         save(claims['project'],claims['room'],state)
+        notify(claims, 'role_changed', b['operation_id'], target)
         return dict(subject=target,role=selected)
-    return execute_fast(claims['project'],b['operation_id'],dict(kind='set_role',payload=b),apply)
+    result = execute_fast(claims['project'],b['operation_id'],dict(kind='set_role',payload=b),apply)
+    return dict(result, current=state['roles'][target])
 
 def approve(b):
     claims, state = actor(b)
@@ -204,6 +217,7 @@ def approve(b):
     def apply():
         if target not in state['approved']: state['approved'].append(target)
         save(claims['project'], claims['room'], state)
+        notify(claims, 'lobby_changed', b['operation_id'])
         return dict(subject=target, approved=True)
     return execute_fast(claims['project'],b['operation_id'],dict(kind='approve_member',payload=b),apply)
 
@@ -226,7 +240,11 @@ def moderate(b):
     claims, state = actor(b)
     if role(claims,state) not in ('host','cohost') or state['roles'].get(b.get('subject')) in ('host','cohost'): raise ControlError('action_denied')
     if b.get('kind') not in ('remove_participant','ban_subject'): raise ControlError('invalid_request')
-    return enforcement.moderate(claims['project'],dict(kind=b['kind'],room=claims['room'],session=claims['session'],subject=b['subject'],operation_id=b['operation_id']))
+    replayed = frappe.db.exists('Operation', digest([claims['project'], b['operation_id']]))
+    result = enforcement.moderate(claims['project'],dict(kind=b['kind'],room=claims['room'],session=claims['session'],subject=b['subject'],operation_id=b['operation_id']))
+    if not replayed:
+        with suppress(frappe.DuplicateEntryError): notify(claims, 'lobby_changed', b['operation_id'])
+    return result
 
 
 def policy(project, b):
