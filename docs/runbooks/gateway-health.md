@@ -37,4 +37,18 @@ This runbook maps gateway `/health` states and Prometheus `/metrics` gauges to o
   - A recording row failed attempt/artifact cleanup 5 consecutive ticks (`MAX_GC_FAILURES`) due to a non-contention error (corrupt JSON metadata, filesystem permission error, or unremovable artifact directory) and was moved to `attempt_gc = 2` or `cleaned = 2` so it cannot starve other recordings.
   - Inspect quarantined rows (`SELECT capture, run, outcome, cleaned, attempt_gc, gc_failures, retained, source_bytes FROM jb_recording WHERE attempt_gc = 2 OR cleaned = 2`), check the corresponding directory under `$FLOCK_DATA_DIR/recordings/<capture>` and Control stderr logs (`Recording attempt GC error` / `Recording cleanup error`), fix or remove the bad files/metadata, then release quarantine (`UPDATE jb_recording SET attempt_gc = IF(attempt_gc = 2, 0, attempt_gc), cleaned = IF(cleaned = 2, 0, cleaned), gc_failures = 0 WHERE run = '<run>'`) so the next `recording-maintain` tick completes cleanup and reclaims quota.
 
+## Connection Log Events
+
+One JSON line per event, keyed by `connection`. `transport` is `send`, `recv`, `recv-audio` or `recv-video`. See [ADR 0060](../adr/0060-connection-diagnostics.md).
+
+| `event` | Meaning |
+|---|---|
+| `connection_leave`, `signaling_recovery_start` | When a socket closed, `code`, `closed_by` (`client`, `gateway`, or `lost` for a drop without a close message) and `cause` say why. Gateway causes: `slow_consumer_buffer`, `slow_consumer_queue`, `ping_timeout`, `internal_error`. |
+| `media_gap_start`, `media_gap_end` | An unmuted microphone or camera sent nothing for 1.5 s or more. `gap_ms` is the full gap. Everyone receiving this participant is affected. |
+| `media_loss` | A published stream is losing packets on its way to the gateway: `source`, `loss_percent`, `score` (10 is best). |
+| `media_disconnected`, `media_reconnected` | ICE lost the transport, then recovered after `down_ms`. |
+| `media_path_changed` | The client moved to another address or protocol, for example from Wi-Fi to mobile data. |
+| `media_transport_replaced` | The client rebuilt this transport. |
+| `media_dtls_failed` | The media encryption handshake failed. |
+
 For transmit queue drops on single-queue Linux hosts, see [single-queue egress](single-queue-egress.md).

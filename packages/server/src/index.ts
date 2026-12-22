@@ -21,6 +21,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { repoRoot } from "./paths.js";
 import { createHash, randomUUID } from "node:crypto";
+import {CloseCauses, MediaGapDetector, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
 import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, signalingGraceMs, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
 import {decodeRawData} from "./ws-data.js";
 import type {MeteringSample} from "./metering/types.js";
@@ -125,6 +126,7 @@ type Peer = {
   signaling?: SignalingContinuity;
   grant: Grant;
   transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation }>;
+  transportSlots: Set<string>;
   producers: Map<string, mediasoup.types.Producer>;
   consumers: Map<string, mediasoup.types.Consumer>;
   timer?: NodeJS.Timeout;
@@ -414,8 +416,9 @@ export async function start(
   let closing: Promise<void> | undefined;
   const resumable = new Map<string, {peer: Peer; room: Room}>();
   const socketSignaling = new WeakMap<WebSocket, SignalingContinuity>();
-  const connectionLog = (event: string, peer: Peer, reason?: string) =>
-    console.info(JSON.stringify({event, connection: peer.grant.connection, reason}));
+  const closeCauses = new CloseCauses<WebSocket>();
+  const connectionLog = (event: string, peer: Peer, reason?: string, fields?: DiagnosticFields) =>
+    console.info(JSON.stringify({event, connection: peer.grant.connection, reason, ...fields}));
   const send = (ws: WebSocket, message: SignalMessage) => {
     const signaling = socketSignaling.get(ws);
     if (!signaling && ws.readyState !== WebSocket.OPEN) return;
@@ -433,7 +436,7 @@ export async function start(
   };
   function sendFrame(ws: WebSocket, encoded: string) {
     if (ws.readyState !== WebSocket.OPEN) return;
-    if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
+    if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {closeCauses.record(ws,"slow_consumer_buffer");ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
     ws.send(encoded);
   };
   const dailyEligible=(p:Peer)=>(p.ws.readyState===WebSocket.OPEN || !!p.signaling) && p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
@@ -644,10 +647,10 @@ export async function start(
     }
     reconcileActiveSpeakers(room);
   }
-  function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false, reason = "leave") {
+  function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false, reason = "leave", closeFields?: DiagnosticFields) {
     if (!room.peers.delete(peer)) return;
     if (room.peersByConnection.get(peer.grant.connection) === peer) room.peersByConnection.delete(peer.grant.connection);
-    connectionLog("connection_leave", peer, reason);
+    connectionLog("connection_leave", peer, reason, closeFields);
     if (peer.signaling) {
       if (peer.signaling.timer) connectionLog("signaling_recovery_end", peer, reason);
       clearTimeout(peer.signaling.timer);
@@ -1124,7 +1127,7 @@ export async function start(
   const wsPingTimer = wsPingMs > 0 ? setInterval(() => {
     for (const client of wss.clients) {
       if (client.readyState !== WebSocket.OPEN) continue;
-      if (socketAlive.get(client) === false) { client.terminate(); continue; }
+      if (socketAlive.get(client) === false) { closeCauses.record(client, "ping_timeout"); client.terminate(); continue; }
       socketAlive.set(client, false);
       client.ping();
     }
@@ -1344,7 +1347,15 @@ export async function start(
         appData: {participant: true},
       });
       try{if(direction==='send'&&maxIncomingBitrate>0)await t.setMaxIncomingBitrate(maxIncomingBitrate);await deadlines(t,targetPeer.authority,targetPeer.shard.lease);}catch(error){t.close();throw error;}
-      meter.track(t, {project:targetPeer.grant.project,connection:targetPeer.grant.connection,execution_generation:targetPeer.shard.generation,jti:targetPeer.grant.jti,exp:targetPeer.grant.exp});
+      const slot = receiveKind ? `${direction}-${receiveKind}` : direction;
+      const logMedia = (event: string, fields: DiagnosticFields) => connectionLog(event, targetPeer, undefined, {transport: slot, ...fields});
+      if (targetPeer.transportSlots.has(slot)) logMedia('media_transport_replaced', {});
+      targetPeer.transportSlots.add(slot);
+      watchTransport(t, logMedia);
+      const gaps = direction === 'send' ? new MediaGapDetector(logMedia) : undefined;
+      const mediaExpected = () => [...targetPeer.producers.values()].some(p => !p.closed && !p.paused && p.appData.source !== 'screen');
+      meter.track(t, {project:targetPeer.grant.project,connection:targetPeer.grant.connection,execution_generation:targetPeer.shard.generation,jti:targetPeer.grant.jti,exp:targetPeer.grant.exp},
+        gaps && (stats => gaps.observe(stats.rtpBytesReceived, mediaExpected(), performance.now())));
       targetPeer.transports.set(t.id, {
         transport: t,
         direction,
@@ -1361,7 +1372,7 @@ export async function start(
     };
     ws.on("message", (raw) => {
       if ((peer && (peer.ws !== ws || peer.signaling?.rebinding)) || ws.readyState !== WebSocket.OPEN) return;
-      if(++queued>64){ws.close(4008,"slow_consumer");return;}
+      if(++queued>64){closeCauses.record(ws,"slow_consumer_queue");ws.close(4008,"slow_consumer");return;}
       queue = queue
         .then(async () => {
           let id: unknown;
@@ -1562,6 +1573,7 @@ export async function start(
                   authority: bootMs() + (g.exp * 1000 - Date.now()) - 100,
                   grant: g,
                   transports: new Map(),
+                  transportSlots: new Set(),
                   producers: new Map(),
                   consumers: new Map(),
                   codecNegotiation, receiveVideoCodecs,
@@ -1894,6 +1906,8 @@ export async function start(
                   if (ingress) cameraIngress.set(p, ingress);
                   meter.mediaActive(peer.grant.connection);
                   registerProducer(room, peer, p);
+                  const publisher = peer;
+                  watchLoss(p, String(p.appData.source), (event, fields) => connectionLog(event, publisher, undefined, fields));
                   const publicationRoom=room;
                   p.observer.on('close',()=>{if(p.kind==='audio'){publicationRoom.captions.reconcile();publicationRoom.transcription.reconcile();}publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
                   if(p.kind==='audio'){
@@ -2187,9 +2201,9 @@ export async function start(
             });
           }
         })
-        .catch(() => ws.close(1011)).finally(()=>{queued--;});
+        .catch(() => {closeCauses.record(ws,"internal_error");ws.close(1011);}).finally(()=>{queued--;});
     });
-    ws.on("close", (code) => {
+    ws.on("close", (code, closeReason) => {
       admissionAbort.abort();
       clearTimeout(authDeadline);clearTimeout(lobbyTimer);
       ownCleanup(queue.finally(() => {
@@ -2201,10 +2215,11 @@ export async function start(
         const current = peer, currentRoom = room;
         if (!current || !currentRoom || current.ws !== ws || !currentRoom.peers.has(current)) return;
         const signaling = current.signaling;
+        const closeFields = closeCauses.describe(ws, code, closeReason.toString());
         if (!closing && signaling && ![4003, 4008].includes(code) && bootMs() < current.authority) {
-          connectionLog("signaling_recovery_start", current, String(code));
+          connectionLog("signaling_recovery_start", current, String(code), closeFields);
           signaling.timer = setTimeout(() => cleanup(current, currentRoom, false, true, "signal_timeout"), signalingGraceMs);
-        } else cleanup(current, currentRoom, false, true, "signal_closed");
+        } else cleanup(current, currentRoom, false, true, "signal_closed", closeFields);
       }));
     });
     ws.on("error", () => {});
