@@ -215,4 +215,4 @@ def inspect_grant(b):
         raise ControlError('scope_mismatch')
     from .endpoints import require_open
     require_open(claims['project'], claims['session'], claims['subject'], claims['endpoint'])
-    return dict(session=claims['session'], incarnation=claims['incarnation'], connection=claims['connection'])
+    return dict(session=claims['session'], incarnation=claims['incarnation'], connection=claims['connection'], subject=claims['subject'])

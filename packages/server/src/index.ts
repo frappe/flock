@@ -334,7 +334,7 @@ export async function start(
   };
   const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData}>();
   const nativeClosures = new Map<string,{createdAt:number;finalize:()=>Promise<void>}>();
-  const attachments = new Set<{connection:string;project:string;room:string;session:string;shard:ExecutionShard;revoked:boolean}>();
+  const attachments = new Set<{connection:string;subject:string;project:string;room:string;session:string;shard:ExecutionShard;revoked:boolean}>();
   const cleanupTasks = new Set<Promise<unknown>>();
   const ownCleanup = (task:Promise<unknown>) => {
     cleanupTasks.add(task);void task.then(()=>cleanupTasks.delete(task),()=>cleanupTasks.delete(task));
@@ -775,7 +775,7 @@ export async function start(
             continue;
           }
           if(row.payload.role&&row.payload.subject)applyRole(room,row.payload.subject,row.payload.role);
-          if(row.payload.reason==='role_changed'&&[...attachments].some(pending=>pending.project===row.payload.project&&pending.session===row.payload.session))continue;
+          if(row.payload.reason==='role_changed'&&[...attachments].some(pending=>pending.project===row.payload.project&&pending.session===row.payload.session&&pending.subject===row.payload.subject))continue;
           notifyLobby(row.payload.project,row.payload.room);
           wakeLobbyWaiters(row.payload.project,row.payload.room);
           await store.call('receipt',{id:row.id,project:row.payload.project,generation:[...room.shards][0]?.generation??'lobby'});
@@ -1363,12 +1363,12 @@ export async function start(
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
                 try{
-                  const selected=await store.call<{session:string;connection:string}>('inspect-grant',b);
+                  const selected=await store.call<{session:string;connection:string;subject:string}>('inspect-grant',b);
                   const mapped=rooms.get(admissionKey);
                   if(mapped && mapped.session!==selected.session)throw new AuthError('room_busy','Prior call cleanup is still in progress');
                   home=await pool.reserve(b.project,selected.session);
                   if(!selected.connection)throw new AuthError('unsupported_protocol','Control must identify pending attachments');
-                  attachment={connection:selected.connection,project:b.project,room:b.room,session:selected.session,shard:home.shard,revoked:false};
+                  attachment={connection:selected.connection,subject:selected.subject,project:b.project,room:b.room,session:selected.session,shard:home.shard,revoked:false};
                   attachments.add(attachment);
                 }catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID(), turn_requested: turn.health().status === "ready" }, timing=>{scaleTiming.admit=timing;});
