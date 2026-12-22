@@ -4,7 +4,8 @@ from uuid import uuid4
 
 import frappe
 import pytest
-from redis.exceptions import TimeoutError as RedisTimeout
+from redis.client import Pipeline
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeout
 
 from flock_control.authority import sessions
 from flock_control.authority.operations import ControlError
@@ -265,6 +266,13 @@ def test_recorder_sees_only_its_sessions_newest_content_share(session, monkeypat
     assert recording.dispatch('attach', grant)['content_share'] == card
     tell(4, None)
     assert recording.dispatch('verify', grant)['content_share'] == card
+    with monkeypatch.context() as broken:
+        broken.setattr(Pipeline, 'execute', Mock(side_effect=RedisConnectionError))
+        with pytest.raises(ControlError, match='control_unavailable'):
+            tell(6, None)
+    renamed = dict(card, title='Plan 2')
+    tell(5, renamed)
+    assert recording.dispatch('verify', grant)['content_share'] == renamed
     tell(6, None)
     assert recording.dispatch('verify', grant)['content_share'] is None
     with pytest.raises(ControlError, match='not_found'):
@@ -317,6 +325,6 @@ def test_a_content_share_removed_during_an_older_update_stays_removed(storm_room
     assert [status for status, _ in run_concurrent([older, newer])] == ['ok', 'ok']
     connect()
     try:
-        assert recording._cached('content_share:' + session) is None
+        assert recording._content_share(session) is None
     finally:
         frappe.destroy()

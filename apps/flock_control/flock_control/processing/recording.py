@@ -385,13 +385,13 @@ def dispatch(action, body):
             frappe.db.sql('update jb_recording set attached=1 where run=%s', run.id)
             runs._audit(run, 'recorder_attached', now)
         return dict(**runs._view(run, now), capture=row.id, project=row.project, room=row.room, session=run.session,
-                    content_share=_cached('content_share:' + run.session))
+                    content_share=_content_share(run.session))
     return _worker(action, body, now)
 
 
-def _cached(key):
+def _content_share(session):
     with suppress(RedisError):
-        return frappe.cache.get_value(key, expires=True, use_local_cache=False)
+        return json.loads(frappe.cache.get(frappe.cache.make_key('content_share:' + session)) or 'null')
     return None
 
 
@@ -411,8 +411,10 @@ def _set_content_share(project, body):
     newest = frappe.cache.make_key('content_share_sequence:' + session)
     try:
         if sequence >= int(frappe.cache.get(newest) or 0):
-            frappe.cache.set(newest, sequence, ex=CONTENT_SHARE_SEQUENCE_TTL_S)
-            frappe.cache.set_value('content_share:' + session, share, expires_in_sec=CONTENT_SHARE_TTL_S)
+            write = frappe.cache.pipeline(transaction=True)
+            write.set(newest, sequence, ex=CONTENT_SHARE_SEQUENCE_TTL_S)
+            write.set(frappe.cache.make_key('content_share:' + session), json.dumps(share), ex=CONTENT_SHARE_TTL_S)
+            write.execute()
     except RedisError as error:
         raise ControlError('control_unavailable') from error
     return dict(ok=True)
