@@ -1,6 +1,6 @@
 # Multi-node deployment plan
 
-How hosted Flock moves from one host to one Control site with separate Media Nodes and Tern Nodes. The decisions and their reasons are in [ADR 0062](../adr/0062-control-and-media-nodes.md).
+How hosted Flock moves from one host to one Control site with separate Media Nodes and Tern Nodes. The decisions and their reasons are in [ADR 0063](../adr/0063-control-and-media-nodes.md).
 
 ```text
 Suite backend ──HTTPS──► API gateway ─┐

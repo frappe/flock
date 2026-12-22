@@ -191,4 +191,4 @@ For what each `/health` field means, see the [gateway health runbook](runbooks/g
 - With `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN without passing on client addresses, so nginx's logs and `X-Forwarded-For`, and coturn for TLS clients on 443, see every client as `127.0.0.1`.
 - Setting `TURN_LISTEN_IP` or `RTC_LISTEN_IP` to one address instead of `0.0.0.0` breaks TURN over TLS on 443.
 - Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
-- One host only. There is no failover. Separate media nodes are planned; see [ADR 0062](adr/0062-control-and-media-nodes.md).
+- One host only. There is no failover. Separate media nodes are planned; see [ADR 0063](adr/0063-control-and-media-nodes.md).
