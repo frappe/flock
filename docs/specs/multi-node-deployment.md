@@ -58,25 +58,25 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 2. `media`: gateway, Workers and caption workers. Takes the Control URL, node name and node secret; installs no MariaDB, Redis or Python app.
 3. `tern`: package what `scripts/turn-host.sh` does today as systemd units, with TLS on 443.
 4. Bind Control's internal API to the private address, and refuse to start it on a public one.
-5. Make Control installable by Pilot: declare its Frappe version range, and declare the internal API, API gateway, recorder and transcription workers as Pilot app processes. Check first that Flock runs on a Frappe release Pilot supports, because Flock pins its own Frappe revision today.
-6. Support Ubuntu 26.04, the base image other FC v2 services use on Atlas. The installer is tested only on 24.04.
+5. Make Control installable by Pilot: declare its Frappe version range, and declare the internal API, API gateway, recorder and transcription workers as Pilot app processes. Flock pins a Frappe 17 development revision, and Central's nightly image tracks `develop`, so run the Control tests against the revision in that image before using it.
+6. Support the Ubuntu release in Central's images. The installer is tested only on 24.04; Central's docs name 24.04 and Cargo's name 26.04, so check on a real server.
 
 **Done when** three clean machines installed by role carry a call, including one relayed participant, captions, a transcript and a recording.
 
-## Phase 3: move production to Atlas
+## Phase 3: move production to Frappe Cloud
 
 **Set up**
-1. Get a tenant for Flock and an API token limited to it.
-2. Create four VMs by hand: one Control, two Media Nodes, one Tern Node. Give Media and Tern Nodes a public IPv4 each. Add a placement rule that keeps the Media Nodes on different hosts.
+1. Create a Flock team in Central and an API key with only `Servers: Write`. Keys last at most a year, so record who renews it.
+2. Create four servers in Central: Control from the nightly Frappe image, and two Media Nodes and one Tern Node from the Ubuntu image. Give Media and Tern Nodes a public IPv4 each. Turn on termination protection and turn off idle sleep. Ask Atlas to keep the Media Nodes on different hosts.
 3. Set the firewalls:
 
-| VM | Open to everyone | Open to Flock's private network |
+| Server | Open to everyone | Open to Flock's private network |
 |---|---|---|
 | Control | TCP 80 and 443 | Internal API from Media Nodes |
 | Media Node | TCP 80 and 443; UDP and TCP media ports | Recorder connections from Control |
 | Tern Node | TCP 80 and 443; TURN port over UDP and TCP; UDP relay range | Health endpoint from Media Nodes |
 
-4. Set each VM's throughput limit well above expected traffic, since Atlas drops the excess.
+4. Check that each server's throughput limit is well above expected traffic, since Atlas drops the excess.
 5. Give each node a DNS name under `flock.frappe.cloud` and its own certificate.
 6. Test with a separate project: a call with captions, a transcript and a recording, then a drain and a killed node.
 
@@ -91,12 +91,12 @@ Start with 4 vCPU and 8 GB for Control and Media Nodes, and 2 vCPU and 4 GB for 
 
 **Roll back** by pointing DNS at the old host and starting it. Anything written after the cutover is lost, so decide within the first hours. Keep the old host for two weeks.
 
-**Done when** production has run on Atlas for two weeks and the old host is gone.
+**Done when** production has run on Frappe Cloud for two weeks and the old host is gone.
 
 ## Phase 4: manage nodes from Control
 
-1. Add an Atlas client that creates, reads and deletes VMs and sets their firewalls. Cargo's `atlas_client.py` is the model.
-2. Create a node from Desk: VM, address, DNS, certificate, install, health check, then `Active`. Record each step so a failed one can be retried without creating a second VM.
+1. Add a Central client that creates, reads and terminates servers and sets their firewalls, using the team's API key. Server actions run in the background, so poll each one until it finishes.
+2. Create a node from Desk: server, address, DNS, certificate, install, health check, then `Active`. Record each step so a failed one can be retried without creating a second server. Reusing the same `request_key` makes Central return the first server instead of creating another.
 3. Retire a node: drain, wait for its sessions to end, deliver its usage, then delete it.
 4. Upgrade node by node: drain, upgrade, check, reactivate. Stop at the first failure.
 
@@ -117,7 +117,7 @@ Not needed for Suite, in likely order:
 | Question | Who | Blocks |
 |---|---|---|
 | Where do off-host backups and the backup key go? | Flock | Phase 0 |
-| Does Flock run on a Frappe release Pilot supports? | Flock | Phase 2 |
-| Who issues and renews Flock's Atlas token, and which tenant is it for? Cargo's token lasts a year. | Atlas, Central | Phase 3 |
-| Which region has spare public IPv4 addresses? | Atlas | Phase 3 |
-| Can Flock's VMs be kept from being moved to another host during calls? | Atlas | Phase 3 |
+| Do Flock's Control tests pass on the Frappe revision in the nightly image? | Flock | Phase 2 |
+| Are public IPv4 and firewalls turned on for the Flock team, and what does an IPv4 cost? Both are behind Central feature flags. | Central | Phase 3 |
+| Can the two Media Nodes be kept on different hosts, and what throughput limit does each size get? | Atlas | Phase 3 |
+| Can Flock's servers be kept from being moved to another host during calls? | Atlas | Phase 3 |
