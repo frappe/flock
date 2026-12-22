@@ -214,7 +214,7 @@ log 'Installing system packages'
 packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
 [[ -z "${FLOCK_DOMAIN:-}" ]] || packages+=(nginx libnginx-mod-stream certbot)
 [[ "${FLOCK_RECORDING:-0}" != 1 ]] || packages+=(ffmpeg)
-DEBIAN_FRONTEND=noninteractive apt-get update -qq
+DEBIAN_FRONTEND=noninteractive timeout 900 apt-get update -qq || die 'could not refresh the package lists within 15 minutes; run this again'
 DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-recommends --download-only "${packages[@]}" >/dev/null ||
   die 'could not download the system packages within 15 minutes; run this again'
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
