@@ -14,6 +14,7 @@ All three packages share one version. Every push to `main` that changes them pub
 
 ## Consequences
 
-- Publishing needs an `NPM_TOKEN` repository secret with publish rights on `@frappe`. Without it the publish workflow skips with a notice.
+- Publishing uses npm trusted publishing (OIDC), so no npm token is stored. Each package on npm must list the GitHub Actions publisher `frappe/flock`, workflow `sdk-publish.yml`, with both `npm publish` and `npm dist-tag` allowed. Renaming the workflow file breaks publishing until npm is updated.
+- Moving `alpha` with OIDC needs npm 11.21.0 or later, so the workflow installs a pinned npm instead of the one bundled with Node.
 - A stable release changes the base version and the tag by hand; the workflow only produces alphas.
 - Apps that installed the earlier `finch-core-0.1.0.tgz` tarballs must switch their imports to the new names.
