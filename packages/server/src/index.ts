@@ -53,6 +53,7 @@ const HTTP_429_CODES = new Set([
   "project_turn_limit",
   "project_budget_exceeded",
   "project_recording_limit",
+  "project_speech_limit",
 ]);
 const HTTP_503_CODES = new Set([
   "control_unavailable",

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import frappe
 
-from flock_control.authority import sessions, webhooks
+from flock_control.authority import limits, sessions, webhooks
 from flock_control.authority.operations import ControlError, digest
 from flock_control.processing import audio
 from flock_control.processing import runs
@@ -170,6 +170,8 @@ def _start(body, now):
     scope = digest([project, room, 'source_capture'])
     if _row('select id from jb_processing_run where active_scope=%s', scope):
         raise ControlError('capture_busy')
+    if transcribe and limits.speech_exhausted(project):
+        raise ControlError('project_speech_limit')
     totals = frappe.db.sql("""select project,sum(ended is null) active,
         sum(if(ended is null,allowance,bytes)) reserved
         from jb_capture where transcribe=1 and (ended is null or bytes>0) group by project""", as_dict=True)

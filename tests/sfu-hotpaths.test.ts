@@ -105,7 +105,7 @@ test('createProducerStatsCache retains native ownership past caller timeouts and
 test('httpStatusForErrorCode maps limits and capacity codes while preserving 403 defaults', () => {
   assert.equal(httpStatusForErrorCode('not_found'), 404);
   assert.equal(httpStatusForErrorCode('e2ee_unsupported'), 422);
-  for (const code of ['project_room_limit', 'project_connection_limit', 'project_turn_limit', 'project_budget_exceeded', 'project_recording_limit'])
+  for (const code of ['project_room_limit', 'project_connection_limit', 'project_turn_limit', 'project_budget_exceeded', 'project_recording_limit', 'project_speech_limit'])
     assert.equal(httpStatusForErrorCode(code), 429, code);
   for (const code of ['control_unavailable', 'recording_capacity', 'recording_storage_limit', 'capture_busy', 'capture_capacity', 'capture_storage_limit', 'processing_busy', 'processing_capacity', 'replacement_unavailable'])
     assert.equal(httpStatusForErrorCode(code), 503, code);

@@ -145,7 +145,7 @@ class LiveSpeechRun {
     if(this.active!==active)return;
     if(this.channel)this.detach(this.channel);
     const code=typeof error==='object'&&error!==null&&'code' in error?error.code:undefined;
-    this.status(code==='processing_capacity'?'capacity':'unavailable');
+    this.status(code==='processing_capacity'||code==='project_speech_limit'?'capacity':'unavailable');
    }finally{
     if(this.active===active)active.timer=setTimeout(()=>this.poll(),500).unref();
    }

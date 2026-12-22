@@ -48,6 +48,12 @@
       "default": "0"
     },
     {
+      "fieldname": "monthly_speech_minutes",
+      "label": "Monthly Speech Minutes",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
       "fieldname": "budget_alert_percent",
       "label": "Budget Alert Percent",
       "fieldtype": "Int",

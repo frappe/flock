@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import frappe
 
-from flock_control.authority import sessions
+from flock_control.authority import limits, sessions
 from flock_control.authority.operations import ControlError, digest
 
 LEASE_MS = 3000
@@ -148,6 +148,8 @@ def start(body):
         _refresh(existing, now)
         return _view(existing, now)
     sessions.require_active(project, room, session, e2ee_error='captions_encrypted')
+    if limits.speech_exhausted_recently(project):
+        raise ControlError('project_speech_limit')
     live = _live(pool)
     for row in live:
         _refresh(row, now)
@@ -214,6 +216,8 @@ def touch(body):
     row = _gateway_row(body)
     now = milliseconds()
     _refresh(row, now)
+    if row.state in LIVE_STATES and limits.speech_exhausted_recently(row.project):
+        _cancel(row, 'speech_limit', now)
     if row.state in LIVE_STATES:
         frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + OWNER_MS, row.id))
     return _view(row, now)

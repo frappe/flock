@@ -1,4 +1,5 @@
 """Per-project admission limits and monthly usage budget enforcement."""
+import os
 from datetime import datetime, UTC
 import frappe
 from .operations import ControlError, digest
@@ -10,11 +11,14 @@ LIMIT_FIELDS = (
     'max_turn_allocations',
     'max_concurrent_recordings',
     'monthly_budget_minutes',
+    'monthly_speech_minutes',
     'budget_alert_percent',
 )
 DEFAULT_BUDGET_ALERT_PERCENT = 80
 MAX_LIMIT_VALUE = 1_000_000_000
 SWEEP_BATCH_SIZE = 100
+SPEECH_SAMPLES_PER_MINUTE = 24_000 * 60
+SPEECH_RECHECK_S = 30
 _sweep_cursor = ''
 
 
@@ -52,6 +56,29 @@ def monthly_usage_ms(project, period=None):
         (project, period or datetime.now(UTC).strftime('%Y-%m')),
     )
     return int(rows[0][0] or 0) if rows else 0
+
+
+def speech_exhausted(project):
+    limit = get_limits(project)['monthly_speech_minutes'] or int(os.environ.get('FLOCK_PROJECT_SPEECH_MINUTES') or 0)
+    if limit <= 0:
+        return False
+    used = frappe.db.sql(
+        """SELECT COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0)
+           FROM `tabUsage Ledger Entry`
+           WHERE project=%s AND period=%s AND leg_type IN ('caption', 'transcription') AND disposition='measured'""",
+        (project, datetime.now(UTC).strftime('%Y-%m')),
+    )[0][0]
+    return int(used) >= limit * SPEECH_SAMPLES_PER_MINUTE
+
+
+def speech_exhausted_recently(project):
+    """Caption runs poll twice a second, so all control processes share one answer for a while."""
+    key = 'speech_exhausted:' + project
+    exhausted = frappe.cache.get_value(key, expires=True, use_local_cache=False)
+    if exhausted is None:
+        exhausted = speech_exhausted(project)
+        frappe.cache.set_value(key, exhausted, expires_in_sec=SPEECH_RECHECK_S)
+    return exhausted
 
 
 def budget_status(project, policy=None, *, period=None):

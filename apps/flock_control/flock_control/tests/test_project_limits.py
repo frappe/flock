@@ -7,7 +7,7 @@ import frappe
 import pytest
 
 from flock_control import provisioning
-from flock_control.authority import enforcement, grants, sessions, webhooks
+from flock_control.authority import enforcement, grants, limits, sessions, webhooks
 from flock_control.authority.operations import ControlError, digest, insert
 from flock_control.processing import recording, runs, transcription as capture
 
@@ -52,14 +52,14 @@ def _renew(project, room, subject, connection):
     ))
 
 
-def _record_usage_ms(project, session_id, connection_id, generation, ms):
+def _record_usage_ms(project, session_id, connection_id, generation, ms, leg_type='duration'):
     now = datetime.now(UTC).replace(tzinfo=None)
     source = 'src-' + uuid4().hex[:8]
-    gid = digest([project, source, 'boot-1', generation, 'duration'])
+    gid = digest([project, source, 'boot-1', generation, leg_type])
     insert('Usage Generation', gid, project=project, session=session_id, connection=connection_id,
-           source_id=source, boot_id='boot-1', execution_generation=generation, leg_type='duration')
+           source_id=source, boot_id='boot-1', execution_generation=generation, leg_type=leg_type)
     insert('Usage Ledger Entry', digest([gid, '1']), project=project, session=session_id, connection=connection_id,
-           leg_type='duration', execution_generation=generation, usage_generation=gid, sequence='1',
+           leg_type=leg_type, execution_generation=generation, usage_generation=gid, sequence='1',
            quantity=str(ms), cumulative=str(ms), unit='connected_milliseconds',
            window_start=now - timedelta(seconds=1), window_end=now, period=now.strftime('%Y-%m'),
            disposition='measured', reason='')
@@ -203,10 +203,75 @@ def test_budget_sweep_emits_threshold_and_exceeded_without_joins(control_site):
         webhooks.ack(dict(id=ev['id'], token=ev['token'], ok=True))
 
 
+def test_speech_cap_stops_captions_and_refuses_transcripts_but_not_video(control_site, monkeypatch, tmp_path):
+    monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('FLOCK_RECORDING_REALM', uuid4().hex)
+    for kind in ('RECORDING', 'TRANSCRIPTION'):
+        monkeypatch.setenv(f'FLOCK_{kind}_CAPTURE_BYTES', str(1024**2))
+        monkeypatch.setenv(f'FLOCK_{kind}_MIN_FREE_BYTES', '0')
+    monkeypatch.setenv('FLOCK_PROJECT_SPEECH_MINUTES', '3')
+    project, other = _make_project('speech'), _make_project('speech-other')
+    frappe.db.set_value('Project', project, 'monthly_speech_minutes', 2)
+    minute = 24_000 * 60
+
+    def recheck(owner):
+        frappe.cache.delete_value('speech_exhausted:' + owner)
+
+    def room(owner, name):
+        session, generation = _lease_room(owner, name)
+        connection = _admit(owner, name, 'u1', generation)['connection']
+        scope = dict(gateway=uuid4().hex, project=owner, room=name, session=session)
+        return scope, lambda leg, samples: _record_usage_ms(owner, session, connection, generation, samples, leg)
+
+    def captions(scope):
+        run = dict(scope, pool='speech-' + uuid4().hex[:8], run=uuid4().hex, url='ws://127.0.0.1:8300/processing')
+        return run, runs.start(run)['state']
+
+    def transcript(scope, **outputs):
+        return dict(scope, run=uuid4().hex, title='standup', outputs=dict(dict(video=False, transcription=True), **outputs))
+
+    first, use = room(project, 'room-1')
+    second, _ = room(project, 'room-2')
+    live, state = captions(first)
+    assert state == 'queued'
+    capturing = transcript(first)
+    capture.dispatch('start', capturing)
+    use('duration', 100 * minute)
+    use('caption', minute)
+    use('transcription', minute - 1)
+    recheck(project)
+    assert runs.touch(live)['state'] == 'queued'
+    use('caption', 1)
+    assert runs.touch(live)['state'] == 'queued'
+    with pytest.raises(ControlError, match='project_speech_limit'):
+        capture.dispatch('start', transcript(second))
+    recheck(project)
+    assert runs.touch(live)['state'] == 'cancelled'
+    with pytest.raises(ControlError, match='project_speech_limit'):
+        captions(first)
+    assert capture.dispatch('touch', capturing)['state'] == 'capturing'
+    for _ in range(2):
+        recording.dispatch('claim', dict(pool='recording', worker=uuid4().hex))
+    video = dict(transcript(second, video=True, transcription=False), recording_url='ws://127.0.0.1:8300/signal')
+    assert capture.dispatch('start', video)['outputs']['video'] is True
+
+    outsider, use_other = room(other, 'room-1')
+    use_other('caption', 3 * minute - 1)
+    assert not limits.speech_exhausted(other)
+    use_other('caption', 1)
+    assert limits.speech_exhausted(other)
+    monkeypatch.delenv('FLOCK_PROJECT_SPEECH_MINUTES')
+    assert captions(outsider)[1] == 'queued'
+
+    frappe.db.set_value('Project', project, 'monthly_speech_minutes', 5)
+    recheck(project)
+    assert captions(first)[1] == 'queued'
+
+
 def test_provisioning_set_limits_and_describe(control_site):
     identity = dict(site_uuid=str(uuid4()), environment='production')
     created = provisioning.issue(**identity, operation_id='init-' + uuid4().hex[:8], identity_confirmed=True, hostname='limits.example.com', label='Limits Test')
-    expected = dict(max_room_participants=50, max_concurrent_connections=500, max_turn_allocations=200, max_concurrent_recordings=5, monthly_budget_minutes=10_000, budget_alert_percent=75)
+    expected = dict(max_room_participants=50, max_concurrent_connections=500, max_turn_allocations=200, max_concurrent_recordings=5, monthly_budget_minutes=10_000, monthly_speech_minutes=300, budget_alert_percent=75)
     updated = provisioning.set_limits(**identity, limits=expected)
     assert updated == dict(project=created['project'], limits=expected)
     assert provisioning.describe(**identity)['limits'] == expected
