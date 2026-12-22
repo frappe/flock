@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 from urllib.error import HTTPError
+from http.client import HTTPException
 from urllib.request import Request, build_opener
 
 from gateway import Gateway, NoRedirect
@@ -37,7 +38,7 @@ class Control:
         except HTTPError as error:
             error.close()
             raise WorkError('control_refused', transient=error.code not in (403, 404)) from None
-        except (OSError, ValueError):
+        except (OSError, HTTPException, ValueError):
             raise WorkError('control_unavailable', transient=True) from None
 
 
@@ -109,6 +110,9 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
     lost = threading.Event()
     transcribe_started = [None]
 
+    def gone(seconds=0):
+        return lost.wait(seconds) or (stopping is not None and stopping.is_set())
+
     def _hard_exit_after_grace(reason):
         if hard_exit_grace_s > 0 and not done.wait(hard_exit_grace_s):
             print(f'Transcription worker {reason}; forcing exit after {hard_exit_grace_s}s grace', file=sys.stderr, flush=True)
@@ -143,8 +147,10 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                         _write_health(health_file, stats)
                 except Exception as exc:
                     print(f'Transcription heartbeat error: {type(exc).__name__}', file=sys.stderr, flush=True)
-                    if time.monotonic() - last_ok >= 20.0:
+                    if not getattr(exc, 'transient', True) or time.monotonic() - last_ok >= 20.0:
                         lost.set()
+                        if transcribe_started[0] is not None:
+                            _hard_exit_after_grace('lost its lease while recognizer active')
                         return
                     interval = 2.0
         finally:
@@ -161,7 +167,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
             incomplete = True
             sources = []
         for entry in sources:
-            if lost.is_set() or (stopping is not None and stopping.is_set()):
+            if gone():
                 return
             if entry.get('complete'):
                 continue
@@ -175,13 +181,13 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 if transcribed:
                     transcribe_started[0] = time.monotonic()
                     try:
-                        text = recognizer.transcribe(heard, source.sample_rate, lost)
+                        text = recognizer.transcribe(heard, source.sample_rate, gone)
                         uploaded += len(heard)
                     finally:
                         transcribe_started[0] = None
                 else:
                     text = ''
-                if lost.is_set() or (stopping is not None and stopping.is_set()):
+                if gone():
                     return
                 control.call('checkpoint', dict(fence, source=source.source_id, text=text,
                                                 transcribed=transcribed))
@@ -189,7 +195,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 incomplete = True
                 if getattr(exc, 'transient', False):
                     break
-        if not lost.is_set() and not (stopping is not None and stopping.is_set()):
+        if not gone():
             control.call('finish', dict(fence, retry=incomplete))
             if stats is not None:
                 if incomplete:
@@ -226,6 +232,10 @@ def drain(control, recognizer, *, stats=None, health_file=None, stopping=None,
     while stopping is None or not stopping.is_set():
         try:
             claim = control.call('claim', {})
+            if stats is not None and stats['last_ok_at'] is None:
+                stats['last_ok_at'] = int(time.time() * 1000)
+                _write_health(health_file, stats)
+                print('Transcription worker ready', flush=True)
             if not claim:
                 errors = 0
                 if stats is not None:
@@ -277,8 +287,6 @@ def main():
     recognizer = Gateway(os.environ['STT_URL'], os.environ['STT_API_KEY_FILE'],
                          os.environ.get('STT_BATCH_MODEL') or 'morph/transcribe')
     stats['model_ready'] = True
-    stats['last_ok_at'] = int(time.time() * 1000)
-    _write_health(health_file, stats)
     stopping = threading.Event()
 
     def handle_stop(*_args):
@@ -286,7 +294,6 @@ def main():
 
     signal.signal(signal.SIGTERM, handle_stop)
     signal.signal(signal.SIGINT, handle_stop)
-    print('Transcription worker ready', flush=True)
     if sys.argv[1:] == ["--drain"]:
         return 0 if drain(control, recognizer, stats=stats, health_file=health_file, stopping=stopping,
                           empty_polls=6, poll_interval=1.0, error_delay=2.0, max_errors=3) else 1

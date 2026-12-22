@@ -38,7 +38,7 @@ class Gateway:
             raise WorkError('invalid_gateway_key', transient=True)
         return value
 
-    def transcribe(self, pcm, sample_rate, lost):
+    def transcribe(self, pcm, sample_rate, gone):
         audio = io.BytesIO()
         with wave.open(audio, 'wb') as out:
             out.setnchannels(1)
@@ -49,7 +49,10 @@ class Gateway:
         body = (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{self.model}\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
                 'Content-Type: audio/wav\r\n\r\n').encode() + audio.getvalue() + f'\r\n--{boundary}--\r\n'.encode()
-        for wait in (*self.waits, None):
+        length = f'{len(pcm) / 2 / sample_rate:.0f} s of audio'
+        for wait in (0, *self.waits):
+            if gone(wait):
+                raise WorkError('lease_lost', transient=True)
             try:
                 request = Request(self.url, body, {'authorization': 'Bearer ' + self.key(),
                                                    'content-type': 'multipart/form-data; boundary=' + boundary})
@@ -58,6 +61,7 @@ class Gateway:
                 if not isinstance(text, str):
                     raise TypeError
                 if len(text) > 8000 or '\0' in text:
+                    print(f'Transcription gateway returned an unusable transcript for {length}', file=sys.stderr, flush=True)
                     raise WorkError('invalid_model_output')
                 return text.strip()
             except HTTPError as error:
@@ -66,10 +70,8 @@ class Gateway:
                 if error.code not in BUSY:
                     raise WorkError('gateway_refused', transient=error.code not in BAD_CLIP) from None
             except (OSError, HTTPException) as error:
-                print(f'Transcription gateway gave no answer for {len(pcm) / 2 / sample_rate:.0f} s of audio: {type(error).__name__}', file=sys.stderr, flush=True)
+                print(f'Transcription gateway gave no answer for {length}: {type(error).__name__}', file=sys.stderr, flush=True)
             except (ValueError, KeyError, TypeError):
+                print(f'Transcription gateway sent an unreadable answer for {length}', file=sys.stderr, flush=True)
                 raise WorkError('invalid_gateway_answer', transient=True) from None
-            if wait is None:
-                raise WorkError('gateway_unavailable', transient=True)
-            if lost.wait(wait):
-                raise WorkError('lease_lost', transient=True)
+        raise WorkError('gateway_unavailable', transient=True)

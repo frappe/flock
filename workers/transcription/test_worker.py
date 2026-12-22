@@ -33,7 +33,7 @@ class Recognizer:
     def __init__(self):
         self.heard = []
 
-    def transcribe(self, pcm, sample_rate, _lost):
+    def transcribe(self, pcm, sample_rate, _gone):
         self.heard.append(len(pcm) / 2 / sample_rate)
         return 'I felt it in my bones'
 
@@ -134,18 +134,19 @@ class WorkerTests(unittest.TestCase):
 
         claim = self.claim()
         claim['work']['sources'] = [self.source(pcm)]
-        clock = {'t': 0.0}
+        clock, hard_exits = {'t': 0.0}, []
 
         def fast_monotonic():
             clock['t'] += 12.0
             return clock['t']
 
         with mock.patch('threading.Event.wait', fast_heartbeat_wait), mock.patch('worker.time.monotonic', fast_monotonic):
-            process(control, SlowRecognizer(), claim)
+            process(control, SlowRecognizer(), claim, hard_exit_grace_s=0.03, on_hard_exit=hard_exits.append)
         actions = [action for action, _, _ in control.actions]
         self.assertIn('source', actions)
         self.assertNotIn('checkpoint', actions)
         self.assertNotIn('finish', actions)
+        self.assertEqual(hard_exits, [2])
 
     def test_check_health_validates_readiness_and_staleness(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -253,6 +254,17 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(drain(stop_control, StoppingRecognizer(), stopping=stopping, empty_polls=3, poll_interval=0))
         self.assertEqual([a for a, _, _ in stop_control.actions].count('claim'), 1)
 
+    def test_reports_ready_only_after_control_accepts_a_claim(self):
+        pcm = audio((1.5, 4000))
+        control = self._queue_control([WorkError('control_refused'), None], pcm)
+        stats = {'consecutive_errors': 0, 'last_ok_at': None}
+        with mock.patch('builtins.print') as printed:
+            self.assertFalse(drain(control, Recognizer(), stats=stats, error_delay=0, max_errors=1))
+            self.assertNotIn(mock.call('Transcription worker ready', flush=True), printed.mock_calls)
+            self.assertIsNone(stats['last_ok_at'])
+            self.assertTrue(drain(control, Recognizer(), stats=stats))
+            self.assertEqual(printed.mock_calls.count(mock.call('Transcription worker ready', flush=True)), 1)
+
     def test_drain_counts_errors_continues_past_failures_and_sets_exit_code(self):
         pcm = audio((1.5, 4000))
         job = self.claim()
@@ -318,8 +330,16 @@ class GatewayTests(unittest.TestCase):
                 test.requests.append((self.path, self.headers, body))
                 status, answer = test.answers.pop(0)
                 self.send_response(status)
+                if status == 302:
+                    self.send_header('location', '/elsewhere')
                 self.end_headers()
                 self.wfile.write(answer)
+
+            def do_GET(self):
+                test.requests.append((self.path, self.headers, b''))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"text": "followed"}')
 
             def log_message(self, *_args):
                 pass
@@ -337,7 +357,7 @@ class GatewayTests(unittest.TestCase):
     def test_uploads_a_wav_and_returns_its_text(self):
         pcm = audio((0.5, 4000))
         self.answers = [(200, b'{"text": " Hello. "}')]
-        self.assertEqual(self.gateway.transcribe(pcm, 24000, threading.Event()), 'Hello.')
+        self.assertEqual(self.gateway.transcribe(pcm, 24000, lambda _wait: False), 'Hello.')
         [(path, headers, body)] = self.requests
         self.assertEqual((path, headers['authorization']), ('/openai/v1/audio/transcriptions', 'Bearer fixture'))
         form = BytesParser().parsebytes(b'content-type: ' + headers['content-type'].encode() + b'\r\n\r\n' + body)
@@ -348,11 +368,11 @@ class GatewayTests(unittest.TestCase):
 
     def test_waits_out_a_rate_limit_but_not_a_refusal(self):
         self.answers = [(429, b''), (503, b''), (200, b'{"text": "Hi"}')]
-        self.assertEqual(self.gateway.transcribe(b'\0\0', 24000, threading.Event()), 'Hi')
+        self.assertEqual(self.gateway.transcribe(b'\0\0', 24000, lambda _wait: False), 'Hi')
         for status, transient, calls in ((503, True, 3), (402, True, 1), (302, True, 1), (400, False, 1)):
             self.requests, self.answers = [], [(status, b'')] * calls
             with self.assertRaises(WorkError) as caught:
-                self.gateway.transcribe(b'\0\0', 24000, threading.Event())
+                self.gateway.transcribe(b'\0\0', 24000, lambda _wait: False)
             self.assertEqual((caught.exception.transient, len(self.requests)), (transient, calls))
 
     def test_an_unreadable_answer_ends_the_attempt_and_an_unstorable_one_skips_the_clip(self):
@@ -360,36 +380,54 @@ class GatewayTests(unittest.TestCase):
                                   (b'{"text": "a\\u0000"}', False), (json.dumps({'text': 'a' * 8001}).encode(), False)):
             self.requests, self.answers = [], [(200, answer)]
             with self.assertRaises(WorkError) as caught:
-                self.gateway.transcribe(b'\0\0', 24000, threading.Event())
+                self.gateway.transcribe(b'\0\0', 24000, lambda _wait: False)
             self.assertEqual((caught.exception.transient, len(self.requests)), (transient, 1))
 
-    def test_stopping_or_losing_the_lease_during_a_wait_sends_nothing_more(self):
-        self.gateway.waits = (60, 60)
-        pcm = audio((1.5, 4000))
-        for fail in (False, True):
-            stopping, control = threading.Event(), Control(pcm)
-            beats = []
+    def run_clip(self, control, stopping=None):
+        claim = WorkerTests.claim(self)
+        claim['work']['sources'] = [WorkerTests.source(self, control.audio)]
+        process(control, self.gateway, claim, stopping=stopping)
+        self.assertNotIn('finish', [action for action, _, _ in control.actions])
 
-            def call(action, payload, source=None, real=control.call, stopping=stopping, beats=beats, fail=fail):
-                if action == 'heartbeat' and self.requests:
+    def test_stopping_sends_nothing_more(self):
+        class StoppingControl(Control):
+            def call(self, action, payload, source=None):
+                if action == 'source':
+                    stopping.set()
+                return super().call(action, payload, source)
+
+        stopping = threading.Event()
+        self.run_clip(StoppingControl(audio((1.5, 4000))), stopping)
+        self.assertEqual(self.requests, [])
+
+        stopping = threading.Event()
+        self.gateway.waits, self.answers = (0.5, 0.5), [(429, b'')] * 3
+        threading.Timer(0.3, stopping.set).start()
+        self.run_clip(Control(audio((1.5, 4000))), stopping)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_a_refused_heartbeat_ends_the_wait_at_once(self):
+        class FencedControl(Control):
+            def call(self, action, payload, source=None):
+                if action == 'heartbeat':
                     beats.append(action)
-                    if len(beats) == 3 and not fail:
-                        stopping.set()
-                    if fail:
-                        raise WorkError('control_unavailable', transient=True)
-                return real(action, payload, source)
+                    raise WorkError('control_refused')
+                return super().call(action, payload, source)
 
-            control.call = call
-            self.requests, self.answers = [], [(429, b'')]
-            claim = WorkerTests.claim(self)
-            claim['work']['sources'] = [WorkerTests.source(self, pcm)]
-            clock = iter(range(0, 10**6, 3))
-            with (mock.patch('threading.Event.wait', fast_heartbeat_wait),
-                  mock.patch('worker.time.monotonic', lambda clock=clock: next(clock))):
-                process(control, self.gateway, claim, stopping=stopping)
-            self.assertGreaterEqual(len(beats), 3)
-            self.assertEqual(len(self.requests), 1)
-            self.assertNotIn('finish', [action for action, _, _ in control.actions])
+        beats = []
+        self.gateway.waits, self.answers = (60, 60), [(429, b'')]
+        with mock.patch('threading.Event.wait', lambda ev, timeout=None: _REAL_EVENT_WAIT(ev, 0.3 if timeout == 5.0 else timeout)):
+            self.run_clip(FencedControl(audio((1.5, 4000))))
+        self.assertEqual((len(self.requests), len(beats)), (1, 1))
+
+    def test_rejects_a_url_with_credentials_and_a_malformed_key(self):
+        for url in ('https://:secret@host/v1', 'https://user@host/v1', 'ftp://host/v1', 'https://host/v1?key=a'):
+            with self.assertRaises(ValueError):
+                Gateway(url, self.gateway.key_file)
+        for key in ('', 'two\nlines'):
+            self.gateway.key_file.write_text(key, encoding='utf-8')
+            with self.assertRaises(WorkError):
+                self.gateway.key()
 
     def test_control_refusing_one_source_is_not_an_outage(self):
         control = HttpControl(self.gateway.url.split('/openai')[0], 'fixture')
