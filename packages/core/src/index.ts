@@ -260,6 +260,11 @@ type RejectedOffer={kind?:string;mid?:string;ssrcs:number[]};
 class SendTransportReplaced extends Error {
   constructor(cause: unknown, readonly track: MediaStreamTrack, readonly tracks: MediaStreamTrack[]) { super('Send transport replaced during publication', {cause}); }
 }
+function requireSync(hook: string, result: unknown): void {
+  if (typeof result !== "object" || result === null || !("then" in result)) return;
+  void Promise.resolve(result).catch(() => {});
+  throw new TypeError(`${hook} must not be async`);
+}
 export class Call {
   transcription?:TranscriptionState;
   onTranscription?: (state:TranscriptionState|undefined)=>void;
@@ -1969,7 +1974,7 @@ export class Call {
           let refused: Error | undefined;
           if (onRtpReceiver) {
             const media = {producerId: id, kind: options.kind!, connection: connection ?? this.announced.get(id)?.connection};
-            options.onRtpReceiver = receiver => { try { onRtpReceiver(receiver, media); } catch (error) { refused = toError(error); } };
+            options.onRtpReceiver = receiver => { try { requireSync("onRtpReceiver", onRtpReceiver(receiver, media)); } catch (error) { refused = toError(error); } };
           }
           const batched = this.queueConsumer(recv, options);
           this.endConsumeRequest(recv);
@@ -2189,8 +2194,7 @@ export class Call {
       }
       const {onRtpSender} = this.options;
       if (onRtpSender) produceOpts.onRtpSender = sender => {
-        const attached: unknown = onRtpSender(sender, {source});
-        if (attached instanceof Promise) throw new TypeError("onRtpSender must not be async");
+        requireSync("onRtpSender", onRtpSender(sender, {source}));
       };
       const producer = await send.produce(produceOpts);
       if (muted) producer.pause();

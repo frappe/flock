@@ -46,7 +46,7 @@ const call = new Call({
 ```
 
 - Attach the transform before the hook returns. If `onRtpSender` throws or returns a promise, `publish()` rejects and that track is not sent.
-- If `onRtpReceiver` throws, only that track fails. Finch tries three times, then reports the error to `onError`. If a key is missing, attach the transform anyway and drop frames until the key arrives.
+- If `onRtpReceiver` throws or returns a promise, only that track fails. Finch tries three times, then reports the error to `onError`. If a key is missing, attach the transform anyway and drop frames until the key arrives.
 - Video that decodes nothing for a few seconds makes Finch resubscribe, so the hook can run again for the same `producerId`.
 - Encrypted video works with VP8 and VP9. In Chrome, AV1 and H264 gave no video when whole frames were encrypted.
 - Captions, transcription and recording can't read encrypted media, so turn them off for those calls.

@@ -23,19 +23,23 @@ RTCPeerConnection.prototype.createOffer = function (...args) {
   return createOffer.apply(this, args);
 };
 RTCPeerConnection.prototype.createAnswer = function (...args) {
-  window.late += this.getTransceivers().filter(x => x.mid !== 'probator' && x.currentDirection === null && !x.receiver.transform).length;
+  window.late += this.getTransceivers().filter(x => x.mid !== 'probator' && x.receiver.track.kind !== window.refuse && x.currentDirection === null && !x.receiver.transform).length;
   return createAnswer.apply(this, args);
 };
 window.enter = async (grant, url, hooked, refuse) => {
   window.refuse = refuse;
   const call = window.call = new Call({videoCodec: 'vp8', ...(hooked && {
     onRtpSender: (sender, {source}) => {
-      if (window.refuse === 'async') return Promise.resolve();
+      if (window.refuse === 'async') return {then: done => done()};
       if (window.refuse === source) throw new Error('refused');
       window.media.push(source); scramble(sender);
     },
     onRtpReceiver: (receiver, media) => {
-      if (window.refuse === media.kind) throw new Error('refused');
+      if (window.refuse === media.kind) {
+        if (window.thrown) return Promise.reject(new Error('late'));
+        window.thrown = true;
+        throw new Error('refused');
+      }
       window.media.push(media); scramble(receiver);
     },
   })});
@@ -84,12 +88,11 @@ test('RTP hooks run before negotiation, and a refusing hook fails only its own t
     await publish('mic');
     await publish('camera');
     const receiver = await enter('receiver', true, 'video');
-    await expect.poll(() => receiver.evaluate(() => (window as any).errors)).toContain('refused');
+    await expect.poll(() => receiver.evaluate(() => (window as any).errors)).toEqual(['onRtpReceiver must not be async']);
     await expect.poll(async () => (await received(receiver)).audio, {timeout: 15_000}).toBeGreaterThan(2000);
     expect((await received(receiver)).video).toBe(0);
 
     await allow(receiver);
-    await receiver.evaluate(() => { (window as any).late = 0; });
     await sender.evaluate(() => (window as any).call.unpublish('camera'));
     await publish('camera');
     await expect.poll(async () => (await received(receiver)).frames, {timeout: 15_000}).toBeGreaterThan(10);
