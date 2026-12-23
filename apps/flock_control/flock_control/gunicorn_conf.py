@@ -16,6 +16,8 @@ def pre_fork(server, worker):
 
     Checks the open sockets, because Gunicorn can also inherit them or replace them on reload."""
     from gunicorn.errors import HaltServer
+    if server.cfg.reuse_port:
+        raise HaltServer('Control refuses --reuse-port: workers would open sockets that cannot be checked first')
     for listener in server.LISTENERS:
         address = listener.getsockname()
         if isinstance(address, tuple) and not is_private(address[0]):

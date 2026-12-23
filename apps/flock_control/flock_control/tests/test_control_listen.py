@@ -51,6 +51,13 @@ def test_a_public_address_stops_control(serve):
     assert process.returncode == 1
 
 
+def test_workers_may_not_open_their_own_sockets(serve):
+    serve.reconfigure('reuse_port = True\n')
+    process = serve('127.0.0.1:0')
+    assert 'Control refuses --reuse-port' in process.communicate(timeout=20)[1]
+    assert process.returncode == 1
+
+
 def test_an_inherited_public_socket_stops_control(serve):
     with socket.create_server(('0.0.0.0', 0)) as public:
         fd = public.fileno()
