@@ -1071,7 +1071,10 @@ export class Call {
     this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
     const socket = new WebSocket(url);
     this.socket = socket;
-    if (typeof window !== "undefined") window.addEventListener("pagehide", this.leaveOnPageHide);
+    if (typeof window !== "undefined") {
+      if (/\bFirefox\/\d/.test(navigator.userAgent)) window.addEventListener("beforeunload", this.announceLeaving);
+      window.addEventListener("pagehide", this.leaveOnPageHide);
+    }
     this.bindSignalMessages(socket);
     socket.onclose = e => this.signalClosed(socket, e);
     try {
@@ -2591,12 +2594,18 @@ export class Call {
       this.dispose();
     }
   }
+  private readonly announceLeaving = () => {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({method: "leaving"}));
+  };
   private readonly leaveOnPageHide = (event: PageTransitionEvent) => {
     if (!event.persisted && this.state === "joined") this.socket?.close(4008, "leave");
   };
   private dispose(reason?: Error) {
     this.gatewayPtime = 40;
-    if (typeof window !== "undefined") window.removeEventListener("pagehide", this.leaveOnPageHide);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("beforeunload", this.announceLeaving);
+      window.removeEventListener("pagehide", this.leaveOnPageHide);
+    }
     this.releasePreview();
     this.releaseProcessing('camera');this.releaseProcessing('mic');
     this.receiveCaption({type:'subscription',enabled:false});

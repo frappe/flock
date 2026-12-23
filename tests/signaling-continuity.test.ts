@@ -80,3 +80,12 @@ test('TranscriptionCapture recovers a backpressure-paused track once pending flu
   assert.equal(calls.filter(c => c === 'append').length, appendsBefore + 1);
   await capture.stop('host_stop');
 });
+
+test('only a 1001 soon after leaving shortens the recovery grace', () => {
+  const signaling = new SignalingContinuity();
+  assert.equal(signaling.graceMs(1001), 75_000);
+  signaling.leavingAt = performance.now();
+  assert.deepEqual([1001, 1000, 1006].map(code => signaling.graceMs(code)), [5_000, 75_000, 75_000]);
+  signaling.leavingAt -= 5_000;
+  assert.equal(signaling.graceMs(1001), 75_000);
+});

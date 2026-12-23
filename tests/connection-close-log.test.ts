@@ -16,12 +16,7 @@ test('gateway logs who closed a connection and when a media transport is replace
   t.mock.method(console, 'info', (line: unknown) => { if (typeof line === 'string' && line.startsWith('{')) rows.push(JSON.parse(line)); });
   const app = await start({port: 0, rtcPort: 50168, workerCount: 1});
   const base = `127.0.0.1:${(app.server.address() as AddressInfo).port}`, sockets: WebSocket[] = [];
-  const join = async (subject: string) => {
-    const response = await fetch(`http://${base}/v1/grants`, {
-      method: 'POST', headers: {authorization: `Bearer ${fixture.alpha.secret}`},
-      body: JSON.stringify({room: `close-log-${randomUUID()}`, subject}),
-    });
-    const grant = await response.json();
+  const open = async () => {
     const ws = new WebSocket(`ws://${base}/signal`);
     sockets.push(ws);
     await once(ws, 'open');
@@ -31,9 +26,18 @@ test('gateway logs who closed a connection and when a media transport is replace
       ws.on('message', raw => { const message = JSON.parse(decodeRawData(raw)); if (message.id === requestId) resolve(message); });
       ws.send(JSON.stringify({id: requestId, method, data}));
     });
+    return {ws, request};
+  };
+  const join = async (subject: string) => {
+    const response = await fetch(`http://${base}/v1/grants`, {
+      method: 'POST', headers: {authorization: `Bearer ${fixture.alpha.secret}`},
+      body: JSON.stringify({room: `close-log-${randomUUID()}`, subject}),
+    });
+    const grant = await response.json();
+    const {ws, request} = await open();
     const joined = await request('join', {...grant, protocol: 1, signalingContinuity: 1});
     assert.ok(joined.result, JSON.stringify(joined.error));
-    return {ws, request, connection: joined.result.connection as string};
+    return {ws, request, connection: joined.result.connection as string, resumeKey: joined.result.signalingResumeKey as string};
   };
   const logged = async (event: string, connection: string) => {
     for (let i = 0; i < 100; i++) {
@@ -53,6 +57,21 @@ test('gateway logs who closed a connection and when a media transport is replace
     assert.deepEqual(await logged('connection_leave', leaver.connection), {
       event: 'connection_leave', connection: leaver.connection, reason: 'signal_closed', code: 4008, closed_by: 'client', cause: 'leave',
     });
+
+    const [navigated, suspended] = [await join('navigated'), await join('suspended')];
+    const [dropped, stayed] = [await join('dropped'), await join('stayed')];
+    for (const {ws} of [navigated, dropped, stayed]) ws.send(JSON.stringify({method: 'leaving'}));
+    dropped.ws.close(1000);
+    for (const {ws} of [navigated, suspended, stayed]) ws.close(1001);
+    for (const {connection} of [navigated, suspended, dropped, stayed]) await logged('signaling_recovery_start', connection);
+    const left = () => rows.flatMap(row => row.event === 'connection_leave' && row.reason === 'signal_timeout' ? [row.connection] : []);
+    const back = await open();
+    assert.ok((await back.request('resumeSignal', {key: stayed.resumeKey, cursor: 0})).result);
+    back.ws.close(1001);
+    await delay(3_500);
+    assert.deepEqual(left(), []);
+    await delay(2_500);
+    assert.deepEqual(left(), [navigated.connection]);
 
     const flooder = await join('flooder');
     const transport = await flooder.request('createTransport', {direction: 'recv'});

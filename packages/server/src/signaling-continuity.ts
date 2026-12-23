@@ -1,6 +1,7 @@
 import {createHash, randomBytes} from 'node:crypto';
 
-export const signalingGraceMs = 75_000;
+const signalingGraceMs = 75_000;
+const leavingGraceMs = 5_000;
 const replayBudget = 512 * 1024;
 const maxCachedReplies = 512;
 const maxReplyBytes = 512 * 1024;
@@ -59,6 +60,11 @@ export class SignalingContinuity {
   private inflight = new Map<string, {fingerprint: string; promise: Promise<unknown>}>();
   timer?: ReturnType<typeof setTimeout>;
   rebinding = false;
+  leavingAt = -Infinity;
+
+  graceMs(code: number): number {
+    return code === 1001 && performance.now() - this.leavingAt < leavingGraceMs ? leavingGraceMs : signalingGraceMs;
+  }
 
   private pushFrame(seq: number, frame: string): string {
     const bytes = Buffer.byteLength(frame);
