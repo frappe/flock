@@ -61,6 +61,11 @@ def _heartbeat(node, b):
         raise ControlError('scope_mismatch')
 
 
+def _health(node, b):
+    if 'node' in b:
+        _heartbeat(node, b)
+
+
 def _lease(node, b):
     if b.get('node_id') != node:
         raise ControlError('scope_mismatch')
@@ -164,7 +169,7 @@ def _open(_node, _b):
 
 
 _CHECKS = {
-    'health': _open,
+    'health': _health,
     'node-heartbeat': _heartbeat,
     'lease': _lease,
     'retire': _retire,

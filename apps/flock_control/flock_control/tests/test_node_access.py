@@ -133,6 +133,9 @@ def test_a_new_secret_keeps_the_nodes_status(fleet):
 
 
 def test_a_node_cannot_act_as_another_node(running):
+    own = running.secrets[running.one]
+    assert running.call(own, 'health', dict(node=running.two)) == 'scope_mismatch'
+    assert running.call(own, 'health', dict(node=running.one)) == running.call(own, 'health', {})
     assert beat(running, running.two, secret=running.secrets[running.one]) == 'scope_mismatch'
     assert lease(running, running.two, running.session, 'g2', node_id=running.one) == 'scope_mismatch'
 

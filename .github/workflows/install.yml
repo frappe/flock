@@ -12,6 +12,8 @@ on:
       - scripts/configure-turn.mjs
       - scripts/turn-config.mjs
       - scripts/turn-session-supervisor.py
+      - scripts/turn-health-server.py
+      - tests/scripts/split-hosts.sh
       - scripts/turn-sources.json
       - scripts/mediasoup-release.json
       - scripts/control-requirements.lock
@@ -217,3 +219,27 @@ jobs:
       - name: Service logs
         if: failure()
         run: sudo journalctl -u 'flock-*' --no-pager -n 300
+
+  roles:
+    name: Control on Ubuntu 26.04, Media Node and Tern on 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Install LXD
+        run: |
+          sudo snap install lxd || sudo snap refresh lxd
+          sudo lxd waitready --timeout 120
+          sudo lxd init --auto
+          sudo iptables -P FORWARD ACCEPT
+      - name: Install each role on its own machine and join a call
+        run: sudo tests/scripts/split-hosts.sh
+      - name: Service logs
+        if: failure()
+        run: |
+          for host in control tern media; do
+            echo "### $host"
+            sudo lxc exec "$host" -- journalctl -u 'flock-*' --no-pager -n 150 || true
+          done

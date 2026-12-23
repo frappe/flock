@@ -1,0 +1,19 @@
+[Unit]
+Description=Flock TURN health endpoint for Media Nodes
+StartLimitIntervalSec=0
+PartOf=flock.target
+After=flock-turn.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=flock
+Group=flock
+UMask=0077
+Environment=TURN_HEALTH_FILE=@STATE@/turn/health.json FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@
+EnvironmentFile=@ETC@/flock.env
+ExecStart=@PREFIX@/current/deploy/flockctl run turn-health
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=flock.target
