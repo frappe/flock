@@ -1,6 +1,6 @@
 [Unit]
 Description=Flock realtime media platform
-Wants=flock-mariadb.service flock-redis.service flock-control.service flock-turn.service flock-gateway.service
+Wants=flock-mariadb.service flock-redis.service flock-control.service flock-turn.service flock-turn-health.service flock-gateway.service
 
 [Install]
 WantedBy=multi-user.target

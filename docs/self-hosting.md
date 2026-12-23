@@ -1,12 +1,12 @@
 # Self-hosting Flock
 
-Run Flock on your own server and connect your app to it. This covers one host running Ubuntu 24.04 with systemd. A Docker Compose setup comes later.
+Run Flock on your own server and connect your app to it. This covers one host running Ubuntu 24.04 or 26.04 with systemd, and [splitting it over several](#split-flock-over-several-hosts). A Docker Compose setup comes later.
 
 Status: **alpha.** The install is tested on a clean GitHub Actions Ubuntu 24.04 runner (4 vCPUs, 16 GB). HTTPS with a real domain and rollback between two releases are not covered by that test yet. The backend API is protocol 1 and has no compatibility promise yet.
 
 ## What you need
 
-- An Ubuntu 24.04 x86_64 server with a public IPv4 address and root access. The mediasoup Worker is built for Linux x64 only.
+- An Ubuntu 24.04 or 26.04 x86_64 server with a public IPv4 address and root access. The mediasoup Worker is built for Linux x64 only.
 - Ports 80 and 443 free on that server. The installer sets up nginx on them and removes nginx's default site.
 - A domain name, for example `flock.example.com`, with an A record pointing at the server. Browsers only allow camera and microphone on HTTPS pages, so real calls need one.
 - Optionally a second name, for example `turn.example.com`, for TURN over TLS on port 443. It helps people on networks that block UDP and every port except 443. It also needs an A record pointing at the server, because both names share one certificate.
@@ -176,6 +176,28 @@ sudo flockctl restore /path/to/flock-backup-YYYYMMDDTHHMMSSZ.tar.gz.enc --binlog
 ```
 
 See [Backup and restore runbook](runbooks/backup-and-restore.md) for the full procedure and verification checklist.
+
+## Split Flock over several hosts
+
+One host is enough for most installs. To grow past it, or to upgrade media servers one at a time, install each part on a host of its own:
+
+| Role | Runs |
+|---|---|
+| `control` | The control app, its database, the API your backend calls, recording and transcripts |
+| `media` | The gateway browsers connect to, media and live captions. Add as many as you need |
+| `tern` | The TURN relay |
+
+The hosts need a private network between them. A host cannot change its role later, and an existing single-host install cannot be split in place.
+
+1. On each host, run `deploy/install.sh --role control`, `--role tern` or `--role media`. The first run writes `/etc/flock/flock.env` with the settings that role needs.
+2. Fill in the settings for Control and Tern, then run `deploy/install.sh` again on both. The role is remembered.
+3. On Control, run `flockctl node secret media-1` and put the secret in `/etc/flock/node-secret` on the Media Node. Set `FLOCK_NODE_ID=media-1` there.
+4. Copy `/var/lib/flock/data/turn-secret` from the Tern host to `/etc/flock/turn-secret` on the Media Node.
+5. Fill in the Media Node's settings and run `deploy/install.sh` on it. `flockctl node list` on Control then shows it as `Active`.
+
+In your firewall, let only the Media Nodes reach port 8020 on Control and port 3480 on Tern. Neither uses TLS, so the private network must be one you trust. Open the public ports from [Open the ports](#open-the-ports) on the host that uses them; Tern also needs TCP 443, and 80 for its certificate.
+
+Each grant names the Media Node for its call in `signaling_url`, so clients must connect to that URL. Before upgrading a Media Node, run `flockctl node drain <name>` on Control, wait until `flockctl node list` shows no live sessions, upgrade the node, then run `flockctl node activate <name>`. Upgrade Control first.
 
 ## Troubleshooting
 

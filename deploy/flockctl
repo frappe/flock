@@ -3,13 +3,20 @@ set -euo pipefail
 PREFIX=${FLOCK_PREFIX:-/opt/flock}
 STATE=${FLOCK_STATE:-/var/lib/flock}
 ETC=${FLOCK_ETC:-/etc/flock}
-services=(flock-mariadb flock-redis flock-control flock-turn flock-gateway)
+ROLE=$(cat "$ETC/role" 2>/dev/null || echo all)
+case "$ROLE" in
+  control) services=(flock-mariadb flock-redis flock-control flock-gateway) ;;
+  media) services=(flock-gateway) ;;
+  tern) services=(flock-turn flock-turn-health) ;;
+  *) services=(flock-mariadb flock-redis flock-control flock-turn flock-gateway) ;;
+esac
+has() { [[ "$ROLE" == all || "$ROLE" == "$1" ]]; }
 
 usage() {
   cat <<EOF
 Usage: flockctl <command>
   status                       show services, release and health
-  wait                         wait until control and the gateway answer
+  wait                         wait until this host's services answer
   project create <label>       create a project and write its credential file
   project describe <label>     show a project
   project rotate <label>       replace a project's secret
@@ -28,22 +35,37 @@ Usage: flockctl <command>
   upgrade --source <dir> [--drain] [--drain-timeout <sec>]
                                build and switch to a local checkout or unpacked source tree
   rollback                     switch back to the previous release
-  logs [service]               follow logs (gateway, captions, transcription, recording, control, turn, mariadb, redis)
+  logs [service]               follow logs (gateway, captions, transcription, recording, control, turn, turn-health, mariadb, redis)
+
+On a host with one role, project, node, database and backup commands work only on Control.
 EOF
   exit 2
 }
 if [[ "${1:-}" == run ]]; then
   cd "$PREFIX/current"
-  : "${PUBLIC_IP:?set PUBLIC_IP in /etc/flock/flock.env}"
+  [[ "$ROLE" == control ]] || : "${PUBLIC_IP:?set PUBLIC_IP in /etc/flock/flock.env}"
+  python=$STATE/control/env/bin/python
+  has control || python=$PREFIX/vendor/python3
+  [[ "$ROLE" != tern ]] || export TURN_TLS_PORT=${TURN_TLS_PORT:-443}
   export FLOCK_DATA_DIR=$STATE/data FLOCK_PROFILE=public TURN_CONFIG_FILE=$STATE/turn/turnserver.conf
   if [[ -s "$ETC/tls/cert.pem" ]]; then
     export TURN_CERT_FILE=$ETC/tls/cert.pem TURN_KEY_FILE=$ETC/tls/key.pem
   fi
   case "${2:-}" in
     gateway)
+      export FLOCK_WATCHDOG_PYTHON=$python
+      if [[ "$ROLE" == control ]]; then
+        export FLOCK_GATEWAY_MODE=api
+        exec node packages/server/dist/index.js
+      fi
       export RTC_LISTEN_IP=${RTC_LISTEN_IP:-0.0.0.0} RTC_ANNOUNCED_IP=${RTC_ANNOUNCED_IP:-$PUBLIC_IP}
       turn_port=${TURN_PORT:-3478}
-      urls="turn:$PUBLIC_IP:$turn_port?transport=udp,turn:$PUBLIC_IP:$turn_port?transport=tcp"
+      turn_host=$PUBLIC_IP
+      if [[ "$ROLE" == media ]]; then
+        turn_host=${FLOCK_TURN_DOMAIN:-}
+        export FLOCK_GATEWAY_MODE=media FLOCK_MEDIA_NODES=1 FLOCK_NODE_SECRET_FILE=$ETC/node-secret TURN_SECRET_FILE=$ETC/turn-secret
+      fi
+      urls="turn:$turn_host:$turn_port?transport=udp,turn:$turn_host:$turn_port?transport=tcp"
       if [[ -n "${FLOCK_TURN_DOMAIN:-}" ]]; then
         urls+=",turns:$FLOCK_TURN_DOMAIN:443?transport=tcp"
       elif [[ -n "${FLOCK_DOMAIN:-}" ]]; then
@@ -59,6 +81,7 @@ if [[ "${1:-}" == run ]]; then
       ;;
     captions)
       export FLOCK_PROCESSING_POOL=captions FLOCK_PROCESSING_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/captions
+      [[ "$ROLE" != media ]] || export FLOCK_PROCESSING_KEY_FILE=$ETC/node-secret
       export STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FFMPEG_PATH=${FFMPEG_PATH:-$PWD/.dev/captions/bin/ffmpeg}
       exec node packages/live-speech/dist/index.js
       ;;
@@ -74,10 +97,14 @@ if [[ "${1:-}" == run ]]; then
       ;;
     turn-config) exec node scripts/configure-turn.mjs ;;
     turn)
-      exec "$STATE/control/env/bin/python" scripts/turn-session-supervisor.py run "${TURN_CLI_PORT:-5766}" \
+      exec "$python" scripts/turn-session-supervisor.py run "${TURN_CLI_PORT:-5766}" \
         "$FLOCK_DATA_DIR/turn-cli-password" "$TURN_HEALTH_FILE" "$PWD/.turn/bin/turnserver" "$TURN_CONFIG_FILE"
       ;;
-    *) echo 'Usage: flockctl run gateway|captions|transcription|recording|turn-config|turn' >&2; exit 2 ;;
+    turn-health)
+      exec "$python" scripts/turn-health-server.py "${PRIVATE_IP:?set PRIVATE_IP in /etc/flock/flock.env}" "${TURN_HEALTH_PORT:-3480}" \
+        "$FLOCK_DATA_DIR/turn-secret" "$TURN_HEALTH_FILE"
+      ;;
+    *) echo 'Usage: flockctl run gateway|captions|transcription|recording|turn-config|turn|turn-health' >&2; exit 2 ;;
   esac
 fi
 [[ $EUID == 0 ]] || { echo 'flockctl: run as root' >&2; exit 1; }
@@ -119,11 +146,21 @@ provision() {
   printf '%s\n' "$out"
 }
 control_healthy() {
-  [[ -r "$STATE/data/fleet-secret" ]] || return 1
-  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$STATE/data/fleet-secret")" |
-    curl -fsS --max-time 5 -K - -H 'X-Flock-Protocol: 1' --data '{}' http://127.0.0.1:8020/internal/v1/health >/dev/null 2>&1
+  local secret=$STATE/data/fleet-secret url=http://127.0.0.1:8020
+  [[ "$ROLE" != media ]] || secret=$ETC/node-secret url=${CONTROL_URL:-}
+  [[ -r "$secret" ]] || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$secret")" |
+    curl -fsS --max-time 5 -K - -H 'X-Flock-Protocol: 1' --data '{}' --globoff "$url/internal/v1/health" >/dev/null 2>&1
 }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
+turn_healthy() {
+  local host=${PRIVATE_IP:-}
+  [[ "$host" != *:* ]] || host="[$host]"
+  curl -fsS --max-time 5 --globoff "http://$host:${TURN_HEALTH_PORT:-3480}/turn-health?nonce=$(openssl rand -hex 16)" 2>/dev/null | grep -q '"ready"'
+}
+host_healthy() {
+  if [[ "$ROLE" == tern ]]; then turn_healthy; else control_healthy && gateway_healthy; fi
+}
 credential_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
 label_of() {
   [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$ ]] || { echo 'Use up to 56 letters, digits, dots, dashes or underscores' >&2; exit 2; }
@@ -135,21 +172,35 @@ site_of() {
 }
 
 case "${1:-}" in
+  project|node|migrate|retention|backup|binlog-archive|restore)
+    has control || { echo "flockctl: run '$1' on the Control host; this one runs $ROLE" >&2; exit 1; }
+    ;;
+esac
+
+case "${1:-}" in
   status)
+    [[ "$ROLE" == all ]] || echo "Role: $ROLE"
     echo "Release: $(readlink "$PREFIX/current" 2>/dev/null || echo none)"
     for unit in "${services[@]}"; do printf '%-16s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"; done
     if [[ -n "${STT_URL:-}" ]]; then
-      for unit in $(seq -f 'flock-captions@%g' "${FLOCK_CAPTION_WORKERS:-2}") flock-transcription@{1,2}; do
+      speech=()
+      ! has media || mapfile -t speech < <(seq -f 'flock-captions@%g' "${FLOCK_CAPTION_WORKERS:-2}")
+      ! has control || speech+=(flock-transcription@{1,2})
+      for unit in ${speech[@]+"${speech[@]}"}; do
         printf '%-16s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
       done
     fi
-    [[ "${FLOCK_RECORDING:-0}" != 1 ]] || printf '%-16s %s\n' flock-recording "$(systemctl is-active flock-recording 2>/dev/null || true)"
+    [[ "${FLOCK_RECORDING:-0}" != 1 ]] || ! has control || printf '%-16s %s\n' flock-recording "$(systemctl is-active flock-recording 2>/dev/null || true)"
+    if [[ "$ROLE" == tern ]]; then
+      if turn_healthy; then echo 'turn             healthy'; else echo 'turn             not answering'; fi
+      exit 0
+    fi
     if control_healthy; then echo 'control          healthy'; else echo 'control          not answering'; fi
     if gateway_healthy; then echo 'gateway          healthy'; else echo 'gateway          not answering'; fi
     ;;
   wait)
-    for _ in {1..120}; do control_healthy && gateway_healthy && exit 0; sleep 1; done
-    echo 'Flock did not become healthy; see journalctl -u flock-control -u flock-gateway' >&2
+    for _ in {1..120}; do host_healthy && exit 0; sleep 1; done
+    echo "Flock did not become healthy; see journalctl$(printf ' -u %s' "${services[@]}")" >&2
     exit 1
     ;;
   node)
@@ -369,7 +420,7 @@ PY
     for kind in captions transcription; do
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done
-    [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
+    ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
   logs)

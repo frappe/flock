@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Install or upgrade Flock on Ubuntu 24.04 as systemd services. Run as root.
+# Install or upgrade Flock on Ubuntu 24.04 or 26.04 as systemd services. Run as root.
 #   deploy/install.sh                 build the checkout or unpacked source tree this script is in
 #   deploy/install.sh --ref v0.2.0    build a tag, branch or commit of https://github.com/frappe/flock
+#   deploy/install.sh --role ROLE     install only the control, media or tern part; later runs remember it
 #   deploy/install.sh --activate DIR  switch back to an already built release (used by flockctl rollback)
 set -euo pipefail
 umask 022
@@ -22,15 +23,16 @@ STATE=${FLOCK_STATE:-/var/lib/flock}
 ETC=${FLOCK_ETC:-/etc/flock}
 REPO=${FLOCK_REPO:-https://github.com/frappe/flock.git}
 VENDOR=$PREFIX/vendor
-source_dir=$(dirname "$here") ref="" activate="" drain=0 drain_timeout=300
+source_dir=$(dirname "$here") ref="" activate="" role="" drain=0 drain_timeout=300
 while (($#)); do
   case "$1" in
     --source) source_dir=${2:?--source requires DIR}; shift 2 ;;
     --ref) ref=${2:?--ref requires GIT_REF}; shift 2 ;;
+    --role) role=${2:?--role requires control, media or tern}; shift 2 ;;
     --activate) activate=${2:?--activate requires RELEASE_DIR}; shift 2 ;;
     --drain) drain=1; shift ;;
     --drain-timeout) drain=1; drain_timeout=${2:?--drain-timeout requires SECONDS}; shift 2 ;;
-    *) echo "Usage: $0 [--source DIR | --ref GIT_REF | --activate RELEASE_DIR] [--drain] [--drain-timeout SECONDS]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--source DIR | --ref GIT_REF | --activate RELEASE_DIR] [--role control|media|tern] [--drain] [--drain-timeout SECONDS]" >&2; exit 2 ;;
   esac
 done
 [[ "$drain_timeout" =~ ^[1-9][0-9]*$ ]] || { echo 'flock install: --drain-timeout must be a positive integer' >&2; exit 2; }
@@ -44,19 +46,70 @@ write_as_flock() { as_flock sh -c 'umask 077; cat >"$1"' sh "$1"; }
 [[ "$(uname -m)" == x86_64 ]] || die 'Flock needs an x86_64 host'
 # shellcheck source=/dev/null
 . /etc/os-release
-[[ "$ID:$VERSION_ID" == ubuntu:24.04 ]] || echo "Warning: tested on Ubuntu 24.04, found $PRETTY_NAME" >&2
+[[ "$ID:$VERSION_ID" =~ ^ubuntu:(24|26)\.04$ ]] || echo "Warning: tested on Ubuntu 24.04 and 26.04, found $PRETTY_NAME" >&2
 
 install -d -m 755 "$ETC"
+installed_role=$(cat "$ETC/role" 2>/dev/null || true)
+[[ -n "$installed_role" || ! -e "$PREFIX/current" ]] || installed_role=all
+role=${role:-${installed_role:-all}}
+[[ "$role" =~ ^(all|control|media|tern)$ ]] || die '--role must be control, media or tern'
+[[ ! -e "$PREFIX/current" || "$role" == "$installed_role" ]] || die "this host already runs the $installed_role role; use another host for $role"
+has() { [[ "$role" == all || "$role" == "$1" ]]; }
 if [[ ! -f "$ETC/flock.env" ]]; then
-  install -m 640 "$here/flock.env.example" "$ETC/flock.env"
-  die "wrote $ETC/flock.env; set PUBLIC_IP (and FLOCK_DOMAIN for HTTPS), then run this again"
+  echo "$role" >"$ETC/role"
+  if [[ "$role" == all ]]; then
+    install -m 640 "$here/flock.env.example" "$ETC/flock.env"
+    die "wrote $ETC/flock.env; set PUBLIC_IP (and FLOCK_DOMAIN for HTTPS), then run this again"
+  fi
+  install -m 640 "$here/$role.env.example" "$ETC/flock.env"
+  die "wrote $ETC/flock.env for the $role role; fill in the required values, then run this again"
 fi
 set -a
 # shellcheck source=/dev/null
 source "$ETC/flock.env"
 set +a
-[[ -n "${PUBLIC_IP:-}" ]] || die "set PUBLIC_IP in $ETC/flock.env"
-[[ -z "${FLOCK_DOMAIN:-}" || -n "${LETSENCRYPT_EMAIL:-}" ]] || die 'FLOCK_DOMAIN needs LETSENCRYPT_EMAIL'
+is_private() {
+  PYTHONPATH="$(dirname "$here")/apps/flock_control/flock_control" python3 -B -c 'import sys, gunicorn_conf; sys.exit(not gunicorn_conf.is_private(sys.argv[1]))' "$1"
+}
+require() { [[ -n "${!1:-}" ]] || die "set $1 in $ETC/flock.env"; }
+require_private_ip() {
+  require PRIVATE_IP
+  is_private "$PRIVATE_IP" || die 'PRIVATE_IP must be an address in a private range, without brackets'
+}
+[[ "$role" == control ]] || require PUBLIC_IP
+certificate_domains=()
+case "$role" in
+  all)
+    [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN" ${FLOCK_TURN_DOMAIN:+"$FLOCK_TURN_DOMAIN"})
+    ;;
+  control)
+    require_private_ip
+    [[ "${FLOCK_MEDIA_NODES:-}" == 1 ]] || die 'the control role needs FLOCK_MEDIA_NODES=1'
+    [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN")
+    ;;
+  media)
+    require FLOCK_NODE_ID
+    require CONTROL_URL
+    control_host=${CONTROL_URL#http://} control_host=${control_host%:*} control_host=${control_host#[} control_host=${control_host%]}
+    [[ "$CONTROL_URL" == https://* ]] || is_private "$control_host" ||
+      die 'CONTROL_URL must be https, or http with a private address and a port, for example http://[fd00::1]:8020'
+    [[ -n "${FLOCK_DOMAIN:-}${FLOCK_SIGNALING_URL:-}" ]] || die "set FLOCK_DOMAIN in $ETC/flock.env"
+    [[ -n "${FLOCK_TURN_DOMAIN:-}${TURN_URLS:-}" ]] || die "set FLOCK_TURN_DOMAIN in $ETC/flock.env"
+    require TURN_HEALTH_URL
+    grep -Eqxs 'flnd_[a-f0-9]{64}' "$ETC/node-secret" || die "put the secret from 'flockctl node secret <name>' on the Control host in $ETC/node-secret"
+    grep -qs '[^[:space:]]' "$ETC/turn-secret" || die "copy the Tern Node's $STATE/data/turn-secret to $ETC/turn-secret"
+    [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN")
+    FLOCK_RECORDING=0
+    ;;
+  tern)
+    require_private_ip
+    require TURN_ALLOWED_PEER_IPS
+    [[ -z "${FLOCK_TURN_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_TURN_DOMAIN")
+    FLOCK_RECORDING=0 STT_URL=""
+    ;;
+esac
+((${#certificate_domains[@]} == 0)) || [[ -n "${LETSENCRYPT_EMAIL:-}" ]] || die 'a domain needs LETSENCRYPT_EMAIL'
+echo "$role" >"$ETC/role"
 
 if [[ -n ${FLOCK_QDISC_MAX_BURST:-} && ! $FLOCK_QDISC_MAX_BURST =~ ^[1-9][0-9]{0,8}$ ]]; then
   die 'FLOCK_QDISC_MAX_BURST must be a positive packet count of up to nine digits'
@@ -84,13 +137,43 @@ trap 'rm -rf -- "$stage"' EXIT
 render() {
   sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@STATE@|$STATE|g" -e "s|@ETC@|$ETC|g" "$1"
 }
+url_host() { if [[ "$1" == *:* ]]; then echo "[$1]"; else echo "$1"; fi; }
+unit_in_role() {
+  case "$1" in
+    flock.target) ;;
+    flock-gateway.service) [[ "$role" != tern ]] ;;
+    flock-captions@.service) has media ;;
+    flock-turn.service) has tern ;;
+    flock-turn-health.service) [[ "$role" == tern ]] ;;
+    *) has control ;;
+  esac
+}
+override() {
+  install -d -m 755 "/etc/systemd/system/$1.service.d"
+  cat >"/etc/systemd/system/$1.service.d/role.conf"
+}
 install_units() {
   sed -e "s|^PREFIX=.*|PREFIX=\${FLOCK_PREFIX:-$PREFIX}|" -e "s|^STATE=.*|STATE=\${FLOCK_STATE:-$STATE}|" \
     -e "s|^ETC=.*|ETC=\${FLOCK_ETC:-$ETC}|" "$here/flockctl" >"$stage/flockctl"
   install -m 755 "$stage/flockctl" /usr/local/sbin/flockctl
   for unit in "$here"/systemd/*; do
+    unit_in_role "$(basename "$unit")" || continue
     render "$unit" >"/etc/systemd/system/$(basename "$unit")"
   done
+  if [[ "$role" == control ]]; then
+    override flock-control <<EOF
+[Unit]
+Wants=network-online.target
+After=network-online.target
+[Service]
+Environment="FLOCK_PRIVATE_BIND=--bind $(url_host "$PRIVATE_IP"):8020"
+EOF
+  elif [[ "$role" == tern ]]; then
+    override flock-turn <<EOF
+[Service]
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+EOF
+  fi
   systemctl daemon-reload
 }
 stop_unsupported() {
@@ -98,7 +181,7 @@ stop_unsupported() {
   for kind in captions transcription; do
     [[ -f "$1/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
   done
-  [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
+  ! has control || [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
 }
 switch_to() {
   local target=$1 current
@@ -107,10 +190,13 @@ switch_to() {
   [[ -z "$current" ]] || ln -sfn "$current" "$PREFIX/previous"
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
 }
+share_secret() {
+  chown root:flock "$1"
+  chmod 640 "$1"
+}
 prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
-  chown root:flock "$STT_API_KEY_FILE"
-  chmod 640 "$STT_API_KEY_FILE"
+  share_secret "$STT_API_KEY_FILE"
   as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
@@ -130,22 +216,26 @@ prepare_recording() {
 }
 worker_units() {
   if [[ -n "${STT_URL:-}" ]]; then
-    seq -f 'flock-captions@%g.service' "$FLOCK_CAPTION_WORKERS"
-    seq -f 'flock-transcription@%g.service' 2
+    ! has media || seq -f 'flock-captions@%g.service' "$FLOCK_CAPTION_WORKERS"
+    ! has control || seq -f 'flock-transcription@%g.service' 2
   fi
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || echo flock-recording.service
 }
 configure_workers() {
   local keys=$STATE/data/processing-workers pool pools=()
-  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' flock-recording.service
-  systemctl disable --quiet flock-recording.service
+  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
+  if has control; then
+    systemctl stop flock-recording.service
+    systemctl disable --quiet flock-recording.service
+  fi
   rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service
   systemctl daemon-reload
-  [[ -z "${STT_URL:-}" ]] || pools+=(captions transcription)
+  [[ -n "$(worker_units)" ]] || return 0
+  [[ -z "${STT_URL:-}" || "$role" != all ]] || pools+=(captions)
+  [[ -z "${STT_URL:-}" ]] || ! has control || pools+=(transcription)
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || pools+=(recording)
-  ((${#pools[@]})) || return 0
   as_flock install -d -m 700 "$keys"
-  for pool in "${pools[@]}"; do
+  for pool in ${pools[@]+"${pools[@]}"}; do
     [[ -s "$keys/$pool" ]] || openssl rand -hex 32 | write_as_flock "$keys/$pool"
   done
   worker_units | xargs systemctl enable --quiet
@@ -167,14 +257,25 @@ restart_changed_database() {
 }
 restart_app() {
   configure_workers
-  systemctl restart flock-redis.service flock-control.service
-  systemctl restart flock-turn.service flock-gateway.service
+  case "$role" in
+    all)
+      systemctl restart flock-redis.service flock-control.service
+      systemctl restart flock-turn.service flock-gateway.service
+      ;;
+    control)
+      systemctl restart flock-redis.service flock-control.service
+      systemctl restart flock-gateway.service
+      ;;
+    media) systemctl restart flock-gateway.service ;;
+    tern) systemctl restart flock-turn.service flock-turn-health.service ;;
+  esac
   worker_units | xargs --no-run-if-empty systemctl start
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
   check_workers
 }
 drain_gateway() {
+  has media || return 0
   systemctl is-active --quiet flock-gateway.service || return 0
   local url="http://127.0.0.1:${SERVER_PORT:-7880}/metrics" deadline=$((SECONDS + drain_timeout)) metrics rooms peers
   log "Draining gateway (timeout ${drain_timeout}s)"
@@ -211,25 +312,34 @@ if [[ -n "$activate" ]]; then
 fi
 
 log 'Installing system packages'
-packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl libaio1t64 liburing2 libnuma1 libncurses6)
-[[ -z "${FLOCK_DOMAIN:-}" ]] || packages+=(nginx libnginx-mod-stream certbot)
+packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl)
+! has control || packages+=(libaio1t64 liburing2 libnuma1 libncurses6)
+((${#certificate_domains[@]} == 0)) || packages+=(certbot)
+((${#certificate_domains[@]} == 0)) || [[ "$role" == tern ]] || packages+=(nginx libnginx-mod-stream)
 [[ "${FLOCK_RECORDING:-0}" != 1 ]] || packages+=(ffmpeg)
 DEBIAN_FRONTEND=noninteractive timeout 900 apt-get update -qq || die 'could not refresh the package lists within 15 minutes; run this again'
 DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-recommends --download-only "${packages[@]}" >/dev/null ||
   die 'could not download the system packages within 15 minutes; run this again'
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
-[[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
+! has control || [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
 id flock >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin flock
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
-install -d -o root -g flock -m 750 "$STATE" "$STATE/control" "$ETC/tls"
-install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/turn" "$STATE/run" \
-  "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs"
-install -d -o root -g root -m 700 "${FLOCK_BACKUP_DIR:-$STATE/backups}" "${FLOCK_BACKUP_DIR:-$STATE/backups}/binlogs"
-backup_key=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
-if [[ ! -f "$backup_key" ]]; then
-  install -d -m 755 "$(dirname "$backup_key")"
-  (umask 077; openssl rand -hex 32 >"$backup_key")
+install -d -o root -g flock -m 750 "$STATE" "$ETC/tls"
+install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/turn" "$STATE/run"
+if has control; then
+  install -d -o root -g flock -m 750 "$STATE/control"
+  install -d -o flock -g flock -m 700 "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs"
+  install -d -o root -g root -m 700 "${FLOCK_BACKUP_DIR:-$STATE/backups}" "${FLOCK_BACKUP_DIR:-$STATE/backups}/binlogs"
+  backup_key=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
+  if [[ ! -f "$backup_key" ]]; then
+    install -d -m 755 "$(dirname "$backup_key")"
+    (umask 077; openssl rand -hex 32 >"$backup_key")
+  fi
+fi
+if [[ "$role" == media ]]; then
+  share_secret "$ETC/node-secret"
+  share_secret "$ETC/turn-secret"
 fi
 
 fetch() {
@@ -255,14 +365,14 @@ if [[ ! -x "$uv_home/uv" ]]; then
   place "$stage/uv" "$uv_home"
 fi
 mariadb_home=$VENDOR/mariadb-$MARIADB_VERSION
-if [[ ! -x "$mariadb_home/bin/mariadbd" ]]; then
+if has control && [[ ! -x "$mariadb_home/bin/mariadbd" ]]; then
   name=mariadb-$MARIADB_VERSION-linux-systemd-x86_64
   fetch "https://archive.mariadb.org/mariadb-$MARIADB_VERSION/bintar-linux-systemd-x86_64/$name.tar.gz" "$MARIADB_SHA256" "$stage/mariadb.tar.gz"
   unpack -xzf "$stage/mariadb.tar.gz" -C "$stage" --exclude='*/mariadb-test' --exclude='*/sql-bench'
   place "$stage/$name" "$mariadb_home"
 fi
 redis_home=$VENDOR/redis-$REDIS_VERSION
-if [[ ! -x "$redis_home/bin/redis-server" ]]; then
+if has control && [[ ! -x "$redis_home/bin/redis-server" ]]; then
   fetch "https://download.redis.io/releases/redis-$REDIS_VERSION.tar.gz" "$REDIS_SHA256" "$stage/redis.tar.gz"
   unpack -xzf "$stage/redis.tar.gz" -C "$stage"
   make -s -C "$stage/redis-$REDIS_VERSION/src" -j"$(nproc)" MALLOC=libc BUILD_TLS=no USE_SYSTEMD=no redis-server redis-cli >/dev/null
@@ -270,11 +380,18 @@ if [[ ! -x "$redis_home/bin/redis-server" ]]; then
   install "$stage/redis-$REDIS_VERSION/src/redis-server" "$stage/redis-$REDIS_VERSION/src/redis-cli" "$stage/redis-bin/bin/"
   place "$stage/redis-bin" "$redis_home"
 fi
-for link in node:$node_home uv:$uv_home mariadb:$mariadb_home redis:$redis_home; do
+links=("node:$node_home" "uv:$uv_home")
+! has control || links+=("mariadb:$mariadb_home" "redis:$redis_home")
+for link in "${links[@]}"; do
   ln -sfn "${link#*:}" "$VENDOR/${link%%:*}"
 done
 export PATH="$node_home/bin:$uv_home:$mariadb_home/bin:$redis_home/bin:$PATH"
 export UV_PYTHON_INSTALL_DIR=$VENDOR/python UV_PYTHON_PREFERENCE=only-managed UV_CACHE_DIR=$stage/uv-cache
+if ! has control; then
+  uv python install --quiet --no-bin "$PYTHON_VERSION"
+  chmod -R go-w,a+rX "$UV_PYTHON_INSTALL_DIR"
+  ln -sfn "$(uv python find --no-project "$PYTHON_VERSION")" "$VENDOR/python3"
+fi
 
 log 'Building the release'
 installed=$(cd "$source_dir" && pwd -P)
@@ -310,31 +427,37 @@ if [[ ! -f "$release/.complete" ]]; then
   mv -T "$stage/src" "$release"
   (
     cd "$release"
-    export MEDIASOUP_WORKER_BIN=$release/node_modules/mediasoup/worker/out/Release/mediasoup-worker
-    ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --silent
-    ./scripts/fetch-mediasoup.sh
-    yarn --silent build
-    coturn_key=$( (cat scripts/turn-sources.json scripts/build-coturn.sh; printf '%s\n%s\n' "${TURN_USE_SYSTEM_OPENSSL:-0}" "$(uname -m)") | sha256sum | cut -c1-16 )
-    coturn_home=$VENDOR/coturn-$coturn_key
-    if [[ ! -f "$coturn_home/.complete" ]]; then
-      (
-        trap '[[ -f "$coturn_home/.complete" ]] || rm -rf -- "$coturn_home"' EXIT
-        rm -rf -- "$coturn_home"
-        TURN_INSTALL_PREFIX=$coturn_home TURN_BUILD_PARENT=$stage ./scripts/build-coturn.sh >"$stage/coturn.log" 2>&1 ||
-          { tail -n 40 "$stage/coturn.log" >&2; exit 1; }
-        touch "$coturn_home/.complete"
-      )
+    if [[ "$role" != tern ]]; then
+      export MEDIASOUP_WORKER_BIN=$release/node_modules/mediasoup/worker/out/Release/mediasoup-worker
+      ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --silent
+      ./scripts/fetch-mediasoup.sh
+      yarn --silent build
     fi
-    ln -sfn "$coturn_home" "$release/.turn"
-    install -d .control/apps
-    git -C .control/apps clone --quiet --filter=blob:none --no-checkout https://github.com/frappe/frappe.git frappe
-    git -C .control/apps/frappe checkout --quiet --detach "$FRAPPE_REVISION"
-    ln -sfn ../../apps/flock_control .control/apps/flock_control
-    uv venv --quiet --python "$PYTHON_VERSION" .control/env
-    MYSQLCLIENT_CFLAGS="$(mariadb_config --cflags)" \
-      MYSQLCLIENT_LDFLAGS="$(mariadb_config --libs) -Wl,-rpath,$mariadb_home/lib" \
-      uv pip install --quiet --python .control/env/bin/python \
-      -e .control/apps/frappe -e apps/flock_control -r scripts/control-requirements.lock
+    if has tern; then
+      coturn_key=$( (cat scripts/turn-sources.json scripts/build-coturn.sh; printf '%s\n%s\n' "${TURN_USE_SYSTEM_OPENSSL:-0}" "$(uname -m)") | sha256sum | cut -c1-16 )
+      coturn_home=$VENDOR/coturn-$coturn_key
+      if [[ ! -f "$coturn_home/.complete" ]]; then
+        (
+          trap '[[ -f "$coturn_home/.complete" ]] || rm -rf -- "$coturn_home"' EXIT
+          rm -rf -- "$coturn_home"
+          TURN_INSTALL_PREFIX=$coturn_home TURN_BUILD_PARENT=$stage ./scripts/build-coturn.sh >"$stage/coturn.log" 2>&1 ||
+            { tail -n 40 "$stage/coturn.log" >&2; exit 1; }
+          touch "$coturn_home/.complete"
+        )
+      fi
+      ln -sfn "$coturn_home" "$release/.turn"
+    fi
+    if has control; then
+      install -d .control/apps
+      git -C .control/apps clone --quiet --filter=blob:none --no-checkout https://github.com/frappe/frappe.git frappe
+      git -C .control/apps/frappe checkout --quiet --detach "$FRAPPE_REVISION"
+      ln -sfn ../../apps/flock_control .control/apps/flock_control
+      uv venv --quiet --python "$PYTHON_VERSION" .control/env
+      MYSQLCLIENT_CFLAGS="$(mariadb_config --cflags)" \
+        MYSQLCLIENT_LDFLAGS="$(mariadb_config --libs) -Wl,-rpath,$mariadb_home/lib" \
+        uv pip install --quiet --python .control/env/bin/python \
+        -e .control/apps/frappe -e apps/flock_control -r scripts/control-requirements.lock
+    fi
     rm -rf .dev/sources
   )
   chown -R root:root "$release" "$VENDOR"
@@ -373,26 +496,8 @@ EOF
   sysctl -q -p /etc/sysctl.d/99-flock.conf || echo "Warning: could not apply all Flock network settings" >&2
 }
 
-configure_nginx() {
-  local port=${SERVER_PORT:-7880} turn_tls=${TURN_TLS_PORT:-5349} webroot=/var/www/flock-acme v6="" listen domain
-  local domains=("$FLOCK_DOMAIN") domain_args=()
-  [[ ! -e /proc/net/if_inet6 ]] || v6=1
-  [[ -z "${FLOCK_TURN_DOMAIN:-}" ]] || domains+=("$FLOCK_TURN_DOMAIN")
-  install -d -m 755 "$webroot"
-  rm -f /etc/nginx/sites-enabled/default
-  cat >/etc/nginx/sites-available/flock-http <<EOF
-server {
-    listen 80;
-    ${v6:+listen [::]:80;}
-    server_name ${domains[*]};
-    location /.well-known/acme-challenge/ { root $webroot; }
-    location / { return 301 https://\$host\$request_uri; }
-}
-EOF
-  ln -sfn /etc/nginx/sites-available/flock-http /etc/nginx/sites-enabled/flock-http
-  nginx -t -q
-  systemctl reload-or-restart nginx
-
+request_certificate() {
+  local domain domain_args=()
   cat >"$ETC/renew-hook" <<EOF
 #!/bin/sh
 set -e
@@ -402,17 +507,40 @@ systemctl reload nginx || true
 pkill -USR2 -u flock -x turnserver || true
 EOF
   chmod 755 "$ETC/renew-hook"
-  for domain in "${domains[@]}"; do domain_args+=(-d "$domain"); done
-  certbot certonly --webroot -w "$webroot" --cert-name flock "${domain_args[@]}" --non-interactive --agree-tos \
+  for domain in "${certificate_domains[@]}"; do domain_args+=(-d "$domain"); done
+  certbot certonly "$@" --cert-name flock "${domain_args[@]}" --non-interactive --agree-tos \
     -m "$LETSENCRYPT_EMAIL" --keep-until-expiring --expand --deploy-hook "$ETC/renew-hook"
   "$ETC/renew-hook"
+}
 
-  if [[ -n "${FLOCK_TURN_DOMAIN:-}" ]]; then
+configure_nginx() {
+  local port=${SERVER_PORT:-7880} turn_tls=${TURN_TLS_PORT:-5349} webroot=/var/www/flock-acme v6="" listen
+  local turn_domain=""
+  [[ "$role" != all ]] || turn_domain=${FLOCK_TURN_DOMAIN:-}
+  [[ ! -e /proc/net/if_inet6 ]] || v6=1
+  install -d -m 755 "$webroot"
+  rm -f /etc/nginx/sites-enabled/default
+  cat >/etc/nginx/sites-available/flock-http <<EOF
+server {
+    listen 80;
+    ${v6:+listen [::]:80;}
+    server_name ${certificate_domains[*]};
+    location /.well-known/acme-challenge/ { root $webroot; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+EOF
+  ln -sfn /etc/nginx/sites-available/flock-http /etc/nginx/sites-enabled/flock-http
+  nginx -t -q
+  systemctl reload-or-restart nginx
+
+  request_certificate --webroot -w "$webroot"
+
+  if [[ -n "$turn_domain" ]]; then
     listen="listen 127.0.0.1:8443 ssl http2;"
     cat >/etc/nginx/flock-stream.conf <<EOF
 stream {
     map \$ssl_preread_server_name \$flock_upstream {
-        $FLOCK_TURN_DOMAIN 127.0.0.1:$turn_tls;
+        $turn_domain 127.0.0.1:$turn_tls;
         default 127.0.0.1:8443;
     }
     server {
@@ -462,11 +590,10 @@ EOF
   systemctl reload-or-restart nginx
 }
 
-prepare_speech
-prepare_recording
-log 'Writing service configuration'
-pool=${CONTROL_DB_BUFFER_POOL_SIZE:-512M} pool_max=${CONTROL_DB_BUFFER_POOL_MAX:-2G}
-cat >"$stage/mariadb.cnf" <<EOF
+write_database_config() {
+  local pool pool_max
+  pool=${CONTROL_DB_BUFFER_POOL_SIZE:-512M} pool_max=${CONTROL_DB_BUFFER_POOL_MAX:-2G}
+  cat >"$stage/mariadb.cnf" <<EOF
 [mysqld]
 basedir=$VENDOR/mariadb
 datadir=$STATE/mariadb
@@ -491,16 +618,16 @@ max-binlog-size=100M
 socket=$STATE/run/mariadb.sock
 port=3320
 EOF
-cmp -s "$stage/mariadb.cnf" "$ETC/mariadb.cnf" || install -m 644 "$stage/mariadb.cnf" "$ETC/mariadb.cnf"
-configure_udp_buffers
+  cmp -s "$stage/mariadb.cnf" "$ETC/mariadb.cnf" || install -m 644 "$stage/mariadb.cnf" "$ETC/mariadb.cnf"
+}
+
+prepare_speech
+prepare_recording
+log 'Writing service configuration'
+! has control || write_database_config
+[[ "$role" == control ]] || configure_udp_buffers
 install_units
 
-if [[ ! -d "$STATE/mariadb/mysql" ]]; then
-  log 'Initialising the control database'
-  "$VENDOR/mariadb/scripts/mariadb-install-db" --defaults-file="$ETC/mariadb.cnf" --user=flock \
-    --auth-root-authentication-method=normal >"$stage/db-init.log" 2>&1 || { tail -n 40 "$stage/db-init.log" >&2; exit 1; }
-fi
-systemctl enable --now flock-mariadb.service flock-redis.service >/dev/null
 db_root() {
   local password=""
   [[ ! -f "$ETC/mariadb-root-password" ]] || password=$(cat "$ETC/mariadb-root-password")
@@ -510,11 +637,22 @@ wait_for_database() {
   for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && return 0; sleep .2; done
   die 'MariaDB did not start; see journalctl -u flock-mariadb'
 }
-wait_for_database
-if [[ ! -f "$ETC/mariadb-root-password" ]]; then
-  (umask 077; openssl rand -hex 32 >"$ETC/mariadb-root-password.new")
-  password=$(cat "$ETC/mariadb-root-password.new")
-  db_root mariadb <<SQL
+site_config() {
+  printf '{"redis_cache":"%s","redis_queue":"%s"%s}\n' "$redis" "$redis" "${1:-}" | write_as_flock "$sites/common_site_config.json"
+}
+setup_control_site() {
+  local password
+  if [[ ! -d "$STATE/mariadb/mysql" ]]; then
+    log 'Initialising the control database'
+    "$VENDOR/mariadb/scripts/mariadb-install-db" --defaults-file="$ETC/mariadb.cnf" --user=flock \
+      --auth-root-authentication-method=normal >"$stage/db-init.log" 2>&1 || { tail -n 40 "$stage/db-init.log" >&2; exit 1; }
+  fi
+  systemctl enable --now flock-mariadb.service flock-redis.service >/dev/null
+  wait_for_database
+  if [[ ! -f "$ETC/mariadb-root-password" ]]; then
+    (umask 077; openssl rand -hex 32 >"$ETC/mariadb-root-password.new")
+    password=$(cat "$ETC/mariadb-root-password.new")
+    db_root mariadb <<SQL
 DELETE FROM mysql.global_priv WHERE User = '' OR (User = 'root' AND Host NOT IN ('localhost', '127.0.0.1'));
 FLUSH PRIVILEGES;
 CREATE USER IF NOT EXISTS 'root'@'127.0.0.1';
@@ -522,34 +660,33 @@ GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;
 ALTER USER 'root'@'localhost' IDENTIFIED BY '$password';
 ALTER USER 'root'@'127.0.0.1' IDENTIFIED BY '$password';
 SQL
-  mv -f "$ETC/mariadb-root-password.new" "$ETC/mariadb-root-password"
-fi
+    mv -f "$ETC/mariadb-root-password.new" "$ETC/mariadb-root-password"
+  fi
 
-[[ -e "$PREFIX/current" ]] || switch_to "$release"
-ln -sfn "$PREFIX/current/.control/apps" "$STATE/control/apps"
-ln -sfn "$PREFIX/current/.control/env" "$STATE/control/env"
-sites=$STATE/control/sites
-redis="unix://$STATE/run/redis.sock"
-printf 'frappe\nflock_control\n' | write_as_flock "$sites/apps.txt"
-site_config() {
-  printf '{"redis_cache":"%s","redis_queue":"%s"%s}\n' "$redis" "$redis" "${1:-}" | write_as_flock "$sites/common_site_config.json"
+  [[ -e "$PREFIX/current" ]] || switch_to "$release"
+  ln -sfn "$PREFIX/current/.control/apps" "$STATE/control/apps"
+  ln -sfn "$PREFIX/current/.control/env" "$STATE/control/env"
+  sites=$STATE/control/sites
+  redis="unix://$STATE/run/redis.sock"
+  printf 'frappe\nflock_control\n' | write_as_flock "$sites/apps.txt"
+  if [[ ! -f "$sites/control.localhost/.flock-installed" ]]; then
+    log 'Creating the control site'
+    trap 'site_config; rm -rf -- "$stage"' EXIT
+    site_config ",\"root_password\":\"$(cat "$ETC/mariadb-root-password")\",\"admin_password\":\"$(openssl rand -hex 32)\""
+    [[ ! -d "$sites/control.localhost" ]] || as_flock rm -rf -- "$sites/control.localhost"
+    (cd "$sites" && as_flock "$STATE/control/env/bin/python" -m frappe.utils.bench_helper frappe new-site control.localhost \
+      --db-host 127.0.0.1 --db-port 3320 --db-root-username root --force \
+      --install-app flock_control) >"$stage/new-site.log" 2>&1 || { tail -n 40 "$stage/new-site.log" >&2; exit 1; }
+    as_flock touch "$sites/control.localhost/.flock-installed"
+  fi
+  site_config
+  trap 'rm -rf -- "$stage"' EXIT
 }
-if [[ ! -f "$sites/control.localhost/.flock-installed" ]]; then
-  log 'Creating the control site'
-  trap 'site_config; rm -rf -- "$stage"' EXIT
-  site_config ",\"root_password\":\"$(cat "$ETC/mariadb-root-password")\",\"admin_password\":\"$(openssl rand -hex 32)\""
-  [[ ! -d "$sites/control.localhost" ]] || as_flock rm -rf -- "$sites/control.localhost"
-  (cd "$sites" && as_flock "$STATE/control/env/bin/python" -m frappe.utils.bench_helper frappe new-site control.localhost \
-    --db-host 127.0.0.1 --db-port 3320 --db-root-username root --force \
-    --install-app flock_control) >"$stage/new-site.log" 2>&1 || { tail -n 40 "$stage/new-site.log" >&2; exit 1; }
-  as_flock touch "$sites/control.localhost/.flock-installed"
-fi
-site_config
-trap 'rm -rf -- "$stage"' EXIT
+! has control || setup_control_site
 
-if [[ -n "${FLOCK_DOMAIN:-}" ]]; then
-  log 'Configuring nginx and TLS'
-  configure_nginx
+if ((${#certificate_domains[@]})); then
+  log 'Configuring TLS'
+  if [[ "$role" == tern ]]; then request_certificate --standalone; else configure_nginx; fi
 fi
 
 if (( drain == 1 )); then
@@ -557,10 +694,10 @@ if (( drain == 1 )); then
 fi
 
 log 'Starting Flock'
-previous=$(readlink "$PREFIX/current")
+previous=$(readlink "$PREFIX/current" || true)
 switch_to "$release"
 set +e
-(set -e; restart_changed_database; /usr/local/sbin/flockctl migrate; restart_app)
+(set -e; ! has control || { restart_changed_database; /usr/local/sbin/flockctl migrate; }; restart_app)
 started=$?
 set -e
 if (( started != 0 )); then
@@ -572,8 +709,13 @@ if (( started != 0 )); then
   die 'install failed; see journalctl -u "flock-*"'
 fi
 systemctl enable flock.target >/dev/null
-systemctl enable --now flock-backup.timer flock-binlog-archive.timer flock-retention.timer >/dev/null
+! has control || systemctl enable --now flock-backup.timer flock-binlog-archive.timer flock-retention.timer >/dev/null
 echo
 echo "Flock $version is running."
+[[ "$role" != tern ]] || { echo "Copy $STATE/data/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then echo "Gateway: https://$FLOCK_DOMAIN"; else echo "Gateway: http://127.0.0.1:${SERVER_PORT:-7880} (put a TLS proxy in front)"; fi
-echo 'Create a project with: flockctl project create <name>'
+case "$role" in
+  control) echo 'Add a Media Node with: flockctl node secret <name>' ;;
+  media) echo 'Check it on the Control host with: flockctl node list' ;;
+esac
+! has control || echo 'Create a project with: flockctl project create <name>'
