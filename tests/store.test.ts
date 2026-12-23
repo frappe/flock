@@ -4,7 +4,7 @@ import {closeHttp,nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { openStore } from '../packages/server/src/store.js';
 test('control API requires fleet protocol; bootstrap backend files are private', async () => {
   const store = openStore();
@@ -80,7 +80,11 @@ test('a replaced node secret is picked up without a restart', async t => {
   await store.call('admit', {});
   accepted = 'second';
   await assert.rejects(store.call('admit', {}), {code: 'invalid_node_credentials'});
+  for (const replace of [() => writeFileSync(file, ''), () => rmSync(file)]) {
+    replace();
+    await assert.rejects(store.call('admit', {}), {code: 'invalid_node_credentials'});
+  }
   writeFileSync(file, 'second\n');
   await store.call('admit', {});
-  assert.deepEqual(seen, ['first', 'first', 'first', 'second']);
+  assert.deepEqual(seen, ['first', 'first', 'first', 'first', 'first', 'second']);
 });

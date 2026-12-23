@@ -16,6 +16,10 @@ export function openStore() {
   const secretFile = process.env.FLOCK_NODE_SECRET_FILE || resolve(dir, 'fleet-secret');
   const readSecret = () => readFileSync(secretFile, 'utf8').trim();
   let secret = readSecret();
+  if (!secret) throw new Error(`${secretFile} is empty`);
+  function refreshSecret() {
+    try { secret = readSecret() || secret; } catch (error) { console.error('Control secret unreadable', error instanceof Error ? error.message : String(error)); }
+  }
   const timeoutMs = Math.max(1000, Math.min(30000, Number(process.env.CONTROL_TIMEOUT_MS ?? 5000) || 5000));
   async function invoke<T>(method: string, body: unknown, observe?: (timing: {elapsedMs:number;serverTiming:string|null})=>void): Promise<T> {
     const started = performance.now();
@@ -45,7 +49,7 @@ export function openStore() {
       const rawCode = errorRecord && 'code' in errorRecord ? errorRecord.code : undefined;
       const rawMessage = errorRecord && 'message' in errorRecord ? errorRecord.message : undefined;
       if (rawCode === 'invalid_node_credentials') {
-        secret = readSecret();
+        refreshSecret();
         if (secret !== sent) return invoke<T>(method, body, observe);
       }
       const code = typeof rawCode === 'string' && rawCode ? rawCode : (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
