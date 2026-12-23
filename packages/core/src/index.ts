@@ -1226,12 +1226,12 @@ export class Call {
           event.reason !== "worker_replaced") {
         void this.resumeSignal(sources);
       } else {
-        void this.recover(sources, event.reason === "replacement_unavailable");
+        this.rebuild = this.recover(sources, event.reason === "replacement_unavailable");
       }
     } else this.dispose(authorityError);
   }
   private failAuthority(error: AuthorizationError) {
-    this.rebuildController?.abort();
+    this.rebuildController?.abort(error);
     this.clearMuteState();
     this.clearDemandState();
     this.socket?.close(4003, "authority_closed");
@@ -1296,8 +1296,9 @@ export class Call {
     } finally {
       if (epoch === this.recoveryEpoch) {
         this.resumingSignal = false;
-        if (this.socket?.readyState !== WebSocket.OPEN || !this.socket.onclose) void this.recover(sources, false);
+        if (this.socket?.readyState !== WebSocket.OPEN || !this.socket.onclose) this.rebuild = this.recover(sources, false);
       }
+      this.resumeSettled?.();
     }
   }
   private async reconcileInventory(
@@ -1477,7 +1478,8 @@ export class Call {
     else this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:options.session,incarnation:options.incarnation});
     const initial=options.initialReceiverDemand;
     const initialDemand=initial?{revision:initial.revision,visible:initial.visible.map(d=>({...d})),pins:(initial.pins??[]).map(d=>({...d}))}:undefined;
-    const generation = this.generation;
+    const generation = this.generation, rebuilding = this.recovering;
+    if (!rebuilding) { this.rebuild = undefined; this.joiningDemand = initialDemand; }
     const check = () => {
       if (generation !== this.generation) throw new FinchError("obsolete_activation", "Join superseded");
     };
@@ -1558,11 +1560,22 @@ export class Call {
         if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&this.currentState==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
       if(performance.now()>deadline&&this.currentState!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
-      if(generation===this.generation)this.scheduleRenewal(joinedDeadline);
-
+      check();
+      this.scheduleRenewal(joinedDeadline);
+      while (!rebuilding && this.resumingSignal) {
+        await new Promise<void>(resolve => { this.resumeSettled = resolve; });
+        check();
+      }
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
+      else if (!rebuilding && this.rebuild) {
+        const failure = await this.rebuild;
+        if (!failure) return;
+        throw failure;
+      }
       throw e;
+    } finally {
+      if (!rebuilding) this.joiningDemand = undefined;
     }
   }
   private async prepareMedia(joined: JoinedPayload, generation: number, initialDemand?: {revision: number; visible: LayerDemand[]; pins: LayerDemand[]}) {
@@ -2483,7 +2496,10 @@ export class Call {
       );
     });
   }
-  private async recover(sources: Source[], takeover: boolean) {
+  private rebuild?: Promise<Error | undefined>;
+  private joiningDemand?: InitialDemand;
+  private resumeSettled?: () => void;
+  private async recover(sources: Source[], takeover: boolean): Promise<Error | undefined> {
     const config = this.options.recovery!;
     const controller = new AbortController();
     const {signal} = controller;
@@ -2512,7 +2528,7 @@ export class Call {
           this.validateRecoveryGrant(grant);
           await this.connect(grant.signaling_url ?? this.signalingUrl!);
           check();
-          await this.join({...grant,initialReceiverDemand:this.currentDemand()});
+          await this.join({...grant,initialReceiverDemand:this.currentDemand()??this.joiningDemand});
           check();
           if (config.recapture) {
             for (const source of sources) {
@@ -2535,14 +2551,18 @@ export class Call {
       this.dispose();
       this.onRecoveryChange?.("recovering");
       await Promise.race([stopped, rebuild()]);
+      if (signal.reason !== expired) signal.throwIfAborted();
+      return undefined;
     } catch (error) {
-      if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired)) return;
+      if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired))
+        return signal.reason instanceof AuthorizationError ? signal.reason : new FinchError("obsolete_activation", "Join superseded");
       this.clearMuteState();
       this.screenSimulcastActive = false;
       this.clearDemandState();
       this.socket?.close(); this.dispose();
       this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
       this.reportError(error);
+      return error instanceof Error ? error : new FinchError("unknown_error", String(error));
     } finally {
       clearTimeout(timer);
       if (this.rebuildController === controller) {
@@ -2590,6 +2610,7 @@ export class Call {
     ++this.generation;
     this.lobbyWakePending = false;
     this.lobbyWake?.();
+    this.resumeSettled?.();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
     this.lastKeyFrameAt.clear();

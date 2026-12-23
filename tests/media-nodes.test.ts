@@ -7,10 +7,12 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {resolve} from 'node:path';
 import {promisify} from 'node:util';
-import {WebSocket} from 'ws';
+import {WebSocket,WebSocketServer} from 'ws';
+import {AuthorizationError,Call,type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
-type Grant={token:string;project:string;room:string;session:string;signaling_url:string};
+type Interruptible={prepareMedia:(...args:unknown[])=>Promise<void>;change:(state:string)=>void;socket:WebSocket;generation:number;resumingSignal:boolean;resumeKey:string};
+type Grant=JoinGrant&{signaling_url:string};
 const nodes=[{id:'test-node-a',port:7821,rtc:50111},{id:'test-node-b',port:7822,rtc:50112}] as const;
 const urlOf=(node:typeof nodes[number])=>`ws://127.0.0.1:${node.port}/signal`;
 
@@ -52,9 +54,9 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
   await setStatus(node.id,'Active');
  }
  let backend:number=nodes[0].port;
- const grant=async(room:string):Promise<Grant>=>{
+ const grant=async(room:string,actions?:string[]):Promise<Grant>=>{
   const response=await fetch(`http://127.0.0.1:${backend}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},
-   body:JSON.stringify({room,subject:'u-'+randomUUID().slice(0,8)})});
+   body:JSON.stringify({room,subject:'u-'+randomUUID().slice(0,8),actions})});
   const body=await response.json();
   assert.equal(response.status,200,JSON.stringify(body));
   return body;
@@ -85,6 +87,91 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
  assert.equal(second.reply.result?.memberCount,2,JSON.stringify(second.reply));
  const misplaced=await join({...grants[2],signaling_url:urlOf(other)});
  assert.equal(misplaced.reply.closed,'replacement_unavailable');
+
+ const native=globalThis.WebSocket;
+ globalThis.WebSocket=WebSocket as never;
+ t.after(()=>{globalThis.WebSocket=native;});
+ const call=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ await call.connect(urlOf(other));
+ await call.join(await grant(room,[]));
+ assert.equal(call.state,'joined');
+ await call.leave();
+
+ const dropped=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ const internals:Interruptible=dropped as never;
+ internals.prepareMedia=async()=>{
+  Reflect.deleteProperty(internals,'prepareMedia');
+  const generation=internals.generation;
+  internals.change('joined');
+  internals.socket.close(4008,'rebuild');
+  while(internals.generation===generation)await new Promise(done=>setTimeout(done,5));
+ };
+ await dropped.connect(url);
+ await dropped.join(await grant(room,[]));
+ assert.equal(dropped.state,'joined');
+ await dropped.leave();
+
+ for(const end of ['resumed','recovered','left'] as const){
+  const side=room+'-'+end;
+  let fresh=0;
+  const interrupted=new Call({recovery:{freshGrant:()=>{fresh++;return grant(side,[]);}}});
+  const inside:Interruptible=interrupted as never;
+  const prepare=inside.prepareMedia;
+  let resuming=false;
+  inside.prepareMedia=async(...args)=>{
+   Reflect.deleteProperty(inside,'prepareMedia');
+   await prepare.apply(inside,args);
+   if(end==='recovered')inside.resumeKey='unknown';
+   const closed=once(inside.socket,'close');
+   inside.socket.terminate();
+   await closed;
+   resuming=inside.resumingSignal;
+   if(end==='left')setTimeout(()=>{void interrupted.leave();},50);
+  };
+  const issued=await grant(side,[]);
+  await interrupted.connect(issued.signaling_url);
+  const joining=interrupted.join(issued);
+  if(end==='left')await assert.rejects(joining,{code:'obsolete_activation'});
+  else{
+   await joining;
+   assert.equal(interrupted.state,'joined');
+   assert.equal(inside.resumingSignal,false);
+  }
+  assert.equal(resuming,true);
+  assert.equal(fresh,end==='recovered'?1:0);
+  await interrupted.leave();
+ }
+
+ const left=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ let leaving:Promise<unknown>|undefined;
+ left.onStateChange=state=>{if(state==='joined')leaving=left.leave();};
+ await left.connect(urlOf(other));
+ await assert.rejects(left.join(await grant(room,[])),{code:'obsolete_activation'});
+ await leaving;
+
+ const quick=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ quick.onRecoveryChange=state=>{if(state==='recovering')leaving=quick.leave();};
+ await quick.connect(urlOf(other));
+ await assert.rejects(quick.join(await grant(room,[])),{code:'obsolete_activation'});
+ await leaving;
+
+ const denied=new Call({recovery:{freshGrant:async()=>{throw new AuthorizationError('action_denied','No access');}}});
+ await denied.connect(urlOf(other));
+ await assert.rejects(denied.join(await grant(room,[])),{code:'action_denied'});
+
+ const demand={revision:3,visible:[{producerId:'camera',spatialLayer:1,temporalLayer:2}],pins:[]};
+ const requests:JoinGrant[]=[];
+ const refusing=new WebSocketServer({port:0,host:'127.0.0.1'});
+ t.after(()=>{refusing.close();});
+ await once(refusing,'listening');
+ refusing.on('connection',socket=>socket.on('message',raw=>{requests.push(JSON.parse(decodeRawData(raw)).data);socket.close(4003,'grant_expired');}));
+ const address=refusing.address();
+ assert.ok(address&&typeof address==='object');
+ const signaling_url=`ws://127.0.0.1:${address.port}/signal`;
+ const expired=new Call({recovery:{freshGrant:async()=>({...await grant(room,[]),signaling_url})}});
+ await expired.connect(urlOf(other));
+ await assert.rejects(expired.join({...await grant(room,['subscribe']),initialReceiverDemand:demand}),{code:'authority_expired'});
+ assert.deepEqual(requests.map(request=>'initialReceiverDemand' in request&&request.initialReceiverDemand),[demand]);
 
  await setStatus(owner.id,'Draining');
  for(let i=0;i<5;i++)assert.equal((await grant(room+'-new-'+i)).signaling_url,urlOf(other));
