@@ -211,7 +211,7 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
 
 **`flockctl status` says control or the gateway is not answering.** Read `sudo flockctl logs control` and `sudo flockctl logs gateway`. The gateway needs the control app, so look at control first.
 
-**The installer fails at the certificate step.** The domain, and `FLOCK_TURN_DOMAIN` if set, must resolve to this host's public address, with no AAAA record pointing elsewhere, and port 80 must be reachable from the internet. Check with `getent hosts flock.example.com`.
+**The installer fails at the certificate step.** `FLOCK_DOMAIN` must resolve to this host's public address, and so must `FLOCK_TURN_DOMAIN` on a single host. On split hosts, `FLOCK_TURN_DOMAIN` resolves to Tern. Neither may have an AAAA record pointing elsewhere, and port 80 must be reachable from the internet. Check with `getent hosts flock.example.com`.
 
 **People join but see or hear nothing.** Media is not getting through. Check that:
 - the media UDP ports are open in every firewall, including your cloud provider's;
@@ -222,13 +222,13 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
 
 On a dedicated media host with this setting, record the current value, set `FLOCK_QDISC_MAX_BURST=2048` in `/etc/flock/flock.env`, and reapply the installer. It sets a host-wide minimum in `/etc/sysctl.d/99-flock.conf`, preserves higher limits and skips unsupported kernels with a warning. Verify the live value with `sysctl net.core.qdisc_max_burst`. Monitor latency and drops under load since the larger queue can delay packets during congestion. To undo the change, remove the setting, reapply the installer and restore the recorded value with `sysctl -w net.core.qdisc_max_burst=VALUE` as root.
 
-**It works at home but not on an office network.** That network probably blocks UDP. Open `TURN_PORT` over TCP in your firewall (and `TURN_TLS_PORT` when `FLOCK_TURN_DOMAIN` is not set); Flock already offers TURN over TCP. If the network blocks everything except 443, point a second name at `PUBLIC_IP`, set `FLOCK_TURN_DOMAIN`, and run `sudo /opt/flock/current/deploy/install.sh`.
+**It works at home but not on an office network.** That network probably blocks UDP. Open `TURN_PORT` over TCP in your firewall (and `TURN_TLS_PORT` when `FLOCK_TURN_DOMAIN` is not set); Flock already offers TURN over TCP. If the network blocks everything except 443, point a second name at `PUBLIC_IP`, set `FLOCK_TURN_DOMAIN`, and run `sudo /opt/flock/current/deploy/install.sh`. On split hosts, Tern already serves 443 at `FLOCK_TURN_DOMAIN`.
 
 For what each `/health` field means, see the [gateway health runbook](runbooks/gateway-health.md).
 
 ## Known limits
 
-- With `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN without passing on client addresses, so nginx's logs and `X-Forwarded-For`, and coturn for TLS clients on 443, see every client as `127.0.0.1`.
-- Setting `TURN_LISTEN_IP` or `RTC_LISTEN_IP` to one address instead of `0.0.0.0` breaks TURN over TLS on 443.
+- On a single host with `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN without passing on client addresses, so nginx's logs and `X-Forwarded-For`, and coturn for TLS clients on 443, see every client as `127.0.0.1`.
+- Setting `TURN_LISTEN_IP` or `RTC_LISTEN_IP` to one address instead of `0.0.0.0` breaks TURN over TLS on 443 on a single host.
 - Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
 - There is no failover for Control or Tern. If a Media Node fails, its calls move to another node after up to about a minute; see [ADR 0063](adr/0063-control-and-media-nodes.md).

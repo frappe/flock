@@ -90,7 +90,7 @@ case "$role" in
   media)
     require FLOCK_NODE_ID
     require CONTROL_URL
-    [[ "$CONTROL_URL" =~ ^https?://[^/]+$ ]] || die 'CONTROL_URL must not have a path or a trailing slash'
+    [[ "$CONTROL_URL" =~ ^https?://[^/@?#[:space:]]+$ ]] || die 'CONTROL_URL must be only a scheme, host and port, without a trailing slash'
     control_host=${CONTROL_URL#http://} control_host=${control_host%:*} control_host=${control_host#[} control_host=${control_host%]}
     [[ "$CONTROL_URL" == https://* ]] || is_private "$control_host" ||
       die 'CONTROL_URL must be https, or http with a private address and a port, for example http://[fd00::1]:8020'
@@ -418,6 +418,7 @@ else
   version=source
 fi
 if [[ -z "${release:-}" ]]; then
+  [[ "$role" == all || -f "$stage/src/deploy/$role.env.example" ]] || die "that release cannot run only the $role role; choose a newer one"
   commit=${commit:-$(git -C "$stage/src" rev-parse --short=12 HEAD)}
   version=${version:-$commit}
   version=${version//[^A-Za-z0-9._-]/-}
