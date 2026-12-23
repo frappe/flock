@@ -223,7 +223,9 @@ async function work(job:Job){
    capturing=true;
    try{
     capture=await renderer(job,segments);
-    beganMs=(await call<{began_ms?:number}>('ready',fence)).began_ms??beganMs;
+    const rendererReady=performance.now();
+    const ready=await call<{began_ms?:number}>('ready',fence);
+    if(ready.began_ms!==undefined)beganMs=Math.floor(ready.began_ms-(performance.now()-rendererReady));
     tookMedia=true;
     while(status.live&&!stopping&&!abort.signal.aborted){
      const failure=await capture.failure();
