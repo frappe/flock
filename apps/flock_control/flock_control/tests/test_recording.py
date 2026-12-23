@@ -50,8 +50,10 @@ def test_default_allowance_holds_a_whole_capture_at_the_encoder_peak():
     worker = Path(__file__).resolve().parents[4] / 'workers' / 'recording'
     media, renderer = ((worker / name).read_text() for name in ('media.ts', 'renderer.ts'))
     assert "'-maxrate','650k'" in media and "'-b:a','64k'" in media
-    assert 'videoBitsPerSecond:550_000,audioBitsPerSecond:64_000' in renderer
-    assert recording.CAPTURE_BYTES * 8 >= recording.PEAK_BITS_PER_SECOND * capture.CAP_MS / 1000
+    assert 'BUDGET_BYTES_PER_MS=(650_000+64_000)/8000;' in renderer
+    assert 'BUDGET_HEADROOM_BYTES=64*1024**2;' in renderer
+    assert recording.PEAK_BITS_PER_SECOND == 650_000 + 64_000
+    assert recording.CAPTURE_BYTES >= recording.PEAK_BITS_PER_SECOND / 8 * capture.CAP_MS / 1000 + 64 * 1024**2
     assert 2 * recording.CAPTURE_BYTES <= recording.STORAGE_BYTES
 
 

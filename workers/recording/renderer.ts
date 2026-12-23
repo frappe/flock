@@ -18,6 +18,9 @@ type RecorderRequest={
 };
 type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
 declare global {
+ interface MediaRecorderOptions {
+  videoKeyFrameIntervalDuration?:number;
+ }
  interface Window {
   flockRenderer?:Renderer;
   recorderRequest:RecorderRequest;
