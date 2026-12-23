@@ -1298,6 +1298,7 @@ export class Call {
         this.resumingSignal = false;
         if (this.socket?.readyState !== WebSocket.OPEN || !this.socket.onclose) this.rebuild = this.recover(sources, false);
       }
+      this.resumeSettled?.();
     }
   }
   private async reconcileInventory(
@@ -1559,8 +1560,12 @@ export class Call {
         if(!(error instanceof FinchError&&error.code==='join_budget_exceeded'&&this.currentState==='joined'&&generation===this.generation))throw error;
       }finally{clearTimeout(budgetTimer);}
       if(performance.now()>deadline&&this.currentState!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
-      if(generation===this.generation)this.scheduleRenewal(joinedDeadline);
-      else check();
+      check();
+      this.scheduleRenewal(joinedDeadline);
+      while (!rebuilding && this.resumingSignal) {
+        await new Promise<void>(resolve => { this.resumeSettled = resolve; });
+        check();
+      }
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
       else if (!rebuilding && this.rebuild) {
@@ -2493,6 +2498,7 @@ export class Call {
   }
   private rebuild?: Promise<Error | undefined>;
   private joiningDemand?: InitialDemand;
+  private resumeSettled?: () => void;
   private async recover(sources: Source[], takeover: boolean): Promise<Error | undefined> {
     const config = this.options.recovery!;
     const controller = new AbortController();
@@ -2604,6 +2610,7 @@ export class Call {
     ++this.generation;
     this.lobbyWakePending = false;
     this.lobbyWake?.();
+    this.resumeSettled?.();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
     this.lastKeyFrameAt.clear();

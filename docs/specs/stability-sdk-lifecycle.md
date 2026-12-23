@@ -33,6 +33,9 @@ capture is never automatically reacquired. Without recapture consent, reconnect
 restores subscriptions only. `leave()` cancels recovery and pending media work.
 Terminal authorization closures do not compete with a replacement attachment.
 
+When a connection is lost during `join()`, `join()` waits for the resume or recovery
+and settles with its outcome. `leave()` ends the wait with `obsolete_activation`.
+
 Fresh-grant recovery enters `recovering` and makes one attempt at a time.
 The first delay is randomized between 125 and 250 ms. After each failure the
 upper bound doubles, up to five seconds. Each delay is drawn from the upper

@@ -11,7 +11,7 @@ import {WebSocket,WebSocketServer} from 'ws';
 import {AuthorizationError,Call,type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
-type Interruptible={prepareMedia:()=>Promise<void>;change:(state:string)=>void;socket:WebSocket;generation:number};
+type Interruptible={prepareMedia:(...args:unknown[])=>Promise<void>;change:(state:string)=>void;socket:WebSocket;generation:number;resumingSignal:boolean;resumeKey:string};
 type Grant=JoinGrant&{signaling_url:string};
 const nodes=[{id:'test-node-a',port:7821,rtc:50111},{id:'test-node-b',port:7822,rtc:50112}] as const;
 const urlOf=(node:typeof nodes[number])=>`ws://127.0.0.1:${node.port}/signal`;
@@ -110,6 +110,37 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
  await dropped.join(await grant(room,[]));
  assert.equal(dropped.state,'joined');
  await dropped.leave();
+
+ for(const end of ['resumed','recovered','left'] as const){
+  const side=room+'-'+end;
+  let fresh=0;
+  const interrupted=new Call({recovery:{freshGrant:()=>{fresh++;return grant(side,[]);}}});
+  const inside:Interruptible=interrupted as never;
+  const prepare=inside.prepareMedia;
+  let resuming=false;
+  inside.prepareMedia=async(...args)=>{
+   Reflect.deleteProperty(inside,'prepareMedia');
+   await prepare.apply(inside,args);
+   if(end==='recovered')inside.resumeKey='unknown';
+   const closed=once(inside.socket,'close');
+   inside.socket.terminate();
+   await closed;
+   resuming=inside.resumingSignal;
+   if(end==='left')setTimeout(()=>{void interrupted.leave();},50);
+  };
+  const issued=await grant(side,[]);
+  await interrupted.connect(issued.signaling_url);
+  const joining=interrupted.join(issued);
+  if(end==='left')await assert.rejects(joining,{code:'obsolete_activation'});
+  else{
+   await joining;
+   assert.equal(interrupted.state,'joined');
+   assert.equal(inside.resumingSignal,false);
+  }
+  assert.equal(resuming,true);
+  assert.equal(fresh,end==='recovered'?1:0);
+  await interrupted.leave();
+ }
 
  const left=new Call({recovery:{freshGrant:()=>grant(room,[])}});
  let leaving:Promise<unknown>|undefined;
