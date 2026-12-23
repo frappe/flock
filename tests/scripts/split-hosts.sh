@@ -14,8 +14,8 @@ git config --global --add safe.directory "$PWD"
 archive=$(mktemp)
 git archive --prefix=flock/ HEAD >"$archive"
 serve_speech() {
-  on "$1" 'systemd-run --quiet --unit=speech-stand-in --working-directory="$1" --setenv=PATH="$2:/usr/bin:/bin" \
-    node node_modules/tsx/dist/cli.mjs tests/scripts/speech-stand-in.ts 9100' "$2" "$3"
+  on "$1" 'systemd-run --quiet --unit=speech-stand-in --working-directory="$1" \
+    "$2/node" node_modules/tsx/dist/cli.mjs tests/scripts/speech-stand-in.ts 9100' "$2" "$3"
 }
 create() {
   lxc launch "ubuntu:$2" "$1" -c limits.kernel.nofile=1048576
