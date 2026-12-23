@@ -76,6 +76,8 @@ def prepare(site):
                 _write_private(path, secrets.token_hex(32))
         if key:
             _write_private(data / 'stt-key', key)
+        else:
+            (data / 'stt-key').unlink(missing_ok=True)
     values.setdefault('STT_API_KEY_FILE', str(data / 'stt-key'))
     values['FLOCK_TRANSCRIPTION_KEY_FILE'] = str(workers / 'transcription')
     os.environ.update(values)

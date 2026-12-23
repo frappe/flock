@@ -71,5 +71,8 @@ def test_only_the_public_api_is_forwarded(monkeypatch, conf):
     assert 'Cookie' not in headers
     assert _forward(monkeypatch, '/v1/grants', method='POST', data=b'{}').status_code == 503
 
-    monkeypatch.setattr(frappe.local, 'request', Request(EnvironBuilder(path='/app').get_environ()))
-    assert public_api.forward() is None
+    for path in ('/app', '/v1/../metrics', '/v1/%2e%2e/metrics', '/v1/grants?a', '/v1//metrics', '/v1/grants/', '/v1/grants\n'):
+        environ = EnvironBuilder().get_environ()
+        environ['PATH_INFO'] = path
+        monkeypatch.setattr(frappe.local, 'request', Request(environ))
+        assert public_api.forward() is None, path

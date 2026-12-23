@@ -1,13 +1,16 @@
 """Pilot sends every public request to Frappe, so Frappe passes `/v1/` on to the API gateway."""
+import re
+
 import frappe
 
+PUBLIC_PATH = re.compile(r'/v1(?:/[A-Za-z0-9_-]+)+')
 REQUEST_HEADERS = ('Authorization', 'Content-Type', 'If-None-Match')
 HOP_HEADERS = {'connection', 'keep-alive', 'transfer-encoding', 'date', 'server'}
 
 
 def forward():
     request = frappe.local.request
-    if not request.path.startswith('/v1/'):
+    if not PUBLIC_PATH.fullmatch(request.path):
         return
     import requests
     from werkzeug.exceptions import HTTPException
