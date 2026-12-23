@@ -27,7 +27,7 @@ Each release takes a few GB under `/opt/flock/releases`. Old releases stay until
 
 Media workers default to one fewer than the CPU count, at least 1 and at most 32. On a server with more than 33 CPUs, set `FLOCK_WORKERS` to 32 or less, or the gateway will not start. Open that many UDP and TCP ports from `RTC_PORT` (or UDP only when `FLOCK_RTC_TCP=0`). Worker ports may not fall in 20000–32000 or 50090–50478.
 
-Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER_PORT`, default 7880), the control app (8020), MariaDB (3320), Redis and TURN's admin port (5766). When `FLOCK_TURN_DOMAIN` is set, coturn still listens on `TURN_TLS_PORT` on every address; keep that port closed in your firewall.
+Everything else listens on `127.0.0.1` or a private socket: the gateway (`SERVER_PORT`, default 7880), the control app (8020), MariaDB (3320), Redis and TURN's admin port (5766). On a single host with `FLOCK_TURN_DOMAIN` set, coturn still listens on `TURN_TLS_PORT` on every address; keep that port closed in your firewall.
 
 ## Install
 
@@ -191,11 +191,19 @@ The hosts need a private network between them. A host cannot change its role lat
 
 1. On each host, run `deploy/install.sh --role control`, `--role tern` or `--role media`. The first run writes `/etc/flock/flock.env` with the settings that role needs.
 2. Fill in the settings for Control and Tern, then run `deploy/install.sh` again on both. The role is remembered.
-3. On Control, run `flockctl node secret media-1` and put the secret in `/etc/flock/node-secret` on the Media Node. Set `FLOCK_NODE_ID=media-1` there.
+3. On Control, run `flockctl node secret media-1`. It prints JSON; put only the value of `secret`, starting with `flnd_`, in `/etc/flock/node-secret` on the Media Node. Set `FLOCK_NODE_ID=media-1` there.
 4. Copy `/var/lib/flock/data/turn-secret` from the Tern host to `/etc/flock/turn-secret` on the Media Node.
 5. Fill in the Media Node's settings and run `deploy/install.sh` on it. `flockctl node list` on Control then shows it as `Active`.
 
-In your firewall, let only the Media Nodes reach port 8020 on Control and port 3480 on Tern. Neither uses TLS, so the private network must be one you trust. Open the public ports from [Open the ports](#open-the-ports) on the host that uses them; Tern also needs TCP 443, and 80 for its certificate.
+Open these ports in each host's firewall:
+
+| Host | Open to everyone | Open to the Media Nodes only |
+|---|---|---|
+| Control | TCP 80 and 443 | TCP 8020 |
+| Media Node | TCP 80 and 443; `RTC_PORT` and up over UDP and TCP | |
+| Tern | TCP 80 and 443; `TURN_PORT` over UDP and TCP; `TURN_MIN_PORT` to `TURN_MAX_PORT` over UDP | TCP 3480 |
+
+Ports 8020 and 3480 do not use TLS, so the private network must be one you trust.
 
 Each grant names the Media Node for its call in `signaling_url`, so clients must connect to that URL. Before upgrading a Media Node, run `flockctl node drain <name>` on Control, wait until `flockctl node list` shows no live sessions, upgrade the node, then run `flockctl node activate <name>`. Upgrade Control first.
 
@@ -203,12 +211,12 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
 
 **`flockctl status` says control or the gateway is not answering.** Read `sudo flockctl logs control` and `sudo flockctl logs gateway`. The gateway needs the control app, so look at control first.
 
-**The installer fails at the certificate step.** The domain, and `FLOCK_TURN_DOMAIN` if set, must resolve to `PUBLIC_IP`, with no AAAA record pointing elsewhere, and port 80 must be reachable from the internet. Check with `getent hosts flock.example.com`.
+**The installer fails at the certificate step.** The domain, and `FLOCK_TURN_DOMAIN` if set, must resolve to this host's public address, with no AAAA record pointing elsewhere, and port 80 must be reachable from the internet. Check with `getent hosts flock.example.com`.
 
 **People join but see or hear nothing.** Media is not getting through. Check that:
 - the media UDP ports are open in every firewall, including your cloud provider's;
 - `PUBLIC_IP` is the address browsers reach. On clouds with a private address on the network interface, keep `PUBLIC_IP` set to the public one;
-- `/health` shows `"turnAvailable":true`. If it is `false`, read `sudo flockctl logs turn`.
+- `/health` shows `"turnAvailable":true`. If it is `false`, read `sudo flockctl logs turn`. On a separate Media Node, read it on the Tern host instead, and check that the node reaches `TURN_HEALTH_URL`.
 
 **Large meetings show UDP send errors.** If a kernel packet trace reports `QDISC_BURST_DROP` at the time of the errors, check `sysctl net.core.qdisc_max_burst`. Linux limits the temporary queue used when senders contend for the network device. Increasing the UDP socket buffer does not raise that limit.
 
@@ -223,4 +231,4 @@ For what each `/health` field means, see the [gateway health runbook](runbooks/g
 - With `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN without passing on client addresses, so nginx's logs and `X-Forwarded-For`, and coturn for TLS clients on 443, see every client as `127.0.0.1`.
 - Setting `TURN_LISTEN_IP` or `RTC_LISTEN_IP` to one address instead of `0.0.0.0` breaks TURN over TLS on 443.
 - Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
-- One host only. There is no failover. Separate media nodes are planned; see [ADR 0063](adr/0063-control-and-media-nodes.md).
+- There is no failover for Control or Tern. If a Media Node fails, its calls move to another node after up to about a minute; see [ADR 0063](adr/0063-control-and-media-nodes.md).

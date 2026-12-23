@@ -162,6 +162,10 @@ host_healthy() {
   if [[ "$ROLE" == tern ]]; then turn_healthy; else control_healthy && gateway_healthy; fi
 }
 credential_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
+release_has_role() {
+  [[ "$ROLE" == all || -f "$1/deploy/$ROLE.env.example" ]] ||
+    { echo "flockctl: that release cannot run only the $ROLE role; choose a newer one" >&2; exit 1; }
+}
 label_of() {
   [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$ ]] || { echo 'Use up to 56 letters, digits, dots, dashes or underscores' >&2; exit 2; }
   printf '%s' "$1"
@@ -406,9 +410,11 @@ PY
       git init --quiet "$target"
       git -C "$target" fetch --quiet --depth 1 "${FLOCK_REPO:-https://github.com/frappe/flock.git}" "$upgrade_ref"
       git -C "$target" checkout --quiet --detach FETCH_HEAD
+      release_has_role "$target"
       "$target/deploy/install.sh" --ref "$upgrade_ref" ${drain_args[@]+"${drain_args[@]}"}
     elif [[ -n "$upgrade_source" && -z "$upgrade_ref" ]]; then
       source_dir=$(cd "$upgrade_source" && pwd)
+      release_has_role "$source_dir"
       "$source_dir/deploy/install.sh" --source "$source_dir" ${drain_args[@]+"${drain_args[@]}"}
     else
       usage
@@ -417,6 +423,7 @@ PY
   rollback)
     previous=$(readlink "$PREFIX/previous" 2>/dev/null) || { echo 'No previous release' >&2; exit 1; }
     [[ -f "$previous/.complete" ]] || { echo "$previous is not a complete release" >&2; exit 1; }
+    release_has_role "$previous"
     for kind in captions transcription; do
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done

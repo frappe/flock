@@ -50,10 +50,10 @@ write_as_flock() { as_flock sh -c 'umask 077; cat >"$1"' sh "$1"; }
 
 install -d -m 755 "$ETC"
 installed_role=$(cat "$ETC/role" 2>/dev/null || true)
-[[ -n "$installed_role" || ! -e "$PREFIX/current" ]] || installed_role=all
+[[ -n "$installed_role" || ! -d "$PREFIX/releases" ]] || installed_role=all
 role=${role:-${installed_role:-all}}
 [[ "$role" =~ ^(all|control|media|tern)$ ]] || die '--role must be control, media or tern'
-[[ ! -e "$PREFIX/current" || "$role" == "$installed_role" ]] || die "this host already runs the $installed_role role; use another host for $role"
+[[ ! -d "$PREFIX/releases" || "$role" == "$installed_role" ]] || die "this host already has the $installed_role role; use another host for $role"
 has() { [[ "$role" == all || "$role" == "$1" ]]; }
 if [[ ! -f "$ETC/flock.env" ]]; then
   echo "$role" >"$ETC/role"
@@ -90,6 +90,7 @@ case "$role" in
   media)
     require FLOCK_NODE_ID
     require CONTROL_URL
+    [[ "$CONTROL_URL" =~ ^https?://[^/]+$ ]] || die 'CONTROL_URL must not have a path or a trailing slash'
     control_host=${CONTROL_URL#http://} control_host=${control_host%:*} control_host=${control_host#[} control_host=${control_host%]}
     [[ "$CONTROL_URL" == https://* ]] || is_private "$control_host" ||
       die 'CONTROL_URL must be https, or http with a private address and a port, for example http://[fd00::1]:8020'
