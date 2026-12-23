@@ -259,10 +259,18 @@ configure_workers() {
   done
   worker_units | xargs systemctl enable --quiet
 }
+current_log() { journalctl -u "$1" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$1")"; }
+check_registration() {
+  local deadline=$((SECONDS + 30))
+  until [[ "$(current_log flock-gateway.service)" == *'"event":"media_node_status"'* ]]; do
+    (( SECONDS < deadline )) || die 'Control did not accept this Media Node; see journalctl -u flock-gateway'
+    sleep 1
+  done
+}
 check_workers() {
   local unit deadline=$((SECONDS + 30))
   for unit in $(worker_units); do
-    until systemctl is-active --quiet "$unit" && [[ "$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$unit")")" == *' worker ready'* ]]; do
+    until systemctl is-active --quiet "$unit" && [[ "$(current_log "$unit")" == *' worker ready'* ]]; do
       (( SECONDS < deadline )) || die "$unit did not become ready; see journalctl -u $unit"
       sleep 1
     done
@@ -291,6 +299,7 @@ restart_app() {
   worker_units | xargs --no-run-if-empty systemctl start
   systemctl start flock.target
   /usr/local/sbin/flockctl wait
+  [[ "$role" != media ]] || check_registration
   check_workers
 }
 drain_gateway() {

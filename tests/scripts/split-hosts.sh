@@ -84,6 +84,12 @@ on media 'sed "s/^FLOCK_NODE_ID=.*/FLOCK_NODE_ID=media-2/" -i /etc/flock/flock.e
   flockctl status | grep -E "^control +not answering"
   sed "s/^FLOCK_NODE_ID=.*/FLOCK_NODE_ID=media-1/" -i /etc/flock/flock.env
   flockctl status | grep -E "^control +healthy"'
+long=$(printf 'a%.0s' {1..60})
+setting media FLOCK_SIGNALING_URL "wss://$long.$long.$long.example.com/signal"
+if installer media 2>"$archive.refused"; then echo 'Installed a Media Node that Control refuses' >&2; exit 1; fi
+grep 'Control did not accept this Media Node' "$archive.refused"
+setting media FLOCK_SIGNALING_URL wss://media-1.example.com/signal
+installer media
 on media 'flockctl status | grep -E "^relay +healthy"'
 on media 'mkdir -p /root/old/deploy; printf "#!/bin/sh\ntouch /root/old/ran\n" >/root/old/deploy/install.sh; chmod +x /root/old/deploy/install.sh
   if flockctl upgrade --source /root/old; then echo "Upgraded to a release without roles" >&2; exit 1; fi
