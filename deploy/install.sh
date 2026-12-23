@@ -88,7 +88,7 @@ case "$role" in
     [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN")
     ;;
   media)
-    require FLOCK_NODE_ID
+    [[ "${FLOCK_NODE_ID:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "set FLOCK_NODE_ID in $ETC/flock.env to the name used with 'flockctl node secret'"
     require CONTROL_URL
     [[ "$CONTROL_URL" =~ ^https?://[^/@?#[:space:]]+$ ]] || die 'CONTROL_URL must be only a scheme, host and port, without a trailing slash'
     control_host=${CONTROL_URL#http://} control_host=${control_host%:*} control_host=${control_host#[} control_host=${control_host%]}

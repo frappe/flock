@@ -76,6 +76,10 @@ on media 'timeout 10 openssl s_client -connect "$1:443" </dev/null 2>/dev/null |
 if on media 'flockctl node list'; then echo 'A Media Node ran a Control command' >&2; exit 1; fi
 if installer media --role tern; then echo 'A Media Node changed its role' >&2; exit 1; fi
 
+on media 'sed "s/^FLOCK_NODE_ID=.*/FLOCK_NODE_ID=media-2/" -i /etc/flock/flock.env
+  flockctl status | grep -E "^control +not answering"
+  sed "s/^FLOCK_NODE_ID=.*/FLOCK_NODE_ID=media-1/" -i /etc/flock/flock.env
+  flockctl status | grep -E "^control +healthy"'
 on media 'mkdir -p /root/old/deploy; printf "#!/bin/sh\ntouch /root/old/ran\n" >/root/old/deploy/install.sh; chmod +x /root/old/deploy/install.sh
   if flockctl upgrade --source /root/old; then echo "Upgraded to a release without roles" >&2; exit 1; fi
   test ! -e /root/old/ran'
