@@ -197,7 +197,7 @@ def authorize(node, action, b):
 def confirm(node, action, b):
     """Repeat a check that a Session move can change. The handler now holds the Room lock that a move needs."""
     check = _CHECKS[action]
-    if check in (_grant, _participant, _scoped_session, _receipt):
+    if check in (_grant, _participant, _scoped_session, _receipt, _retire):
         check(node, b)
     elif action == 'reconcile':
         pairs = {(row['project'], row['session']) for row in b['sessions']}
