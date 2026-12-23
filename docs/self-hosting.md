@@ -237,6 +237,8 @@ Pilot's site backups do not include `sites/<site>/private/flock`. It holds recor
 - `PUBLIC_IP` is the address browsers reach. On clouds with a private address on the network interface, keep `PUBLIC_IP` set to the public one;
 - `/health` shows `"turnAvailable":true`. If it is `false`, read `sudo flockctl logs turn`. On a separate Media Node, read it on the Tern host instead, and check that the node reaches `TURN_HEALTH_URL`.
 
+**Everyone is disconnected as soon as they join, and the gateway logs `Media authority heartbeat missed`.** The Media Node is probably in an LXC or LXD container, which reports its own uptime in `/proc/uptime` instead of the host's. Run Media Nodes on a VM or a physical server.
+
 **Large meetings show UDP send errors.** If a kernel packet trace reports `QDISC_BURST_DROP` at the time of the errors, check `sysctl net.core.qdisc_max_burst`. Linux limits the temporary queue used when senders contend for the network device. Increasing the UDP socket buffer does not raise that limit.
 
 On a dedicated media host with this setting, record the current value, set `FLOCK_QDISC_MAX_BURST=2048` in `/etc/flock/flock.env`, and reapply the installer. It sets a host-wide minimum in `/etc/sysctl.d/99-flock.conf`, preserves higher limits and skips unsupported kernels with a warning. Verify the live value with `sysctl net.core.qdisc_max_burst`. Monitor latency and drops under load since the larger queue can delay packets during congestion. To undo the change, remove the setting, reapply the installer and restore the recorded value with `sysctl -w net.core.qdisc_max_burst=VALUE` as root.

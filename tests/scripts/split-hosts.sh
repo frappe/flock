@@ -30,6 +30,8 @@ create() {
 create control 26.04
 create tern 24.04
 create media 24.04
+on media 'umount /proc/uptime
+  python3 -c "import time; assert abs(float(open(\"/proc/uptime\").read().split()[0]) - time.clock_gettime(time.CLOCK_BOOTTIME)) < 1"'
 control=$(address control inet6) tern=$(address tern inet6)
 echo "Control $control, Tern $tern, Media Node $(address media inet)"
 
