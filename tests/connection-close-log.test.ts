@@ -66,7 +66,7 @@ test('gateway logs who closed a connection and when a media transport is replace
     for (const {connection} of [navigated, suspended, dropped, stayed]) await logged('signaling_recovery_start', connection);
     const left = () => rows.flatMap(row => row.event === 'connection_leave' && row.reason === 'signal_timeout' ? [row.connection] : []);
     const back = await open();
-    await back.request('resumeSignal', {key: stayed.resumeKey, cursor: 0});
+    assert.ok((await back.request('resumeSignal', {key: stayed.resumeKey, cursor: 0})).result);
     back.ws.close(1001);
     await delay(3_500);
     assert.deepEqual(left(), []);
