@@ -30,8 +30,10 @@ for role in control tern media; do
   on "$role" 'test "$(cat /etc/flock/role)" = "$1"' "$role"
 done
 
-setting control PRIVATE_IP 203.0.113.10
-if installer control; then echo 'Control accepted a public address for its internal API' >&2; exit 1; fi
+for address in 203.0.113.10 127.0.0.1; do
+  setting control PRIVATE_IP "$address"
+  if installer control; then echo "Control accepted $address for its internal API" >&2; exit 1; fi
+done
 setting control PRIVATE_IP "$control"
 setting control FLOCK_RECORDING 1
 setting control CONTROL_DB_BUFFER_POOL_SIZE 256M

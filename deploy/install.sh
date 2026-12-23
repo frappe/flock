@@ -90,7 +90,8 @@ PY
 require() { [[ -n "${!1:-}" ]] || die "set $1 in $ETC/flock.env"; }
 require_private_ip() {
   require PRIVATE_IP
-  is_private "$PRIVATE_IP" || die 'PRIVATE_IP must be an address in a private range, without brackets'
+  [[ "$PRIVATE_IP" != 127.* && "$PRIVATE_IP" != ::1 ]] && is_private "$PRIVATE_IP" ||
+    die 'PRIVATE_IP must be an address in a private range that other hosts can reach, without brackets'
 }
 [[ "$role" == control ]] || require PUBLIC_IP
 if [[ "$role" != all ]] && ! command -v python3 >/dev/null; then
