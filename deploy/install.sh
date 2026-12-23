@@ -71,6 +71,22 @@ set +a
 is_private() {
   PYTHONPATH="$(dirname "$here")/apps/flock_control/flock_control" python3 -B -c 'import sys, gunicorn_conf; sys.exit(not gunicorn_conf.is_private(sys.argv[1]))' "$1"
 }
+is_node_url() {
+  PYTHONPATH="$(dirname "$here")/apps/flock_control/flock_control" python3 -B - "$1" "$2" <<'PY'
+import sys
+from urllib.parse import urlsplit
+from gunicorn_conf import is_private
+url, path = sys.argv[1:]
+try:
+    parts = urlsplit(url)
+    host, port = parts.hostname, parts.port
+except ValueError:
+    sys.exit(1)
+private = parts.scheme == 'http' and port and host and is_private(host)
+clean = not any(character in '@?#' or character.isspace() for character in url)
+sys.exit(not (clean and host and parts.path == path and (private or parts.scheme == 'https')))
+PY
+}
 require() { [[ -n "${!1:-}" ]] || die "set $1 in $ETC/flock.env"; }
 require_private_ip() {
   require PRIVATE_IP
@@ -89,15 +105,12 @@ case "$role" in
     ;;
   media)
     [[ "${FLOCK_NODE_ID:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "set FLOCK_NODE_ID in $ETC/flock.env to the name used with 'flockctl node secret'"
-    require CONTROL_URL
-    [[ "$CONTROL_URL" =~ ^https?://[^/@?#[:space:]]+$ ]] || die 'CONTROL_URL must be only a scheme, host and port, without a trailing slash'
-    control_host=${CONTROL_URL#http://} control_host=${control_host%:*} control_host=${control_host#[} control_host=${control_host%]}
-    [[ "$CONTROL_URL" == https://* ]] || { [[ "$CONTROL_URL" =~ :[0-9]+$ ]] && is_private "$control_host"; } ||
-      die 'CONTROL_URL must be https, or http with a private address and a port, for example http://[fd00::1]:8020'
+    is_node_url "${CONTROL_URL:-}" '' ||
+      die 'CONTROL_URL must be https, or http with a private address and a port, for example http://[fd00::1]:8020, and end there'
     [[ -n "${FLOCK_DOMAIN:-}${FLOCK_SIGNALING_URL:-}" ]] || die "set FLOCK_DOMAIN in $ETC/flock.env"
     [[ -n "${FLOCK_TURN_DOMAIN:-}${TURN_URLS:-}" ]] || die "set FLOCK_TURN_DOMAIN in $ETC/flock.env"
-    [[ "${TURN_HEALTH_URL:-}" =~ ^https?://[^/@?#[:space:]]+:[0-9]+/turn-health$ ]] ||
-      die "set TURN_HEALTH_URL in $ETC/flock.env, for example http://[fd00::2]:3480/turn-health"
+    is_node_url "${TURN_HEALTH_URL:-}" /turn-health ||
+      die 'TURN_HEALTH_URL must be https, or http with a private address and a port, for example http://[fd00::2]:3480/turn-health'
     grep -Eqxs 'flnd_[a-f0-9]{64}' "$ETC/node-secret" || die "put the secret from 'flockctl node secret <name>' on the Control host in $ETC/node-secret"
     grep -qs '[^[:space:]]' "$ETC/turn-secret" || die "copy the Tern Node's $STATE/data/turn-secret to $ETC/turn-secret"
     [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN")
