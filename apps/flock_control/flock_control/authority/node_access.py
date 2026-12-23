@@ -91,12 +91,22 @@ def _admit(node, b):
     _require_generation(node, grant.project, grant.session, b.get('generation'))
 
 
-def _connection(node, b):
+def _connected(b):
     connection = b.get('connection')
     row = frappe.db.get_value('Connection Intent', connection, ['project', 'session', 'generation'], as_dict=True) if isinstance(connection, str) else None
     if not row:
         raise ControlError('scope_mismatch')
+    return row
+
+
+def _release(node, b):
+    row = _connected(b)
     _require_generation(node, row.project, row.session, row.generation)
+
+
+def _participant(node, b):
+    row = _connected(b)
+    _require_session(node, row.project, row.session)
 
 
 def _polled(node, b):
@@ -143,13 +153,13 @@ _CHECKS = {
     'inspect-grant': _grant,
     'consume-grant': _grant,
     'admit': _admit,
-    'release-connection': _connection,
+    'release-connection': _release,
     'lobby-enter': _grant,
     'lobby-leave': _grant,
-    'lobby-snapshot': _connection,
-    'lobby-decide': _connection,
-    'lobby-role': _connection,
-    'lobby-moderate': _connection,
+    'lobby-snapshot': _participant,
+    'lobby-decide': _participant,
+    'lobby-role': _participant,
+    'lobby-moderate': _participant,
     'usage-checkpoints': _usage,
     'usage-retirement': _open,
     'processing-start': _scoped_session,
@@ -175,3 +185,10 @@ def authorize(node, action, b):
     if not isinstance(b, dict):
         raise ControlError('invalid_request')
     check(node, b)
+
+
+def confirm(node, action, b):
+    """Repeat a check that a Session move can change. The handler now holds the Room lock that a move needs."""
+    check = _CHECKS[action]
+    if check in (_grant, _participant, _scoped_session):
+        check(node, b)

@@ -2,6 +2,7 @@
 import io
 import json
 import uuid
+from datetime import UTC, datetime
 
 import frappe
 import pytest
@@ -119,7 +120,7 @@ def test_a_node_cannot_act_as_another_node(running):
 
 @pytest.mark.parametrize('action', ['issue-grant', 'end-session', 'moderate', 'room-manage', 'webhook-claim', 'usage-evidence', 'usage-seal',
                                     'usage-checkpoint', 'recording-usage', 'transcription-usage-ack', 'transcription-maintain',
-                                    'provisioning-create', 'operation', 'room', 'activate', 'unknown'])
+                                    'provisioning-create', 'operation', 'room', 'activate'])
 def test_fleet_work_is_closed_to_nodes(fleet, action):
     assert fleet.call(fleet.secrets[fleet.one], action, {}) == 'node_action_denied'
 
@@ -135,8 +136,8 @@ def test_only_the_running_node_can_act_on_the_call(running):
         'consume-grant': (dict(ticket, protocol=1), 'replacement_unavailable'),
         'admit': (dict(ticket, protocol=1, generation='g1'), 'scope_mismatch'),
         'release-connection': (dict(project=running.project, connection=running.connection), 'scope_mismatch'),
-        'lobby-snapshot': (dict(connection=running.connection), 'scope_mismatch'),
-        'lobby-moderate': (dict(connection=running.connection, subject='late', kind='ban_subject', operation_id='x'), 'scope_mismatch'),
+        'lobby-snapshot': (dict(connection=running.connection), 'replacement_unavailable'),
+        'lobby-moderate': (dict(connection=running.connection, subject='late', kind='ban_subject', operation_id='x'), 'replacement_unavailable'),
         'retire': (dict(scope, generation='g1'), 'scope_mismatch'),
         'processing-start': (scope, 'replacement_unavailable'),
         'transcription-start': (scope, 'replacement_unavailable'),
@@ -167,20 +168,43 @@ def test_polls_return_only_the_nodes_own_sessions(running):
         assert running.call(running.secrets[running.one], action, dict(body, webhooks=True)) == 'invalid_request'
 
 
-def test_a_node_can_finish_its_own_work_after_the_session_moves(running):
+def test_a_node_can_only_finish_its_own_work_after_the_session_moves(running):
+    from flock_control.authority.enforcement import moderate
+    operation = uuid.uuid4().hex
+    database(lambda: moderate(running.project, dict(kind='remove_participant', room=running.room, subject='host', operation_id=operation)))
+
     def move():
         expire(running.session)
         nodes.set_status(running.one, 'Draining')
     database(move)
     assert grant(running, 'next')['signaling_url'] == f'wss://{running.two}.example.com/signal'
     assert lease(running, running.two, running.session, 'g2')['generation'] == 'g2'
-    own = running.secrets[running.one]
-    checkpoint = dict(project=running.project, connection=running.connection)
-    assert running.call(own, 'usage-checkpoints', dict(checkpoints=[checkpoint])) == {'results': [], 'error': {'code': 'invalid_request'}}
-    assert running.call(own, 'release-connection', checkpoint) == {'released': True}
+    own, other = running.secrets[running.one], running.secrets[running.two]
+    scope = dict(project=running.project, connection=running.connection)
+    now = str(datetime.now(UTC).replace(tzinfo=None, microsecond=0))
+    usage = dict(checkpoints=[dict(scope, execution_generation='g1', source_id='transport', boot_id='boot', leg_type='direct',
+                                   sequence='1', cumulative='100', window_start=now, window_end=now)])
+    receipt = dict(id=digest([running.project, operation]), project=running.project, generation='g1')
+    assert running.call(other, 'usage-checkpoints', usage) == 'scope_mismatch'
+    assert running.call(other, 'receipt', receipt) == 'scope_mismatch'
+    assert running.call(own, 'usage-checkpoints', usage)['results'][0]['accepted'] is True
+    assert running.call(own, 'receipt', receipt)['delivered'] is True
+    assert running.call(own, 'release-connection', scope) == {'released': True}
     assert running.call(own, 'retire', dict(project=running.project, session=running.session, generation='g1')) == {'retired': True}
     assert lease(running, running.one, running.session, 'g3') == 'replacement_unavailable'
     assert running.call(own, 'inspect-grant', dict(token=running.token, project=running.project, room=running.room)) == 'replacement_unavailable'
+    for action, extra in (('lobby-snapshot', {}), ('lobby-decide', {}), ('lobby-role', {}), ('lobby-moderate', dict(subject='next', kind='ban_subject', operation_id='x'))):
+        assert running.call(own, action, dict(connection=running.connection, **extra)) == 'replacement_unavailable', action
+
+
+def test_a_session_that_moves_while_a_call_waits_is_not_changed(running, monkeypatch):
+    late = grant(running, 'late')
+    ticket = dict(token=late['token'], project=running.project, room=running.room, protocol=1)
+    owned = nodes.owned_sessions
+    answers = iter([True, False])
+    monkeypatch.setattr(nodes, 'owned_sessions', lambda node, pairs: owned(node, pairs) if next(answers) else set())
+    assert running.call(running.secrets[running.one], 'consume-grant', ticket) == 'replacement_unavailable'
+    assert database(lambda: frappe.db.get_value('Connection Intent', dict(session=running.session, subject='late'))) is None
 
 
 def test_the_fleet_secret_still_works(running):

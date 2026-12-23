@@ -242,8 +242,8 @@ def application(environ, start_response):
         _ensure_frappe_session(reuse)
         session_started = True
         path = environ['PATH_INFO']
-        if node_secret:
-            node_access.authorize(node_access.authenticate(node_secret), path.removeprefix('/internal/v1/'), b)
+        node = node_access.authenticate(node_secret) if node_secret else None
+        node_action = path.removeprefix('/internal/v1/')
         retryable = False
         if path == '/operator/v1/usage-quarantine':
             from flock_control.metering.quarantine import quarantine
@@ -272,7 +272,11 @@ def application(environ, start_response):
         max_attempts = 3 if retryable else 1
         for attempt in range(max_attempts):
             try:
+                if node:
+                    node_access.authorize(node, node_action, b)
                 result = call()
+                if node:
+                    node_access.confirm(node, node_action, b)
                 frappe.db.commit()
                 break
             except Exception as db_err:
