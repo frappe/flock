@@ -4,6 +4,13 @@ import frappe
 from flock_control.authority.operations import default_session_id
 from flock_control.processing import schema as processing_schema
 
+def keep_scheduler_awake():
+    from frappe.core.doctype.system_settings.system_settings import clear_system_settings_cache
+
+    frappe.db.set_single_value('System Settings', 'dormant_days', 0)
+    clear_system_settings_cache()
+
+
 def after_migrate():
     processing_schema.migrate()
     for doctype, fields in [
@@ -66,3 +73,4 @@ def after_migrate():
         session_id = payload.get('session') or (default_session_id(row.project, payload['room']) if payload.get('room') else '')
         if session_id:
             frappe.db.set_value('Outbox', row.name, 'session_id', session_id, update_modified=False)
+    keep_scheduler_awake()

@@ -287,7 +287,7 @@ export class TranscriptionCapture {
   run.state={...run.state,transcription_interrupted:true};
   for(const track of run.tracks.values())track.abort.abort();
   run.tracks.clear();
-  this.publish(run.state);
+  if(!run.closing)this.publish(run.state);
   await this.call(run,'audio-interrupted',{start_ms:this.offset(run)}).catch(()=>{run.lost=true;});
  }
 

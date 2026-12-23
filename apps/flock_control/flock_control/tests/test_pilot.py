@@ -89,3 +89,22 @@ def test_only_the_public_api_is_forwarded(monkeypatch, conf):
         environ['PATH_INFO'] = path
         monkeypatch.setattr(frappe.local, 'request', Request(environ))
         assert public_api.forward() is None, path
+
+
+def test_hosted_control_runs_its_jobs_when_nobody_opens_desk(session, monkeypatch):
+    from frappe.utils import scheduler
+
+    from flock_control.schema import keep_scheduler_awake
+
+    monkeypatch.setattr(frappe.local, 'site', 'flock.frappe.cloud')
+    monkeypatch.setitem(frappe.local.conf, 'developer_mode', 0)
+    frappe.db.sql('update tabUser set last_active=null')
+
+    def dormant():
+        frappe.local.system_settings = frappe.get_doc('System Settings')
+        return scheduler.is_dormant.__wrapped__()
+
+    frappe.db.set_single_value('System Settings', 'dormant_days', 4)
+    assert dormant()
+    keep_scheduler_awake()
+    assert not dormant()
