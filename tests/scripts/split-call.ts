@@ -36,6 +36,8 @@ async function join(subject:string,role:string,policy:string){
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  await page.evaluate(async({grant,policy,speech})=>{
   const w=window as any;
+  w.connections=[];
+  w.RTCPeerConnection=class extends RTCPeerConnection{constructor(config?:RTCConfiguration){super(config);w.connections.push(this);}};
   const audio=new AudioContext();
   await audio.resume();
   const source=audio.createBufferSource(),output=audio.createMediaStreamDestination();
@@ -57,11 +59,25 @@ const receives=(page:Page,who:string)=>eventually(who+' receives audio and video
  return ['audio','video'].every(kind=>rows.some((row:any)=>row.kind===kind&&row.packetsReceived>20));
 }));
 
+const routes=(page:Page,who:string,relay:boolean)=>eventually(who+(relay?' uses Tern':' does not use Tern'),30,()=>page.evaluate(async relay=>{
+ const used:string[]=[];
+ for(const connection of (window as any).connections as RTCPeerConnection[]){
+  const stats=await connection.getStats();
+  for(const row of stats.values()){
+   const pair=row.type==='transport'&&stats.get(row.selectedCandidatePairId);
+   if(pair)used.push(stats.get(pair.localCandidateId).candidateType);
+  }
+ }
+ return used.length>1&&used.every(type=>(type==='relay')===relay);
+},relay));
+
 try{
  const direct=await join('ada','host','all');
  const relayed=await join('bilal','member','relay');
  await receives(direct,'the direct participant');
  await receives(relayed,'the relayed participant');
+ await routes(direct,'the direct participant',false);
+ await routes(relayed,'the relayed participant',true);
  await direct.evaluate(()=>(window as any).call.toggleCaptions(true));
  await eventually('captions arrive for both speakers',60,()=>direct.evaluate(text=>
   new Set((window as any).call.captions.items.filter((item:any)=>item.final&&item.text===text).map((item:any)=>item.subject)).size===2,spoken));
@@ -76,7 +92,7 @@ try{
  const video=await eventually('the recording is ready',90,async()=>{
   const response=await post('/v1/recording/artifact',{capture});
   if(!response.ok)return undefined;
-  console.log('Recording state: '+response.headers.get('x-flock-recording-state'));
+  assert.equal(response.headers.get('x-flock-recording-state'),'complete');
   return Buffer.from(await response.arrayBuffer());
  });
  assert.equal(video.subarray(4,8).toString(),'ftyp');
