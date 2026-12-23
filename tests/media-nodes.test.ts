@@ -11,6 +11,7 @@ import {WebSocket,WebSocketServer} from 'ws';
 import {AuthorizationError,Call,type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
+type Interruptible={prepareMedia:()=>Promise<void>;change:(state:string)=>void;socket:WebSocket;generation:number};
 type Grant=JoinGrant&{signaling_url:string};
 const nodes=[{id:'test-node-a',port:7821,rtc:50111},{id:'test-node-b',port:7822,rtc:50112}] as const;
 const urlOf=(node:typeof nodes[number])=>`ws://127.0.0.1:${node.port}/signal`;
@@ -95,6 +96,20 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
  await call.join(await grant(room,[]));
  assert.equal(call.state,'joined');
  await call.leave();
+
+ const dropped=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ const internals:Interruptible=dropped as never;
+ internals.prepareMedia=async()=>{
+  Reflect.deleteProperty(internals,'prepareMedia');
+  const generation=internals.generation;
+  internals.change('joined');
+  internals.socket.close(4008,'rebuild');
+  while(internals.generation===generation)await new Promise(done=>setTimeout(done,5));
+ };
+ await dropped.connect(url);
+ await dropped.join(await grant(room,[]));
+ assert.equal(dropped.state,'joined');
+ await dropped.leave();
 
  const left=new Call({recovery:{freshGrant:()=>grant(room,[])}});
  let leaving:Promise<unknown>|undefined;

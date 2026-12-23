@@ -1296,7 +1296,7 @@ export class Call {
     } finally {
       if (epoch === this.recoveryEpoch) {
         this.resumingSignal = false;
-        if (this.socket?.readyState !== WebSocket.OPEN || !this.socket.onclose) void this.recover(sources, false);
+        if (this.socket?.readyState !== WebSocket.OPEN || !this.socket.onclose) this.rebuild = this.recover(sources, false);
       }
     }
   }
@@ -1560,7 +1560,7 @@ export class Call {
       }finally{clearTimeout(budgetTimer);}
       if(performance.now()>deadline&&this.currentState!=='joined')throw new FinchError('join_budget_exceeded','Join exceeded the 3 second budget');
       if(generation===this.generation)this.scheduleRenewal(joinedDeadline);
-
+      else check();
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
       else if (!rebuilding && this.rebuild) {

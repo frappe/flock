@@ -57,7 +57,7 @@ const call = new Call({
 | Method | Notes |
 | --- | --- |
 | `connect(url)` | Opens the signaling WebSocket (`wss://your-app/signal`). Waits up to 10 seconds. State becomes `connected` |
-| `join(grant)` | Presents the grant. Waits in the lobby when the room requires it, then joins. Retries `room_busy` within a 3-second budget. State becomes `joined` |
+| `join(grant)` | Presents the grant. Waits in the lobby when the room requires it, then joins. Retries `room_busy` within a 3-second budget. State becomes `joined`. With `recovery` set, a connection lost while joining is recovered first, so `join` can take up to `reconnectBudgetMs` before it settles |
 | `leave()` | Releases media and the connection, cancels recovery. State becomes `closed`. Safe to call in any state |
 | `renew()` | Renews authority now with `recovery.freshGrant`. Normally automatic |
 | `state` | `"idle" \| "connected" \| "joined" \| "closed"` |
