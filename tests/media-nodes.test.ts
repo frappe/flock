@@ -103,20 +103,29 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
  await assert.rejects(left.join(await grant(room,[])),{code:'obsolete_activation'});
  await leaving;
 
+ const quick=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ quick.onRecoveryChange=state=>{if(state==='recovering')leaving=quick.leave();};
+ await quick.connect(urlOf(other));
+ await assert.rejects(quick.join(await grant(room,[])),{code:'obsolete_activation'});
+ await leaving;
+
  const denied=new Call({recovery:{freshGrant:async()=>{throw new AuthorizationError('action_denied','No access');}}});
  await denied.connect(urlOf(other));
  await assert.rejects(denied.join(await grant(room,[])),{code:'action_denied'});
 
+ const demand={revision:3,visible:[{producerId:'camera',spatialLayer:1,temporalLayer:2}],pins:[]};
+ const requests:JoinGrant[]=[];
  const refusing=new WebSocketServer({port:0,host:'127.0.0.1'});
  t.after(()=>{refusing.close();});
  await once(refusing,'listening');
- refusing.on('connection',socket=>socket.on('message',()=>socket.close(4003,'grant_expired')));
+ refusing.on('connection',socket=>socket.on('message',raw=>{requests.push(JSON.parse(decodeRawData(raw)).data);socket.close(4003,'grant_expired');}));
  const address=refusing.address();
  assert.ok(address&&typeof address==='object');
  const signaling_url=`ws://127.0.0.1:${address.port}/signal`;
  const expired=new Call({recovery:{freshGrant:async()=>({...await grant(room,[]),signaling_url})}});
  await expired.connect(urlOf(other));
- await assert.rejects(expired.join(await grant(room,[])),{code:'authority_expired'});
+ await assert.rejects(expired.join({...await grant(room,['subscribe']),initialReceiverDemand:demand}),{code:'authority_expired'});
+ assert.deepEqual(requests.map(request=>'initialReceiverDemand' in request&&request.initialReceiverDemand),[demand]);
 
  await setStatus(owner.id,'Draining');
  for(let i=0;i<5;i++)assert.equal((await grant(room+'-new-'+i)).signaling_url,urlOf(other));

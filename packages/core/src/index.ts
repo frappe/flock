@@ -1478,6 +1478,7 @@ export class Call {
     const initial=options.initialReceiverDemand;
     const initialDemand=initial?{revision:initial.revision,visible:initial.visible.map(d=>({...d})),pins:(initial.pins??[]).map(d=>({...d}))}:undefined;
     const generation = this.generation, rebuilding = this.recovering;
+    if (!rebuilding) { this.rebuild = undefined; this.joiningDemand = initialDemand; }
     const check = () => {
       if (generation !== this.generation) throw new FinchError("obsolete_activation", "Join superseded");
     };
@@ -1562,12 +1563,14 @@ export class Call {
 
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
-      else if (!rebuilding && this.recovering) {
+      else if (!rebuilding && this.rebuild) {
         const failure = await this.rebuild;
         if (!failure) return;
         throw failure;
       }
       throw e;
+    } finally {
+      if (!rebuilding) this.joiningDemand = undefined;
     }
   }
   private async prepareMedia(joined: JoinedPayload, generation: number, initialDemand?: {revision: number; visible: LayerDemand[]; pins: LayerDemand[]}) {
@@ -2489,6 +2492,7 @@ export class Call {
     });
   }
   private rebuild?: Promise<Error | undefined>;
+  private joiningDemand?: InitialDemand;
   private async recover(sources: Source[], takeover: boolean): Promise<Error | undefined> {
     const config = this.options.recovery!;
     const controller = new AbortController();
@@ -2518,7 +2522,7 @@ export class Call {
           this.validateRecoveryGrant(grant);
           await this.connect(grant.signaling_url ?? this.signalingUrl!);
           check();
-          await this.join({...grant,initialReceiverDemand:this.currentDemand()});
+          await this.join({...grant,initialReceiverDemand:this.currentDemand()??this.joiningDemand});
           check();
           if (config.recapture) {
             for (const source of sources) {
@@ -2541,7 +2545,7 @@ export class Call {
       this.dispose();
       this.onRecoveryChange?.("recovering");
       await Promise.race([stopped, rebuild()]);
-      signal.throwIfAborted();
+      if (signal.reason !== expired) signal.throwIfAborted();
       return undefined;
     } catch (error) {
       if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired))
