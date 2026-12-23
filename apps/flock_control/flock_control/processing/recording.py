@@ -208,7 +208,7 @@ def _worker(action, body, now):
         if output.began is None:
             frappe.db.sql('update jb_recording set began=%s where run=%s', (now, run.id))
             runs._audit(run, 'renderer_ready', now)
-        return dict(started=True)
+        return dict(started=True, began_ms=output.began or now)
     if body.get('retry') is True:
         _retry(run, output, row, now, 'failed')
         return dict(state='retry_wait' if run.attempt_count < MAX_ATTEMPTS else 'failed')

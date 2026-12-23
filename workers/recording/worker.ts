@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
 import {chromium,type Page} from '@playwright/test';
 import {WebSocket,type RawData} from 'ws';
-import {Segments,finalize} from './media.js';
+import {Segments,finalize,missingTail} from './media.js';
 
 type Status={live:boolean;collect:boolean;ended_ms:number|null;stop_reason:string|null;remaining_ms:number};
 type Job=Status&{run:string;attempt:string;credential:string;capture:string;url:string;allowance:number;
@@ -134,6 +134,7 @@ async function renderer(job:Job,segments:Segments){
 }
 
 const MAX_PENDING_FINALIZATIONS=2;
+const STOP_SETTLE_MS=5000;
 let capturing=false;
 let pendingFinalizations=0;
 let finalizeQueue:Promise<void>=Promise.resolve();
@@ -144,6 +145,7 @@ type FinalizeTask={
  directory:string;
  segments:Segments;
  partial:boolean;
+ beganMs:number;
  tookMedia:boolean;
  abort:AbortController;
  heartbeat:Promise<void>;
@@ -175,9 +177,9 @@ function enqueueFinalize(task:FinalizeTask){
    const currentStatus=task.getStatus();
    let partial=task.partial;
    partial||=currentStatus.stop_reason==='service_restart'||currentStatus.stop_reason==='source_interrupted';
-   const relativeEnd=Math.min(14_400_000,Math.max(0,(currentStatus.ended_ms??Date.now())-task.job.started_ms));
-   partial||=relativeEnd-duration>2000;
-   const gaps=partial?[{start_ms:Math.min(relativeEnd,duration),end_ms:relativeEnd,reason:'source_interrupted'}]:[];
+   const tail=missingTail(task.job.started_ms,task.beganMs,currentStatus.ended_ms??Date.now(),duration);
+   partial||=tail.end_ms-tail.start_ms>2000;
+   const gaps=partial?[{...tail,reason:'source_interrupted'}]:[];
    const outcome=await call<{state:string}>('finish',{...task.fence,duration_ms:duration,partial,gaps});
    console.log('Recording outcome: '+outcome.state);
   }catch(error){
@@ -213,6 +215,7 @@ async function work(job:Job){
  let capture:Awaited<ReturnType<typeof renderer>>|undefined;
  let partial=!job.collect;
  let tookMedia=false;
+ let beganMs=job.started_ms;
  let handedOff=false;
  try{
   await mkdir(directory,{recursive:true,mode:0o700});
@@ -220,17 +223,24 @@ async function work(job:Job){
    capturing=true;
    try{
     capture=await renderer(job,segments);
-    await call<void>('ready',fence);
+    const rendererReady=performance.now();
+    const ready=await call<{began_ms?:number}>('ready',fence);
+    if(ready.began_ms!==undefined)beganMs=Math.floor(ready.began_ms-(performance.now()-rendererReady));
     tookMedia=true;
     while(status.live&&!stopping&&!abort.signal.aborted){
      const failure=await capture.failure();
      if(failure){
+      if(failure==='recording_fenced'||failure==='recorder_disconnected'){
+       await capture.stop().catch(()=>{partial=true;});
+       const until=performance.now()+STOP_SETTLE_MS;
+       while(status.live&&!stopping&&!abort.signal.aborted&&performance.now()<until)await delay(100);
+      }
       try{
        const began=performance.now();
        status=await call<Status>('heartbeat',fence);
        lastLease=began+status.remaining_ms;
       }catch{}
-      partial=status.live;
+      partial||=status.live;
       if(partial)console.log('Recording collection interrupted ('+failure+')');
       break;
      }
@@ -249,7 +259,7 @@ async function work(job:Job){
   status=await call<Status>('heartbeat',{...fence,captured:true});
   lastLease=began+status.remaining_ms;
   if(abort.signal.aborted)return;
-  enqueueFinalize({job,fence,directory,segments,partial,tookMedia,abort,heartbeat,getStatus:()=>status});
+  enqueueFinalize({job,fence,directory,segments,partial,beganMs,tookMedia,abort,heartbeat,getStatus:()=>status});
   handedOff=true;
  }catch(error){
   const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;

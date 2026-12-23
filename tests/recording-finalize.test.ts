@@ -5,7 +5,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
 import test from 'node:test';
-import {finalize} from '../workers/recording/media.js';
+import {finalize,missingTail} from '../workers/recording/media.js';
 
 const execute=promisify(execFile);
 
@@ -62,4 +62,9 @@ test('recording finalize scales 1080p audio-less sources to valid 720p H.264 + A
  }finally{
   await rm(dir,{recursive:true,force:true});
  }
+});
+
+test('a recording is not missing the seconds its renderer took to start',()=>{
+ assert.deepEqual(missingTail(1_000_000,1_001_800,1_039_005,36_900),{start_ms:38_700,end_ms:39_005});
+ assert.deepEqual(missingTail(1_000_000,1_001_800,1_060_000,36_900),{start_ms:38_700,end_ms:60_000});
 });

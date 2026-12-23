@@ -113,3 +113,8 @@ export async function finalize(
   await rm(temporary,{force:true});
  }
 }
+
+export function missingTail(startedMs:number,beganMs:number,endedMs:number,durationMs:number){
+ const end=Math.min(14_400_000,Math.max(0,endedMs-startedMs));
+ return {start_ms:Math.min(end,Math.max(0,beganMs-startedMs)+durationMs),end_ms:end};
+}
