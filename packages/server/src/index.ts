@@ -269,6 +269,7 @@ export async function start(
   const turn = turnAuthority();
   const store = openStore();
   const node = {id: nodeId(options.node?.id), signalingUrl: options.node?.signalingUrl ?? process.env.FLOCK_SIGNALING_URL?.trim()};
+  const remoteRecorderUrl=process.env.FLOCK_RECORDING_SIGNAL_URL?.trim()||(mode==='media'?node.signalingUrl:undefined);
   const processing=process.env.FLOCK_PROCESSING_POOL?await ProcessingGateway.start(store,{
     pool:process.env.FLOCK_PROCESSING_POOL,
     port:process.env.FLOCK_PROCESSING_PORT?Number(process.env.FLOCK_PROCESSING_PORT):undefined,
@@ -1169,6 +1170,7 @@ export async function start(
           stage:selected, publications:publications.filter(p=>p.producer.kind==='audio'||p.producer.appData.source==='screen'||selected.includes(p.producer.id)),
         };
       },{
+        signalUrl:remoteRecorderUrl,
         onAttach:grant=>{const room=activeRoom(grant);if(room){room.recorders.set(recorderId,{handle});reconcileVideo(room);reconcileRoomCodecs(room);}},
         onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);const entry=room?.recorders.get(recorderId);if(room&&entry){entry.codecs=supportedVideoCodecs(room.routerCaps,rtpCapabilities);reconcileRoomCodecs(room);}},
         onLayersChanged:grant=>{const room=activeRoom(grant);if(room)reconcileVideo(room);},
@@ -1568,7 +1570,7 @@ export async function start(
                     return !!outputs&&typeof outputs==='object'&&(!outputs.video||actions.includes('capture_video'))&&(!outputs.transcription||actions.includes('capture_transcription'));
                   };
                   const address=server.address();
-                  const recordingUrl=process.env.FLOCK_RECORDING_SIGNAL_URL?.trim()||(mode==='media'&&node.signalingUrl)||(address&&typeof address!=='string'?'ws://127.0.0.1:'+address.port+'/signal':undefined);
+                  const recordingUrl=remoteRecorderUrl||(address&&typeof address!=='string'?'ws://127.0.0.1:'+address.port+'/signal':undefined);
                   return await room.transcription.toggle(b.enabled,{
                     role:actor.grant.role,encrypted:actor.grant.e2ee_required,title:room.captionTitle,
                     authorized:captureAuthorized,

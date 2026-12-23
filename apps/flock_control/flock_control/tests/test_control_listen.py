@@ -19,3 +19,11 @@ def test_private_addresses_are_accepted():
 def test_other_addresses_are_refused(host):
     with pytest.raises(SystemExit, match='refuses to listen'):
         start(('127.0.0.1', 8020), (host, 8020))
+
+
+def test_sockets_opened_by_something_else_are_refused(monkeypatch):
+    with pytest.raises(SystemExit, match='refuses to listen'):
+        start(3)
+    monkeypatch.setenv('LISTEN_FDS', '1')
+    with pytest.raises(SystemExit, match='refuses to listen'):
+        start(('127.0.0.1', 8020))

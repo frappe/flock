@@ -41,7 +41,7 @@ export function recorderIceAddress(
  listenIp=process.env.RTC_LISTEN_IP,
  announcedIp=process.env.RTC_ANNOUNCED_IP,
  recordingAnnouncedIp=process.env.FLOCK_RECORDING_ANNOUNCED_IP,
- signalUrl=process.env.FLOCK_RECORDING_SIGNAL_URL||(process.env.FLOCK_GATEWAY_MODE==='media'?process.env.FLOCK_SIGNALING_URL:undefined),
+ signalUrl=process.env.FLOCK_RECORDING_SIGNAL_URL,
 ):string{
  const override=recordingAnnouncedIp?.trim();
  if(override)return override;
@@ -53,6 +53,7 @@ export function recorderIceAddress(
 }
 
 export type RecorderHooks={
+ signalUrl?:string;
  onAttach?:(grant:Grant)=>void;
  onCapabilities?:(grant:Grant,rtpCapabilities:types.RtpCapabilities)=>void;
  onLayersChanged?:(grant:Grant)=>void;
@@ -154,7 +155,7 @@ export function acceptRecorder(
      transports.set(transport.id,{transport,shard:source.shard});
      transport.observer.on('close',()=>transports.delete(transport!.id));
     }
-    const address=recorderIceAddress();
+    const address=recorderIceAddress(undefined,undefined,undefined,hooks?.signalUrl);
     return {id:transport.id,iceParameters:transport.iceParameters,iceCandidates:transport.iceCandidates.map(candidate=>({...candidate,
        address,ip:address})),
      dtlsParameters:transport.dtlsParameters,routerRtpCapabilities:source.shard.router.rtpCapabilities};

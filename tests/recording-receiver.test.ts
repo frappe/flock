@@ -24,21 +24,6 @@ test('recorder ICE address supports remote announced IP while preserving loopbac
  assert.equal(recorderIceAddress('0.0.0.0',undefined,'198.51.100.20','wss://127.0.0.1:8300/signal'),'198.51.100.20');
 });
 
-test('a media gateway gives the recorder on another host its public address',()=>{
- const names=['FLOCK_GATEWAY_MODE','FLOCK_SIGNALING_URL','FLOCK_RECORDING_SIGNAL_URL'] as const;
- const previous=names.map(name=>process.env[name]);
- try{
-  process.env.FLOCK_SIGNALING_URL='wss://media.example.com/signal';
-  delete process.env.FLOCK_RECORDING_SIGNAL_URL;
-  delete process.env.FLOCK_GATEWAY_MODE;
-  assert.equal(recorderIceAddress('0.0.0.0','203.0.113.10'),'127.0.0.1');
-  process.env.FLOCK_GATEWAY_MODE='media';
-  assert.equal(recorderIceAddress('0.0.0.0','203.0.113.10'),'203.0.113.10');
- }finally{
-  names.forEach((name,index)=>{const value=previous[index];if(value===undefined)delete process.env[name];else process.env[name]=value;});
- }
-});
-
 test('recorder is scoped to its authorized projection and has no participant mutations',async()=>{
  const server=new WebSocketServer({port:0,host:'127.0.0.1'});
  let attached=0;
