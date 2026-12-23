@@ -84,7 +84,7 @@ except ValueError:
     sys.exit(1)
 private = parts.scheme == 'http' and port and host and is_private(host)
 clean = not any(character in '@?#' or character.isspace() for character in url)
-sys.exit(not (clean and host and parts.path == path and (private or parts.scheme == 'https')))
+sys.exit(not (clean and host and port != 0 and parts.path == path and (private or parts.scheme == 'https')))
 PY
 }
 require() { [[ -n "${!1:-}" ]] || die "set $1 in $ETC/flock.env"; }
@@ -93,6 +93,9 @@ require_private_ip() {
   is_private "$PRIVATE_IP" || die 'PRIVATE_IP must be an address in a private range, without brackets'
 }
 [[ "$role" == control ]] || require PUBLIC_IP
+if [[ "$role" != all ]] && ! command -v python3 >/dev/null; then
+  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 >/dev/null || die 'could not install python3'
+fi
 certificate_domains=()
 case "$role" in
   all)
@@ -108,6 +111,7 @@ case "$role" in
     is_node_url "${CONTROL_URL:-}" '' ||
       die 'CONTROL_URL must be https, or http with a private address and a port, for example http://[fd00::1]:8020, and end there'
     [[ -n "${FLOCK_DOMAIN:-}${FLOCK_SIGNALING_URL:-}" ]] || die "set FLOCK_DOMAIN in $ETC/flock.env"
+    [[ "${FLOCK_SIGNALING_URL:-wss://default/signal}" =~ ^wss://[^/@?#[:space:]]+/signal$ ]] || die 'FLOCK_SIGNALING_URL must look like wss://media-1.example.com/signal'
     [[ -n "${FLOCK_TURN_DOMAIN:-}${TURN_URLS:-}" ]] || die "set FLOCK_TURN_DOMAIN in $ETC/flock.env"
     is_node_url "${TURN_HEALTH_URL:-}" /turn-health ||
       die 'TURN_HEALTH_URL must be https, or http with a private address and a port, for example http://[fd00::2]:3480/turn-health'
@@ -732,6 +736,9 @@ echo "Flock $version is running."
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then echo "Gateway: https://$FLOCK_DOMAIN"; else echo "Gateway: http://127.0.0.1:${SERVER_PORT:-7880} (put a TLS proxy in front)"; fi
 case "$role" in
   control) echo 'Add a Media Node with: flockctl node secret <name>' ;;
-  media) echo 'Check it on the Control host with: flockctl node list' ;;
+  media)
+    /usr/local/sbin/flockctl status
+    echo 'Check it on the Control host with: flockctl node list'
+    ;;
 esac
 ! has control || echo 'Create a project with: flockctl project create <name>'
