@@ -153,6 +153,7 @@ control_healthy() {
     curl -fsS --max-time 5 -K - -H 'X-Flock-Protocol: 1' --data "$body" --globoff "$url/internal/v1/health" >/dev/null 2>&1
 }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
+relay_ready() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" 2>/dev/null | grep '"turnAvailable":true' >/dev/null; }
 turn_healthy() {
   local host=${PRIVATE_IP:-}
   [[ "$host" != *:* ]] || host="[$host]"
@@ -201,6 +202,7 @@ case "${1:-}" in
     fi
     if control_healthy; then echo 'control          healthy'; else echo 'control          not answering'; fi
     if gateway_healthy; then echo 'gateway          healthy'; else echo 'gateway          not answering'; fi
+    [[ "$ROLE" != media ]] || if relay_ready; then echo 'relay            healthy'; else echo 'relay            not ready; check TURN_HEALTH_URL and the Tern Node'; fi
     ;;
   wait)
     for _ in {1..120}; do host_healthy && exit 0; sleep 1; done

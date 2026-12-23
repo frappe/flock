@@ -92,11 +92,12 @@ case "$role" in
     require CONTROL_URL
     [[ "$CONTROL_URL" =~ ^https?://[^/@?#[:space:]]+$ ]] || die 'CONTROL_URL must be only a scheme, host and port, without a trailing slash'
     control_host=${CONTROL_URL#http://} control_host=${control_host%:*} control_host=${control_host#[} control_host=${control_host%]}
-    [[ "$CONTROL_URL" == https://* ]] || is_private "$control_host" ||
+    [[ "$CONTROL_URL" == https://* ]] || { [[ "$CONTROL_URL" =~ :[0-9]+$ ]] && is_private "$control_host"; } ||
       die 'CONTROL_URL must be https, or http with a private address and a port, for example http://[fd00::1]:8020'
     [[ -n "${FLOCK_DOMAIN:-}${FLOCK_SIGNALING_URL:-}" ]] || die "set FLOCK_DOMAIN in $ETC/flock.env"
     [[ -n "${FLOCK_TURN_DOMAIN:-}${TURN_URLS:-}" ]] || die "set FLOCK_TURN_DOMAIN in $ETC/flock.env"
-    require TURN_HEALTH_URL
+    [[ "${TURN_HEALTH_URL:-}" =~ ^https?://[^/@?#[:space:]]+:[0-9]+/turn-health$ ]] ||
+      die "set TURN_HEALTH_URL in $ETC/flock.env, for example http://[fd00::2]:3480/turn-health"
     grep -Eqxs 'flnd_[a-f0-9]{64}' "$ETC/node-secret" || die "put the secret from 'flockctl node secret <name>' on the Control host in $ETC/node-secret"
     grep -qs '[^[:space:]]' "$ETC/turn-secret" || die "copy the Tern Node's $STATE/data/turn-secret to $ETC/turn-secret"
     [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN")

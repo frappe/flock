@@ -58,6 +58,10 @@ setting media TURN_URLS "turn:$(address tern inet):3478?transport=udp"
 setting media TURN_HEALTH_URL "http://[$tern]:3480/turn-health"
 setting media STT_URL http://127.0.0.1:9/v1
 on media 'umask 077; echo stand-in >/etc/flock/stt-key'
+setting media CONTROL_URL "http://[$control]"
+if installer media 2>"$archive.port"; then echo 'The Media Node accepted a Control URL without a port' >&2; exit 1; fi
+grep 'CONTROL_URL must be https' "$archive.port"
+setting media CONTROL_URL "http://[$control]:8020"
 if installer media; then echo 'The Media Node installed without its secrets' >&2; exit 1; fi
 on control 'flockctl node secret media-1' | jq -r .secret | on media 'umask 077; cat >/etc/flock/node-secret'
 on tern 'cat /var/lib/flock/data/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
@@ -80,6 +84,7 @@ on media 'sed "s/^FLOCK_NODE_ID=.*/FLOCK_NODE_ID=media-2/" -i /etc/flock/flock.e
   flockctl status | grep -E "^control +not answering"
   sed "s/^FLOCK_NODE_ID=.*/FLOCK_NODE_ID=media-1/" -i /etc/flock/flock.env
   flockctl status | grep -E "^control +healthy"'
+on media 'flockctl status | grep -E "^relay +healthy"'
 on media 'mkdir -p /root/old/deploy; printf "#!/bin/sh\ntouch /root/old/ran\n" >/root/old/deploy/install.sh; chmod +x /root/old/deploy/install.sh
   if flockctl upgrade --source /root/old; then echo "Upgraded to a release without roles" >&2; exit 1; fi
   test ! -e /root/old/ran'
