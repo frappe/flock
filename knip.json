@@ -27,6 +27,8 @@
         "tests/fixtures/turn-outage-browser.mts",
         "tests/load/group-host.ts",
         "tests/scripts/*.test.ts",
+        "tests/scripts/speech-stand-in.ts",
+        "tests/scripts/split-call.ts",
         "workers/recording/renderer.ts",
         "workers/recording/worker.ts"
       ],

@@ -1,0 +1,75 @@
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+import frappe
+import pytest
+from werkzeug.exceptions import HTTPException
+from werkzeug.test import EnvironBuilder
+from werkzeug.wrappers import Request
+
+from flock_control import pilot, public_api
+
+
+@pytest.fixture
+def conf(monkeypatch):
+    values = frappe._dict()
+    monkeypatch.setattr(frappe.local, 'conf', values, raising=False)
+    return values
+
+
+def test_settings_accept_only_flock_names(conf):
+    conf.flock = {'PRIVATE_IP': '10.0.0.2', 'FLOCK_RECORDING': 1, 'STT_URL': None}
+    assert pilot.settings() == {'PRIVATE_IP': '10.0.0.2', 'FLOCK_RECORDING': '1'}
+    conf.flock = {'PATH': '/tmp', 'NODE_OPTIONS': '--require=/tmp/x'}
+    with pytest.raises(SystemExit, match='NODE_OPTIONS, PATH'):
+        pilot.settings()
+
+
+def test_internal_api_listens_on_loopback_and_the_private_address(monkeypatch):
+    monkeypatch.setitem(os.environ, 'CONTROL_PORT', '8020')
+    monkeypatch.setitem(os.environ, 'PRIVATE_IP', 'fdaa::2')
+    argv = pilot._internal()
+    assert [argv[i + 1] for i, part in enumerate(argv) if part == '--bind'] == ['127.0.0.1:8020', '[fdaa::2]:8020']
+    monkeypatch.setitem(os.environ, 'PRIVATE_IP', '203.0.113.10')
+    with pytest.raises(SystemExit, match='private address'):
+        pilot._internal()
+
+
+def _forward(monkeypatch, path, **options):
+    monkeypatch.setattr(frappe.local, 'request', Request(EnvironBuilder(path=path, **options).get_environ()), raising=False)
+    with pytest.raises(HTTPException) as raised:
+        public_api.forward()
+    return raised.value.get_response()
+
+
+def test_only_the_public_api_is_forwarded(monkeypatch, conf):
+    seen = []
+
+    class Gateway(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append((self.path, dict(self.headers), self.rfile.read(int(self.headers['content-length']))))
+            self.send_response(403)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), Gateway)
+    Thread(target=server.serve_forever, daemon=True).start()
+    conf.flock = {'SERVER_PORT': server.server_port}
+    response = _forward(monkeypatch, '/v1/grants', method='POST', query_string='a=1', data=b'{"room":"x"}',
+                        headers={'Authorization': 'Bearer secret', 'Cookie': 'sid=private'})
+    assert (response.status_code, response.get_data()) == (403, b'{}')
+    server.shutdown()
+    server.server_close()
+    [(path, headers, body)] = seen
+    assert (path, headers['Authorization'], body) == ('/v1/grants?a=1', 'Bearer secret', b'{"room":"x"}')
+    assert 'Cookie' not in headers
+    assert _forward(monkeypatch, '/v1/grants', method='POST', data=b'{}').status_code == 503
+
+    monkeypatch.setattr(frappe.local, 'request', Request(EnvironBuilder(path='/app').get_environ()))
+    assert public_api.forward() is None

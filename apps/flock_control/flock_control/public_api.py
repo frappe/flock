@@ -22,7 +22,7 @@ def forward():
             stream=True, allow_redirects=False, timeout=(2, 30))
     except requests.RequestException:
         raise HTTPException(response=Response('{"code":"control_unavailable"}', 503, content_type='application/json')) from None
-    response = Response(upstream.raw.stream(65536, decode_content=False), upstream.status_code, direct_passthrough=True,
+    response = Response(upstream.raw.stream(65536, decode_content=False), upstream.status_code,
                         headers=[(name, value) for name, value in upstream.headers.items() if name.lower() not in HOP_HEADERS])
     response.call_on_close(upstream.close)
     raise HTTPException(response=response)
