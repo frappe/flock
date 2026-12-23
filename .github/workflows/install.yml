@@ -8,7 +8,10 @@ on:
       - scripts/build-coturn.sh
       - scripts/fetch-mediasoup.sh
       - scripts/install-caption-decoder.py
-      - workers/recording/**
+      - workers/**
+      - apps/flock_control/**
+      - packages/server/**
+      - yarn.lock
       - scripts/configure-turn.mjs
       - scripts/turn-config.mjs
       - scripts/turn-session-supervisor.py
@@ -19,15 +22,9 @@ on:
       - pyproject.toml
       - flock_control
       - package.json
-      - apps/flock_control/flock_control/pilot.py
-      - apps/flock_control/flock_control/public_api.py
-      - apps/flock_control/flock_control/commands.py
-      - apps/flock_control/flock_control/hooks.py
       - scripts/turn-sources.json
       - scripts/mediasoup-release.json
       - scripts/control-requirements.lock
-      - apps/flock_control/flock_control/bootstrap.py
-      - apps/flock_control/flock_control/provisioning.py
   push:
     branches: [main]
     tags: ['v*']

@@ -1,17 +1,18 @@
 """Pilot sends every public request to Frappe, so Frappe passes `/v1/` on to the API gateway."""
-import re
+from urllib.parse import quote
 
 import frappe
 
-PUBLIC_PATH = re.compile(r'/v1(?:/[A-Za-z0-9_-]+)+')
 REQUEST_HEADERS = ('Authorization', 'Content-Type', 'If-None-Match')
 HOP_HEADERS = {'connection', 'keep-alive', 'transfer-encoding', 'date', 'server'}
 
 
 def forward():
     request = frappe.local.request
-    if not PUBLIC_PATH.fullmatch(request.path):
+    root, version, *segments = request.path.split('/')
+    if (root, version) != ('', 'v1') or not segments or {'', '.', '..'}.intersection(segments):
         return
+    path = '/v1/' + '/'.join(quote(segment, safe='') for segment in segments)
     import requests
     from werkzeug.exceptions import HTTPException
     from werkzeug.wrappers import Response
@@ -20,7 +21,7 @@ def forward():
     query = request.query_string.decode()
     try:
         upstream = requests.request(
-            request.method, f'http://127.0.0.1:{port}{request.path}' + (f'?{query}' if query else ''),
+            request.method, f'http://127.0.0.1:{port}{path}' + (f'?{query}' if query else ''),
             data=request.get_data(), headers={name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers},
             stream=True, allow_redirects=False, timeout=(2, 30))
     except requests.RequestException:
