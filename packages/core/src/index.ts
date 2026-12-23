@@ -865,9 +865,13 @@ export class Call {
         }
         await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
         if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
-          const layer=this.senderDemand.get(p.id)?.layer??2;
-          if(isSpatialSvcProducer(p)) await applySvcSenderDemand(p,layer);
-          else { const parameters=p.rtpSender.getParameters(); if(parameters.encodings.length>1){parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});await p.rtpSender.setParameters(parameters);} }
+          const sender=p.rtpSender;
+          await this.queueSenderChange(async()=>{
+            if(p.closed)return;
+            const layer=this.senderDemand.get(p.id)?.layer??2;
+            if(isSpatialSvcProducer(p)) await applySvcSenderDemand(p,layer);
+            else { const parameters=sender.getParameters(); if(parameters.encodings.length>1){parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});await sender.setParameters(parameters);} }
+          });
         }
       } catch(error) {
         if(generation!==this.generation || this.publications.get(source)!==p){
@@ -1435,14 +1439,19 @@ export class Call {
       this.socket!.send(JSON.stringify(opId ? { id, method, opId, data } : { id, method, data }));
     }));
   }
+  private queueSenderChange(run:()=>Promise<void>):Promise<void>{
+    const change=this.senderDemandTail.then(run);
+    this.senderDemandTail=change.catch(()=>{});
+    return change;
+  }
   private applySenderDemand(id:string){
     const generation=this.generation;
-    this.senderDemandTail=this.senderDemandTail.then(async()=>{
+    void this.queueSenderChange(async()=>{
       const p=[...this.publications.values()].find(p=>p.id===id),d=this.senderDemand.get(id);
       if(generation!==this.generation||!p||!d)return;
       if(p.rtpParameters.encodings?.length===3){try{await p.setMaxSpatialLayer(d.layer);}catch{try{await p.setMaxSpatialLayer(2);}catch{}}}
       else if(isSpatialSvcProducer(p)) await applySvcSenderDemand(p,d.layer);
-    });
+    }).catch(()=>{});
   }
   async setReceiverDemand(revision:number,selection:CameraSelection){
     const generation=this.generation;
@@ -2211,7 +2220,7 @@ export class Call {
       }
       if (this.pendingLocalTracks.get(source) === track) this.pendingLocalTracks.delete(source);
       this.publications.set(source, producer);if(source!=='screen')this.previews.delete(source);if(this.retained.get(source)===track)this.retained.delete(source);
-      if (source === 'camera') void probeUplink(producer, run => (this.senderDemandTail = this.senderDemandTail.then(run).catch(() => {})));
+      if (source === 'camera') void probeUplink(producer, run => this.queueSenderChange(run).catch(() => {}));
       if ((source === "camera" || source === "screen") && this.roomCodecsVersion !== codecsVersionAtPlan && !this.isVideoProducerAllowed(producer)) this.reconcileActiveVideoCodecs(generation);
       if (source !== "screen") {
         const nowMuted = this.muted.has(source);
