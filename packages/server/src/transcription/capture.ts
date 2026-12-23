@@ -21,6 +21,7 @@ type CaptureBody={
  names?:string[];
  outputs?:CaptureOutputs;
  reason?:string;
+ since_stop_ms?:number;
  start_ms?:number;
  end_ms?:number;
  binding?:CaptureBinding|'';
@@ -153,11 +154,12 @@ export class TranscriptionCapture {
   if(run.closing)return run.closing;
   clearInterval(run.heartbeat);
   clearTimeout(run.cap);
+  const stopped=performance.now();
   run.closing=(async()=>{
    for(const id of run.tracks.keys())this.detach(run,id);
    await Promise.allSettled(run.flushes);
    try{
-    const state=await this.call(run,'stop',{reason});
+    const state=await this.call(run,'stop',{reason,since_stop_ms:Math.round(performance.now()-stopped)});
     if(this.active===run&&run.state)this.publish({...state,...(run.outputs&&{outputs:run.outputs})});
    }catch{
     if(this.active===run&&run.state)this.publish({...run.state,state:'stopped',reason:'source_interrupted'});

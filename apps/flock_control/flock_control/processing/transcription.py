@@ -83,10 +83,10 @@ def _gap(row, start, end, reason):
     frappe.db.sql('update jb_capture set gaps=%s where id=%s', (row.gaps, row.id))
 
 
-def _stop(row, now, reason):
+def _stop(row, now, reason, since_stop_ms=0):
     if row.ended is not None:
         return _snap(row)
-    row.ended = min(now, row.started + CAP_MS)
+    row.ended = max(row.started, min(now - since_stop_ms, row.started + CAP_MS))
     if row.transcribe and reason in ('service_restart', 'storage_limit', 'source_interrupted', 'capture_cap'):
         _gap(row, max(0, row.last_seen - row.started - SEGMENT_MS),
              max(0, row.ended - row.started), reason)
@@ -298,7 +298,10 @@ def _gateway(action, body, now):
         reason = body.get('reason')
         if reason not in ('host_stop', 'last_leave', 'session_ended', 'capture_cap', 'source_interrupted'):
             reason = 'host_stop'
-        return _stop(row, now, reason)
+        since = body.get('since_stop_ms', 0)
+        if type(since) is not int or since < 0:
+            raise ControlError('invalid_capture_request')
+        return _stop(row, now, reason, since)
     if action == 'append':
         return _append(row, body, now)
     if action == 'audio-interrupted':

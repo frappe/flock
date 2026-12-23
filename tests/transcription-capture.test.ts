@@ -8,7 +8,8 @@ test('capture control refuses participants and encryption and preserves committe
  const capture=new TranscriptionCapture({
   call:async (action,body)=>{
    actions.push(action);
-   if(action==='append')assert.equal(body.speaker_name,'Ada');
+   if(action==='append'){assert.equal(body.speaker_name,'Ada');await new Promise(resolve=>setTimeout(resolve,300));}
+   if(action==='stop')assert.ok(body.since_stop_ms!>=290,'Control must learn how long storing the last audio took');
    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
   },
   changed:()=>{},

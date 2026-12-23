@@ -134,7 +134,7 @@ async function renderer(job:Job,segments:Segments){
 }
 
 const MAX_PENDING_FINALIZATIONS=2;
-const STOP_SETTLE_MS=5000;
+const STOP_SETTLE_MS=15_000;
 let capturing=false;
 let pendingFinalizations=0;
 let finalizeQueue:Promise<void>=Promise.resolve();
