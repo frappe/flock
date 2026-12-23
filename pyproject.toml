@@ -1,0 +1,37 @@
+[project]
+name = "flock_control"
+version = "0.1.0"
+description = "Flock Control, installed by Pilot from the root of this repository"
+license = "AGPL-3.0-or-later"
+authors = [{ name = "Flock contributors" }]
+requires-python = ">=3.14"
+
+[build-system]
+requires = ["flit_core>=3.4,<4"]
+build-backend = "flit_core.buildapi"
+
+[tool.bench.frappe-dependencies]
+frappe = ">=17.0.0-dev,<18.0.0"
+
+[tool.frappe-cloud]
+apt-dependencies = ["ffmpeg"]
+
+[tool.pilot.processes.internal]
+frappe_command = ["flock", "run", "internal"]
+stop_timeout = 20
+
+[tool.pilot.processes.gateway]
+frappe_command = ["flock", "run", "gateway"]
+stop_timeout = 20
+
+[tool.pilot.processes.recorder]
+frappe_command = ["flock", "run", "recorder"]
+stop_timeout = 15
+
+[tool.pilot.processes.transcription_1]
+frappe_command = ["flock", "run", "transcription"]
+stop_timeout = 15
+
+[tool.pilot.processes.transcription_2]
+frappe_command = ["flock", "run", "transcription"]
+stop_timeout = 15

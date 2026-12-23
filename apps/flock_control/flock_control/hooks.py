@@ -8,3 +8,5 @@ before_install = ["flock_control.bootstrap.ensure_site_encryption_key"]
 before_migrate = ["flock_control.bootstrap.ensure_site_encryption_key"]
 after_install = "flock_control.schema.after_migrate"
 after_migrate = "flock_control.schema.after_migrate"
+before_request = ["flock_control.public_api.forward"]
+scheduler_events = {"daily": ["flock_control.metering.retention.run"]}

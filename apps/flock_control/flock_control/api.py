@@ -160,7 +160,7 @@ def _ensure_frappe_session(reuse):
             frappe.destroy()
         except Exception:
             pass
-    frappe.init(site='control.localhost', sites_path=os.getcwd())
+    frappe.init(site=os.environ.get('FLOCK_CONTROL_SITE', 'control.localhost'), sites_path=os.getcwd())
     _reset_request_locals()
     frappe.connect()
     frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
