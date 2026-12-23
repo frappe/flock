@@ -16,8 +16,8 @@ async function bandwidthLimited(sender: RTCRtpSender): Promise<boolean> {
   return false;
 }
 
-async function restore(sender: RTCRtpSender, index: number, reduced: number, original: number): Promise<boolean> {
-  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt++) {
+async function restore(producer: types.Producer, sender: RTCRtpSender, index: number, reduced: number, original: number): Promise<boolean> {
+  for (let attempt = 0; attempt < RESTORE_ATTEMPTS && !producer.closed; attempt++) {
     const parameters = sender.getParameters();
     const encoding = parameters.encodings[index];
     if (encoding?.maxBitrate !== reduced) return true;
@@ -27,7 +27,7 @@ async function restore(sender: RTCRtpSender, index: number, reduced: number, ori
   return sender.getParameters().encodings[index]?.maxBitrate !== reduced;
 }
 
-async function pulse(sender: RTCRtpSender): Promise<boolean> {
+async function pulse(producer: types.Producer, sender: RTCRtpSender): Promise<boolean> {
   const parameters = sender.getParameters();
   const index = parameters.encodings.map(encoding => encoding.active !== false).lastIndexOf(true);
   const encoding = parameters.encodings[index];
@@ -37,7 +37,7 @@ async function pulse(sender: RTCRtpSender): Promise<boolean> {
   encoding.maxBitrate = reduced;
   try { await sender.setParameters(parameters); } catch { return true; }
   await wait(PULSE_MS);
-  return restore(sender, index, reduced, original);
+  return restore(producer, sender, index, reduced, original);
 }
 
 export async function probeUplink(producer: types.Producer, exclusive: (run: () => Promise<void>) => Promise<void>, now = () => performance.now()): Promise<void> {
@@ -50,7 +50,7 @@ export async function probeUplink(producer: types.Producer, exclusive: (run: () 
     if (producer.paused || !(await bandwidthLimited(sender).catch(() => false))) continue;
     await exclusive(async () => {
       if (producer.closed || producer.paused || producer.rtpSender !== sender || now() >= deadline) return;
-      restored = await pulse(sender);
+      restored = await pulse(producer, sender);
     });
   }
 }

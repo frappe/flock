@@ -91,3 +91,15 @@ test('a camera muted while the dip waits its turn is left alone', async t => {
   await state.run(1_500);
   await state.done;
 });
+
+test('a camera closed during the dip frees the queue at once', async t => {
+  const state = setup(t);
+  state.rejectWrites = Infinity;
+  await state.run(1_100);
+  state.producer.closed = true;
+  await state.run(300);
+  state.rejectWrites = 0;
+  await state.run(1_200);
+  await state.done;
+  assert.deepEqual(state.bitrates(), [1_620_000]);
+});
