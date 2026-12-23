@@ -54,6 +54,15 @@ test('gateway logs who closed a connection and when a media transport is replace
       event: 'connection_leave', connection: leaver.connection, reason: 'signal_closed', code: 4008, closed_by: 'client', cause: 'leave',
     });
 
+    const [navigated, suspended] = [await join('navigated'), await join('suspended')];
+    await navigated.request('leaving', {});
+    for (const {ws} of [navigated, suspended]) ws.close(1001);
+    await logged('signaling_recovery_start', navigated.connection);
+    await logged('signaling_recovery_start', suspended.connection);
+    await delay(4_500);
+    assert.equal((await logged('connection_leave', navigated.connection)).reason, 'signal_timeout');
+    assert.equal(rows.some(row => row.event === 'connection_leave' && row.connection === suspended.connection), false);
+
     const flooder = await join('flooder');
     const transport = await flooder.request('createTransport', {direction: 'recv'});
     for (let i = 0; i < 80; i++) flooder.ws.send(JSON.stringify({id: 1000 + i, method: 'restartIce', data: {transportId: transport.result.id}}));

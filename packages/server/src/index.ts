@@ -26,7 +26,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
 import {CloseCauses, MediaGapDetector, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
-import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, signalingGraceMs, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
+import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
 import {decodeRawData} from "./ws-data.js";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -2024,6 +2024,9 @@ export async function start(
                   unregisterProducer(room, peer, p.id, p);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                   return {};
                 }
+                case "leaving":
+                  if (peer.signaling) peer.signaling.leavingAt = performance.now();
+                  return {};
                 case "leave":
                   cleanup(peer, room);
                   return {};
@@ -2072,7 +2075,7 @@ export async function start(
         const closeFields = closeCauses.describe(ws, code, closeReason.toString());
         if (!closing && signaling && ![4003, 4008].includes(code) && bootMs() < current.authority) {
           connectionLog("signaling_recovery_start", current, String(code), closeFields);
-          signaling.timer = setTimeout(() => cleanup(current, currentRoom, false, true, "signal_timeout"), signalingGraceMs);
+          signaling.timer = setTimeout(() => cleanup(current, currentRoom, false, true, "signal_timeout"), signaling.graceMs(code));
         } else cleanup(current, currentRoom, false, true, "signal_closed", closeFields);
       }));
     });
