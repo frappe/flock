@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import type {AddressInfo} from 'node:net';
+import {writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {WebSocket} from 'ws';
@@ -12,8 +13,8 @@ import {startApiGateway} from '../packages/server/src/api-gateway.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 type Fields=Partial<{subject:string;role:string;meeting_type:string;approved:boolean;session:string;actor:string;action:string;
- operation_id:string;decision:string;entries:unknown[];token:string;project:string;room:string}>;
-const fixture=await nodeControl(import.meta.url);
+ operation_id:string;decision:string;entries:unknown[];token:string;project:string;room:string;signaling_url:string}>;
+const fixture=await nodeControl(import.meta.url,{env:{FLOCK_MEDIA_NODES:'1'}});
 const baseOf=(app:{server:{address():unknown}})=>`http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 
 async function announce(grant:Fields){
@@ -22,9 +23,23 @@ async function announce(grant:Fields){
   grant.project??'',grant.room??'',grant.session??''],{cwd:resolve('.dev/control-bench/sites')});
 }
 
+async function registerNode(node:string):Promise<string>{
+ const {stdout}=await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-c',
+  "import sys,frappe;from flock_control.authority.node_access import issue_secret;frappe.init(site='control.localhost',sites_path='.');frappe.connect();print(issue_secret(sys.argv[1])['secret']);frappe.db.commit();frappe.destroy()",node],
+  {cwd:resolve('.dev/control-bench/sites')});
+ return stdout.trim();
+}
+
 test('an API gateway manages a call that runs on a media gateway',async()=>{
  const api=await startApiGateway({port:7823});
- const media=await start({port:7824,rtcPort:50113,mode:'media'}).catch(async error=>{await api.close();throw error;});
+ const node={id:'split-'+randomUUID().slice(0,8),signalingUrl:'ws://127.0.0.1:7824/signal'};
+ const secretFile=resolve(fixture.directory,'node-secret');
+ const media=await registerNode(node.id).then(secret=>{
+  writeFileSync(secretFile,secret,{mode:0o600});
+  process.env.FLOCK_NODE_SECRET_FILE=secretFile;
+  return start({port:7824,rtcPort:50113,mode:'media',node});
+ }).catch(async error=>{await api.close();throw error;})
+  .finally(()=>{delete process.env.FLOCK_NODE_SECRET_FILE;});
  const room='split-'+randomUUID(),sockets:WebSocket[]=[];
  const post=(base:string,path:string,body:Fields)=>fetch(base+path,{method:'POST',
   headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,...body})});
@@ -56,6 +71,7 @@ test('an API gateway manages a call that runs on a media gateway',async()=>{
   await assert.rejects(new Promise((open,reject)=>{refused.once('open',open);refused.once('error',reject);}));
 
   const host=await socket(),hostGrant=await issue('host',{role:'host',meeting_type:'restricted'});
+  assert.equal(hostGrant.signaling_url,node.signalingUrl);
   assert.ok((await host.rpc('join',hostGrant)).result);
   const member=await socket();
   assert.ok((await member.rpc('join',await issue('member',{approved:true}))).result);

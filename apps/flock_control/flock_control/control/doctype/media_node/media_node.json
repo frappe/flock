@@ -38,6 +38,13 @@
       "fieldname": "heartbeat_at",
       "label": "Heartbeat At",
       "fieldtype": "Datetime"
+    },
+    {
+      "fieldname": "secret_hash",
+      "label": "Secret Hash",
+      "fieldtype": "Data",
+      "hidden": 1,
+      "search_index": 1
     }
   ],
   "permissions": [],

@@ -1,0 +1,211 @@
+"""What a Media Node may ask for with its own secret: only what its own Sessions need."""
+import hashlib
+import json
+import re
+import secrets
+
+import frappe
+
+from . import nodes
+from .operations import ControlError, digest
+
+PREFIX = 'flnd_'
+_SECRET = re.compile(PREFIX + r'[a-f0-9]{64}')
+
+
+def _hash(secret):
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def issue_secret(node):
+    """Register the node if it is new, and replace its secret. The secret is shown once."""
+    secret = PREFIX + secrets.token_hex(32)
+    frappe.db.sql("""insert into `tabMedia Node`
+        (name, creation, modified, owner, modified_by, docstatus, idx, status, signaling_url, secret_hash)
+        values (%s, NOW(6), NOW(6), 'Administrator', 'Administrator', 0, 0, 'Pending', '', %s)
+        on duplicate key update modified=NOW(6), secret_hash=values(secret_hash)""",
+        (nodes.node_name(node), _hash(secret)))
+    return dict(node=node, secret=secret)
+
+
+def authenticate(secret):
+    """Without placement no Session belongs to a node, so only the fleet secret can be used."""
+    if not nodes.placement_enabled():
+        raise ControlError('node_placement_disabled')
+    node = frappe.db.get_value('Media Node', {'secret_hash': _hash(secret)}) if _SECRET.fullmatch(secret) else None
+    if not node:
+        raise ControlError('invalid_node_credentials')
+    return node
+
+
+def _require_session(node, project, session):
+    if not nodes.owned_sessions(node, [(project, session)]):
+        raise ControlError('replacement_unavailable')
+
+
+def _holder(project, session, generation):
+    return frappe.db.get_value('Execution Assignment', digest([project, session, generation]), 'node_id')
+
+
+def _require_generation(node, project, session, generation):
+    """A generation belongs to the node that leased it, also after the Session has moved on."""
+    owner = _holder(project, session, generation)
+    if owner is None:
+        _require_session(node, project, session)
+    elif owner != node:
+        raise ControlError('scope_mismatch')
+
+
+def _heartbeat(node, b):
+    if b.get('node') != node:
+        raise ControlError('scope_mismatch')
+
+
+def _lease(node, b):
+    if b.get('node_id') != node:
+        raise ControlError('scope_mismatch')
+    _require_session(node, b.get('project'), b.get('session'))
+
+
+def _retire(node, b):
+    if _holder(b.get('project'), b.get('session'), b.get('generation')) not in (None, node):
+        raise ControlError('scope_mismatch')
+
+
+def _scoped_session(node, b):
+    _require_session(node, b.get('project'), b.get('session'))
+
+
+def _granted(b):
+    token = b.get('token')
+    if not isinstance(token, str) or len(token) > 4096:
+        raise ControlError('invalid_grant')
+    grant = frappe.db.get_value('Grant', {'token_hash': _hash(token)}, ['project', 'session'], as_dict=True)
+    if not grant:
+        raise ControlError('invalid_grant')
+    return grant
+
+
+def _grant(node, b):
+    grant = _granted(b)
+    _require_session(node, grant.project, grant.session)
+
+
+def _admit(node, b):
+    grant = _granted(b)
+    _require_generation(node, grant.project, grant.session, b.get('generation'))
+
+
+def _connected(b):
+    connection = b.get('connection')
+    row = frappe.db.get_value('Connection Intent', connection, ['project', 'session', 'generation'], as_dict=True) if isinstance(connection, str) else None
+    if not row:
+        raise ControlError('scope_mismatch')
+    return row
+
+
+def _release(node, b):
+    row = _connected(b)
+    _require_generation(node, row.project, row.session, row.generation)
+
+
+def _participant(node, b):
+    row = _connected(b)
+    _require_session(node, row.project, row.session)
+
+
+def _polled(node, b):
+    """Polls cover many Sessions at once, so drop those that have moved instead of refusing."""
+    selected = b.get('sessions')
+    if (not isinstance(selected, list) or len(selected) > 1024 or b.get('webhooks')
+            or any(not isinstance(row, dict) or not isinstance(row.get('project'), str) or not isinstance(row.get('session'), str) for row in selected)):
+        raise ControlError('invalid_request')
+    owned = nodes.owned_sessions(node, [(row['project'], row['session']) for row in selected])
+    b['sessions'] = [row for row in selected if (row['project'], row['session']) in owned]
+
+
+def _receipt(node, b):
+    identity = b.get('id')
+    row = frappe.db.get_value('Outbox', identity, ['project', 'session_id', 'payload'], as_dict=True) if isinstance(identity, str) else None
+    if not row:
+        raise ControlError('scope_mismatch')
+    if json.loads(row.payload).get('assignments'):
+        _require_generation(node, row.project, row.session_id, b.get('generation'))
+    else:
+        _require_session(node, row.project, row.session_id)
+
+
+def _usage(node, b):
+    checkpoints = b.get('checkpoints')
+    if not isinstance(checkpoints, list) or len(checkpoints) > 128:
+        raise ControlError('invalid_request')
+    connections = {row['connection'] for row in checkpoints if isinstance(row, dict) and isinstance(row.get('connection'), str)}
+    if connections and frappe.db.sql("""select 1 from `tabConnection Intent` i join `tabExecution Assignment` a
+            on a.project=i.project and a.session=i.session and a.generation=i.generation
+            where i.name in %s and a.node_id != %s limit 1""", (tuple(connections), node)):
+        raise ControlError('scope_mismatch')
+
+
+def _open(_node, _b):
+    """Needs no check here: it reveals nothing, or its handler requires a secret of its own.
+
+    That is the participant's grant for the lobby, where waiting takes no lease and the Session
+    can move meanwhile, and the caller's unguessable gateway ID for processing."""
+
+
+_CHECKS = {
+    'health': _open,
+    'node-heartbeat': _heartbeat,
+    'lease': _lease,
+    'retire': _retire,
+    'pending': _polled,
+    'reconcile': _polled,
+    'receipt': _receipt,
+    'inspect-grant': _grant,
+    'consume-grant': _grant,
+    'admit': _admit,
+    'release-connection': _release,
+    'lobby-enter': _open,
+    'lobby-leave': _open,
+    'lobby-snapshot': _participant,
+    'lobby-decide': _participant,
+    'lobby-role': _participant,
+    'lobby-moderate': _participant,
+    'usage-checkpoints': _usage,
+    'usage-retirement': _open,
+    'processing-start': _scoped_session,
+    'processing-touch': _open,
+    'processing-verify': _open,
+    'processing-cancel': _open,
+    'transcription-start': _scoped_session,
+    'transcription-touch': _open,
+    'transcription-append': _open,
+    'transcription-gap': _open,
+    'transcription-audio-interrupted': _open,
+    'transcription-stop': _open,
+    'recording-attach': _open,
+    'recording-verify': _open,
+    'recording-status': _open,
+}
+
+
+def authorize(node, action, b):
+    check = _CHECKS.get(action)
+    if check is None:
+        raise ControlError('node_action_denied')
+    if not isinstance(b, dict):
+        raise ControlError('invalid_request')
+    check(node, b)
+
+
+def confirm(node, action, b):
+    """Repeat the check on the state the handler used, before its work is committed.
+
+    A Session can move between the first check and the handler taking the Room lock."""
+    check = _CHECKS[action]
+    if check is _polled:
+        pairs = {(row['project'], row['session']) for row in b['sessions']}
+        if nodes.owned_sessions(node, list(pairs)) != pairs:
+            raise ControlError('replacement_unavailable')
+    else:
+        check(node, b)

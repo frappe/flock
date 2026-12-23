@@ -14,6 +14,7 @@ Usage: flockctl <command>
   project describe <label>     show a project
   project rotate <label>       replace a project's secret
   node list                    show media nodes and the sessions running on each
+  node secret <name>           give a media node its own secret, replacing any earlier one
   node drain|activate|retire <name>
                                stop or resume giving a media node new sessions
   migrate                      apply control database migrations
@@ -154,6 +155,10 @@ case "${1:-}" in
   node)
     case "${2:-}" in
       list) cli_args=(execute flock_control.authority.nodes.listing) ;;
+      secret)
+        [[ "${3:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
+        cli_args=(execute flock_control.authority.node_access.issue_secret --kwargs "{\"node\":\"$3\"}")
+        ;;
       drain|activate|retire)
         [[ "${3:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
         declare -A node_status=([drain]=Draining [activate]=Active [retire]=Retired)

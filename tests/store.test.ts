@@ -4,7 +4,7 @@ import {closeHttp,nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { openStore } from '../packages/server/src/store.js';
 test('control API requires fleet protocol; bootstrap backend files are private', async () => {
   const store = openStore();
@@ -56,4 +56,35 @@ test('a recorder check survives one control failure, but an attach is never repl
   failures = 1;
   await assert.rejects(store.call('recording-attach', {}), {code: 'control_unavailable'});
   assert.deepEqual(calls, ['recording-attach']);
+});
+test('a replaced node secret is picked up without a restart', async t => {
+  const file = `${fixture.directory}/node-secret`, seen: string[] = [];
+  let accepted = 'first';
+  const control = createServer((req, res) => {
+    const secret = String(req.headers.authorization).replace('Bearer ', '');
+    seen.push(secret);
+    res.statusCode = secret === accepted ? 200 : 403;
+    res.end(JSON.stringify(secret === accepted ? {} : {code: 'invalid_node_credentials'}));
+  });
+  const original = process.env.CONTROL_URL;
+  t.after(async () => {
+    delete process.env.FLOCK_NODE_SECRET_FILE;
+    if (original === undefined) delete process.env.CONTROL_URL; else process.env.CONTROL_URL = original;
+    await closeHttp(control);
+  });
+  await new Promise<void>(resolve => control.listen(0, '127.0.0.1', resolve));
+  process.env.CONTROL_URL = `http://127.0.0.1:${(control.address() as AddressInfo).port}`;
+  writeFileSync(file, 'first\n', {mode: 0o600});
+  process.env.FLOCK_NODE_SECRET_FILE = file;
+  const store = openStore();
+  await store.call('admit', {});
+  accepted = 'second';
+  await assert.rejects(store.call('admit', {}), {code: 'invalid_node_credentials'});
+  for (const replace of [() => writeFileSync(file, ''), () => rmSync(file)]) {
+    replace();
+    await assert.rejects(store.call('admit', {}), {code: 'invalid_node_credentials'});
+  }
+  writeFileSync(file, 'second\n');
+  await store.call('admit', {});
+  assert.deepEqual(seen, ['first', 'first', 'first', 'first', 'first', 'second']);
 });
