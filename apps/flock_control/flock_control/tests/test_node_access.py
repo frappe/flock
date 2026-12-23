@@ -106,6 +106,24 @@ def test_a_replaced_or_unknown_secret_is_refused(fleet):
         assert beat(fleet, fleet.one, secret=wrong) == 'invalid_node_credentials'
 
 
+def test_node_secrets_need_placement(fleet, monkeypatch):
+    assert beat(fleet, fleet.one) == {'status': 'Active'}
+    monkeypatch.delenv('FLOCK_MEDIA_NODES')
+    assert beat(fleet, fleet.one) == 'node_placement_disabled'
+
+
+def test_a_session_without_a_node_belongs_to_none(running):
+    late = grant(running, 'late')
+
+    def forget():
+        expire(running.session)
+        frappe.db.set_value('Session', running.session, 'node', None)
+    database(forget)
+    ticket = dict(token=late['token'], project=running.project, room=running.room)
+    for node in (running.one, running.two):
+        assert running.call(running.secrets[node], 'inspect-grant', ticket) == 'replacement_unavailable'
+
+
 def test_a_new_secret_keeps_the_nodes_status(fleet):
     beat(fleet, fleet.one)
     database(lambda: nodes.set_status(fleet.one, 'Draining'))

@@ -102,8 +102,7 @@ def require_owner(project, session, session_node, node):
 def owned_sessions(node, pairs):
     """The (project, session) pairs this node may act on.
 
-    While a lease is live its holder owns the Session. Otherwise its assigned node does,
-    and any node may take a Session that has none."""
+    While a lease is live its holder owns the Session. Otherwise its assigned node does."""
     if not pairs:
         return set()
     names = tuple({session for _, session in pairs})
@@ -113,10 +112,9 @@ def owned_sessions(node, pairs):
             where session in %s and status != 'retired' and (lease_expires_at is null or lease_expires_at > %s)""",
             (names, _now() - timedelta(seconds=skew))):
         holders.setdefault(session, set()).add(holder)
-    placed = placement_enabled()
     owned = {(project, session) for session, project, assigned in
              frappe.db.sql('select name, project, node from tabSession where name in %s', (names,))
-             if (node in holders[session] if session in holders else not placed or not assigned or assigned == node)}
+             if (node in holders[session] if session in holders else assigned == node)}
     return owned & set(pairs)
 
 

@@ -29,6 +29,9 @@ def issue_secret(node):
 
 
 def authenticate(secret):
+    """Without placement no Session belongs to a node, so only the fleet secret can be used."""
+    if not nodes.placement_enabled():
+        raise ControlError('node_placement_disabled')
     node = frappe.db.get_value('Media Node', {'secret_hash': _hash(secret)}) if _SECRET.fullmatch(secret) else None
     if not node:
         raise ControlError('invalid_node_credentials')
