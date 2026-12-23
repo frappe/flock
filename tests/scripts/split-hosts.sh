@@ -51,7 +51,7 @@ install_control_with_pilot() {
   git -C "$repository/flock.git" update-ref refs/heads/under-test "$(git rev-parse HEAD)"
   tar -C "$repository" -cf - flock.git | on control 'tar -xf - -C /srv; chown -R root:root /srv/flock.git; chmod -R a+rX /srv/flock.git
     git config --system --add safe.directory /srv/flock.git'
-  on control 'apt-get install -y -qq curl ffmpeg >/dev/null; curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | sh'
+  on control 'apt-get update -qq; apt-get install -y -qq curl ffmpeg >/dev/null; curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | sh'
   as_frappe 'command -v pilot >/dev/null || curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | sh
     pilot new flock --frappe-branch develop --admin-password "$(openssl rand -hex 16)"
     pilot -b flock init --no-dev
