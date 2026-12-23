@@ -295,11 +295,9 @@ def _gateway(action, body, now):
     since = body.get('since_stop_ms', 0)
     if type(since) is not int or since < 0:
         raise ControlError('invalid_capture_request')
-    stopping = 'since_stop_ms' in body and action != 'stop'
-    if not stopping and now - since >= row.started + CAP_MS:
-        return _stop(row, now, 'capture_cap', since)
+    capped = now - since >= row.started + CAP_MS
     if action == 'stop':
-        reason = body.get('reason')
+        reason = 'capture_cap' if capped else body.get('reason')
         if reason not in ('host_stop', 'last_leave', 'session_ended', 'capture_cap', 'source_interrupted'):
             reason = 'host_stop'
         return _stop(row, now, reason, since)
@@ -314,18 +312,16 @@ def _gateway(action, body, now):
         if not row.transcribe:
             raise ControlError('capture_output_disabled')
         _gap(row, _offset(body.get('start_ms')), _offset(body.get('end_ms')), 'source_interrupted')
-    if action == 'touch' and stopping:
+    if action == 'touch':
+        stopping = 'since_stop_ms' in body
+        if not stopping:
+            state = frappe.db.get_value('Session', run.session, ['status', 'e2ee_required'], as_dict=True)
+            if capped or not state or state.status != 'active' or state.e2ee_required:
+                return {**_snap(row, 'capture_cap' if capped else 'session_ended'), 'state': 'stopped'}
         frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
-    elif action == 'touch':
-        state = frappe.db.get_value('Session', run.session, ['status', 'e2ee_required'], as_dict=True)
-        if not state or state.status != 'active' or state.e2ee_required:
-            return _stop(row, now, 'session_ended')
-        if row.audio_interrupted:
-            frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
-            return _snap(row)
-        _hint_names(row, body.get('names', []))
-        frappe.db.sql('update jb_capture set names=%s,last_seen=%s where id=%s', (row.names, now, row.id))
-        frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
+        if not stopping and not row.audio_interrupted:
+            _hint_names(row, body.get('names', []))
+            frappe.db.sql('update jb_capture set names=%s,last_seen=%s where id=%s', (row.names, now, row.id))
     return _snap(row)
 
 

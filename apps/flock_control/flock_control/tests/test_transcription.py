@@ -188,6 +188,7 @@ def test_capture_cap_encryption_and_admission_limits(session, monkeypatch):
     assert tx.dispatch('touch', session)['state'] == 'capturing'
     now += 1
     assert tx.dispatch('touch', session)['reason'] == 'capture_cap'
+    assert tx.dispatch('stop', {**session, 'reason': 'session_ended'})['reason'] == 'capture_cap'
     assert tx.dispatch('claim', {'pool': tx.POOL})['work']['sources'] == []
 
 
@@ -201,6 +202,7 @@ def test_final_audio_is_stored_after_the_session_closes_or_the_limit_passes(sess
     stopped = began + tx.CAP_MS - 1000
     now = stopped + 3000
     frappe.db.set_value('Session', session['session'], 'status', 'ended')
+    assert tx.dispatch('touch', session)['state'] == 'stopped'
     assert tx.dispatch('touch', {**session, 'since_stop_ms': 3000})['state'] == 'capturing'
     now += owner - 1
     tx.dispatch('append', {**session, 'source': uuid4().hex, 'start_ms': tx.CAP_MS - 1100, 'speaker_id': 'ada',
