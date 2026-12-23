@@ -8,9 +8,10 @@ import {once} from 'node:events';
 import {resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {WebSocket} from 'ws';
+import {Call,type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
-type Grant={token:string;project:string;room:string;session:string;signaling_url:string};
+type Grant=JoinGrant&{signaling_url:string};
 const nodes=[{id:'test-node-a',port:7821,rtc:50111},{id:'test-node-b',port:7822,rtc:50112}] as const;
 const urlOf=(node:typeof nodes[number])=>`ws://127.0.0.1:${node.port}/signal`;
 
@@ -52,9 +53,9 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
   await setStatus(node.id,'Active');
  }
  let backend:number=nodes[0].port;
- const grant=async(room:string):Promise<Grant>=>{
+ const grant=async(room:string,actions?:string[]):Promise<Grant>=>{
   const response=await fetch(`http://127.0.0.1:${backend}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},
-   body:JSON.stringify({room,subject:'u-'+randomUUID().slice(0,8)})});
+   body:JSON.stringify({room,subject:'u-'+randomUUID().slice(0,8),actions})});
   const body=await response.json();
   assert.equal(response.status,200,JSON.stringify(body));
   return body;
@@ -85,6 +86,15 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
  assert.equal(second.reply.result?.memberCount,2,JSON.stringify(second.reply));
  const misplaced=await join({...grants[2],signaling_url:urlOf(other)});
  assert.equal(misplaced.reply.closed,'replacement_unavailable');
+
+ const native=globalThis.WebSocket;
+ globalThis.WebSocket=WebSocket as never;
+ t.after(()=>{globalThis.WebSocket=native;});
+ const call=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ await call.connect(urlOf(other));
+ await call.join(await grant(room,[]));
+ assert.equal(call.state,'joined');
+ await call.leave();
 
  await setStatus(owner.id,'Draining');
  for(let i=0;i<5;i++)assert.equal((await grant(room+'-new-'+i)).signaling_url,urlOf(other));

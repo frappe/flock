@@ -1226,7 +1226,7 @@ export class Call {
           event.reason !== "worker_replaced") {
         void this.resumeSignal(sources);
       } else {
-        void this.recover(sources, event.reason === "replacement_unavailable");
+        this.rebuild = this.recover(sources, event.reason === "replacement_unavailable");
       }
     } else this.dispose(authorityError);
   }
@@ -1477,7 +1477,7 @@ export class Call {
     else this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:options.session,incarnation:options.incarnation});
     const initial=options.initialReceiverDemand;
     const initialDemand=initial?{revision:initial.revision,visible:initial.visible.map(d=>({...d})),pins:(initial.pins??[]).map(d=>({...d}))}:undefined;
-    const generation = this.generation;
+    const generation = this.generation, rebuilding = this.recovering;
     const check = () => {
       if (generation !== this.generation) throw new FinchError("obsolete_activation", "Join superseded");
     };
@@ -1562,6 +1562,10 @@ export class Call {
 
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
+      else if (!rebuilding && this.recovering) {
+        await this.rebuild;
+        if (this.currentState === "joined") return;
+      }
       throw e;
     }
   }
@@ -2483,6 +2487,7 @@ export class Call {
       );
     });
   }
+  private rebuild?: Promise<void>;
   private async recover(sources: Source[], takeover: boolean) {
     const config = this.options.recovery!;
     const controller = new AbortController();
