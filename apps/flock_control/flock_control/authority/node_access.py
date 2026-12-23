@@ -64,6 +64,7 @@ def _heartbeat(node, b):
 def _lease(node, b):
     if b.get('node_id') != node:
         raise ControlError('scope_mismatch')
+    _require_session(node, b.get('project'), b.get('session'))
 
 
 def _retire(node, b):

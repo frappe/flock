@@ -122,6 +122,7 @@ def test_a_session_without_a_node_belongs_to_none(running):
     ticket = dict(token=late['token'], project=running.project, room=running.room)
     for node in (running.one, running.two):
         assert running.call(running.secrets[node], 'inspect-grant', ticket) == 'replacement_unavailable'
+        assert lease(running, node, running.session, 'g2') == 'replacement_unavailable'
 
 
 def test_a_new_secret_keeps_the_nodes_status(fleet):
