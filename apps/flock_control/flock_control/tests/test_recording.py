@@ -77,12 +77,13 @@ def test_video_admission_and_fixed_outputs(session, monkeypatch, capture_storage
     with pytest.raises(ControlError, match='capture_output_disabled'):
         capture.dispatch('append', body)
     assert recording.dispatch('claim', worker)['capture'] == body['run']
-    monkeypatch.setattr(runs, 'milliseconds', lambda: 110_000)
+    capped = 100_000 + capture.CAP_MS
+    monkeypatch.setattr(runs, 'milliseconds', lambda: capped + 1000)
     for since in (-1, True, '4000'):
         with pytest.raises(ControlError, match='invalid_capture_request'):
             capture.dispatch('stop', {**body, 'since_stop_ms': since})
     capture.dispatch('stop', {**body, 'since_stop_ms': 4000})
-    assert frappe.db.sql('select ended from jb_capture where id=%s', body['run']) == ((106_000,),)
+    assert frappe.db.sql('select ended,stop_reason from jb_capture where id=%s', body['run']) == ((capped - 3000, 'host_stop'),)
     assert capture.dispatch('claim', {'pool': capture.POOL}) is None
 
 

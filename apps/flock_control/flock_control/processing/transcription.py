@@ -292,15 +292,15 @@ def _gateway(action, body, now):
     if row.ended is not None:
         return _snap(row)
     run = _run(row.id)
-    if now >= row.started + CAP_MS:
+    since = body.get('since_stop_ms', 0) if action == 'stop' else 0
+    if type(since) is not int or since < 0:
+        raise ControlError('invalid_capture_request')
+    if now - since >= row.started + CAP_MS:
         return _stop(row, now, 'capture_cap')
     if action == 'stop':
         reason = body.get('reason')
         if reason not in ('host_stop', 'last_leave', 'session_ended', 'capture_cap', 'source_interrupted'):
             reason = 'host_stop'
-        since = body.get('since_stop_ms', 0)
-        if type(since) is not int or since < 0:
-            raise ControlError('invalid_capture_request')
         return _stop(row, now, reason, since)
     if action == 'append':
         return _append(row, body, now)
