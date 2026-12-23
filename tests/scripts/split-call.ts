@@ -11,7 +11,7 @@ const room='split-'+Date.now();
 const spoken='The morning train leaves at seven.';
 const speech=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 type GrantRequest={room:string;subject:string;role:string;display_name:string;actions:string[]};
-const post=(path:string,body:GrantRequest|{capture:string})=>fetch(api+path,{method:'POST',
+const post=(path:string,body:GrantRequest|{capture:string}|{room:string;session:string;operation_id:string})=>fetch(api+path,{method:'POST',
  headers:{authorization:'Bearer '+secret,'content-type':'application/json'},body:JSON.stringify(body)});
 async function eventually<T>(what:string,seconds:number,check:()=>Promise<T|undefined>):Promise<T>{
  for(const end=Date.now()+seconds*1000;Date.now()<end;await delay(500)){
@@ -52,7 +52,7 @@ async function join(subject:string,role:string,policy:string){
   await call.publishMic();
  },{grant,policy,speech});
  console.log(`ok: ${subject} joined and published (${policy})`);
- return page;
+ return {page,session:String(grant.session)};
 }
 const receives=(page:Page,who:string)=>eventually(who+' receives audio and video',30,()=>page.evaluate(async()=>{
  const rows=await (window as any).call.inboundStats();
@@ -71,9 +71,28 @@ const routes=(page:Page,who:string,relay:boolean)=>eventually(who+(relay?' uses 
  return used.length>1&&used.every(type=>(type==='relay')===relay);
 },relay));
 
+async function record(page:Page,how:string,stop:()=>Promise<void>){
+ const {capture}=await page.evaluate(()=>(window as any).call.toggleCapture(true,{video:true,transcription:true}));
+ await delay(12000);
+ await stop();
+ const transcript=await eventually('the transcript is ready after '+how,90,async()=>{
+  const response=await post('/v1/transcription/artifact',{capture});
+  return response.ok?response.text():undefined;
+ });
+ assert.ok(transcript.includes(spoken),'Unexpected transcript: '+transcript.slice(0,500));
+ const video=await eventually('the recording is ready after '+how,90,async()=>{
+  const response=await post('/v1/recording/artifact',{capture});
+  if(!response.ok)return undefined;
+  assert.equal(response.headers.get('x-flock-recording-state'),'complete');
+  return Buffer.from(await response.arrayBuffer());
+ });
+ assert.equal(video.subarray(4,8).toString(),'ftyp');
+ console.log(`Recording is complete: ${video.length} bytes`);
+}
+
 try{
- const direct=await join('ada','host','all');
- const relayed=await join('bilal','member','relay');
+ const {page:direct,session}=await join('ada','host','all');
+ const {page:relayed}=await join('bilal','member','relay');
  await receives(direct,'the direct participant');
  await receives(relayed,'the relayed participant');
  await routes(direct,'the direct participant',false);
@@ -81,20 +100,10 @@ try{
  await direct.evaluate(()=>(window as any).call.toggleCaptions(true));
  await eventually('captions arrive for both speakers',60,()=>direct.evaluate(text=>
   new Set((window as any).call.captions.items.filter((item:any)=>item.final&&item.text===text).map((item:any)=>item.subject)).size===2,spoken));
- const {capture}=await direct.evaluate(()=>(window as any).call.toggleCapture(true,{video:true,transcription:true}));
- await delay(12000);
- await direct.evaluate(()=>(window as any).call.toggleCapture(false));
- const transcript=await eventually('the transcript is ready',90,async()=>{
-  const response=await post('/v1/transcription/artifact',{capture});
-  return response.ok?response.text():undefined;
+ await record(direct,'the host stops it',()=>direct.evaluate(()=>(window as any).call.toggleCapture(false)));
+ await record(direct,'the session ends',async()=>{
+  const response=await post('/v1/sessions/end',{room,session,operation_id:'end-'+room});
+  assert.ok(response.ok,'The session did not end: '+await response.text());
  });
- assert.ok(transcript.includes(spoken),'Unexpected transcript: '+transcript.slice(0,500));
- const video=await eventually('the recording is ready',90,async()=>{
-  const response=await post('/v1/recording/artifact',{capture});
-  if(!response.ok)return undefined;
-  assert.equal(response.headers.get('x-flock-recording-state'),'complete');
-  return Buffer.from(await response.arrayBuffer());
- });
- assert.equal(video.subarray(4,8).toString(),'ftyp');
- console.log(`Split call passed; recording is ${video.length} bytes`);
+ console.log('Split call passed');
 }finally{await browser.close();}

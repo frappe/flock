@@ -230,24 +230,23 @@ async function work(job:Job){
     while(status.live&&!stopping&&!abort.signal.aborted){
      const failure=await capture.failure();
      if(failure){
-      if(failure==='recording_fenced'||failure==='recorder_disconnected'){
-       await capture.stop().catch(()=>{partial=true;});
-       const until=performance.now()+STOP_SETTLE_MS;
-       while(status.live&&!stopping&&!abort.signal.aborted&&performance.now()<until)await delay(100);
+      if(failure!=='recording_fenced'&&failure!=='recorder_disconnected'){
+       try{
+        const began=performance.now();
+        status=await call<Status>('heartbeat',fence);
+        lastLease=began+status.remaining_ms;
+       }catch{}
+       partial||=status.live;
+       if(partial)console.log('Recording collection interrupted ('+failure+')');
       }
-      try{
-       const began=performance.now();
-       status=await call<Status>('heartbeat',fence);
-       lastLease=began+status.remaining_ms;
-      }catch{}
-      partial||=status.live;
-      if(partial)console.log('Recording collection interrupted ('+failure+')');
       break;
      }
      await delay(250);
     }
-    if(stopping||!status.ended_ms)partial=true;
     await capture.stop().catch(()=>{partial=true;});
+    const until=performance.now()+STOP_SETTLE_MS;
+    while(!partial&&!status.ended_ms&&!stopping&&!abort.signal.aborted&&performance.now()<until)await delay(100);
+    if(stopping||!status.ended_ms)partial=true;
     await capture.close();
     capture=undefined;
    }finally{
