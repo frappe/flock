@@ -215,7 +215,7 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
 2. Put the settings in the site's config under `flock`, with the names from [`control.env.example`](../deploy/control.env.example). The speech key goes in `STT_API_KEY` instead of a file:
 
    ```sh
-   pilot set-site-config flock.example.com 'flock={"PRIVATE_IP":"10.0.0.2","STT_URL":"https://speech.example.com/v1","STT_API_KEY":"...","FLOCK_RECORDING":1}'
+   pilot frappe --site flock.example.com set-config -p flock '{"PRIVATE_IP":"10.0.0.2","STT_URL":"https://speech.example.com/v1","STT_API_KEY":"...","FLOCK_RECORDING":1}'
    ```
 
 3. Run `pilot install-app flock.example.com flock_control`. Pilot starts the internal API, the API gateway, the recorder and two transcription workers. `pilot processes ls` shows them; transcription and recording stop by themselves when they are not turned on.
