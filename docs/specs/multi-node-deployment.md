@@ -47,6 +47,7 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 
 **Finch and Suite**
 - Finch: let `freshGrant` return a signaling URL, and use it when reconnecting. Today it always reconnects to the first URL.
+- Finch: when a session moves while a guest waits in its lobby, get a fresh grant and keep waiting on the new node. Today the guest's join fails once the host admits them.
 - Suite: use `signaling_url` from the grant. The backend builds it from `flock_url` today, and `usePlatformConnection.ts` rejects a fresh grant whose URL changed.
 
 **Done when** production runs this as one node, and a local test with two gateways shows that:

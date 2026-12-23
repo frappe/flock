@@ -139,7 +139,10 @@ def _usage(node, b):
 
 
 def _open(_node, _b):
-    """Needs no check here: reveals nothing, or already requires the caller's unguessable gateway ID."""
+    """Needs no check here: it reveals nothing, or its handler requires a secret of its own.
+
+    That is the participant's grant for the lobby, where waiting takes no lease and the Session
+    can move meanwhile, and the caller's unguessable gateway ID for processing."""
 
 
 _CHECKS = {
@@ -154,8 +157,8 @@ _CHECKS = {
     'consume-grant': _grant,
     'admit': _admit,
     'release-connection': _release,
-    'lobby-enter': _grant,
-    'lobby-leave': _grant,
+    'lobby-enter': _open,
+    'lobby-leave': _open,
     'lobby-snapshot': _participant,
     'lobby-decide': _participant,
     'lobby-role': _participant,

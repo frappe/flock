@@ -132,7 +132,6 @@ def test_only_the_running_node_can_act_on_the_call(running):
     ticket = dict(token=late['token'], project=running.project, room=running.room)
     refused = {
         'inspect-grant': (ticket, 'replacement_unavailable'),
-        'lobby-enter': (ticket, 'replacement_unavailable'),
         'consume-grant': (dict(ticket, protocol=1), 'replacement_unavailable'),
         'admit': (dict(ticket, protocol=1, generation='g1'), 'scope_mismatch'),
         'release-connection': (dict(project=running.project, connection=running.connection), 'scope_mismatch'),
@@ -195,6 +194,23 @@ def test_a_node_can_only_finish_its_own_work_after_the_session_moves(running):
     assert running.call(own, 'inspect-grant', dict(token=running.token, project=running.project, room=running.room)) == 'replacement_unavailable'
     for action, extra in (('lobby-snapshot', {}), ('lobby-decide', {}), ('lobby-role', {}), ('lobby-moderate', dict(subject='next', kind='ban_subject', operation_id='x'))):
         assert running.call(own, action, dict(connection=running.connection, **extra)) == 'replacement_unavailable', action
+
+
+def test_a_guest_can_keep_waiting_on_a_node_the_session_has_left(fleet):
+    from flock_control.authority.grants import issue
+    beat(fleet, fleet.one)
+    database(lambda: issue(fleet.project, dict(room=fleet.room, subject='host', role='host', meeting_type='restricted')))
+    guest = database(lambda: issue(fleet.project, dict(room=fleet.room, subject='guest', role='guest')))
+    ticket = dict(token=guest['token'], project=fleet.project, room=fleet.room)
+    own = fleet.secrets[fleet.one]
+    assert fleet.call(own, 'lobby-enter', ticket)['status'] == 'waiting'
+    beat(fleet, fleet.two)
+    database(lambda: nodes.set_status(fleet.one, 'Draining'))
+    assert grant(fleet, 'next')['signaling_url'] == f'wss://{fleet.two}.example.com/signal'
+    assert fleet.call(own, 'lobby-enter', ticket)['status'] == 'waiting'
+    assert fleet.call(own, 'inspect-grant', ticket) == 'replacement_unavailable'
+    assert fleet.call(own, 'lobby-leave', ticket) == {'left': True}
+    assert fleet.call(own, 'lobby-leave', dict(ticket, token='other')) == 'invalid_grant'
 
 
 def test_a_session_that_moves_while_a_call_waits_is_not_changed(running, monkeypatch):
