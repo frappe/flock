@@ -2158,6 +2158,7 @@ if (
   const mode = process.env.FLOCK_GATEWAY_MODE || 'all';
   if (mode !== 'all' && mode !== 'api' && mode !== 'media') throw new Error('FLOCK_GATEWAY_MODE must be all, api or media');
   if (mode === 'media' && !process.env.FLOCK_SIGNALING_URL?.trim()) throw new Error('A media gateway needs FLOCK_SIGNALING_URL');
+  if (mode !== 'media' && process.env.FLOCK_NODE_SECRET_FILE) throw new Error('Only a media gateway may use FLOCK_NODE_SECRET_FILE');
   const app = mode === 'api' ? await startApiGateway() : await start({...startOptions, mode});
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => void app.close().then(() => process.exit(0)));

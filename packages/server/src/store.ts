@@ -13,15 +13,18 @@ const retryableMethods = new Set([
 
 export function openStore() {
   const dir = process.env.FLOCK_DATA_DIR ?? resolve(repoRoot,'.dev/data');
-  const fleet = readFileSync(resolve(dir, 'fleet-secret'), 'utf8').trim();
+  const secretFile = process.env.FLOCK_NODE_SECRET_FILE || resolve(dir, 'fleet-secret');
+  const readSecret = () => readFileSync(secretFile, 'utf8').trim();
+  let secret = readSecret();
   const timeoutMs = Math.max(1000, Math.min(30000, Number(process.env.CONTROL_TIMEOUT_MS ?? 5000) || 5000));
   async function invoke<T>(method: string, body: unknown, observe?: (timing: {elapsedMs:number;serverTiming:string|null})=>void): Promise<T> {
     const started = performance.now();
+    const sent = secret;
     let response: Response;
     try {
       response = await fetch(`${process.env.CONTROL_URL ?? `http://127.0.0.1:${process.env.CONTROL_PORT ?? 8020}`}/internal/v1/${method}`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${fleet}`, 'x-flock-protocol': '1', 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${sent}`, 'x-flock-protocol': '1', 'content-type': 'application/json' },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -41,6 +44,10 @@ export function openStore() {
       const errorRecord = typeof result === 'object' && result !== null ? result : undefined;
       const rawCode = errorRecord && 'code' in errorRecord ? errorRecord.code : undefined;
       const rawMessage = errorRecord && 'message' in errorRecord ? errorRecord.message : undefined;
+      if (rawCode === 'invalid_node_credentials') {
+        secret = readSecret();
+        if (secret !== sent) return invoke<T>(method, body, observe);
+      }
       const code = typeof rawCode === 'string' && rawCode ? rawCode : (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
       throw new AuthError(code, typeof rawMessage === 'string' && rawMessage ? rawMessage : code);
     }

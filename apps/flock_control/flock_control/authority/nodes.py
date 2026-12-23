@@ -22,7 +22,7 @@ def _now():
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _node_name(value):
+def node_name(value):
     if not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z0-9._-]{1,64}', value):
         raise ControlError('invalid_request')
     return value
@@ -47,7 +47,7 @@ def _signaling_url(value):
 
 
 def heartbeat(b):
-    node = _node_name(b.get('node'))
+    node = node_name(b.get('node'))
     release = b.get('release', '')
     if not isinstance(release, str) or len(release) > 140:
         raise ControlError('invalid_request')
@@ -57,7 +57,7 @@ def heartbeat(b):
          status, signaling_url, participants, workers, `release`, heartbeat_at)
         values (%s, NOW(6), NOW(6), 'Administrator', 'Administrator', 0, 0, 'Active', %s, %s, %s, %s, %s)
         on duplicate key update modified=NOW(6), signaling_url=values(signaling_url),
-         participants=values(participants), workers=values(workers),
+         status=if(status='Pending', 'Active', status), participants=values(participants), workers=values(workers),
          `release`=values(`release`), heartbeat_at=values(heartbeat_at)""",
         (node, _signaling_url(b.get('signaling_url')), _count(b.get('participants')),
          _count(b.get('workers')), release, seen))
@@ -99,8 +99,29 @@ def require_owner(project, session, session_node, node):
         raise ControlError('replacement_unavailable')
 
 
+def owned_sessions(node, pairs):
+    """The (project, session) pairs this node may act on.
+
+    While a lease is live its holder owns the Session. Otherwise its assigned node does,
+    and any node may take a Session that has none."""
+    if not pairs:
+        return set()
+    names = tuple({session for _, session in pairs})
+    _, skew = sessions.lease_settings()
+    holders = {}
+    for session, holder in frappe.db.sql("""select session, node_id from `tabExecution Assignment`
+            where session in %s and status != 'retired' and (lease_expires_at is null or lease_expires_at > %s)""",
+            (names, _now() - timedelta(seconds=skew))):
+        holders.setdefault(session, set()).add(holder)
+    placed = placement_enabled()
+    owned = {(project, session) for session, project, assigned in
+             frappe.db.sql('select name, project, node from tabSession where name in %s', (names,))
+             if (node in holders[session] if session in holders else not placed or not assigned or assigned == node)}
+    return owned & set(pairs)
+
+
 def set_status(node, status):
-    if status not in STATUSES or not frappe.db.exists('Media Node', _node_name(node)):
+    if status not in STATUSES or not frappe.db.exists('Media Node', node_name(node)):
         raise ControlError('not_found')
     frappe.db.set_value('Media Node', node, 'status', status)
     return dict(node=node, status=status)
@@ -108,7 +129,8 @@ def set_status(node, status):
 
 def listing():
     rows = frappe.get_all('Media Node', order_by='name', limit_page_length=0,
-        fields=['name', 'status', 'signaling_url', 'participants', 'workers', 'release', 'heartbeat_at'])
+        fields=['name', 'status', 'signaling_url', 'participants', 'workers', 'release', 'heartbeat_at', 'secret_hash'])
     live = dict(frappe.db.sql("""select a.node_id, count(distinct a.session) from `tabExecution Assignment` a
         where a.status != 'retired' and a.lease_expires_at > %s group by a.node_id""", _now()))
-    return [dict(row, heartbeat_at=str(row.heartbeat_at or ''), live_sessions=live.get(row.name, 0)) for row in rows]
+    return [dict(row, own_secret=bool(row.pop('secret_hash')), heartbeat_at=str(row.heartbeat_at or ''),
+                 live_sessions=live.get(row.name, 0)) for row in rows]

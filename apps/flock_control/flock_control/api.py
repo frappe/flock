@@ -8,7 +8,7 @@ from time import perf_counter, sleep
 from pathlib import Path
 from functools import partial
 import frappe
-from flock_control.authority import grants, enforcement, sessions, lobby, nodes, webhooks
+from flock_control.authority import grants, enforcement, sessions, lobby, node_access, nodes, webhooks
 from flock_control.processing import recording, runs, transcription
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
 from flock_control.metering import ledger
@@ -211,12 +211,15 @@ def application(environ, start_response):
         authenticated_worker = (processing_action in runs.WORKER_ACTIONS or capture_action in transcription.WORKER_ACTIONS
                                 or recording_action in recording.WORKER_ACTIONS)
         operator=None
+        node_secret=None
         if path=='/operator/v1/usage-quarantine':
             from flock_control.metering.quarantine import authenticate
             operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
         elif not authenticated_worker:
             auth = environ.get('HTTP_AUTHORIZATION', '')
-            if not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret()) and not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret(force=True)):
+            if auth.startswith('Bearer ' + node_access.PREFIX):
+                node_secret = auth.removeprefix('Bearer ')
+            elif not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret()) and not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret(force=True)):
                 raise ControlError('invalid_fleet_credentials')
         protocol = environ.get('HTTP_X_FLOCK_PROTOCOL')
         if protocol != '1':
@@ -239,6 +242,8 @@ def application(environ, start_response):
         _ensure_frappe_session(reuse)
         session_started = True
         path = environ['PATH_INFO']
+        if node_secret:
+            node_access.authorize(node_access.authenticate(node_secret), path.removeprefix('/internal/v1/'), b)
         retryable = False
         if path == '/operator/v1/usage-quarantine':
             from flock_control.metering.quarantine import quarantine

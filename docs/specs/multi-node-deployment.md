@@ -31,12 +31,12 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 ## Phase 1: make Flock node-aware, still on one host
 
 **Control**
-- Add a `Media Node` DocType: name, signaling URL, status (`Active`, `Draining`, `Retired`), last heartbeat, load, release. The secret hash and `Pending` come with node secrets.
+- Add a `Media Node` DocType: name, signaling URL, status (`Active`, `Draining`, `Retired`), last heartbeat, load, release. A node registered by `flockctl node secret` is `Pending` until its first heartbeat.
 - Add an internal `node-heartbeat` call that reports load and release, and returns the node's status.
 - Add a node field to `Session`, set when its first grant is issued. Pick the `Active` node with a recent heartbeat and the least load. With no node available, refuse with `media_capacity`.
 - Return `signaling_url` from `issue-grant`. `FLOCK_MEDIA_NODES=1` turns placement on; without it, grants stay as they are and any gateway may run a session.
 - When the assigned node is no longer available, choose another as soon as its leases have expired.
-- Accept a node's own secret, and refuse session calls from a node that is not assigned to the session. Accept the fleet secret until every node has its own.
+- Accept a node's own secret, which opens only the calls a media gateway needs, and only for sessions assigned to that node. After a session moves, its earlier node can still deliver the usage, receipts and releases of the generations it ran. Accept the fleet secret until every node has its own.
 
 **Gateway**
 - `FLOCK_GATEWAY_MODE=api` starts no media Workers and serves `/v1/*`. `media` serves signaling and answers no backend request except `/v1/rtp-capabilities`. The default, `all`, does both.
