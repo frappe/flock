@@ -285,7 +285,7 @@ def _decode(opus, samples):
         raise ControlError('control_unavailable') from exc
 
 
-def _gateway(action, body, now):
+def _gateway(action, body, now, arrived):
     row = _capture(_key(body))
     if not row or _run(row.id).gateway != _key(body, 'gateway'):
         raise ControlError('not_found')
@@ -295,6 +295,7 @@ def _gateway(action, body, now):
     since = body.get('since_stop_ms', 0)
     if type(since) is not int or since < 0:
         raise ControlError('invalid_capture_request')
+    since += max(0, now - arrived)
     capped = now - since >= row.started + CAP_MS
     if action == 'stop':
         reason = 'capture_cap' if capped else body.get('reason')
@@ -507,6 +508,7 @@ def dispatch(action, body):
         raise ControlError('invalid_processing_request')
     if action in WORKER_ACTIONS and body.get('pool') != POOL:
         raise ControlError('invalid_processor_credentials')
+    arrived = runs.milliseconds()
     outputs = body.get('outputs')
     if action == 'start' and isinstance(outputs, dict) and outputs.get('video') is True:
         from flock_control.processing import recording
@@ -544,7 +546,7 @@ def dispatch(action, body):
             frappe.db.sql('delete from jb_transcription_usage where source=%s', key.removeprefix('transcription-'))
         return dict(ok=True)
     if action in GATEWAY_ACTIONS:
-        return _gateway(action, body, now)
+        return _gateway(action, body, now, arrived)
     return _worker(action, body, now)
 
 
