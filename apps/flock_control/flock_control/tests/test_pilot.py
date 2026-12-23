@@ -31,9 +31,10 @@ def test_internal_api_listens_on_loopback_and_the_private_address(monkeypatch):
     monkeypatch.setitem(os.environ, 'PRIVATE_IP', 'fdaa::2')
     argv = pilot._internal()
     assert [argv[i + 1] for i, part in enumerate(argv) if part == '--bind'] == ['127.0.0.1:8020', '[fdaa::2]:8020']
-    monkeypatch.setitem(os.environ, 'PRIVATE_IP', '203.0.113.10')
-    with pytest.raises(SystemExit, match='private address'):
-        pilot._internal()
+    for address in ('203.0.113.10', '127.0.0.1', '::1'):
+        monkeypatch.setitem(os.environ, 'PRIVATE_IP', address)
+        with pytest.raises(SystemExit, match='private address'):
+            pilot._internal()
 
 
 def _forward(monkeypatch, path, **options):

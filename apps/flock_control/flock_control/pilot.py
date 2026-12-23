@@ -5,6 +5,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from ipaddress import ip_address
 from pathlib import Path
 
 import frappe
@@ -91,8 +92,8 @@ def _internal():
     binds = [f'127.0.0.1:{port}']
     address = os.environ.get('PRIVATE_IP')
     if address:
-        if not is_private(address):
-            raise SystemExit(f'Flock: PRIVATE_IP must be a private address, not {address}')
+        if not is_private(address) or ip_address(address).is_loopback:
+            raise SystemExit(f'Flock: PRIVATE_IP must be a private address other machines can reach, not {address}')
         binds.append(f'[{address}]:{port}' if ':' in address else f'{address}:{port}')
     return [sys.executable, '-m', 'gunicorn', '--config', str(Path(__file__).with_name('gunicorn_conf.py')),
             '--workers', os.environ.get('CONTROL_WORKERS', '4'), '--max-requests', '10000', '--max-requests-jitter', '1000',
