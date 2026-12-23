@@ -41,7 +41,7 @@ export function recorderIceAddress(
  listenIp=process.env.RTC_LISTEN_IP,
  announcedIp=process.env.RTC_ANNOUNCED_IP,
  recordingAnnouncedIp=process.env.FLOCK_RECORDING_ANNOUNCED_IP,
- signalUrl=process.env.FLOCK_RECORDING_SIGNAL_URL,
+ signalUrl=process.env.FLOCK_RECORDING_SIGNAL_URL||(process.env.FLOCK_GATEWAY_MODE==='media'?process.env.FLOCK_SIGNALING_URL:undefined),
 ):string{
  const override=recordingAnnouncedIp?.trim();
  if(override)return override;

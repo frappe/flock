@@ -3,7 +3,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {resolve} from 'node:path';
 import {WebSocket,type RawData} from 'ws';
 import {
- MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,privateUrl,
+ MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,controlUrl,privateUrl,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
 import {captionConfig,type CaptionServer} from './config.js';
@@ -22,8 +22,8 @@ function options(){
  if(!pool||!/^[A-Za-z0-9_-]{1,64}$/.test(pool))throw Error('Live speech requires a processing pool');
  const credential=readFileSync(process.env.FLOCK_PROCESSING_KEY_FILE??
   resolve(process.env.FLOCK_DATA_DIR??'.dev/data','processing-workers',pool),'utf8').trim();
- if(!/^[a-f0-9]{64}$/.test(credential))throw Error('Invalid processing worker key');
- const url=privateUrl(process.env.CONTROL_URL??'http://127.0.0.1:8020','https:','http:');
+ if(!/^(flnd_)?[a-f0-9]{64}$/.test(credential))throw Error('Invalid processing worker key');
+ const url=controlUrl(process.env.CONTROL_URL??'http://127.0.0.1:8020');
  const capacity=Number(process.env.FLOCK_PROCESSING_RUNS??4);
  if(!Number.isInteger(capacity)||capacity<1||capacity>MAX_TRACKS)throw Error('Invalid worker capacity');
  async function call<T>(action:string,body:unknown):Promise<T>{

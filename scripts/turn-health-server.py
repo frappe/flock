@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import re
+import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -82,6 +83,15 @@ def handler(secret_file, health_file):
     return Health
 
 
+class HealthServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler_class):
+        if ':' in address[0]:
+            self.address_family = socket.AF_INET6
+        super().__init__(address, handler_class)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('listen', help='address to bind, e.g. 0.0.0.0')
@@ -89,9 +99,7 @@ def main():
     parser.add_argument('secret_file', type=Path)
     parser.add_argument('health_file', type=Path)
     args = parser.parse_args()
-    server = ThreadingHTTPServer((args.listen, args.port), handler(args.secret_file, args.health_file))
-    server.daemon_threads = True
-    server.serve_forever()
+    HealthServer((args.listen, args.port), handler(args.secret_file, args.health_file)).serve_forever()
 
 
 if __name__ == '__main__':

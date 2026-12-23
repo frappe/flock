@@ -85,12 +85,12 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
     const me={pid:process.pid,started:fields[19]};
     const heartbeat=(generation:string,validMs=1000)=>{const boot=bootMs();writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot,deadline:boot+validMs,processes:[me,me,me]}));};
     const port=await freePort();
-    const relay=spawn('python3',['scripts/turn-health-server.py','127.0.0.1',String(port),`${dir}/secret`,`${dir}/health`],{stdio:'ignore'});
+    const relay=spawn('python3',['scripts/turn-health-server.py','::1',String(port),`${dir}/secret`,`${dir}/health`],{stdio:'ignore'});
     servers.push({close:()=>relay.kill()});
     process.env.TURN_SECRET_FILE=`${dir}/secret`;
     process.env.TURN_URLS='turns:turn.example.com:443?transport=tcp';
     process.env.TURN_HEALTH_FILE=`${dir}/unused`;
-    process.env.TURN_HEALTH_URL=`http://127.0.0.1:${port}/turn-health`;
+    process.env.TURN_HEALTH_URL=`http://[::1]:${port}/turn-health`;
     const turn=turnAuthority();
     assert.equal(turn.available(),false,'no signed reply yet');
     const beat=setInterval(()=>heartbeat('remote-one'),200);

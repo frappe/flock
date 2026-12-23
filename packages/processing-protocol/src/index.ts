@@ -27,6 +27,16 @@ export const MAX_MESSAGE_BYTES = 64 * 1024;
 export const MAX_QUEUED_BYTES = 96 * 1024;
 export const TRACK_PATH = '/processing';
 
+const PRIVATE_HOST = /^(127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[::1\]|\[f[cd][0-9a-f]{2}:[0-9a-f:]+\]|localhost)$/;
+
+export function controlUrl(value:string){
+ const url = new URL(value);
+ if(url.username || url.password || url.search || url.hash ||
+    !(url.protocol === 'https:' || (url.protocol === 'http:' && PRIVATE_HOST.test(url.hostname))))
+  throw Error('Control requires TLS outside a private network');
+ return url;
+}
+
 export function privateUrl(value:string, tls:string, local:string){
  const url = new URL(value);
  if(url.username || url.password || url.search || url.hash ||
