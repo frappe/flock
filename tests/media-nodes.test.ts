@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {WebSocket} from 'ws';
-import {Call,type JoinGrant} from '../packages/core/src/index.js';
+import {AuthorizationError,Call,type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 type Grant=JoinGrant&{signaling_url:string};
@@ -95,6 +95,17 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
  await call.join(await grant(room,[]));
  assert.equal(call.state,'joined');
  await call.leave();
+
+ const left=new Call({recovery:{freshGrant:()=>grant(room,[])}});
+ let leaving:Promise<unknown>|undefined;
+ left.onStateChange=state=>{if(state==='joined')leaving=left.leave();};
+ await left.connect(urlOf(other));
+ await assert.rejects(left.join(await grant(room,[])),{code:'obsolete_activation'});
+ await leaving;
+
+ const denied=new Call({recovery:{freshGrant:async()=>{throw new AuthorizationError('action_denied','No access');}}});
+ await denied.connect(urlOf(other));
+ await assert.rejects(denied.join(await grant(room,[])),{code:'action_denied'});
 
  await setStatus(owner.id,'Draining');
  for(let i=0;i<5;i++)assert.equal((await grant(room+'-new-'+i)).signaling_url,urlOf(other));

@@ -1563,8 +1563,9 @@ export class Call {
     } catch (e) {
       if (generation === this.generation) { this.socket?.close(); this.dispose(); }
       else if (!rebuilding && this.recovering) {
-        await this.rebuild;
-        if (this.currentState === "joined") return;
+        const failure = await this.rebuild;
+        if (!failure) return;
+        throw failure;
       }
       throw e;
     }
@@ -2487,8 +2488,8 @@ export class Call {
       );
     });
   }
-  private rebuild?: Promise<void>;
-  private async recover(sources: Source[], takeover: boolean) {
+  private rebuild?: Promise<Error | undefined>;
+  private async recover(sources: Source[], takeover: boolean): Promise<Error | undefined> {
     const config = this.options.recovery!;
     const controller = new AbortController();
     const {signal} = controller;
@@ -2540,14 +2541,18 @@ export class Call {
       this.dispose();
       this.onRecoveryChange?.("recovering");
       await Promise.race([stopped, rebuild()]);
+      signal.throwIfAborted();
+      return undefined;
     } catch (error) {
-      if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired)) return;
+      if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired))
+        return new FinchError("obsolete_activation", "Join superseded");
       this.clearMuteState();
       this.screenSimulcastActive = false;
       this.clearDemandState();
       this.socket?.close(); this.dispose();
       this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
       this.reportError(error);
+      return error instanceof Error ? error : new FinchError("unknown_error", String(error));
     } finally {
       clearTimeout(timer);
       if (this.rebuildController === controller) {
