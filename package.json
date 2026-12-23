@@ -51,7 +51,7 @@
   },
   "type": "module",
   "engines": {
-    "node": "24.21.0",
-    "yarn": "1.22.22"
+    "node": "24.x",
+    "yarn": "1.x"
   }
 }

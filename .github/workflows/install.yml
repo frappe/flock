@@ -3,22 +3,19 @@ name: Install
 on:
   pull_request:
     paths:
-      - deploy/**
       - .github/workflows/install.yml
-      - scripts/build-coturn.sh
-      - scripts/fetch-mediasoup.sh
-      - scripts/install-caption-decoder.py
-      - workers/recording/**
-      - scripts/configure-turn.mjs
-      - scripts/turn-config.mjs
-      - scripts/turn-session-supervisor.py
-      - scripts/turn-health-server.py
-      - tests/scripts/split-hosts.sh
-      - scripts/turn-sources.json
-      - scripts/mediasoup-release.json
-      - scripts/control-requirements.lock
-      - apps/flock_control/flock_control/bootstrap.py
-      - apps/flock_control/flock_control/provisioning.py
+      - apps/flock_control/**
+      - deploy/**
+      - flock_control
+      - package.json
+      - packages/**
+      - pyproject.toml
+      - scripts/**
+      - tests/fixtures/caption*/**
+      - tests/fixtures/caption-server.ts
+      - tests/scripts/**
+      - workers/**
+      - yarn.lock
   push:
     branches: [main]
     tags: ['v*']
@@ -221,25 +218,37 @@ jobs:
         run: sudo journalctl -u 'flock-*' --no-pager -n 300
 
   roles:
-    name: Control on Ubuntu 26.04, Media Node and Tern on 24.04
+    name: Call across three machines, Control from ${{ matrix.control }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        control: [installer, pilot]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+      - name: Install the test browser
+        run: |
+          ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive --silent
+          node node_modules/@playwright/test/cli.js install --with-deps --only-shell chromium
       - name: Install LXD
         run: |
           sudo snap install lxd || sudo snap refresh lxd
           sudo lxd waitready --timeout 120
           sudo lxd init --auto
           sudo iptables -P FORWARD ACCEPT
-      - name: Install each role on its own machine and join a call
-        run: sudo tests/scripts/split-hosts.sh
+      - name: Install each role on its own machine and hold a call
+        run: sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" tests/scripts/split-hosts.sh ${{ matrix.control }}
       - name: Service logs
         if: failure()
         run: |
           for host in control tern media; do
             echo "### $host"
-            sudo lxc exec "$host" -- journalctl -u 'flock-*' --no-pager -n 150 || true
+            sudo lxc exec "$host" -- journalctl -u 'flock-*' -u speech-stand-in --no-pager -n 150 || true
           done
+          sudo lxc exec control -- bash -c 'tail -n 100 /home/frappe/pilot/benches/flock/logs/flock_control-*.log' || true

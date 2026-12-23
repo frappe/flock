@@ -36,7 +36,7 @@ const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
 const control=validateControlUrl(process.env.CONTROL_URL??'http://127.0.0.1:8020');
 const key=(await readFile(join(data,'processing-workers','recording'),'utf8')).trim();
 const worker=randomUUID().replaceAll('-','');
-const assets=resolve('.dev/recording-renderer');
+const assets=resolve(process.env.FLOCK_RECORDING_ASSETS??'.dev/recording-renderer');
 const bundle=await readFile(join(assets,'renderer.js'),'utf8');
 const html=await readFile(new URL('./renderer.html',import.meta.url),'utf8');
 const tools={ffmpeg:resolve(process.env.FFMPEG_PATH??'.dev/captions/bin/ffmpeg'),
@@ -134,7 +134,7 @@ async function renderer(job:Job,segments:Segments){
 }
 
 const MAX_PENDING_FINALIZATIONS=2;
-const STOP_SETTLE_MS=5000;
+const STOP_SETTLE_MS=15_000;
 let capturing=false;
 let pendingFinalizations=0;
 let finalizeQueue:Promise<void>=Promise.resolve();
@@ -181,7 +181,7 @@ function enqueueFinalize(task:FinalizeTask){
    partial||=tail.end_ms-tail.start_ms>2000;
    const gaps=partial?[{...tail,reason:'source_interrupted'}]:[];
    const outcome=await call<{state:string}>('finish',{...task.fence,duration_ms:duration,partial,gaps});
-   console.log('Recording outcome: '+outcome.state);
+   console.log('Recording outcome: '+outcome.state+(partial?` (${Math.round(tail.end_ms-tail.start_ms)} ms missing at the end)`:''));
   }catch(error){
    const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
    if(!task.abort.signal.aborted)await call<void>('finish',{...task.fence,retry:task.tookMedia||!task.job.collect}).catch(()=>{});
@@ -230,24 +230,23 @@ async function work(job:Job){
     while(status.live&&!stopping&&!abort.signal.aborted){
      const failure=await capture.failure();
      if(failure){
-      if(failure==='recording_fenced'||failure==='recorder_disconnected'){
-       await capture.stop().catch(()=>{partial=true;});
-       const until=performance.now()+STOP_SETTLE_MS;
-       while(status.live&&!stopping&&!abort.signal.aborted&&performance.now()<until)await delay(100);
+      if(failure!=='recording_fenced'&&failure!=='recorder_disconnected'){
+       try{
+        const began=performance.now();
+        status=await call<Status>('heartbeat',fence);
+        lastLease=began+status.remaining_ms;
+       }catch{}
+       partial||=status.live;
+       if(partial)console.log('Recording collection interrupted ('+failure+')');
       }
-      try{
-       const began=performance.now();
-       status=await call<Status>('heartbeat',fence);
-       lastLease=began+status.remaining_ms;
-      }catch{}
-      partial||=status.live;
-      if(partial)console.log('Recording collection interrupted ('+failure+')');
       break;
      }
      await delay(250);
     }
-    if(stopping||!status.ended_ms)partial=true;
     await capture.stop().catch(()=>{partial=true;});
+    const until=performance.now()+STOP_SETTLE_MS;
+    while(!partial&&!status.ended_ms&&!stopping&&!abort.signal.aborted&&performance.now()<until)await delay(100);
+    if(stopping||!status.ended_ms)partial=true;
     await capture.close();
     capture=undefined;
    }finally{

@@ -61,7 +61,7 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 2. `media`: gateway, Workers and caption workers. Takes the Control URL, node name and node secret; installs no MariaDB, Redis or Python app.
 3. `tern`: package what `scripts/turn-host.sh` does today as systemd units, with TLS on 443.
 4. Bind Control's internal API to the private address, and refuse to start it on a public one.
-5. Make Control installable by Pilot: declare its Frappe version range, and declare the internal API, API gateway, recorder and transcription workers as Pilot app processes. Flock pins a Frappe 17 development revision, and Central's nightly image tracks `develop`, so run the Control tests against the revision in that image before using it.
+5. Make Control installable by Pilot: declare its Frappe version range, and declare the internal API, API gateway, recorder and transcription workers as Pilot app processes. Control's tests pass on Frappe `develop` as of 22 December 2026, which is what Central's nightly image tracks. CI holds a call across three machines with Control installed by Pilot, on the latest `develop`.
 6. Test the installer on Ubuntu 26.04 in CI. Central's Frappe images are built on it, and production already runs on it, but CI covers only 24.04. Media and Tern Nodes can use Central's plain 24.04 image.
 
 **Done when** three clean machines installed by role carry a call, including one relayed participant, captions, a transcript and a recording.
@@ -122,7 +122,6 @@ Not needed for Suite, in likely order:
 | Question | Who | Blocks |
 |---|---|---|
 | Where do off-host backups and the backup key go? | Flock | Phase 0 |
-| Do Flock's Control tests pass on the Frappe revision in the nightly image? | Flock | Phase 2 |
 | Are public IPv4 and firewalls turned on for the Flock team, and what does an IPv4 cost? Both are behind Central feature flags. | Central | Phase 3 |
 | How is transfer beyond the included amount billed, and is that amount per server or per team? Media Nodes send far more than a site does. | Central | Phase 3 |
 | Can the team's spending limit be raised to cover all four servers? | Central | Phase 3 |

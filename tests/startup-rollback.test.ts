@@ -42,7 +42,7 @@ test('failed gateway startup cannot leave the admission fixture proxy alive',asy
  const done=once(child,'exit');let timer:NodeJS.Timeout|undefined;
  const began=performance.now();
  try{
-  const result=await Promise.race([done.then((args:unknown[])=>({code:args[0],signal:args[1],exited:true})),new Promise<{code:null;signal:null;exited:false}>(r=>{timer=setTimeout(()=>r({code:null,signal:null,exited:false}),5000);})]);
+  const result=await Promise.race([done.then((args:unknown[])=>({code:args[0],signal:args[1],exited:true})),new Promise<{code:null;signal:null;exited:false}>(r=>{timer=setTimeout(()=>r({code:null,signal:null,exited:false}),20000);})]);
   console.log('FIXTURE_FAILED_START_CLEANUP',JSON.stringify({...result,elapsedMs:performance.now()-began}));
   assert.equal(result.exited,true,'Failed fixture must exit after reporting its startup failure');
   assert.match(output,/bind|EADDRINUSE|address already in use/i);

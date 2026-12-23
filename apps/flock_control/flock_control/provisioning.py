@@ -370,7 +370,7 @@ def main():
     parser.add_argument('--site-uuid')
     parser.add_argument('--environment')
     parser.add_argument('--provisioner')
-    parser.add_argument('--control-site', default='control.localhost')
+    parser.add_argument('--control-site', default=os.environ.get('FLOCK_CONTROL_SITE', 'control.localhost'))
     parser.add_argument('--operation-id')
     parser.add_argument('--output-dir')
     parser.add_argument('--output-name', default='backend.json')

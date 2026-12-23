@@ -188,4 +188,43 @@ def test_capture_cap_encryption_and_admission_limits(session, monkeypatch):
     assert tx.dispatch('touch', session)['state'] == 'capturing'
     now += 1
     assert tx.dispatch('touch', session)['reason'] == 'capture_cap'
+    assert tx.dispatch('stop', {**session, 'reason': 'session_ended'})['reason'] == 'capture_cap'
     assert tx.dispatch('claim', {'pool': tx.POOL})['work']['sources'] == []
+
+
+def test_final_audio_is_stored_after_the_session_closes_or_the_limit_passes(session, monkeypatch):
+    began = now = 400_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    owner = runs.OWNER_MS
+    monkeypatch.setattr(runs, 'OWNER_MS', tx.CAP_MS + 5000)
+    tx.dispatch('start', session)
+    monkeypatch.setattr(runs, 'OWNER_MS', owner)
+    stopped = began + tx.CAP_MS - 1000
+    now = stopped + 3000
+    frappe.db.set_value('Session', session['session'], 'status', 'ended')
+    assert tx.dispatch('touch', session)['state'] == 'stopped'
+    assert tx.dispatch('touch', {**session, 'since_stop_ms': 3000})['state'] == 'capturing'
+    now += owner - 1
+    tx.dispatch('append', {**session, 'source': uuid4().hex, 'start_ms': tx.CAP_MS - 1100, 'speaker_id': 'ada',
+                           'speaker_name': 'Ada', 'pcm': '0001' * 2400, 'since_stop_ms': now - stopped})
+    tx.dispatch('stop', {**session, 'reason': 'last_leave', 'since_stop_ms': now - stopped})
+    assert frappe.db.sql('select ended,stop_reason,gaps from jb_capture where id=%s', session['run']) == (
+        (stopped, 'last_leave', '[]'),)
+    assert len(tx.dispatch('claim', {'pool': tx.POOL})['work']['sources']) == 1
+
+
+def test_waiting_for_the_pool_does_not_move_the_end_of_a_capture(session, monkeypatch):
+    now = 400_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    tx.dispatch('start', session)
+    now += 5000
+    pool = runs._pool
+
+    def slow_pool(*args, **kwargs):
+        nonlocal now
+        now += 3000
+        return pool(*args, **kwargs)
+
+    monkeypatch.setattr(runs, '_pool', slow_pool)
+    tx.dispatch('stop', {**session, 'reason': 'host_stop', 'since_stop_ms': 1000})
+    assert frappe.db.sql('select ended from jb_capture where id=%s', session['run']) == ((404_000,),)

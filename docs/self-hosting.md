@@ -207,6 +207,25 @@ Ports 8020 and 3480 do not use TLS, so the private network must be one you trust
 
 Each grant names the Media Node for its call in `signaling_url`, so clients must connect to that URL. Before upgrading a Media Node, run `flockctl node drain <name>` on Control, wait until `flockctl node list` shows no live sessions, upgrade the node, then run `flockctl node activate <name>`. Upgrade Control first.
 
+### Run Control on a Pilot bench
+
+[Pilot](https://github.com/frappe/pilot) can run Control instead of `install.sh --role control`. It needs a bench on Frappe `develop` (version 17) and the `ffmpeg` package. Media Nodes and Tern stay the same.
+
+1. Run `pilot get-app https://github.com/frappe/flock` and create a site for it. Use one bench for one Flock site.
+2. Put the settings in the site's config under `flock`, with the names from [`control.env.example`](../deploy/control.env.example). Leave out `LETSENCRYPT_EMAIL`, because Pilot manages the site's certificate. The speech key goes in `STT_API_KEY` instead of a file, and Media Nodes need `PRIVATE_IP`:
+
+   ```sh
+   pilot frappe --site flock.example.com set-config -p flock '{"PRIVATE_IP":"10.0.0.2","STT_URL":"https://speech.example.com/v1","STT_API_KEY":"...","FLOCK_RECORDING":1}'
+   ```
+
+3. Run `pilot install-app flock.example.com flock_control`. Pilot starts the internal API, the API gateway, the recorder and two transcription workers. `pilot processes ls` shows them; transcription and recording stop by themselves when they are not turned on. Recording runs at a lower priority than Control, but unlike with `install.sh` it has no fixed CPU or memory limit.
+4. Give each Media Node a secret with `pilot frappe flock node secret media-1`. `node list`, `node drain`, `node activate` and `node retire` work the same way.
+5. Create a project with `pilot frappe flock provision bootstrap`; add `--help` for its options.
+
+After changing a setting, run `pilot processes restart flock_control`. Your backend calls the site's own address, for example `https://flock.example.com/v1/grants`.
+
+Pilot's site backups do not include `sites/<site>/private/flock`. It holds recordings your app has not collected and the hashes of provisioner tokens, so copy it yourself if you need either.
+
 ## Troubleshooting
 
 **`flockctl status` says control or the gateway is not answering.** Read `sudo flockctl logs control` and `sudo flockctl logs gateway`. The gateway needs the control app, so look at control first.
@@ -217,6 +236,8 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
 - the media UDP ports are open in every firewall, including your cloud provider's;
 - `PUBLIC_IP` is the address browsers reach. On clouds with a private address on the network interface, keep `PUBLIC_IP` set to the public one;
 - `/health` shows `"turnAvailable":true`. If it is `false`, read `sudo flockctl logs turn`. On a separate Media Node, read it on the Tern host instead, and check that the node reaches `TURN_HEALTH_URL`.
+
+**Everyone is disconnected as soon as they join, and the gateway logs `Media authority heartbeat missed`.** The Media Node is probably in an LXC or LXD container, which reports its own uptime in `/proc/uptime` instead of the host's. Run Media Nodes on a VM or a physical server.
 
 **Large meetings show UDP send errors.** If a kernel packet trace reports `QDISC_BURST_DROP` at the time of the errors, check `sysctl net.core.qdisc_max_burst`. Linux limits the temporary queue used when senders contend for the network device. Increasing the UDP socket buffer does not raise that limit.
 

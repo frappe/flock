@@ -8,7 +8,8 @@ test('capture control refuses participants and encryption and preserves committe
  const capture=new TranscriptionCapture({
   call:async (action,body)=>{
    actions.push(action);
-   if(action==='append')assert.equal(body.speaker_name,'Ada');
+   if(action==='append'){assert.equal(body.speaker_name,'Ada');await new Promise(resolve=>setTimeout(resolve,300));}
+   if(action==='stop')assert.ok(body.since_stop_ms!>=290,'Control must learn how long storing the last audio took');
    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
   },
   changed:()=>{},
@@ -25,6 +26,77 @@ test('capture control refuses participants and encryption and preserves committe
  await capture.toggle(false,{role:'host',encrypted:false,title:''});
  assert.deepEqual(actions,['start','append','stop']);
  assert.equal(capture.state?.state,'stopped');
+});
+
+test('a stopping capture keeps its lease until the last audio is stored',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const actions:string[]=[],stopping:string[]=[];
+ let write:((pcm:Buffer)=>void)|undefined,store:(()=>void)|undefined;
+ const capture=new TranscriptionCapture({
+  call:async(action,body)=>{
+   actions.push(action);
+   if(body.since_stop_ms!==undefined)stopping.push(action);
+   if(action==='append')await new Promise<void>(resolve=>{store=resolve;});
+   return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
+  },
+  changed:()=>{},names:()=>[],
+  sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
+ });
+ await capture.toggle(true,{role:'host',encrypted:false,title:''});
+ write!(Buffer.alloc(4800,1));
+ const stopped=capture.stop('host_stop');
+ await new Promise(resolve=>setImmediate(resolve));
+ t.mock.timers.tick(1000);
+ await new Promise(resolve=>setImmediate(resolve));
+ t.mock.timers.tick(1000);
+ store!();
+ await stopped;
+ t.mock.timers.tick(5000);
+ assert.deepEqual(actions,['start','append','touch','touch','stop']);
+ assert.deepEqual(stopping,actions.slice(1));
+});
+
+test('a renewal told to stop stores the last audio before the stop',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const actions:string[]=[];
+ let write:((pcm:Buffer)=>void)|undefined;
+ const capture=new TranscriptionCapture({
+  call:async(action,body)=>{
+   actions.push(action);
+   const ended=action==='touch'||action==='stop';
+   return {capture:String(body.run),state:ended?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000,...(ended&&{reason:'session_ended'})};
+  },
+  changed:()=>{},names:()=>[],
+  sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
+ });
+ await capture.toggle(true,{role:'host',encrypted:false,title:''});
+ write!(Buffer.alloc(4800,1));
+ t.mock.timers.tick(1000);
+ await new Promise(resolve=>setImmediate(resolve));
+ await capture.stop('host_stop');
+ assert.deepEqual(actions,['start','touch','append','stop']);
+});
+
+test('a stop reports final audio that could not be stored',async()=>{
+ for(const video of [false,true])for(const reachable of video?[true,false]:[true]){
+  const calls:string[]=[],states:string[]=[];
+  let write:((pcm:Buffer)=>void)|undefined;
+  const capture=new TranscriptionCapture({
+   call:async(action,body)=>{
+    calls.push(action+(body.reason?':'+body.reason:''));
+    if(action==='append'||action==='audio-interrupted'&&!reachable)throw new Error('unavailable');
+    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
+   },
+   changed:state=>states.push(state.state),names:()=>[],
+   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
+  });
+  await capture.toggle(true,{role:'host',encrypted:false,title:''},{video,transcription:true});
+  write!(Buffer.alloc(4800,1));
+  await capture.stop('host_stop');
+  assert.deepEqual(calls,['start','append','append',...(video?['audio-interrupted']:[]),
+   video&&reachable?'stop:host_stop':'stop:source_interrupted']);
+  assert.deepEqual(states,['capturing','stopped']);
+ }
 });
 
 test('last leave closes the run and a new host start creates a different capture',async()=>{

@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+control_from=${1:-installer}
+[[ "$control_from" == installer || "$control_from" == pilot ]] || { echo 'Usage: split-hosts.sh [installer|pilot]' >&2; exit 2; }
 on() { lxc exec "$1" -- bash -euo pipefail -c "$2" _ "${@:3}"; }
 address() { lxc query "/1.0/instances/$1/state" | jq -r --arg family "$2" '[.network.eth0.addresses[] | select(.family == $family and .scope == "global")][0].address // empty'; }
 setting() { on "$1" 'sed -i "/^$1=/d" /etc/flock/flock.env; printf "%s=%s\n" "$1" "$2" >>/etc/flock/flock.env' "$2" "$3"; }
 installer() { on "$1" "/root/flock/deploy/install.sh ${*:2}"; }
+as_frappe() { lxc exec control -- runuser -u frappe -- bash -euo pipefail -c 'cd; export XDG_RUNTIME_DIR=/run/user/$(id -u) PATH="$HOME/pilot/bin:$HOME/.local/bin:$PATH"; eval "$1"' _ "$1"; }
+flock_on_pilot() { as_frappe "pilot -b flock frappe flock $*"; }
 
 git config --global --add safe.directory "$PWD"
 archive=$(mktemp)
 git archive --prefix=flock/ HEAD >"$archive"
+serve_speech() {
+  on "$1" 'systemd-run --quiet --unit=speech-stand-in --working-directory="$1" \
+    "$2/node" node_modules/tsx/dist/cli.mjs tests/scripts/speech-stand-in.ts 9100' "$2" "$3"
+}
 create() {
   lxc launch "ubuntu:$2" "$1" -c limits.kernel.nofile=1048576
   for _ in {1..60}; do
@@ -22,30 +30,66 @@ create() {
 create control 26.04
 create tern 24.04
 create media 24.04
+on media 'umount /proc/uptime
+  python3 -c "import time; assert abs(float(open(\"/proc/uptime\").read().split()[0]) - time.clock_gettime(time.CLOCK_BOOTTIME)) < 1"'
 control=$(address control inet6) tern=$(address tern inet6)
 echo "Control $control, Tern $tern, Media Node $(address media inet)"
 
-for role in control tern media; do
+roles=(tern media)
+[[ "$control_from" == pilot ]] || roles+=(control)
+for role in "${roles[@]}"; do
   if installer "$role" --role "$role"; then echo "$role installed without settings" >&2; exit 1; fi
   on "$role" 'test "$(cat /etc/flock/role)" = "$1"' "$role"
 done
 
-for address in 203.0.113.10 127.0.0.1; do
-  setting control PRIVATE_IP "$address"
-  if installer control; then echo "Control accepted $address for its internal API" >&2; exit 1; fi
-done
-setting control PRIVATE_IP "$control"
-setting control FLOCK_RECORDING 1
-setting control CONTROL_DB_BUFFER_POOL_SIZE 256M
-setting control STT_URL http://127.0.0.1:9/v1
-on control 'umask 077; echo stand-in >/etc/flock/stt-key'
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=media-1.example.com -addext subjectAltName=DNS:media-1.example.com \
+  -keyout "$archive.key" -out "$archive.pem" 2>/dev/null
+lxc file push --quiet --mode 0644 "$archive.pem" control/etc/ssl/media-1.pem
+on control 'printf "%s media-1.example.com\n" "$1" >>/etc/hosts' "$(address media inet)"
+install_control_with_pilot() {
+  local repository
+  repository=$(mktemp -d)
+  git clone --quiet --bare --no-local . "$repository/flock.git"
+  git -C "$repository/flock.git" update-ref refs/heads/under-test "$(git rev-parse HEAD)"
+  tar -C "$repository" -cf - flock.git | on control 'tar -xf - -C /srv; chown -R root:root /srv/flock.git; chmod -R a+rX /srv/flock.git
+    git config --system --add safe.directory /srv/flock.git'
+  on control 'apt-get update -qq; apt-get install -y -qq curl ffmpeg >/dev/null; curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | sh'
+  as_frappe 'command -v pilot >/dev/null || curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | sh
+    pilot new flock --frappe-branch develop --admin-password "Aa1!$(openssl rand -hex 16)"
+    pilot -b flock init --no-dev
+    pilot -b flock get-app file:///srv/flock.git --branch under-test
+    pilot -b flock setup production --admin-domain admin.flock.test
+    pilot -b flock new-site control.flock.test --admin-password "Aa1!$(openssl rand -hex 16)"'
+  as_frappe "pilot -b flock frappe --site control.flock.test set-config -p flock '{\"PRIVATE_IP\":\"$control\",\"FLOCK_RECORDING\":1,\"STT_URL\":\"http://127.0.0.1:9100\",\"STT_API_KEY\":\"local-caption-fixture\",\"FLOCK_RECORDING_MIN_FREE_BYTES\":1,\"FLOCK_TRANSCRIPTION_MIN_FREE_BYTES\":1}'"
+  as_frappe 'pilot -b flock install-app control.flock.test flock_control
+    unit=$(systemctl --user list-unit-files --no-legend "*flock_control-recorder*" | awk "{print \$1; exit}")
+    mkdir -p ~/.config/systemd/user/"$unit".d
+    printf "[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/ssl/media-1.pem\n" >~/.config/systemd/user/"$unit".d/test-ca.conf
+    systemctl --user daemon-reload
+    pilot -b flock processes restart flock_control
+    pilot -b flock processes ls'
+}
+if [[ "$control_from" == installer ]]; then
+  for address in 203.0.113.10 127.0.0.1; do
+    setting control PRIVATE_IP "$address"
+    if installer control; then echo "Control accepted $address for its internal API" >&2; exit 1; fi
+  done
+  setting control PRIVATE_IP "$control"
+  setting control FLOCK_RECORDING 1
+  setting control CONTROL_DB_BUFFER_POOL_SIZE 256M
+  setting control STT_URL http://127.0.0.1:9100
+  setting control NODE_EXTRA_CA_CERTS /etc/ssl/media-1.pem
+  setting control FLOCK_RECORDING_MIN_FREE_BYTES 1
+  setting control FLOCK_TRANSCRIPTION_MIN_FREE_BYTES 1
+  on control 'umask 077; printf local-caption-fixture >/etc/flock/stt-key'
+fi
 setting tern PUBLIC_IP "$(address tern inet)"
 setting tern PRIVATE_IP "$tern"
 setting tern TURN_ALLOWED_PEER_IPS "$(address media inet)"
 
 declare -A pids
 for role in control tern; do
-  installer "$role" >"$archive.$role" 2>&1 &
+  if [[ "$role$control_from" == controlpilot ]]; then install_control_with_pilot; else installer "$role"; fi >"$archive.$role" 2>&1 &
   pids[$role]=$!
 done
 for role in "${!pids[@]}"; do
@@ -58,22 +102,24 @@ setting media CONTROL_URL "http://[$control]:8020"
 setting media FLOCK_SIGNALING_URL wss://media-1.example.com/signal
 setting media TURN_URLS "turn:$(address tern inet):3478?transport=udp"
 setting media TURN_HEALTH_URL "http://[$tern]:3480/turn-health"
-setting media STT_URL http://127.0.0.1:9/v1
-on media 'umask 077; echo stand-in >/etc/flock/stt-key'
+setting media STT_URL http://127.0.0.1:9100
+on media 'umask 077; printf local-caption-fixture >/etc/flock/stt-key'
 setting media CONTROL_URL "http://[$control]"
 if installer media 2>"$archive.port"; then echo 'The Media Node accepted a Control URL without a port' >&2; exit 1; fi
 grep 'CONTROL_URL must be https' "$archive.port"
 setting media CONTROL_URL "http://[$control]:8020"
 if installer media; then echo 'The Media Node installed without its secrets' >&2; exit 1; fi
-on control 'flockctl node secret media-1' | jq -r .secret | on media 'umask 077; cat >/etc/flock/node-secret'
+if [[ "$control_from" == pilot ]]; then flock_on_pilot node secret media-1; else on control 'flockctl node secret media-1'; fi | jq -r .secret | on media 'umask 077; cat >/etc/flock/node-secret'
 on tern 'cat /var/lib/flock/data/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
 installer media
 
-for role in control tern media; do
+for role in "${roles[@]}"; do
   on "$role" 'flockctl status; flockctl wait; test -z "$(systemctl list-units --plain --no-legend --state=failed "flock*")"'
 done
-on control 'systemctl is-active flock-{control,mariadb,redis,gateway,recording} flock-transcription@{1,2}
-  test ! -e /etc/systemd/system/flock-turn.service'
+if [[ "$control_from" == installer ]]; then
+  on control 'systemctl is-active flock-{control,mariadb,redis,gateway,recording} flock-transcription@{1,2}
+    test ! -e /etc/systemd/system/flock-turn.service'
+fi
 on media 'systemctl is-active flock-gateway flock-captions@{1,2}
   test ! -e /var/lib/flock/mariadb && test ! -e /opt/flock/vendor/mariadb && test ! -e /etc/systemd/system/flock-control.service'
 on tern 'systemctl is-active flock-turn flock-turn-health
@@ -97,30 +143,44 @@ on media 'mkdir -p /root/old/deploy; printf "#!/bin/sh\ntouch /root/old/ran\n" >
   if flockctl upgrade --source /root/old; then echo "Upgraded to a release without roles" >&2; exit 1; fi
   test ! -e /root/old/ran'
 
-on control 'flockctl node list' | jq -e '.[] | select(.name == "media-1") | .status == "Active" and .own_secret' >/dev/null
-grant=$(on control 'flockctl project create split >/dev/null
-  secret=$(python3 -c "import json; print(json.load(open(\"/var/lib/flock/credentials/split.json\"))[\"secret\"])")
-  curl -fsS -H "Authorization: Bearer $secret" --data "{\"room\":\"split\",\"subject\":\"alice\"}" http://127.0.0.1:7880/v1/grants')
-jq -e '.signaling_url == "wss://media-1.example.com/signal"' <<<"$grant" >/dev/null
-on media 'cat >/root/join.cjs; /opt/flock/vendor/node/bin/node /root/join.cjs "$1"' "$grant" <<'JS'
-const {WebSocket} = require('/opt/flock/current/node_modules/ws');
-const ws = new WebSocket('ws://127.0.0.1:7880/signal');
-const fail = reason => { console.error(reason); process.exit(1); };
-setTimeout(() => fail('The Media Node did not answer the join'), 15000);
-ws.on('error', fail);
-ws.on('close', (code, reason) => fail(`Closed: ${code} ${reason}`));
-ws.on('open', () => ws.send(JSON.stringify({id: 1, method: 'join', data: {...JSON.parse(process.argv[2]), protocol: 1}})));
-ws.on('message', raw => {
-  const message = JSON.parse(String(raw));
-  if (message.id !== 1) return;
-  const relay = message.result?.iceServers?.[0];
-  if (!relay?.credential || message.result.relayUnavailable) fail(`No relay in the join reply: ${JSON.stringify(message.error ?? message.result?.iceServers)}`);
-  console.log('Joined on the Media Node with a relay on the Tern Node');
-  process.exit(0);
-});
-JS
+lxc file push --quiet "$archive.pem" media/etc/ssl/media-1.pem
+lxc file push --quiet "$archive.key" media/etc/ssl/media-1.key
+on media 'apt-get install -y -qq nginx >/dev/null
+  cat >/etc/nginx/conf.d/signal.conf <<EOF
+server {
+  listen 443 ssl;
+  ssl_certificate /etc/ssl/media-1.pem;
+  ssl_certificate_key /etc/ssl/media-1.key;
+  location / {
+    proxy_pass http://127.0.0.1:7880;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection upgrade;
+    proxy_read_timeout 1h;
+  }
+}
+EOF
+  nginx -t; systemctl restart nginx'
+serve_speech media /opt/flock/current /opt/flock/vendor/node/bin
+if [[ "$control_from" == pilot ]]; then
+  serve_speech control /home/frappe/pilot/benches/flock/apps/flock_control /usr/bin
+  flock_on_pilot node list | jq -e '.[] | select(.name == "media-1") | .status == "Active" and .own_secret' >/dev/null
+  as_frappe 'umask 077; mkdir -p ~/credentials'
+  flock_on_pilot provision bootstrap --site-uuid 11111111-1111-4111-8111-111111111111 --environment test --operation-id one \
+    --identity-confirmed --label split --output-dir /home/frappe/credentials --output-name split.json
+  on control 'cat /home/frappe/credentials/split.json' >"$archive.credential"
+  echo "$(address control inet) control.flock.test" >>/etc/hosts
+  api=http://control.flock.test
+else
+  serve_speech control /opt/flock/current /opt/flock/vendor/node/bin
+  on control 'flockctl node list' | jq -e '.[] | select(.name == "media-1") | .status == "Active" and .own_secret' >/dev/null
+  on control 'flockctl project create split >/dev/null; cat /var/lib/flock/credentials/split.json' >"$archive.credential"
+  lxc config device add control api proxy listen=tcp:127.0.0.1:18880 connect=tcp:127.0.0.1:7880
+  api=http://127.0.0.1:18880
+fi
+node node_modules/tsx/dist/cli.mjs tests/scripts/split-call.ts "$api" "$archive.credential" "MAP media-1.example.com $(address media inet)"
 
-for role in control tern media; do
+for role in "${roles[@]}"; do
   installer "$role"
   on "$role" 'systemctl restart flock.target; flockctl wait'
 done

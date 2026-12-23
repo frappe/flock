@@ -79,7 +79,13 @@ def test_video_admission_and_fixed_outputs(session, monkeypatch, capture_storage
     with pytest.raises(ControlError, match='capture_output_disabled'):
         capture.dispatch('append', body)
     assert recording.dispatch('claim', worker)['capture'] == body['run']
-    capture.dispatch('stop', body)
+    capped = 100_000 + capture.CAP_MS
+    monkeypatch.setattr(runs, 'milliseconds', lambda: capped + 1000)
+    for since in (-1, True, '4000'):
+        with pytest.raises(ControlError, match='invalid_capture_request'):
+            capture.dispatch('stop', {**body, 'since_stop_ms': since})
+    capture.dispatch('stop', {**body, 'since_stop_ms': 4000})
+    assert frappe.db.sql('select ended,stop_reason from jb_capture where id=%s', body['run']) == ((capped - 3000, 'host_stop'),)
     assert capture.dispatch('claim', {'pool': capture.POOL}) is None
 
 
@@ -330,3 +336,21 @@ def test_a_content_share_removed_during_an_older_update_stays_removed(storm_room
         assert recording._content_share(session) is None
     finally:
         frappe.destroy()
+
+
+def test_audio_refused_after_a_stop_leaves_no_gap_beyond_the_capture(session, monkeypatch, capture_storage):
+    import json
+
+    from flock_control.processing import recording
+
+    now = 400_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    recording.dispatch('claim', dict(pool='recording', worker=uuid4().hex))
+    body = {**session, 'outputs': dict(video=True, transcription=True), 'recording_url': 'ws://127.0.0.1:8300/signal'}
+    capture.dispatch('start', body)
+    now += 6000
+    monkeypatch.setenv('FLOCK_TRANSCRIPTION_MIN_FREE_BYTES', str(1 << 60))
+    capture.dispatch('append', {**body, 'source': uuid4().hex, 'start_ms': 1000, 'speaker_id': 'ada',
+                                'speaker_name': 'Ada', 'pcm': '0100' * 2400, 'since_stop_ms': 4000})
+    gaps = json.loads(frappe.db.sql('select gaps from jb_capture where id=%s', body['run'])[0][0])
+    assert gaps == [dict(start_ms=1000, end_ms=2000, reason='storage_limit')]

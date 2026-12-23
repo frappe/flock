@@ -83,10 +83,10 @@ def _gap(row, start, end, reason):
     frappe.db.sql('update jb_capture set gaps=%s where id=%s', (row.gaps, row.id))
 
 
-def _stop(row, now, reason):
+def _stop(row, now, reason, since_stop_ms=0):
     if row.ended is not None:
         return _snap(row)
-    row.ended = min(now, row.started + CAP_MS)
+    row.ended = max(row.started, min(now - since_stop_ms, row.started + CAP_MS))
     if row.transcribe and reason in ('service_restart', 'storage_limit', 'source_interrupted', 'capture_cap'):
         _gap(row, max(0, row.last_seen - row.started - SEGMENT_MS),
              max(0, row.ended - row.started), reason)
@@ -211,7 +211,7 @@ def _started(row):
     return {**_snap(row), **({'audio': 'opus'} if row.transcribe and audio.available() else {})}
 
 
-def _append(row, body, now):
+def _append(row, body, now, since_stop_ms):
     if not row.transcribe:
         raise ControlError('capture_output_disabled')
     if row.audio_interrupted:
@@ -234,11 +234,11 @@ def _append(row, body, now):
     if (row.bytes + len(stored) > row.allowance or count >= MAX_SEGMENTS
             or free - len(stored) < _limit('MIN_FREE_BYTES', 9 * 1024**3)):
         if row.video:
-            _gap(row, start, max(start, min(now - row.started, CAP_MS)), 'storage_limit')
+            _gap(row, start, max(start, min(now - since_stop_ms - row.started, CAP_MS)), 'storage_limit')
             row.audio_interrupted = 1
             frappe.db.sql('update jb_capture set audio_interrupted=1 where id=%s', row.id)
             return _snap(row)
-        return _stop(row, now, 'storage_limit')
+        return _stop(row, now, 'storage_limit', since_stop_ms)
     speaker = _text(body.get('speaker_id'), 256)
     name = _text(body.get('speaker_name'), 200)
     opus_sha = hashlib.sha256(stored).hexdigest() if codec == 'opus' else None
@@ -285,22 +285,25 @@ def _decode(opus, samples):
         raise ControlError('control_unavailable') from exc
 
 
-def _gateway(action, body, now):
+def _gateway(action, body, now, arrived):
     row = _capture(_key(body))
     if not row or _run(row.id).gateway != _key(body, 'gateway'):
         raise ControlError('not_found')
     if row.ended is not None:
         return _snap(row)
     run = _run(row.id)
-    if now >= row.started + CAP_MS:
-        return _stop(row, now, 'capture_cap')
+    since = body.get('since_stop_ms', 0)
+    if type(since) is not int or since < 0:
+        raise ControlError('invalid_capture_request')
+    since += max(0, now - arrived)
+    capped = now - since >= row.started + CAP_MS
     if action == 'stop':
-        reason = body.get('reason')
+        reason = 'capture_cap' if capped else body.get('reason')
         if reason not in ('host_stop', 'last_leave', 'session_ended', 'capture_cap', 'source_interrupted'):
             reason = 'host_stop'
-        return _stop(row, now, reason)
+        return _stop(row, now, reason, since)
     if action == 'append':
-        return _append(row, body, now)
+        return _append(row, body, now, since)
     if action == 'audio-interrupted':
         if not row.video or not row.transcribe:
             raise ControlError('capture_output_disabled')
@@ -311,15 +314,15 @@ def _gateway(action, body, now):
             raise ControlError('capture_output_disabled')
         _gap(row, _offset(body.get('start_ms')), _offset(body.get('end_ms')), 'source_interrupted')
     if action == 'touch':
-        state = frappe.db.get_value('Session', run.session, ['status', 'e2ee_required'], as_dict=True)
-        if not state or state.status != 'active' or state.e2ee_required:
-            return _stop(row, now, 'session_ended')
-        if row.audio_interrupted:
-            frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
-            return _snap(row)
-        _hint_names(row, body.get('names', []))
-        frappe.db.sql('update jb_capture set names=%s,last_seen=%s where id=%s', (row.names, now, row.id))
+        stopping = 'since_stop_ms' in body
+        if not stopping:
+            state = frappe.db.get_value('Session', run.session, ['status', 'e2ee_required'], as_dict=True)
+            if capped or not state or state.status != 'active' or state.e2ee_required:
+                return {**_snap(row, 'capture_cap' if capped else 'session_ended'), 'state': 'stopped'}
         frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
+        if not stopping and not row.audio_interrupted:
+            _hint_names(row, body.get('names', []))
+            frappe.db.sql('update jb_capture set names=%s,last_seen=%s where id=%s', (row.names, now, row.id))
     return _snap(row)
 
 
@@ -505,6 +508,7 @@ def dispatch(action, body):
         raise ControlError('invalid_processing_request')
     if action in WORKER_ACTIONS and body.get('pool') != POOL:
         raise ControlError('invalid_processor_credentials')
+    arrived = runs.milliseconds()
     outputs = body.get('outputs')
     if action == 'start' and isinstance(outputs, dict) and outputs.get('video') is True:
         from flock_control.processing import recording
@@ -542,7 +546,7 @@ def dispatch(action, body):
             frappe.db.sql('delete from jb_transcription_usage where source=%s', key.removeprefix('transcription-'))
         return dict(ok=True)
     if action in GATEWAY_ACTIONS:
-        return _gateway(action, body, now)
+        return _gateway(action, body, now, arrived)
     return _worker(action, body, now)
 
 

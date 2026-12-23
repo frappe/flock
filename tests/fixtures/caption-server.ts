@@ -2,12 +2,15 @@ import {createServer} from 'node:http';
 import {WebSocketServer} from 'ws';
 import {decodeRawData} from '../../packages/server/src/ws-data.js';
 
-export async function captionStandIn(){
+export async function captionStandIn(port=0){
  const audio={samples:0,commits:0,connections:0};
  const hints:unknown[]=[];
  let mode:'ready'|'capacity'|'disconnect'|'slow'='ready';
  let counter=0;
  const server=createServer((request,response)=>{
+  if(request.url==='/v1/audio/transcriptions'&&request.headers.authorization==='Bearer local-caption-fixture'){
+   request.resume().on('end',()=>response.end(JSON.stringify({text:'The morning train leaves at seven.'})));return;
+  }
   const known=request.url==='/v1/models'&&request.headers.authorization==='Bearer local-caption-fixture';
   if(!known||mode==='disconnect'){response.writeHead(known?503:404).end();return;}
   response.end(JSON.stringify({data:[{id:'morph/transcribe-live'}]}));
@@ -53,7 +56,7 @@ export async function captionStandIn(){
    }
   });
  });
- await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ await new Promise<void>(resolve=>server.listen(port,'127.0.0.1',resolve));
  return {
   url:'http://127.0.0.1:'+(server.address() as {port:number}).port,
   audio,hints,active:()=>sockets.clients.size,
