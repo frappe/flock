@@ -152,12 +152,12 @@ export class TranscriptionCapture {
   const run=this.active;
   if(!run)return Promise.resolve();
   if(run.closing)return run.closing;
-  clearInterval(run.heartbeat);
   clearTimeout(run.cap);
   const stopped=performance.now();
   run.closing=(async()=>{
    for(const id of run.tracks.keys())this.detach(run,id);
    await Promise.allSettled(run.flushes);
+   clearInterval(run.heartbeat);
    try{
     const state=await this.call(run,'stop',{reason,since_stop_ms:Math.round(performance.now()-stopped)});
     if(this.active===run&&run.state)this.publish({...state,...(run.outputs&&{outputs:run.outputs})});
@@ -221,7 +221,7 @@ export class TranscriptionCapture {
 
  private tick(run:Active){
   this.reconcile();
-  if(run.touching||run.closing)return;
+  if(run.touching)return;
   run.touching=true;
   void this.call(run,'touch',{names:run.outputs?.transcription===false?[]:this.options.names()}).then(state=>{
    if(this.active===run&&!run.closing&&state.video_interrupted&&!run.state?.video_interrupted){
