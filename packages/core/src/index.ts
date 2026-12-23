@@ -1067,7 +1067,7 @@ export class Call {
     const socket = new WebSocket(url);
     this.socket = socket;
     if (typeof window !== "undefined") {
-      window.addEventListener("beforeunload", this.announceLeaving);
+      if (/\bFirefox\/\d/.test(navigator.userAgent)) window.addEventListener("beforeunload", this.announceLeaving);
       window.addEventListener("pagehide", this.leaveOnPageHide);
     }
     this.bindSignalMessages(socket);
@@ -2564,7 +2564,7 @@ export class Call {
     }
   }
   private readonly announceLeaving = () => {
-    if (this.state === "joined") void this.request("leaving").catch(() => {});
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({method: "leaving"}));
   };
   private readonly leaveOnPageHide = (event: PageTransitionEvent) => {
     if (!event.persisted && this.state === "joined") this.socket?.close(4008, "leave");

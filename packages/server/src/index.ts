@@ -1266,6 +1266,7 @@ export async function start(
                 if (!signaling.timer) connectionLog("signaling_recovery_start", target, "stale_socket");
                 clearTimeout(signaling.timer);
                 signaling.timer = undefined;
+                signaling.leavingAt = -Infinity;
                 socketSignaling.delete(previousSocket);
                 target.ws = ws;
                 target.drained = () => queue;

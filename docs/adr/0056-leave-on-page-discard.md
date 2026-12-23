@@ -12,4 +12,6 @@ Treating every 1001 as final on the gateway was rejected: browsers also send 100
 
 When a joined tab navigates, Firefox closes the socket with 1001 before `pagehide`, so the 4008 close comes too late. It does the same when a link starts a download and the page stays, so that 1001 is not final either.
 
-On `beforeunload` the SDK sends `leaving`, which Firefox still delivers before the close. A 1001 within 5 seconds of it gets a 5 second grace instead of 75: long enough for a page that stays to resume. Any other close keeps the full grace. A gateway that does not know `leaving` answers with an error the SDK ignores.
+On `beforeunload`, in Firefox only, the SDK sends `leaving`, which still arrives before the close. A 1001 within 5 seconds of it gets a 5 second grace instead of 75. A page that stays normally resumes in under a second, which clears the mark; if it cannot resume in time it rejoins as a new connection and loses a running screen share. On a slow navigation the old page resumes too, and its `pagehide` then closes with 4008 in time.
+
+Any other close keeps the full grace. A gateway that does not know `leaving` answers with an error the SDK ignores.

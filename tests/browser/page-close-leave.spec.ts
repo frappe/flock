@@ -4,6 +4,10 @@ const exits={
  closing:(page:Page)=>page.close({runBeforeUnload:true}),
  reloading:(page:Page)=>page.reload(),
  'navigating away from':(page:Page)=>page.goto('about:blank'),
+ 'slowly navigating away from':async(page:Page)=>{
+  await page.route('**/slow',async route=>{await new Promise(resolve=>setTimeout(resolve,7_000));await route.fulfill({contentType:'text/html',body:'Elsewhere'});});
+  await page.goto(demoOrigin+'/slow');
+ },
 };
 async function joinedPair(browser:Browser){
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
