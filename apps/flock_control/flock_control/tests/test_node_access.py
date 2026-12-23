@@ -249,6 +249,24 @@ def test_a_session_that_moves_during_reconcile_keeps_its_connections(running, mo
     assert status() == 'expired'
 
 
+def test_a_poll_is_refused_when_a_session_moves_while_it_reads(running, monkeypatch):
+    body = dict(sessions=[dict(project=running.project, room=running.room, session=running.session)])
+    owned = nodes.owned_sessions
+    answers = iter([True, False])
+    monkeypatch.setattr(nodes, 'owned_sessions', lambda node, pairs: owned(node, pairs) if next(answers) else set())
+    assert running.call(running.secrets[running.one], 'pending', body) == 'replacement_unavailable'
+
+
+def test_a_connection_admitted_elsewhere_meanwhile_is_not_released(running, monkeypatch):
+    scope = dict(project=running.project, connection=running.connection)
+    holder = node_access._holder
+    answers = iter([True, False])
+    with monkeypatch.context() as moving:
+        moving.setattr(node_access, '_holder', lambda *key: holder(*key) if next(answers) else running.two)
+        assert running.call(running.secrets[running.one], 'release-connection', scope) == 'scope_mismatch'
+    assert database(lambda: frappe.db.get_value('Connection Intent', running.connection, 'status')) == 'active'
+
+
 def test_the_fleet_secret_still_works(running):
     body = dict(sessions=[dict(project=running.project, room=running.room, session=running.session)])
     assert running.call('node-access-fleet', 'pending', body) == []

@@ -195,11 +195,13 @@ def authorize(node, action, b):
 
 
 def confirm(node, action, b):
-    """Repeat a check that a Session move can change. The handler now holds the Room lock that a move needs."""
+    """Repeat the check on the state the handler used, before its work is committed.
+
+    A Session can move between the first check and the handler taking the Room lock."""
     check = _CHECKS[action]
-    if check in (_grant, _participant, _scoped_session, _receipt, _retire):
-        check(node, b)
-    elif action == 'reconcile':
+    if check is _polled:
         pairs = {(row['project'], row['session']) for row in b['sessions']}
         if nodes.owned_sessions(node, list(pairs)) != pairs:
             raise ControlError('replacement_unavailable')
+    else:
+        check(node, b)
