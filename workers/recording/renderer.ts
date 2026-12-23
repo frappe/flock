@@ -26,6 +26,14 @@ declare global {
  }
 }
 
+const H264='video/x-matroska;codecs=avc1,opus';
+const encoding=MediaRecorder.isTypeSupported(H264)
+ ?{mimeType:H264,frameRate:15,videoBitsPerSecond:1_200_000}
+ :{mimeType:'video/webm;codecs=vp8,opus',frameRate:30,videoBitsPerSecond:550_000};
+const BUDGET_BYTES_PER_MS=(650_000+64_000)/8000;
+const BUDGET_HEADROOM_BYTES=64*1024**2;
+const MAX_SLOWDOWN=32;
+
 const canvas=document.querySelector('canvas')??document.body.appendChild(document.createElement('canvas'));
 canvas.width=1280;
 canvas.height=720;
@@ -43,6 +51,8 @@ let stopping=false;
 let writes=Promise.resolve();
 let pending=0;
 let lastLayersKey:string|undefined;
+let recordedBytes=0;
+let slowdown=1;
 
 type Base64Bytes=Uint8Array&{toBase64?:()=>string};
 const probeBytes:Base64Bytes=new Uint8Array(0);
@@ -256,23 +266,28 @@ window.flockCapture={
   frame();
   await new Promise(requestAnimationFrame);
   frame();
-  const stream=canvas.captureStream(30);
+  const stream=canvas.captureStream(encoding.frameRate);
   stream.addTrack(destination.stream.getAudioTracks()[0]);
-  recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:550_000,audioBitsPerSecond:64_000});
+  recorder=new MediaRecorder(stream,{mimeType:encoding.mimeType,videoBitsPerSecond:encoding.videoBitsPerSecond,
+   audioBitsPerSecond:64_000,videoKeyFrameIntervalDuration:5000});
   recorder.addEventListener('error',()=>{failed='media_recorder';});
   recorder.ondataavailable=({data})=>{
    if(!data.size||failed)return;
+   recordedBytes+=data.size;
+   const budget=BUDGET_HEADROOM_BYTES+(performance.now()-began)*BUDGET_BYTES_PER_MS;
+   slowdown=recordedBytes>budget?Math.min(MAX_SLOWDOWN,slowdown*2):Math.max(1,slowdown/2);
    if(++pending>5){failed='segment_backpressure';return;}
    writes=writes.then(async()=>{
     await window.recorderSegment(await toBase64(data));
    }).catch(()=>{failed='segment_write';}).finally(()=>{pending--;});
   };
+  const began=performance.now();
   recorder.start(1000);
-  const frameMs=1000/30;
   let nextDraw=0;
   const render=(now:number)=>{
    if(stopping)return;
    if(now+2>=nextDraw){
+    const frameMs=1000/encoding.frameRate*slowdown;
     nextDraw=now-nextDraw>frameMs*2?now+frameMs:nextDraw+frameMs;
     try{frame();}catch{failed='renderer_draw';}
    }

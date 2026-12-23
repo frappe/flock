@@ -64,6 +64,15 @@ function resolvePreset(value?:string):string{
  return 'superfast';
 }
 
+function playable(stream:unknown):boolean{
+ if(typeof stream!=='object'||stream===null||!('codec_name' in stream)||stream.codec_name!=='h264'
+  ||!('pix_fmt' in stream)||stream.pix_fmt!=='yuv420p'
+  ||!('width' in stream)||!('height' in stream))return false;
+ const {width,height}=stream;
+ return typeof width==='number'&&typeof height==='number'
+  &&width>=2&&width<=1280&&width%2===0&&height>=2&&height<=720&&height%2===0;
+}
+
 export async function finalize(
  source:string,
  target:string,
@@ -80,17 +89,20 @@ export async function finalize(
   const parsedInput:unknown=JSON.parse(inputProbeOut);
   const rawStreams=typeof parsedInput==='object'&&parsedInput!==null&&'streams' in parsedInput?parsedInput.streams:undefined;
   const hasAudio=Array.isArray(rawStreams)&&rawStreams.some(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='audio');
+  const copyVideo=Array.isArray(rawStreams)&&playable(rawStreams.find(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='video'));
   const args=['-hide_banner','-v','error','-nostdin','-y','-threads',threads,'-i',source];
   if(!hasAudio)args.push('-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=48000');
   args.push(
    '-map','0:v:0',
    '-map',hasAudio?'0:a:0':'1:a:0',
-   '-vf',"scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-   '-c:v','libx264','-preset',preset,'-b:v','550k',
-   '-maxrate','650k','-bufsize','1300k','-pix_fmt','yuv420p','-threads',threads,
+   ...(copyVideo?['-c:v','copy']:[
+    '-vf',"scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+    '-c:v','libx264','-preset',preset,'-b:v','550k',
+    '-maxrate','650k','-bufsize','1300k','-pix_fmt','yuv420p','-threads',threads,'-r','30',
+   ]),
    '-c:a','aac','-b:a','64k',
    ...(hasAudio?[]:['-shortest']),
-   '-r','30','-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,
+   '-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,
   );
   await execute(tools.ffmpeg,args,{timeout:3_600_000,signal});
   const {stdout}=await execute(tools.ffprobe,['-v','error','-show_streams','-show_format','-of','json',temporary],{timeout:15000,signal});
@@ -100,7 +112,7 @@ export async function finalize(
   const duration=Math.round(Number(probe.format.duration)*1000);
   if(!video||!Number.isSafeInteger(video.width)||!Number.isSafeInteger(video.height)
    ||video.width<2||video.width>1280||video.height<2||video.height>720
-   ||video.width%2!==0||video.height%2!==0||video.r_frame_rate!=='30/1'
+   ||video.width%2!==0||video.height%2!==0||(!copyVideo&&video.r_frame_rate!=='30/1')
    ||!sound||!Number.isSafeInteger(duration)||duration<=0)
    throw Error('invalid_composition');
   const file=await open(temporary,'r+');

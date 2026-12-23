@@ -64,6 +64,48 @@ test('recording finalize scales 1080p audio-less sources to valid 720p H.264 + A
  }
 });
 
+test('recording finalize copies H.264 video instead of encoding it again',async t=>{
+ const ffmpeg=resolve(process.env.FFMPEG_PATH??'.dev/captions/bin/ffmpeg');
+ const ffprobe=resolve(process.env.FFPROBE_PATH??'.dev/captions/bin/ffprobe');
+ if(!existsSync(ffmpeg)||!existsSync(ffprobe)){
+  t.skip('Local ffmpeg/ffprobe binaries unavailable');
+  return;
+ }
+ const dir=await mkdtemp(join(process.cwd(),'.dev/rec-copy-'));
+ const probe=async(path:string)=>{
+  const {stdout}=await execute(ffprobe,['-v','error','-show_streams','-show_data_hash','md5','-show_packets','-of','json',path],{timeout:10000});
+  // SAFETY: ffprobe writes this shape for -show_streams -show_packets -of json.
+  const {streams,packets}=JSON.parse(stdout) as {streams:{index:number;codec_name:string;codec_type:string;width?:number}[];packets:{stream_index:number;data_hash:string}[]};
+  const video=streams.find(s=>s.codec_type==='video');
+  return {streams,video,hashes:packets.filter(p=>p.stream_index===video?.index).map(p=>p.data_hash)};
+ };
+ try{
+  const encode=async(name:string,size:string,audio:string[])=>{
+   const source=join(dir,name+'.webm');
+   await execute(ffmpeg,['-hide_banner','-v','error','-y','-f','lavfi','-i',`testsrc=s=${size}:r=15:d=2`,...audio,
+    '-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-g','30','-bf','0','-f','matroska',source],{timeout:20000});
+   return source;
+  };
+  const tone=['-f','lavfi','-i','sine=r=48000:d=2','-c:a','libopus'];
+  for(const [name,audio] of [['sound',tone],['silent',[]]] as const){
+   const source=await encode(name,'1280x720',[...audio]);
+   const target=join(dir,name+'.mp4');
+   const duration=await finalize(source,target,{ffmpeg,ffprobe},5*1024*1024);
+   assert.ok(duration>=1900&&duration<=2200,`unexpected duration ${duration}`);
+   const [before,after]=await Promise.all([probe(source),probe(target)]);
+   assert.equal(before.hashes.length,30);
+   assert.deepEqual(after.hashes,before.hashes);
+   assert.ok(after.streams.some(s=>s.codec_name==='aac'));
+  }
+
+  const large=await encode('large','1920x1080',[]);
+  await finalize(large,join(dir,'large.mp4'),{ffmpeg,ffprobe},5*1024*1024);
+  assert.equal((await probe(join(dir,'large.mp4'))).video?.width,1280);
+ }finally{
+  await rm(dir,{recursive:true,force:true});
+ }
+});
+
 test('a recording is not missing the seconds its renderer took to start',()=>{
  assert.deepEqual(missingTail(1_000_000,1_001_800,1_039_005,36_900),{start_ms:38_700,end_ms:39_005});
  assert.deepEqual(missingTail(1_000_000,1_001_800,1_060_000,36_900),{start_ms:38_700,end_ms:60_000});
