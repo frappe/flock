@@ -61,5 +61,6 @@ exec tsx --test --test-reporter=tap \
   tests/transcription-capture.test.ts \
   tests/transport-lifecycle.test.ts \
   tests/turn.test.ts \
+  tests/uplink-probe.test.ts \
   tests/video-layer-recovery.test.ts \
   tests/webhooks.test.ts
