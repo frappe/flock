@@ -54,7 +54,7 @@ repos:
 
       - id: shellcheck
         name: ShellCheck
-        entry: bash -c 'if command -v shellcheck >/dev/null 2>&1; then exec shellcheck --severity=warning "$@"; elif command -v uv >/dev/null 2>&1; then exec uv run --quiet --with shellcheck-py shellcheck --severity=warning "$@"; else echo "shellcheck not installed (install shellcheck or uv)" >&2; exit 0; fi' --
+        entry: bash -c 'if command -v shellcheck >/dev/null 2>&1; then exec shellcheck --severity=warning "$@"; elif command -v uv >/dev/null 2>&1; then exec uv run --no-project --quiet --with shellcheck-py shellcheck --severity=warning "$@"; else echo "shellcheck not installed (install shellcheck or uv)" >&2; exit 0; fi' --
         language: system
         files: \.sh$
 
