@@ -120,6 +120,8 @@ function syncPreferredLayers(state:Snapshot){
  void window.recorderRequest('setPreferredLayers',{layers}).catch(()=>{if(lastLayersKey===key)lastLayersKey=undefined;});
 }
 
+const REPAINT_MS=1000;
+const SETTLE_MS=100;
 const PAGE='#0f0f10',TILE='#1c1c1e',SPEAKER='#6b6b70',INITIAL='#9a9aa0',LABEL='rgba(0,0,0,0.55)',NAME='#e6e6e8';
 
 function drawTile(member:Member,video:HTMLVideoElement|undefined,x:number,y:number,width:number,height:number,highlight:boolean){
@@ -143,6 +145,10 @@ function drawTile(member:Member,video:HTMLVideoElement|undefined,x:number,y:numb
  context.fillStyle=NAME;
  context.fillText(member.name,x+10,y+height-10,width-20);
 }
+
+const painted:{key:string;settleAt:number}[]=[];
+let paintedShape='';
+let repaintAt=0;
 
 const clipped=new Map<string,string>();
 
@@ -174,16 +180,33 @@ function drawContentShare(share:ContentShare){
 }
 
 function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame){
- ctx.fillStyle=PAGE;
- ctx.fillRect(0,0,1280,720);
- const {shares,camera,members,visible,columns,x,w,h}=tileLayout(state);
+ const {shares,camera,members,visible,columns,rows,x,w,h}=tileLayout(state);
+ const shape=JSON.stringify([shares.length>0,shares.length?null:state.contentShare,visible.length,columns,rows]);
+ const now=performance.now();
+ const all=shape!==paintedShape||now>=repaintAt;
+ if(all){
+  paintedShape=shape;
+  repaintAt=now+REPAINT_MS;
+  painted.length=0;
+  ctx.fillStyle=PAGE;
+  ctx.fillRect(0,0,1280,720);
+ }
+ const tile=(slot:number,member:Member,video:HTMLVideoElement|undefined,left:number,top:number,width:number,height:number,highlight:boolean)=>{
+  const key=JSON.stringify([member.connection,member.name,highlight,video&&[video.readyState>0,video.videoWidth,video.videoHeight,video.getVideoPlaybackQuality().totalVideoFrames]]);
+  const last=painted[slot];
+  if(last?.key===key){
+   if(now<last.settleAt)return;
+   last.settleAt=Infinity;
+  }else painted[slot]={key,settleAt:now+SETTLE_MS};
+  drawTile(member,video,left,top,width,height,highlight);
+ };
  if(shares.length){
   const share=shares[0];
   const owner=members.find(m=>m.connection===share.connection);
-  drawTile({connection:share.connection,name:(owner?.name??'Participant')+' · Screen share'},videos.get(share.id),12,12,978,696,false);
- }else if(state.contentShare)drawContentShare(state.contentShare);
+  tile(0,{connection:share.connection,name:(owner?.name??'Participant')+' · Screen share'},videos.get(share.id),12,12,978,696,false);
+ }else if(state.contentShare&&all)drawContentShare(state.contentShare);
  if(!visible.length)return;
- visible.forEach((member,i)=>drawTile(member,videos.get(camera.get(member.connection)??''),x+(i%columns)*w,
+ visible.forEach((member,i)=>tile(i+1,member,videos.get(camera.get(member.connection)??''),x+(i%columns)*w,
   12+Math.floor(i/columns)*h,w-8,h-8,state.activeSpeaker===member.connection));
 }
 
@@ -267,6 +290,7 @@ window.flockCapture={
   frame();
   await new Promise(requestAnimationFrame);
   frame();
+  if(!window.flockRenderer)canvas.remove();
   const stream=canvas.captureStream(FRAME_RATE);
   stream.addTrack(destination.stream.getAudioTracks()[0]);
   recorder=new MediaRecorder(stream,{mimeType:encoding.mimeType,videoBitsPerSecond:encoding.videoBitsPerSecond,

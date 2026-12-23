@@ -10,6 +10,14 @@ Chromium now writes H.264 at the same 30 frames a second, and `finalize` copies 
 - **Seeking:** a keyframe every 5 seconds, because the copy cannot add any.
 - **Frame timing:** the MP4 has a variable frame rate, so `finalize` only requires 30 frames a second from files it encoded itself.
 
+## Repaint only what changed
+
+The renderer drew every tile 30 times a second, and Chromium encoded each result, even when nobody had a camera on. It now repaints a tile only when its name, highlight or video frame changes, and the encoder gets no frame when nothing changed. The canvas also leaves the page, because Chromium spent time painting it to a screen nobody sees. Project renderers keep both old behaviours, since we cannot tell what they draw.
+
+- **Late frames:** the browser counts a video frame slightly before it can be drawn, so a slide change could stay hidden until the next one. A tile is painted once more 100 ms after its last change.
+- **Still meetings:** the whole picture is repainted every second, so a still recording has about one frame a second and seeking keeps working.
+- **Rejected:** `requestVideoFrameCallback` alone paints on time but lost about one frame a second on moving tiles. `willReadFrequently`, muting the audio elements and running Chromium's GPU process in the browser made no measurable difference.
+
 We rejected VP9 and AV1, which look better at the same size, because Safari and iOS do not play them reliably.
 
 This replaces the default ffmpeg encode in [ADR 0053](0053-media-processing-efficiency-and-decoupling.md).
