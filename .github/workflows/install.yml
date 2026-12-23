@@ -3,28 +3,19 @@ name: Install
 on:
   pull_request:
     paths:
-      - deploy/**
       - .github/workflows/install.yml
-      - scripts/build-coturn.sh
-      - scripts/fetch-mediasoup.sh
-      - scripts/install-caption-decoder.py
-      - workers/**
       - apps/flock_control/**
-      - packages/server/**
-      - yarn.lock
-      - scripts/configure-turn.mjs
-      - scripts/turn-config.mjs
-      - scripts/turn-session-supervisor.py
-      - scripts/turn-health-server.py
-      - tests/scripts/split-*
-      - tests/scripts/speech-stand-in.ts
-      - tests/fixtures/caption-server.ts
-      - pyproject.toml
+      - deploy/**
       - flock_control
       - package.json
-      - scripts/turn-sources.json
-      - scripts/mediasoup-release.json
-      - scripts/control-requirements.lock
+      - packages/**
+      - pyproject.toml
+      - scripts/**
+      - tests/fixtures/caption*/**
+      - tests/fixtures/caption-server.ts
+      - tests/scripts/**
+      - workers/**
+      - yarn.lock
   push:
     branches: [main]
     tags: ['v*']
