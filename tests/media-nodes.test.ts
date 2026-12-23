@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {resolve} from 'node:path';
 import {promisify} from 'node:util';
-import {WebSocket} from 'ws';
+import {WebSocket,WebSocketServer} from 'ws';
 import {AuthorizationError,Call,type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
@@ -106,6 +106,17 @@ test('two Media Nodes share rooms, drain and take over from each other',{timeout
  const denied=new Call({recovery:{freshGrant:async()=>{throw new AuthorizationError('action_denied','No access');}}});
  await denied.connect(urlOf(other));
  await assert.rejects(denied.join(await grant(room,[])),{code:'action_denied'});
+
+ const refusing=new WebSocketServer({port:0,host:'127.0.0.1'});
+ t.after(()=>{refusing.close();});
+ await once(refusing,'listening');
+ refusing.on('connection',socket=>socket.on('message',()=>socket.close(4003,'grant_expired')));
+ const address=refusing.address();
+ assert.ok(address&&typeof address==='object');
+ const signaling_url=`ws://127.0.0.1:${address.port}/signal`;
+ const expired=new Call({recovery:{freshGrant:async()=>({...await grant(room,[]),signaling_url})}});
+ await expired.connect(urlOf(other));
+ await assert.rejects(expired.join(await grant(room,[])),{code:'authority_expired'});
 
  await setStatus(owner.id,'Draining');
  for(let i=0;i<5;i++)assert.equal((await grant(room+'-new-'+i)).signaling_url,urlOf(other));

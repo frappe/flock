@@ -1231,7 +1231,7 @@ export class Call {
     } else this.dispose(authorityError);
   }
   private failAuthority(error: AuthorizationError) {
-    this.rebuildController?.abort();
+    this.rebuildController?.abort(error);
     this.clearMuteState();
     this.clearDemandState();
     this.socket?.close(4003, "authority_closed");
@@ -2545,7 +2545,7 @@ export class Call {
       return undefined;
     } catch (error) {
       if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired))
-        return new FinchError("obsolete_activation", "Join superseded");
+        return signal.reason instanceof AuthorizationError ? signal.reason : new FinchError("obsolete_activation", "Join superseded");
       this.clearMuteState();
       this.screenSimulcastActive = false;
       this.clearDemandState();
