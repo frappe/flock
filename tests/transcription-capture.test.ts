@@ -77,6 +77,27 @@ test('a renewal told to stop stores the last audio before the stop',async t=>{
  assert.deepEqual(actions,['start','touch','append','stop']);
 });
 
+test('a stop reports final audio that could not be stored',async()=>{
+ for(const video of [false,true])for(const reachable of video?[true,false]:[true]){
+  const calls:string[]=[];
+  let write:((pcm:Buffer)=>void)|undefined;
+  const capture=new TranscriptionCapture({
+   call:async(action,body)=>{
+    calls.push(action+(body.reason?':'+body.reason:''));
+    if(action==='append'||action==='audio-interrupted'&&!reachable)throw new Error('unavailable');
+    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
+   },
+   changed:()=>{},names:()=>[],
+   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
+  });
+  await capture.toggle(true,{role:'host',encrypted:false,title:''},{video,transcription:true});
+  write!(Buffer.alloc(4800,1));
+  await capture.stop('host_stop');
+  assert.deepEqual(calls,['start','append','append',...(video?['audio-interrupted']:[]),
+   video&&reachable?'stop:host_stop':'stop:source_interrupted']);
+ }
+});
+
 test('last leave closes the run and a new host start creates a different capture',async()=>{
  const calls:{action:string;body:Record<string,unknown>}[]=[];
  const states:string[]=[];

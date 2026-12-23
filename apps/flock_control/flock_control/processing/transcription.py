@@ -234,7 +234,7 @@ def _append(row, body, now, since_stop_ms):
     if (row.bytes + len(stored) > row.allowance or count >= MAX_SEGMENTS
             or free - len(stored) < _limit('MIN_FREE_BYTES', 9 * 1024**3)):
         if row.video:
-            _gap(row, start, max(start, min(now - row.started, CAP_MS)), 'storage_limit')
+            _gap(row, start, max(start, min(now - since_stop_ms - row.started, CAP_MS)), 'storage_limit')
             row.audio_interrupted = 1
             frappe.db.sql('update jb_capture set audio_interrupted=1 where id=%s', row.id)
             return _snap(row)

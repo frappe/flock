@@ -72,6 +72,7 @@ type Active={
  cap?:NodeJS.Timeout;
  closing?:Promise<void>;
  stopped?:number;
+ lost?:boolean;
  touching:boolean;
  opus?:boolean;
 };
@@ -160,7 +161,7 @@ export class TranscriptionCapture {
    await Promise.allSettled(run.flushes);
    clearInterval(run.heartbeat);
    try{
-    const state=await this.call(run,'stop',{reason});
+    const state=await this.call(run,'stop',{reason:run.lost?'source_interrupted':reason});
     if(this.active===run&&run.state)this.publish({...state,...(run.outputs&&{outputs:run.outputs})});
    }catch{
     if(this.active===run&&run.state)this.publish({...run.state,state:'stopped',reason:'source_interrupted'});
@@ -265,8 +266,9 @@ export class TranscriptionCapture {
  private enqueue(run:Active,track:OpenTrack,work:()=>Promise<unknown>){
   track.pending++;
   const task=track.tail=track.tail.then(work).then(()=>{},()=>{
-   if(run.outputs?.video)this.interruptAudio(run);
-   else queueMicrotask(()=>void this.stop('source_interrupted'));
+   if(run.outputs?.video)return this.interruptAudio(run);
+   run.lost=true;
+   queueMicrotask(()=>void this.stop('source_interrupted'));
   }).finally(()=>{track.pending--;});
   run.flushes.add(task);
   void task.then(()=>run.flushes.delete(task));
@@ -280,13 +282,13 @@ export class TranscriptionCapture {
   return {pcm:pcm.toString('hex')};
  }
 
- private interruptAudio(run:Active){
-  if(!run.state||run.state.transcription_interrupted||run.closing)return;
+ private async interruptAudio(run:Active){
+  if(!run.state||run.state.transcription_interrupted)return;
   run.state={...run.state,transcription_interrupted:true};
   for(const track of run.tracks.values())track.abort.abort();
   run.tracks.clear();
   this.publish(run.state);
-  void this.call(run,'audio-interrupted',{start_ms:this.offset(run)}).catch(()=>{});
+  await this.call(run,'audio-interrupted',{start_ms:this.offset(run)}).catch(()=>{run.lost=true;});
  }
 
  private gap(run:Active,start:number,end:number){
@@ -317,7 +319,7 @@ export class TranscriptionCapture {
    let state:CaptureState;
    try{state=await this.call(run,'append',payload);}
    catch{state=await this.call(run,'append',payload);}
-   if(state.transcription_interrupted)this.interruptAudio(run);
+   if(state.transcription_interrupted)await this.interruptAudio(run);
    if(state.state==='stopped'&&this.active===run&&!run.closing){
     this.publish(state);
     queueMicrotask(()=>void this.stop('source_interrupted'));
