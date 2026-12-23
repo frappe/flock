@@ -30,11 +30,12 @@ test('capture control refuses participants and encryption and preserves committe
 
 test('a stopping capture keeps its lease until the last audio is stored',async t=>{
  t.mock.timers.enable({apis:['setInterval']});
- const actions:string[]=[];
+ const actions:string[]=[],stopping:string[]=[];
  let write:((pcm:Buffer)=>void)|undefined,store:(()=>void)|undefined;
  const capture=new TranscriptionCapture({
   call:async(action,body)=>{
    actions.push(action);
+   if(body.since_stop_ms!==undefined)stopping.push(action);
    if(action==='append')await new Promise<void>(resolve=>{store=resolve;});
    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
   },
@@ -52,6 +53,7 @@ test('a stopping capture keeps its lease until the last audio is stored',async t
  await stopped;
  t.mock.timers.tick(5000);
  assert.deepEqual(actions,['start','append','touch','touch','stop']);
+ assert.deepEqual(stopping,actions.slice(1));
 });
 
 test('last leave closes the run and a new host start creates a different capture',async()=>{

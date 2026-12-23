@@ -71,6 +71,7 @@ type Active={
  heartbeat?:NodeJS.Timeout;
  cap?:NodeJS.Timeout;
  closing?:Promise<void>;
+ stopped?:number;
  touching:boolean;
  opus?:boolean;
 };
@@ -153,13 +154,13 @@ export class TranscriptionCapture {
   if(!run)return Promise.resolve();
   if(run.closing)return run.closing;
   clearTimeout(run.cap);
-  const stopped=performance.now();
+  run.stopped=performance.now();
   run.closing=(async()=>{
    for(const id of run.tracks.keys())this.detach(run,id);
    await Promise.allSettled(run.flushes);
    clearInterval(run.heartbeat);
    try{
-    const state=await this.call(run,'stop',{reason,since_stop_ms:Math.round(performance.now()-stopped)});
+    const state=await this.call(run,'stop',{reason});
     if(this.active===run&&run.state)this.publish({...state,...(run.outputs&&{outputs:run.outputs})});
    }catch{
     if(this.active===run&&run.state)this.publish({...run.state,state:'stopped',reason:'source_interrupted'});
@@ -237,7 +238,8 @@ export class TranscriptionCapture {
  }
 
  private call(run:Active,action:string,body:CaptureBody={}){
-  return this.options.call(action,{...body,run:run.id});
+  return this.options.call(action,{...body,run:run.id,
+   ...(run.stopped!==undefined&&{since_stop_ms:Math.round(performance.now()-run.stopped)})});
  }
 
  private publish(state:CaptureState){

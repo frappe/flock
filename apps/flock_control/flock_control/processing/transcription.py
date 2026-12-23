@@ -211,7 +211,7 @@ def _started(row):
     return {**_snap(row), **({'audio': 'opus'} if row.transcribe and audio.available() else {})}
 
 
-def _append(row, body, now):
+def _append(row, body, now, since_stop_ms):
     if not row.transcribe:
         raise ControlError('capture_output_disabled')
     if row.audio_interrupted:
@@ -238,7 +238,7 @@ def _append(row, body, now):
             row.audio_interrupted = 1
             frappe.db.sql('update jb_capture set audio_interrupted=1 where id=%s', row.id)
             return _snap(row)
-        return _stop(row, now, 'storage_limit')
+        return _stop(row, now, 'storage_limit', since_stop_ms)
     speaker = _text(body.get('speaker_id'), 256)
     name = _text(body.get('speaker_name'), 200)
     opus_sha = hashlib.sha256(stored).hexdigest() if codec == 'opus' else None
@@ -292,18 +292,19 @@ def _gateway(action, body, now):
     if row.ended is not None:
         return _snap(row)
     run = _run(row.id)
-    since = body.get('since_stop_ms', 0) if action == 'stop' else 0
+    since = body.get('since_stop_ms', 0)
     if type(since) is not int or since < 0:
         raise ControlError('invalid_capture_request')
-    if now - since >= row.started + CAP_MS:
-        return _stop(row, now, 'capture_cap')
+    stopping = 'since_stop_ms' in body and action != 'stop'
+    if not stopping and now - since >= row.started + CAP_MS:
+        return _stop(row, now, 'capture_cap', since)
     if action == 'stop':
         reason = body.get('reason')
         if reason not in ('host_stop', 'last_leave', 'session_ended', 'capture_cap', 'source_interrupted'):
             reason = 'host_stop'
         return _stop(row, now, reason, since)
     if action == 'append':
-        return _append(row, body, now)
+        return _append(row, body, now, since)
     if action == 'audio-interrupted':
         if not row.video or not row.transcribe:
             raise ControlError('capture_output_disabled')
@@ -313,7 +314,9 @@ def _gateway(action, body, now):
         if not row.transcribe:
             raise ControlError('capture_output_disabled')
         _gap(row, _offset(body.get('start_ms')), _offset(body.get('end_ms')), 'source_interrupted')
-    if action == 'touch':
+    if action == 'touch' and stopping:
+        frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
+    elif action == 'touch':
         state = frappe.db.get_value('Session', run.session, ['status', 'e2ee_required'], as_dict=True)
         if not state or state.status != 'active' or state.e2ee_required:
             return _stop(row, now, 'session_ended')
