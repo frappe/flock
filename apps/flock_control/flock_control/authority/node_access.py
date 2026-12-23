@@ -1,5 +1,6 @@
 """What a Media Node may ask for with its own secret: only what its own Sessions need."""
 import hashlib
+import json
 import re
 import secrets
 
@@ -121,10 +122,13 @@ def _polled(node, b):
 
 def _receipt(node, b):
     identity = b.get('id')
-    row = frappe.db.get_value('Outbox', identity, ['project', 'session_id'], as_dict=True) if isinstance(identity, str) else None
+    row = frappe.db.get_value('Outbox', identity, ['project', 'session_id', 'payload'], as_dict=True) if isinstance(identity, str) else None
     if not row:
         raise ControlError('scope_mismatch')
-    _require_generation(node, row.project, row.session_id, b.get('generation'))
+    if json.loads(row.payload).get('assignments'):
+        _require_generation(node, row.project, row.session_id, b.get('generation'))
+    else:
+        _require_session(node, row.project, row.session_id)
 
 
 def _usage(node, b):
@@ -193,5 +197,9 @@ def authorize(node, action, b):
 def confirm(node, action, b):
     """Repeat a check that a Session move can change. The handler now holds the Room lock that a move needs."""
     check = _CHECKS[action]
-    if check in (_grant, _participant, _scoped_session):
+    if check in (_grant, _participant, _scoped_session, _receipt):
         check(node, b)
+    elif action == 'reconcile':
+        pairs = {(row['project'], row['session']) for row in b['sessions']}
+        if nodes.owned_sessions(node, list(pairs)) != pairs:
+            raise ControlError('replacement_unavailable')

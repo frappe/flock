@@ -169,8 +169,13 @@ def test_polls_return_only_the_nodes_own_sessions(running):
 
 def test_a_node_can_only_finish_its_own_work_after_the_session_moves(running):
     from flock_control.authority.enforcement import moderate
+    from flock_control.authority.lobby import notify
     operation = uuid.uuid4().hex
     database(lambda: moderate(running.project, dict(kind='remove_participant', room=running.room, subject='host', operation_id=operation)))
+
+    notice = uuid.uuid4().hex
+    claims = dict(project=running.project, room=running.room, session=running.session)
+    database(lambda: notify(claims, 'lobby_changed', notice))
 
     def move():
         expire(running.session)
@@ -188,6 +193,9 @@ def test_a_node_can_only_finish_its_own_work_after_the_session_moves(running):
     assert running.call(other, 'receipt', receipt) == 'scope_mismatch'
     assert running.call(own, 'usage-checkpoints', usage)['results'][0]['accepted'] is True
     assert running.call(own, 'receipt', receipt)['delivered'] is True
+    seen = dict(id=digest([digest([running.project, notice]), 'notice']), project=running.project)
+    assert running.call(own, 'receipt', dict(seen, generation='g1')) == 'replacement_unavailable'
+    assert running.call(other, 'receipt', dict(seen, generation='g2'))['delivered'] is True
     assert running.call(own, 'release-connection', scope) == {'released': True}
     assert running.call(own, 'retire', dict(project=running.project, session=running.session, generation='g1')) == {'retired': True}
     assert lease(running, running.one, running.session, 'g3') == 'replacement_unavailable'
@@ -221,6 +229,24 @@ def test_a_session_that_moves_while_a_call_waits_is_not_changed(running, monkeyp
     monkeypatch.setattr(nodes, 'owned_sessions', lambda node, pairs: owned(node, pairs) if next(answers) else set())
     assert running.call(running.secrets[running.one], 'consume-grant', ticket) == 'replacement_unavailable'
     assert database(lambda: frappe.db.get_value('Connection Intent', dict(session=running.session, subject='late'))) is None
+
+
+def test_a_session_that_moves_during_reconcile_keeps_its_connections(running, monkeypatch):
+    past = datetime.now(UTC).replace(tzinfo=None, year=2020)
+    database(lambda: frappe.db.set_value('Connection Intent', running.connection, 'expires_at', past))
+    body = dict(sessions=[dict(project=running.project, room=running.room, session=running.session)])
+
+    def status():
+        return database(lambda: frappe.db.get_value('Connection Intent', running.connection, 'status'))
+
+    owned = nodes.owned_sessions
+    answers = iter([True, False])
+    with monkeypatch.context() as moving:
+        moving.setattr(nodes, 'owned_sessions', lambda node, pairs: owned(node, pairs) if next(answers) else set())
+        assert running.call(running.secrets[running.one], 'reconcile', body) == 'replacement_unavailable'
+    assert status() == 'active'
+    assert running.call(running.secrets[running.one], 'reconcile', body) == {'reconciled': True}
+    assert status() == 'expired'
 
 
 def test_the_fleet_secret_still_works(running):
