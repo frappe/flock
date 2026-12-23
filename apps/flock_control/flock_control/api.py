@@ -215,11 +215,11 @@ def application(environ, start_response):
         if path=='/operator/v1/usage-quarantine':
             from flock_control.metering.quarantine import authenticate
             operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
+        elif (auth := environ.get('HTTP_AUTHORIZATION', '')).startswith('Bearer ' + node_access.PREFIX):
+            node_secret = auth.removeprefix('Bearer ')
+            authenticated_worker = False
         elif not authenticated_worker:
-            auth = environ.get('HTTP_AUTHORIZATION', '')
-            if auth.startswith('Bearer ' + node_access.PREFIX):
-                node_secret = auth.removeprefix('Bearer ')
-            elif not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret()) and not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret(force=True)):
+            if not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret()) and not hmac.compare_digest(auth, 'Bearer ' + _fleet_secret(force=True)):
                 raise ControlError('invalid_fleet_credentials')
         protocol = environ.get('HTTP_X_FLOCK_PROTOCOL')
         if protocol != '1':
