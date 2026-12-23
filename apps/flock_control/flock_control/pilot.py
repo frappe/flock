@@ -109,9 +109,8 @@ def _node():
 
 
 def _yield_to_control():
-    """Pilot has no limits per process, so recording takes at most two CPUs, runs last and is killed first."""
-    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-2:])
-    os.nice(10)
+    """Pilot has no limits per process, so recording gets a lower priority and is killed first when memory runs out."""
+    os.nice(5)
     with suppress(OSError):
         Path('/proc/self/oom_score_adj').write_text('900')
 

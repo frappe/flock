@@ -218,7 +218,7 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
    pilot frappe --site flock.example.com set-config -p flock '{"PRIVATE_IP":"10.0.0.2","STT_URL":"https://speech.example.com/v1","STT_API_KEY":"...","FLOCK_RECORDING":1}'
    ```
 
-3. Run `pilot install-app flock.example.com flock_control`. Pilot starts the internal API, the API gateway, the recorder and two transcription workers. `pilot processes ls` shows them; transcription and recording stop by themselves when they are not turned on. Recording uses at most two CPUs, but unlike with `install.sh` its memory has no fixed limit.
+3. Run `pilot install-app flock.example.com flock_control`. Pilot starts the internal API, the API gateway, the recorder and two transcription workers. `pilot processes ls` shows them; transcription and recording stop by themselves when they are not turned on. Recording runs at a lower priority than Control, but unlike with `install.sh` it has no fixed CPU or memory limit.
 4. Give each Media Node a secret with `pilot frappe flock node secret media-1`. `node list`, `node drain`, `node activate` and `node retire` work the same way.
 5. Create a project with `pilot frappe flock provision bootstrap`; add `--help` for its options.
 

@@ -181,7 +181,7 @@ function enqueueFinalize(task:FinalizeTask){
    partial||=tail.end_ms-tail.start_ms>2000;
    const gaps=partial?[{...tail,reason:'source_interrupted'}]:[];
    const outcome=await call<{state:string}>('finish',{...task.fence,duration_ms:duration,partial,gaps});
-   console.log('Recording outcome: '+outcome.state);
+   console.log('Recording outcome: '+outcome.state+(partial?` (${Math.round(tail.end_ms-tail.start_ms)} ms missing at the end)`:''));
   }catch(error){
    const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
    if(!task.abort.signal.aborted)await call<void>('finish',{...task.fence,retry:task.tookMedia||!task.job.collect}).catch(()=>{});
