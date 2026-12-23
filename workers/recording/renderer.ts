@@ -28,8 +28,9 @@ declare global {
 
 const H264='video/x-matroska;codecs=avc1,opus';
 const encoding=MediaRecorder.isTypeSupported(H264)
- ?{mimeType:H264,frameRate:15,videoBitsPerSecond:1_200_000}
- :{mimeType:'video/webm;codecs=vp8,opus',frameRate:30,videoBitsPerSecond:550_000};
+ ?{mimeType:H264,videoBitsPerSecond:1_200_000}
+ :{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:550_000};
+const FRAME_RATE=30;
 const BUDGET_BYTES_PER_MS=(650_000+64_000)/8000;
 const BUDGET_HEADROOM_BYTES=64*1024**2;
 const MAX_SLOWDOWN=32;
@@ -266,7 +267,7 @@ window.flockCapture={
   frame();
   await new Promise(requestAnimationFrame);
   frame();
-  const stream=canvas.captureStream(encoding.frameRate);
+  const stream=canvas.captureStream(FRAME_RATE);
   stream.addTrack(destination.stream.getAudioTracks()[0]);
   recorder=new MediaRecorder(stream,{mimeType:encoding.mimeType,videoBitsPerSecond:encoding.videoBitsPerSecond,
    audioBitsPerSecond:64_000,videoKeyFrameIntervalDuration:5000});
@@ -287,7 +288,7 @@ window.flockCapture={
   const render=(now:number)=>{
    if(stopping)return;
    if(now+2>=nextDraw){
-    const frameMs=1000/encoding.frameRate*slowdown;
+    const frameMs=1000/FRAME_RATE*slowdown;
     nextDraw=now-nextDraw>frameMs*2?now+frameMs:nextDraw+frameMs;
     try{frame();}catch{failed='renderer_draw';}
    }

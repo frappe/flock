@@ -1,14 +1,15 @@
 # Record meetings in H.264 once and copy the video
 
-The recorder encoded every meeting twice: Chromium wrote VP8, then ffmpeg encoded the whole file again as H.264. That took about 2.3 CPU-hours for each recorded hour of a four-person call, and VP8 often fell short of its 30 frames a second.
+The recorder encoded every meeting twice: Chromium wrote VP8, then ffmpeg encoded the whole file again as H.264. That took about 2.3 CPU-hours for each recorded hour of a four-person call.
 
-Chromium now writes H.264 at 15 frames a second, and `finalize` copies that video into the MP4 and only encodes the audio. A source that is not H.264, or is larger than 720p, still goes through the old encode, so recordings started by an older worker finish and a browser without H.264 keeps working.
+Chromium now writes H.264 at the same 30 frames a second, and `finalize` copies that video into the MP4 and only encodes the audio. A source that is not H.264, or is larger than 720p, still goes through the old encode, so recordings started by an older worker finish and a browser without H.264 keeps working.
 
-- **Bitrate setting:** Chromium's H.264 encoder uses about a quarter of the bitrate it is asked for at 15 frames a second. At 550 kbps the picture was worse than before. At 1.2 Mbps it is better (VMAF 76 against 71 for four cameras, 89 against 86 for slides) at about 300 kbps.
+- **Frame rate:** 15 frames a second would save about 10 more points of CPU and nearly half the file size, but it looked stuttery next to the old recordings.
+- **Bitrate setting:** Chromium's H.264 encoder uses about half the bitrate it is asked for, so we ask for 1.2 Mbps and get about 600 kbps. The picture is better than the two encodes gave (VMAF 82 against 73 for four cameras, 89 against 84 for slides) in a file of about the same size.
 - **Storage budget:** the same encoder ignores its target when a picture will not compress. Grainy film and busy games fed to it directly reached 2 to 3 Mbps, against the 714 kbps that Control reserves ([ADR 0026](0026-shared-stage-recording.md)). When a recording gets 64 MiB ahead of that rate, the renderer draws fewer frames until it is back within it. Ordinary meetings never reach this.
 - **Seeking:** a keyframe every 5 seconds, because the copy cannot add any.
 - **Frame timing:** the MP4 has a variable frame rate, so `finalize` only requires 30 frames a second from files it encoded itself.
 
 We rejected VP9 and AV1, which look better at the same size, because Safari and iOS do not play them reliably.
 
-This replaces the 30 frames a second and the default ffmpeg encode in [ADR 0053](0053-media-processing-efficiency-and-decoupling.md).
+This replaces the default ffmpeg encode in [ADR 0053](0053-media-processing-efficiency-and-decoupling.md).
