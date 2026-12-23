@@ -5,6 +5,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from contextlib import suppress
 from ipaddress import ip_address
 from pathlib import Path
 
@@ -95,6 +96,8 @@ def _internal():
         if not is_private(address) or ip_address(address).is_loopback:
             raise SystemExit(f'Flock: PRIVATE_IP must be a private address other machines can reach, not {address}')
         binds.append(f'[{address}]:{port}' if ':' in address else f'{address}:{port}')
+    else:
+        print('Flock: PRIVATE_IP is not set, so Media Nodes on other machines cannot reach Control', file=sys.stderr, flush=True)
     return [sys.executable, '-m', 'gunicorn', '--config', str(Path(__file__).with_name('gunicorn_conf.py')),
             '--workers', os.environ.get('CONTROL_WORKERS', '4'), '--max-requests', '10000', '--max-requests-jitter', '1000',
             '--timeout', '30', '--graceful-timeout', '15', '--keep-alive', '5',
@@ -105,7 +108,16 @@ def _node():
     return shutil.which('node') or sys.exit('Flock: node is not on PATH')
 
 
+def _yield_to_control():
+    """Pilot has no limits per process, so recording takes at most two CPUs, runs last and is killed first."""
+    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-2:])
+    os.nice(10)
+    with suppress(OSError):
+        Path('/proc/self/oom_score_adj').write_text('900')
+
+
 def _recorder(data):
+    _yield_to_control()
     os.environ.update(
         PLAYWRIGHT_BROWSERS_PATH=str(data / 'browser'), PLAYWRIGHT_HOST_PLATFORM_OVERRIDE='ubuntu24.04-x64',
         FLOCK_RECORDING_ASSETS=str(data / 'recording-renderer'))

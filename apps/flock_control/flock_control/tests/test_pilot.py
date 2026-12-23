@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
@@ -35,6 +37,13 @@ def test_internal_api_listens_on_loopback_and_the_private_address(monkeypatch):
         monkeypatch.setitem(os.environ, 'PRIVATE_IP', address)
         with pytest.raises(SystemExit, match='private address'):
             pilot._internal()
+
+
+def test_recording_gives_way_to_control():
+    script = ('import os; from flock_control.pilot import _yield_to_control as limit; limit(); '
+              'print(len(os.sched_getaffinity(0)), os.nice(0), open("/proc/self/oom_score_adj").read())')
+    cpus, nice, oom = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True).stdout.split()
+    assert int(cpus) <= 2 and int(nice) >= 10 and oom == '900'
 
 
 def _forward(monkeypatch, path, **options):
