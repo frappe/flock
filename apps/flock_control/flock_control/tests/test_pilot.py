@@ -74,12 +74,12 @@ def test_only_the_public_api_is_forwarded(monkeypatch, conf):
     response = _forward(monkeypatch, '/v1/grants', method='POST', query_string='a=1', data=b'{"room":"x"}',
                         headers={'Authorization': 'Bearer secret', 'Cookie': 'sid=private'})
     assert (response.status_code, response.get_data()) == (403, b'{}')
-    for path in ('/v1/operations/order.1', '/v1/a%3Fb%2523'):
+    for path in ('/v1/operations/order.1:a@b', '/v1/a%3Fb%2523'):
         _forward(monkeypatch, path, method='POST', data=b'{}')
     server.shutdown()
     server.server_close()
     [(path, headers, body), (operation, *_), (odd, *_)] = seen
-    assert (operation, odd) == ('/v1/operations/order.1', '/v1/a%3Fb%2523')
+    assert (operation, odd) == ('/v1/operations/order.1:a@b', '/v1/a%3Fb%2523')
     assert (path, headers['Authorization'], body) == ('/v1/grants?a=1', 'Bearer secret', b'{"room":"x"}')
     assert 'Cookie' not in headers
     assert _forward(monkeypatch, '/v1/grants', method='POST', data=b'{}').status_code == 503

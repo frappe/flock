@@ -3,6 +3,7 @@ from urllib.parse import quote
 
 import frappe
 
+PATH_CHARACTERS = "!$&'()*+,;=:@"
 REQUEST_HEADERS = ('Authorization', 'Content-Type', 'If-None-Match')
 HOP_HEADERS = {'connection', 'keep-alive', 'transfer-encoding', 'date', 'server'}
 
@@ -12,7 +13,7 @@ def forward():
     root, version, *segments = request.path.split('/')
     if (root, version) != ('', 'v1') or not segments or {'', '.', '..'}.intersection(segments):
         return
-    path = '/v1/' + '/'.join(quote(segment, safe='') for segment in segments)
+    path = '/v1/' + '/'.join(quote(segment, safe=PATH_CHARACTERS) for segment in segments)
     import requests
     from werkzeug.exceptions import HTTPException
     from werkzeug.wrappers import Response
