@@ -14,8 +14,10 @@ on:
       - scripts/turn-session-supervisor.py
       - scripts/turn-health-server.py
       - tests/scripts/split-*
+      - tests/scripts/speech-stand-in.ts
       - tests/fixtures/caption-server.ts
       - pyproject.toml
+      - flock_control
       - package.json
       - apps/flock_control/flock_control/pilot.py
       - apps/flock_control/flock_control/public_api.py

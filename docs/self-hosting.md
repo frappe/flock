@@ -212,7 +212,7 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
 [Pilot](https://github.com/frappe/pilot) can run Control instead of `install.sh --role control`. It needs a bench on Frappe `develop` (version 17) and the `ffmpeg` package. Media Nodes and Tern stay the same.
 
 1. Run `pilot get-app https://github.com/frappe/flock` and create a site for it. Use one bench for one Flock site.
-2. Put the settings in the site's config under `flock`, with the names from [`control.env.example`](../deploy/control.env.example). The speech key goes in `STT_API_KEY` instead of a file, and Media Nodes need `PRIVATE_IP`:
+2. Put the settings in the site's config under `flock`, with the names from [`control.env.example`](../deploy/control.env.example). Leave out `LETSENCRYPT_EMAIL`, because Pilot manages the site's certificate. The speech key goes in `STT_API_KEY` instead of a file, and Media Nodes need `PRIVATE_IP`:
 
    ```sh
    pilot frappe --site flock.example.com set-config -p flock '{"PRIVATE_IP":"10.0.0.2","STT_URL":"https://speech.example.com/v1","STT_API_KEY":"...","FLOCK_RECORDING":1}'
