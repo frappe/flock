@@ -139,7 +139,7 @@ def test_a_node_cannot_act_as_another_node(running):
 
 @pytest.mark.parametrize('action', ['issue-grant', 'end-session', 'moderate', 'room-manage', 'webhook-claim', 'usage-evidence', 'usage-seal',
                                     'usage-checkpoint', 'recording-usage', 'transcription-usage-ack', 'transcription-maintain',
-                                    'provisioning-create', 'operation', 'room', 'activate'])
+                                    'provisioning-create', 'operation', 'room', 'activate', 'transcription-claim', 'recording-claim'])
 def test_fleet_work_is_closed_to_nodes(fleet, action):
     assert fleet.call(fleet.secrets[fleet.one], action, {}) == 'node_action_denied'
 
@@ -166,6 +166,23 @@ def test_only_the_running_node_can_act_on_the_call(running):
     assert running.call(own, 'inspect-grant', ticket)['session'] == running.session
     assert join(running, running.one, late, 'g1')['subject'] == 'late'
     assert running.call(own, 'release-connection', dict(project=running.project, connection=running.connection)) == {'released': True}
+
+
+def test_only_the_nodes_own_workers_can_take_its_captions(running):
+    own, other = running.secrets[running.one], running.secrets[running.two]
+    run = dict(run=uuid.uuid4().hex, gateway=uuid.uuid4().hex, pool='captions')
+    started = running.call(own, 'processing-start', dict(run, project=running.project, room=running.room, session=running.session,
+                                                         url='ws://127.0.0.1:9000/processing'))
+    assert started == dict(run=run['run'], state='queued')
+    assert running.call(other, 'processing-claim', dict(pool='captions')) is None
+    assert running.call(other, 'processing-touch', run) == 'not_found'
+    claim = running.call(own, 'processing-claim', dict(pool='captions'))
+    assert claim['run'] == run['run'] and claim['url'] == 'ws://127.0.0.1:9000/processing'
+    attempt = {key: claim[key] for key in ('run', 'attempt', 'credential')}
+    assert running.call(other, 'processing-heartbeat', dict(attempt, pool=claim['pool'])) == 'processing_fenced'
+    assert running.call(own, 'processing-heartbeat', attempt)['state'] == 'running'
+    assert running.call(own, 'processing-verify', dict(run, **attempt))['state'] == 'running'
+    assert running.call(own, 'processing-cancel', run)['state'] == 'cancelled'
 
 
 def test_polls_return_only_the_nodes_own_sessions(running):

@@ -57,7 +57,7 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
       {producer:cam2,shard,connection:'human',authority:bootMs()+60_000},
      ],
     }),
-    {onLayersChanged:()=>{layerChanges++;},onClose:()=>{resolveClosed();}},
+    {signalUrl:'wss://media.example.com/signal',onLayersChanged:()=>{layerChanges++;},onClose:()=>{resolveClosed();}},
    );
   });
   await once(server,'listening');
@@ -76,8 +76,12 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
   };
   try{
    await once(socket,'open');
+   const announced=process.env.RTC_ANNOUNCED_IP;
+   process.env.RTC_ANNOUNCED_IP='203.0.113.10';
    const transportReply=await ask('transport',{publication:cam1.id});
+   if(announced===undefined)delete process.env.RTC_ANNOUNCED_IP;else process.env.RTC_ANNOUNCED_IP=announced;
    assert.equal(transportReply.error,undefined);
+   assert.deepEqual(new Set(transportReply.result.iceCandidates.map((candidate:{ip:string})=>candidate.ip)),new Set(['203.0.113.10']));
    const transportId:string=transportReply.result.id;
    const consume1=await ask('consume',{transport:transportId,publication:cam1.id,rtpCapabilities:router.rtpCapabilities});
    const consume2=await ask('consume',{transport:transportId,publication:cam2.id,rtpCapabilities:router.rtpCapabilities});

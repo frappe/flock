@@ -53,6 +53,7 @@ export function recorderIceAddress(
 }
 
 export type RecorderHooks={
+ signalUrl?:string;
  onAttach?:(grant:Grant)=>void;
  onCapabilities?:(grant:Grant,rtpCapabilities:types.RtpCapabilities)=>void;
  onLayersChanged?:(grant:Grant)=>void;
@@ -154,7 +155,7 @@ export function acceptRecorder(
      transports.set(transport.id,{transport,shard:source.shard});
      transport.observer.on('close',()=>transports.delete(transport!.id));
     }
-    const address=recorderIceAddress();
+    const address=recorderIceAddress(undefined,undefined,undefined,hooks?.signalUrl);
     return {id:transport.id,iceParameters:transport.iceParameters,iceCandidates:transport.iceCandidates.map(candidate=>({...candidate,
        address,ip:address})),
      dtlsParameters:transport.dtlsParameters,routerRtpCapabilities:source.shard.router.rtpCapabilities};

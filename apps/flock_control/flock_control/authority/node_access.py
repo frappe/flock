@@ -76,6 +76,16 @@ def _scoped_session(node, b):
     _require_session(node, b.get('project'), b.get('session'))
 
 
+def _own_pool(node, b):
+    """Caption audio is served on the node's loopback address, so only its own workers may claim its runs."""
+    b['pool'] = 'node-' + _hash(node)[:32]
+
+
+def _start_processing(node, b):
+    _scoped_session(node, b)
+    _own_pool(node, b)
+
+
 def _granted(b):
     token = b.get('token')
     if not isinstance(token, str) or len(token) > 4096:
@@ -173,10 +183,12 @@ _CHECKS = {
     'lobby-moderate': _participant,
     'usage-checkpoints': _usage,
     'usage-retirement': _open,
-    'processing-start': _scoped_session,
-    'processing-touch': _open,
-    'processing-verify': _open,
-    'processing-cancel': _open,
+    'processing-start': _start_processing,
+    'processing-touch': _own_pool,
+    'processing-verify': _own_pool,
+    'processing-cancel': _own_pool,
+    'processing-claim': _own_pool,
+    'processing-heartbeat': _own_pool,
     'transcription-start': _scoped_session,
     'transcription-touch': _open,
     'transcription-append': _open,
