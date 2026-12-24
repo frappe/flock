@@ -17,7 +17,7 @@ test.describe.configure({mode:'parallel'});
 const wav=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const tick=()=>new Promise(r=>setTimeout(r,100));
 
-async function fixture(browser:Browser){
+async function fixture(browser:Browser,mode='live'){
  const standIn=await captionStandIn();
  const directory=mkdtempSync(resolve(tmpdir(),'caption-fixture-'));
  const env={...process.env};
@@ -32,7 +32,7 @@ async function fixture(browser:Browser){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
     FLOCK_PROCESSING_KEY_FILE:workerKey,
-    FLOCK_STT_RETRY_MS:'400'},
+    FLOCK_CAPTION_MODE:mode,FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],
   });
   const stdout=child.stdout!;
@@ -183,6 +183,25 @@ test('caption subscribers receive attributed partials and finals and one process
   await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000,intervals:[50]}).toBe(f.standIn.audio.samples);
   expect(f.standIn.audio.samples).toBeGreaterThan(0);
   expect((await f.usage()).watermarks.filter(r=>r.leg_type==='caption')).toHaveLength(2);
+ }finally{await f.close();}
+});
+
+test('phrase captions arrive as finals without a realtime session',async({browser})=>{
+ const f=await fixture(browser,'phrases');
+ try{
+  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  await play(b);
+  await expect.poll(async()=>(await state(a)).items.length,{timeout:20000,intervals:[50]}).toBeGreaterThan(0);
+  const texts=(await events(a)).flatMap(e=>e.type==='text'?[e.caption]:[]);
+  expect(texts[0]).toMatchObject({subject:'Bilal',final:true,text:'The morning train leaves at seven.'});
+  expect(texts.every(row=>row.final)).toBe(true);
+  expect(f.standIn.audio.connections).toBe(0);
+  await toggle(a,false);
+  await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000,intervals:[50]})
+   .toBe(Math.round(f.standIn.uploads.reduce((sum,{seconds})=>sum+seconds*24000,0)));
  }finally{await f.close();}
 });
 

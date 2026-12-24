@@ -25,6 +25,7 @@ case "${1:-status}" in
       env "PATH=$PATH" "FLOCK_PROCESSING_POOL=$profile" "CONTROL_URL=$control" \
       "FLOCK_PROCESSING_KEY_FILE=$data/processing-workers/$profile" "STT_URL=$STT_URL" \
       "STT_API_KEY_FILE=$STT_API_KEY_FILE" "STT_MODEL=${STT_MODEL:-}" "STT_LANGUAGE=${STT_LANGUAGE:-}" \
+      "STT_BATCH_MODEL=${STT_BATCH_MODEL:-}" "FLOCK_CAPTION_MODE=${FLOCK_CAPTION_MODE:-}" \
       "$(command -v node)" "$PWD/packages/live-speech/dist/index.js"
     ;;
   stop) systemctl --user stop "$unit" ;;

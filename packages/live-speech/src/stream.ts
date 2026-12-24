@@ -3,12 +3,13 @@ import {AudioTap} from './audio-tap.js';
 import type {CaptionServer} from './config.js';
 import {CaptionConnection} from './connection.js';
 import type {CaptionHealth} from './health.js';
+import {CaptionPhrases} from './phrases.js';
 import type {WarmSocket} from './warm-socket.js';
 import {SpeechGate} from './speech-gate.js';
 import {SileroSpeechDetector} from './speech-detector.js';
 
 type Send=(event:WorkerEvent)=>boolean;
-export type Speech={server:CaptionServer;health:CaptionHealth;warm:WarmSocket;disconnected:(connectedMs:number)=>void};
+export type Speech={server:CaptionServer;health:CaptionHealth;warm:WarmSocket;billed:(seconds:number)=>void};
 
 export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
 const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:3000;})();
@@ -17,7 +18,7 @@ const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 export class LiveSpeechStream {
  private readonly lifetime=new AbortController();
  private readonly transport=new AbortController();
- private readonly connection:CaptionConnection;
+ private readonly connection:CaptionConnection|CaptionPhrases;
  private readonly stopHealth:()=>void;
  private readonly releaseWarm:()=>void;
  private tap?:AudioTap;
@@ -30,16 +31,19 @@ export class LiveSpeechStream {
 
  constructor(private stream:number,private payloadType:number,private hints:SpeechHints,
              private speech:Speech,private send:Send,private leased:()=>boolean){
-  this.connection=new CaptionConnection({
-   server:speech.server,warm:speech.warm,hints:()=>this.hints,retryMs,idleMs,
+  const events={
+   server:speech.server,retryMs,leased,
    onSamples:samples=>{this.total+=samples;this.send({type:'samples',stream:this.stream,total:this.total});},
    onTranscript:text=>{this.send({type:'text',stream:this.stream,text});},
    onFailure:status=>{this.failure=true;this.report(status);},
    onRecovery:()=>{this.failure=false;this.settle();},
-   onDisconnect:speech.disconnected,leased,
-  });
+  } satisfies Partial<ConstructorParameters<typeof CaptionPhrases>[0]>;
+  this.connection=speech.server.phrases
+   ?new CaptionPhrases({...events,onUpload:speech.billed})
+   :new CaptionConnection({...events,warm:speech.warm,hints:()=>this.hints,idleMs,
+    onDisconnect:connectedMs=>speech.billed(Math.ceil(connectedMs/1000))});
   this.stopHealth=speech.health.subscribe(()=>this.settle());
-  this.releaseWarm=speech.warm.hold();
+  this.releaseWarm=speech.server.phrases?()=>{}:speech.warm.hold();
   this.opening=this.open();
  }
  update(hints:SpeechHints){this.hints=hints;}
@@ -85,7 +89,7 @@ export class LiveSpeechStream {
    const detector=await SileroSpeechDetector.create();
    if(this.lifetime.signal.aborted)return;
    const gate=new SpeechGate(detector,
-    pcm=>this.connection.append(pcm),()=>this.connection.commit());
+    pcm=>this.connection.append(pcm),silent=>this.connection.commit(silent));
    const stopTap=this.tap!.subscribe(frame=>gate.write(frame.pcm),()=>retry('overloaded'));
    const idle=setInterval(()=>gate.idle(),200).unref();
    this.stopListening=()=>{clearInterval(idle);stopTap();gate.close();};

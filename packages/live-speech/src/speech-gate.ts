@@ -7,7 +7,7 @@ export class SpeechGate {
  private bytes=0;
  private last=0;
  private generation=0;
- constructor(private detector:SpeechDetector,private send:(pcm:Buffer)=>boolean,private commit:()=>void){}
+ constructor(private detector:SpeechDetector,private send:(pcm:Buffer)=>boolean,private commit:(silent:number)=>void){}
  async write(pcm:Buffer){
   if(this.stopped)return;
   const generation=this.generation;
@@ -25,6 +25,6 @@ export class SpeechGate {
   if(this.send(pcm))this.bytes+=pcm.length;
  }
  idle(now=performance.now()){if(this.active&&now-this.last>=1200)this.finalize();}
- private finalize(){if(this.bytes)this.commit();this.bytes=0;this.tail=0;this.active=false;this.pre=[];this.detector.reset();}
+ private finalize(){if(this.bytes)this.commit(this.tail);this.bytes=0;this.tail=0;this.active=false;this.pre=[];this.detector.reset();}
  close(){if(this.stopped)return;this.generation++;this.stopped=true;this.finalize();}
 }

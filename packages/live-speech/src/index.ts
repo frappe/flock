@@ -42,7 +42,7 @@ function options(){
  return {control,capacity,server};
 }
 
-async function handle(claim:Claim,control:Control,speech:Omit<Speech,'disconnected'>,until:number,
+async function handle(claim:Claim,control:Control,speech:Omit<Speech,'billed'>,until:number,
                       signal:AbortSignal,reserve:()=>boolean,release:()=>void){
  const url=privateUrl(claim.url,'wss:','ws:');
  if(url.pathname!==TRACK_PATH||claim.kind!=='live_speech'||signal.aborted||performance.now()>=until)return;
@@ -53,7 +53,7 @@ async function handle(claim:Claim,control:Control,speech:Omit<Speech,'disconnect
  const tracks=new Map<number,LiveSpeechStream>();
  const cleanup=new Set<Promise<void>>();
  const usage={connections:0,seconds:0};
- const disconnected=(connectedMs:number)=>{usage.connections++;usage.seconds+=Math.ceil(connectedMs/1000);};
+ const billed=(seconds:number)=>{usage.connections++;usage.seconds+=seconds;};
  const stop=()=>ws.terminate();
  let timer:NodeJS.Timeout|undefined,renew:NodeJS.Timeout|undefined;
  const fence=()=>{
@@ -103,7 +103,7 @@ async function handle(claim:Claim,control:Control,speech:Omit<Speech,'disconnect
   const track=tracks.get(message.stream);
   if(message.type==='track'){
    if(track||!reserve()){send({type:'status',stream:message.stream,status:'capacity'});stop();return;}
-   const stream=new LiveSpeechStream(message.stream,message.payloadType,message.hints,{...speech,disconnected},send,live);
+   const stream=new LiveSpeechStream(message.stream,message.payloadType,message.hints,{...speech,billed},send,live);
    tracks.set(message.stream,stream);
    stream.failed.addEventListener('abort',stop,{once:true});
   }else if(message.type==='close')remove(message.stream);
@@ -116,7 +116,7 @@ async function handle(claim:Claim,control:Control,speech:Omit<Speech,'disconnect
  signal.removeEventListener('abort',stop);
  for(const id of tracks.keys())remove(id);
  await Promise.all(cleanup);
- if(usage.connections)console.log(JSON.stringify({captionUsage:{run:claim.run,...usage}}));
+ if(usage.connections)console.log(JSON.stringify({captionUsage:{run:claim.run,connections:usage.connections,seconds:Math.round(usage.seconds)}}));
 }
 
 async function main(){

@@ -1,0 +1,109 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {setTimeout as wait} from 'node:timers/promises';
+import {CaptionPhrases} from '../packages/live-speech/src/phrases.js';
+import {captionStandIn} from './fixtures/caption-server.js';
+
+const FRAME=1920;
+const loud=Buffer.alloc(FRAME);
+for(let i=0;i<FRAME;i+=2)loud.writeInt16LE(i%4?4000:-4000,i);
+const quiet=Buffer.alloc(FRAME);
+
+async function until(check:()=>boolean){
+ const end=performance.now()+3000;
+ while(!check()){
+  if(performance.now()>end)throw Error('Caption phrase condition timed out');
+  await wait(5);
+ }
+}
+async function fixture(run:(f:{standIn:Awaited<ReturnType<typeof captionStandIn>>;phrases:CaptionPhrases;texts:string[];ids:string[];
+ failures:string[];recovered:()=>number;samples:()=>number;billed:()=>number;lease:(held:boolean)=>void})=>Promise<void>){
+ const standIn=await captionStandIn();
+ const texts:string[]=[],ids:string[]=[],failures:string[]=[];
+ let samples=0,billed=0,recovered=0,leased=true;
+ const phrases=new CaptionPhrases({
+  server:{url:standIn.url+'/v1',model:'morph/transcribe',language:'en-US',phrases:true,key:()=>'local-caption-fixture'},
+  onTranscript:({id,text,final})=>{assert.equal(final,true);ids.push(id);texts.push(text);},
+  onSamples:count=>{assert.ok(count<=24000);samples+=count;},onFailure:status=>failures.push(status),onRecovery:()=>{recovered++;},
+  onUpload:seconds=>{billed+=seconds;},leased:()=>leased,retryMs:()=>40,againMs:5,maxPhraseMs:2000,
+ });
+ try{await run({standIn,phrases,texts,ids,failures,recovered:()=>recovered,samples:()=>samples,billed:()=>billed,lease:held=>{leased=held;}});}
+ finally{phrases.close();await standIn.close();}
+}
+
+test('a phrase is uploaded once it ends, without most of the silence after it',async()=>fixture(async f=>{
+ for(let i=0;i<10;i++)assert.equal(f.phrases.append(loud),true);
+ for(let i=0;i<15;i++)f.phrases.append(quiet);
+ await wait(30);
+ assert.equal(f.standIn.uploads.length,0);
+ f.phrases.commit(15*FRAME);
+ await until(()=>f.texts.length===1);
+ const [upload]=f.standIn.uploads;
+ assert.equal(upload.seconds,0.68);
+ assert.match(upload.body,/name="model"\r\n\r\nmorph\/transcribe\r\n/);
+ assert.match(upload.body,/name="language"\r\n\r\nen-US\r\n/);
+ assert.equal(f.samples(),16320);
+ assert.equal(f.billed(),0.68);
+ assert.equal(f.standIn.audio.connections,0);
+ f.phrases.commit(0);
+ await wait(20);
+ assert.equal(f.standIn.uploads.length,1);
+}));
+
+test('a long turn is cut at its quietest moment and keeps every sample',async()=>fixture(async f=>{
+ for(let i=0;i<30;i++)f.phrases.append(loud);
+ for(let i=0;i<4;i++)f.phrases.append(quiet);
+ for(let i=0;i<20;i++)f.phrases.append(loud);
+ f.phrases.commit(0);
+ await until(()=>f.texts.length===2);
+ const lengths=f.standIn.uploads.map(({seconds})=>Math.round(seconds*1000)).toSorted((a,b)=>a-b);
+ assert.equal(lengths[0]+lengths[1],2160);
+ assert.equal(f.samples(),2.16*24000);
+ assert.ok(lengths[1]>=1200&&lengths[1]<=1360,String(lengths));
+}));
+
+test('phrases appear in the order they were spoken',async()=>fixture(async f=>{
+ f.standIn.answers.push({text:'first',wait:80},{text:' second '},{text:''},{text:'fourth'});
+ for(let i=0;i<4;i++){f.phrases.append(loud);f.phrases.commit(0);await until(()=>f.standIn.uploads.length===i+1);}
+ await until(()=>f.texts.length===3);
+ assert.deepEqual(f.texts,['first','second','fourth']);
+ assert.equal(new Set(f.ids).size,3);
+}));
+
+test('a busy gateway is asked once more, and one that stays busy pauses captions',async()=>fixture(async f=>{
+ f.standIn.answers.push({status:503},{text:'recovered'});
+ f.phrases.append(loud);
+ f.phrases.commit(0);
+ await until(()=>f.texts.length===1);
+ assert.deepEqual(f.failures,[]);
+ f.standIn.answers.push({status:429},{status:429});
+ f.phrases.append(loud);
+ f.phrases.commit(0);
+ await until(()=>f.failures.length===1);
+ assert.deepEqual(f.failures,['capacity']);
+ assert.equal(f.phrases.append(loud),false);
+ await until(()=>f.recovered()===1);
+ assert.equal(f.phrases.append(loud),true);
+ f.standIn.answers.push({status:401});
+ f.phrases.commit(0);
+ await until(()=>f.failures.length===2);
+ assert.equal(f.failures[1],'unavailable');
+ assert.equal(f.standIn.uploads.length,5);
+}));
+
+test('a phrase is neither sent nor shown without the lease, or after closing',async()=>fixture(async f=>{
+ f.phrases.append(loud);
+ f.lease(false);
+ assert.equal(f.phrases.append(loud),false);
+ f.phrases.commit(0);
+ await wait(20);
+ assert.equal(f.standIn.uploads.length,0);
+ f.lease(true);
+ f.standIn.answers.push({wait:40});
+ f.phrases.append(loud);
+ f.phrases.commit(0);
+ await until(()=>f.standIn.uploads.length===1);
+ f.phrases.close();
+ await wait(80);
+ assert.deepEqual([f.texts,f.failures],[[],[]]);
+}));

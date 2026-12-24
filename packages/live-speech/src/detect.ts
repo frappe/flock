@@ -17,8 +17,9 @@ async function answer(pcm:Buffer){
 }
 
 for await(const chunk of process.stdin){
- parts.push(chunk as Buffer);
- held+=(chunk as Buffer).length;
+ const bytes=Buffer.from(chunk);
+ parts.push(bytes);
+ held+=bytes.length;
  while(held>=4){
   if(parts[0].length<4)parts=[Buffer.concat(parts)];
   const end=4+parts[0].readUInt32LE(0);

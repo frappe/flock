@@ -49,7 +49,7 @@ export class CaptionConnection {
   return true;
  }
 
- commit(){
+ commit(_silent?:number){
   this.utterance=this.spoken/PCM_BYTES_PER_MS;
   this.spoken=0;
   if(!this.options.leased())return;
