@@ -84,7 +84,17 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 6. Give each node a DNS name under `flock.frappe.cloud` and its own certificate.
 7. Test with a separate project: a call with captions, a transcript and a recording, then a drain and a killed node.
 
-Start with 2 vCPU and 8 GB for Control, the largest preset plan for the Frappe image, 4 vCPU and 16 GB for each Media Node, and 1 vCPU and 4 GB for Tern. These are guesses to be corrected from real load.
+Start with these sizes. They cost $130 a month at [Frappe Cloud's prices](https://docs.frappe.io/cloud/new/servers/price-comparison) of November 2026, against $220 for the first guess of 4 vCPU and 16 GB for each Media Node and 1 vCPU and 4 GB for Tern. Tax, public IPv4 and transfer are extra.
+
+| Server | Size | Price | Why |
+|---|---|---|---|
+| Control | 2 vCPU, 8 GB | $40 | One recording takes about a quarter of an Apple M4 core, so perhaps 60% of a vCPU. Everything on Control together used about 650 MB when idle |
+| Media Node, each of two | 2 vCPU, 8 GB | $40 | 50 four-person calls, each person receiving the other three at 360p, took 51% of an M4 core including the gateway. The gateway and one Worker used 560 MB. Two caption workers add about 85 MB idle and 130 MB each with 32 speakers |
+| Tern | 0.5 vCPU, 2 GB | $10 | Relays packets for the few people who cannot connect directly. Not measured |
+
+These loads were measured on an M4 with made-up callers. We assume a shared vCPU does 40 to 50% of an M4 core's work, which nobody has checked on Frappe Cloud. Measure it on the first node before the cutover, then resize: billing is by the hour, but a resize restarts the server, so drain it first.
+
+A gateway starts one Worker unless `FLOCK_WORKERS` says otherwise, and each Worker takes at most 200 people. A 4 vCPU node with the defaults would therefore leave half its processors idle. Add a Worker for each vCPU beyond the first two, and only when a node nears 200 people or 60% CPU.
 
 **Cut over**, with no active rooms:
 1. Lower the DNS TTL a day ahead.
