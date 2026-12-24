@@ -138,6 +138,10 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
     const recTr = await recAsk('transport', { publication: vp9Prod.id });
     assert.equal((await recAsk('consume', { transport: recTr.result?.id, publication: vp9Prod.id, rtpCapabilities: vp8OnlyCaps })).error, 'codec_unsupported');
     await expectRoomCodecs(alice, ['video/VP8']);
+    const erin = await connectPeer('erin', ['subscribe'], { codecNegotiation: 1, recvRtpCapabilities: vp8OnlyCaps });
+    const erinRecv = (await erin.req('createTransport', { direction: 'recv' })).result as { id: string };
+    assert.equal(((await erin.req('consume', { transportId: erinRecv.id, producerId: vp9Prod.id, rtpCapabilities: vp8OnlyCaps })).error as { code?: string })?.code, 'policy_paused');
+    await erin.req('leave');
     recWs.close(); await once(recWs, 'close'); await expectRoomCodecs(alice, fullVideo);
   } finally { for (const ws of sockets) ws.terminate(); await app.close(); }
 });

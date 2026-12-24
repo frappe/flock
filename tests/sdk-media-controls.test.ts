@@ -125,9 +125,10 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
     ['camera', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L3T3_KEY']], ['camera', 'auto', undefined, undefined, 'Chrome111', false, ['video/VP8', undefined, 3, 'L1T3']],
     ['camera', 'vp8', all, sendCaps, 'Chrome111', false, ['video/VP8', 96, 3, 'L1T3']], ['camera', 'av1', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L3T3_KEY']],
     ['camera', 'auto', all, sendCaps, 'Safari12', false, ['video/H264', 101, 3, undefined]], ['camera', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP8', 96, 3, undefined]],
-    ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
+    ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L1T3']], ['screen', 'auto', ['video/VP8', 'video/VP9'], sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP9', 99, 1, undefined]], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
     ['screen', 'auto', all, sendCaps, 'Firefox120', true, ['video/VP8', 96, 2, undefined]], ['camera', 'auto', ['video/H264'], sendCaps, 'Chrome111', false, ['video/H264', 101, 3, 'L1T3']],
   ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
+  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111', transformed: true}).mimeType, 'video/VP9');
   const gallery = selectVideoPublishPlan({source: 'camera', preference: 'vp8', sendCaps, handlerName: 'Chrome111'});
   assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,undefined],[1_800_000,undefined]]);
   assert.deepEqual(['camera:L3T3_KEY', 'screen:L2T2_KEY', 'screen:L3T3_KEY'].map(s => { const [source, scalabilityMode] = s.split(':'); return isSpatialSvcProducer({kind: 'video', appData: {source}, rtpParameters: {encodings: [{scalabilityMode}]}} as never); }), [true, false, false]);

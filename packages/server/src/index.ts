@@ -1856,7 +1856,10 @@ export async function start(
                     if(!peer.receiveVideoCodecs&&hasRtpCodecs(b.rtpCapabilities)){
                       const matched=supportedVideoCodecs(peer.shard.router.rtpCapabilities,b.rtpCapabilities);if(matched){peer.receiveVideoCodecs=matched;reconcileRoomCodecs(room);}
                     }
-                    if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities}))throw new AuthError('scope_mismatch','Incompatible receiver');
+                    if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities})){
+                      if(source.codecNegotiation&&origin.kind==='video'&&!origin.rtpParameters.codecs.some(codec=>room!.videoCodecs.includes(codec.mimeType)))throw new AuthError('policy_paused','Publisher is changing codec');
+                      throw new AuthError('scope_mismatch','Incompatible receiver');
+                    }
                     c=await t.transport.consume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
                     consumerOrigins.set(c,source);
                     c.observer.once('close',pipe.release);

@@ -20,14 +20,14 @@ function findSendCodec(sendCaps: types.RtpCapabilities | undefined, mimeType: st
 }
 export function selectVideoPublishPlan(input: {
   source: 'camera' | 'screen'; preference: VideoCodecPreference; roomVideoCodecs?: readonly string[];
-  sendCaps?: types.RtpCapabilities; handlerName?: string; screenSimulcast?: boolean;
+  sendCaps?: types.RtpCapabilities; handlerName?: string; screenSimulcast?: boolean; transformed?: boolean;
 }): VideoPublishPlan {
   const chromium = input.handlerName !== 'Firefox120' && input.handlerName !== 'Safari12';
   const allowed = new Set((input.roomVideoCodecs ?? ['video/VP8']).map(m => m.toLowerCase()));
   const candidates = input.preference !== 'auto'
     ? (input.preference === 'vp8' ? ['video/VP8'] : [PREFERENCE_MIME[input.preference], 'video/VP8'])
     : input.source === 'screen'
-      ? (input.screenSimulcast && !chromium ? ['video/VP8', 'video/H264', 'video/VP9'] : ['video/VP9', 'video/H264', 'video/VP8'])
+      ? (input.screenSimulcast && !chromium ? ['video/VP8', 'video/H264', 'video/VP9'] : [...(chromium && !input.screenSimulcast && !input.transformed ? ['video/AV1'] : []), 'video/VP9', 'video/H264', 'video/VP8'])
       : input.handlerName === 'Firefox120' ? ['video/VP8'] : input.handlerName === 'Safari12' ? ['video/H264', 'video/VP8'] : ['video/VP9', 'video/VP8'];
   const pick = (list: readonly string[]) => {
     for (const c of list) {
