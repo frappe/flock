@@ -16,6 +16,7 @@ A 1080p share at 10 frames a second:
 Chrome turns on AV1's tools for repeated shapes, such as letters, when a track is marked as detail. AV1 took no longer to encode, and a scrolling document took 0.4 ms a frame to decode instead of 1.7 ms.
 
 - **When**: `videoCodec: "auto"` picks AV1 for a screen share from Chromium when the room's shared codec list ([ADR 0050](0050-codec-modernization-and-room-negotiation.md)) has it. If someone who cannot decode AV1 joins, the list changes and the share continues as VP9.
+- **Viewers**: Firefox 146 played these shares. We could not test Safari, which reports AV1 only on devices with a hardware decoder, so rooms with other Apple devices stay on VP9.
 - **Not for transformed media**: with `onRtpSender` set the share stays on VP9, because encrypted AV1 gave no video in Chrome ([ADR 0062](0062-app-owned-media-encryption.md)).
 - **Not for cameras**: at the same bitrate AV1 looked only 0.2 dB better than VP9 and took twice as long to encode.
 - **Not with screen simulcast, and not from Firefox or Safari**: we did not measure those.
