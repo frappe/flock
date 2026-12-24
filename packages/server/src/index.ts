@@ -17,7 +17,7 @@ import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
 import {ExecutionPool,opusPtime,type ExecutionShard} from './execution.js';
 import {AudioSelection, ORDINARY_AUDIO_ROOM_SIZE} from "./selection.js";
-import {ReceiverDemand,PublisherDemand} from "./demand.js";
+import {ReceiverDemand,PublisherDemand,forwardedLayers} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer} from "./udp.js";
@@ -1816,7 +1816,7 @@ export async function start(
                         const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);
                         if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer)){
                           const allocation = peer.transports.get(String(c.appData.transportId))?.allocation;
-                          layerUpdates.push(allocation ? allocation.setPreference(c, layer) : c.setPreferredLayers(layer));
+                          layerUpdates.push(allocation ? allocation.setPreference(c, forwardedLayers(c, layer)) : c.setPreferredLayers(forwardedLayers(c, layer)));
                         }
                       }
                     }
@@ -1870,8 +1870,8 @@ export async function start(
                     if (c.kind === 'video') {
                       const layer = peer.demand.layer(c.producerId);
                       if (layer) {
-                        if (t.allocation) await t.allocation.setPreference(c, layer);
-                        else await c.setPreferredLayers(layer);
+                        if (t.allocation) await t.allocation.setPreference(c, forwardedLayers(c, layer));
+                        else await c.setPreferredLayers(forwardedLayers(c, layer));
                       }
                     }
                     if(c.closed||t.transport.closed||!room.peers.has(peer)||!room.peers.has(source)||!source.producers.has(b.producerId)||source.producers.get(b.producerId)!.closed)throw new AuthError('scope_mismatch','Subscription obsolete');

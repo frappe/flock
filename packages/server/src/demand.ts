@@ -1,5 +1,10 @@
+import type {Consumer} from 'mediasoup/types';
 import {AuthError} from './auth.js';
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
+export function forwardedLayers(consumer:Pick<Consumer,'type'|'rtpParameters'>,demand:LayerDemand):LayerDemand{
+  const thumbnail=demand.spatialLayer===0&&consumer.type==='svc'&&/^L3T3/i.test(consumer.rtpParameters.encodings?.[0]?.scalabilityMode??'');
+  return thumbnail?{...demand,temporalLayer:Math.min(demand.temporalLayer,1)}:demand;
+}
 export class ReceiverDemand {
   revision=0;
   private video?:Map<string,LayerDemand>;

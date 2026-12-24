@@ -33,3 +33,7 @@ The cap covers all three sizes. The small ones take the same share at either cap
 | 1.2 Mbit/s | 643 kbit/s | 38.6 and 37.6 dB |
 
 1.5 Mbit/s sends 24% less to a large tile for 0.6 to 0.8 dB, which is hard to see at this quality. 1.2 Mbit/s would send 48% less, but the loss starts to show, so that is a choice for the product. VP8 and H.264 cameras keep 1.8 Mbit/s, since they need more for the same picture.
+
+## Thumbnails from VP9 cameras run at half frame rate
+
+VP8 cameras already send their smallest size at 15 frames a second. VP9 sent it at 30, and the top half of those frames took 30% of its bitrate. When a receiver asks for the smallest size, the gateway now leaves those frames out: 141 kbit/s became 98 kbit/s in Chrome, and going back to a larger size brings them all back. This happens in the gateway, so apps that choose layers themselves save too. A webcam that slows to 15 frames a second in poor light shows 7 or 8 in a thumbnail.
