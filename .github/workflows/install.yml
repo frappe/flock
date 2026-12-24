@@ -115,6 +115,20 @@ jobs:
           flockctl wait
           timeout 90 bash -c "until curl -fsS http://127.0.0.1:7880/metrics | grep -qx 'flock_transcription_healthy_workers 2'; do sleep 3; done"
           test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
+      - name: Recognize speech on this host
+        shell: sudo bash -euo pipefail {0}
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          sed -i 's/^STT_URL=/# STT_URL=/' /etc/flock/flock.env
+          echo 'FLOCK_LOCAL_SPEECH=1' >>/etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          test "$(systemctl is-active flock-speech flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '5 active'
+          text=$(ffmpeg -v error -i tests/fixtures/captions/english.wav -ar 24000 -ac 1 -bitexact -map_metadata -1 -f wav - |
+            curl -fsS -H "authorization: Bearer $(cat /etc/flock/stt-key)" -F 'file=@-;filename=speech.wav' http://127.0.0.1:8090/v1/audio/transcriptions)
+          grep -i 'morning train leaves the station' <<<"$text"
+          sed -i '/^FLOCK_LOCAL_SPEECH=/d; s/^# STT_URL=http:/STT_URL=http:/' /etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          test "$(systemctl is-active flock-speech)" = inactive
       - name: Restart MariaDB only when its settings change
         shell: sudo bash -euo pipefail {0}
         run: |

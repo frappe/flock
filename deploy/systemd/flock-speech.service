@@ -1,0 +1,24 @@
+[Unit]
+Description=Flock speech recognition server
+StartLimitIntervalSec=0
+PartOf=flock.target
+ConditionPathExists=@PREFIX@/current/deploy/systemd/flock-speech.service
+
+[Service]
+User=flock
+Group=flock
+UMask=0077
+Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin NODE_ENV=production FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@
+EnvironmentFile=@ETC@/flock.env
+ExecStart=@PREFIX@/current/deploy/flockctl run speech
+KillMode=mixed
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+MemoryMax=3G
+OOMScoreAdjust=500
+Nice=10
+CPUWeight=30
+
+[Install]
+WantedBy=flock.target

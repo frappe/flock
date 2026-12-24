@@ -16,6 +16,8 @@ MARIADB_VERSION=11.8.6
 MARIADB_SHA256=9367b26f63a7f4936acf914a987d15f37e2449ef568552b70d3c4ffa48896f8b
 REDIS_VERSION=7.2.17
 REDIS_SHA256=07c679c013fd82513299733bddf91999bbbc830351ec9ea985a533b09a595d76
+SPEECH_MODEL=sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8
+SPEECH_MODEL_SHA256=a9f4d77966a4e739464084347424dbaf284f905534cf9864b76bdeb684de4bcc
 FRAPPE_REVISION=1bb71e74436a8837b861082cd1b0a6e2901b496d
 PYTHON_VERSION=3.14
 PREFIX=${FLOCK_PREFIX:-/opt/flock}
@@ -125,7 +127,7 @@ case "$role" in
     require_private_ip
     require TURN_ALLOWED_PEER_IPS
     [[ -z "${FLOCK_TURN_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_TURN_DOMAIN")
-    FLOCK_RECORDING=0 STT_URL=""
+    FLOCK_RECORDING=0 STT_URL="" FLOCK_LOCAL_SPEECH=0
     ;;
 esac
 ((${#certificate_domains[@]} == 0)) || [[ -n "${LETSENCRYPT_EMAIL:-}" ]] || die 'a domain needs LETSENCRYPT_EMAIL'
@@ -140,6 +142,13 @@ if [[ ! ${FLOCK_PROJECT_SPEECH_MINUTES:-0} =~ ^[0-9]{1,9}$ ]]; then
 fi
 
 STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_CAPTION_WORKERS=${FLOCK_CAPTION_WORKERS:-2}
+[[ ${FLOCK_LOCAL_SPEECH:-0} =~ ^[01]$ ]] || die 'FLOCK_LOCAL_SPEECH must be 0 or 1'
+local_speech() { [[ "${FLOCK_LOCAL_SPEECH:-0}" == 1 ]]; }
+if local_speech; then
+  [[ -z "${STT_URL:-}" ]] || die 'set either FLOCK_LOCAL_SPEECH=1 or STT_URL, not both'
+  STT_URL=http://127.0.0.1:8090
+  [[ -s "$STT_API_KEY_FILE" ]] || (umask 077; openssl rand -hex 32 >"$STT_API_KEY_FILE")
+fi
 if [[ -n "${STT_URL:-}" ]]; then
   [[ "$STT_URL" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'STT_URL must use https outside this host'
   grep -qs '[^[:space:]]' "$STT_API_KEY_FILE" || die "STT_URL needs the speech gateway key in $STT_API_KEY_FILE"
@@ -161,7 +170,7 @@ url_host() { if [[ "$1" == *:* ]]; then echo "[$1]"; else echo "$1"; fi; }
 unit_in_role() {
   case "$1" in
     flock.target) ;;
-    flock-gateway.service) [[ "$role" != tern ]] ;;
+    flock-gateway.service | flock-speech.service) [[ "$role" != tern ]] ;;
     flock-captions@.service) has media ;;
     flock-turn.service) has tern ;;
     flock-turn-health.service) [[ "$role" == tern ]] ;;
@@ -201,6 +210,7 @@ stop_unsupported() {
   for kind in captions transcription; do
     [[ -f "$1/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
   done
+  [[ -f "$1/deploy/systemd/flock-speech.service" ]] || systemctl stop 'flock-speech*.service'
   ! has control || [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
 }
 switch_to() {
@@ -236,6 +246,7 @@ prepare_recording() {
   touch "$release/.recording-ready"
 }
 worker_units() {
+  ! local_speech || echo flock-speech.service
   if [[ -n "${STT_URL:-}" ]]; then
     ! has media || seq -f 'flock-captions@%g.service' "$FLOCK_CAPTION_WORKERS"
     ! has control || seq -f 'flock-transcription@%g.service' 2
@@ -244,12 +255,12 @@ worker_units() {
 }
 configure_workers() {
   local keys=$STATE/data/processing-workers pool pools=()
-  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
+  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' 'flock-speech*.service'
   if has control; then
     systemctl stop flock-recording.service
     systemctl disable --quiet flock-recording.service
   fi
-  rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service
+  rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service /etc/systemd/system/flock.target.wants/flock-speech.service
   systemctl daemon-reload
   [[ -n "$(worker_units)" ]] || return 0
   [[ -z "${STT_URL:-}" || "$role" != all ]] || pools+=(captions)
@@ -342,7 +353,7 @@ if [[ -n "$activate" ]]; then
 fi
 
 log 'Installing system packages'
-packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl)
+packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils bzip2 openssl perl)
 ! has control || packages+=(libaio1t64 liburing2 libnuma1 libncurses6)
 ((${#certificate_domains[@]} == 0)) || packages+=(certbot)
 ((${#certificate_domains[@]} == 0)) || [[ "$role" == tern ]] || packages+=(nginx libnginx-mod-stream)
@@ -410,7 +421,13 @@ if has control && [[ ! -x "$redis_home/bin/redis-server" ]]; then
   install "$stage/redis-$REDIS_VERSION/src/redis-server" "$stage/redis-$REDIS_VERSION/src/redis-cli" "$stage/redis-bin/bin/"
   place "$stage/redis-bin" "$redis_home"
 fi
+if local_speech && [[ ! -d "$VENDOR/$SPEECH_MODEL" ]]; then
+  fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$SPEECH_MODEL.tar.bz2" "$SPEECH_MODEL_SHA256" "$stage/speech.tar.bz2"
+  unpack -xjf "$stage/speech.tar.bz2" -C "$stage" --exclude='*/test_wavs'
+  place "$stage/$SPEECH_MODEL" "$VENDOR/$SPEECH_MODEL"
+fi
 links=("node:$node_home" "uv:$uv_home")
+! local_speech || links+=("speech:$VENDOR/$SPEECH_MODEL")
 ! has control || links+=("mariadb:$mariadb_home" "redis:$redis_home")
 for link in "${links[@]}"; do
   ln -sfn "${link#*:}" "$VENDOR/${link%%:*}"

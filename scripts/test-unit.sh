@@ -14,6 +14,7 @@ exec tsx --test --test-reporter=tap \
   tests/caption-config.test.ts \
   tests/caption-connection.test.ts \
   tests/caption-phrases.test.ts \
+  tests/speech-server.test.ts \
   tests/caption-processor.test.ts \
   tests/caption-room.test.ts \
   tests/caption-speech-limit.test.ts \

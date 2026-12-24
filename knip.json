@@ -62,7 +62,8 @@
     },
     "packages/live-speech": {
       "entry": [
-        "src/detect.ts"
+        "src/detect.ts",
+        "src/local.ts"
       ],
       "project": [
         "src/**/*.ts"
