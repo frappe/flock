@@ -12,14 +12,17 @@ const recognizer=await sherpa.OfflineRecognizer.createAsync({modelConfig:{
  transducer:{encoder:file('encoder.int8.onnx'),decoder:file('decoder.int8.onnx'),joiner:file('joiner.int8.onnx')},
  tokens:file('tokens.txt'),numThreads:1,modelType:'nemo_transducer',
 }});
+const QUIET=6000;
 const resampler=new Resampler();
 
 const server=speechServer({
  model,key:()=>readFileSync(keyFile,'utf8').trim(),
  async recognize(samples){
   resampler.reset();
+  const padded=new Float32Array(samples.length+2*QUIET);
+  padded.set(samples,QUIET);
   const stream=recognizer.createStream();
-  stream.acceptWaveform({samples:resampler.process(samples),sampleRate:16000});
+  stream.acceptWaveform({samples:resampler.process(padded),sampleRate:16000});
   return (await recognizer.decodeAsync(stream)).text.trim();
  },
 });

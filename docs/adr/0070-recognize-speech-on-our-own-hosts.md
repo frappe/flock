@@ -1,21 +1,31 @@
 # Offer speech recognition on our own hosts
 
-[ADR 0058](0058-hosted-captions-connect-on-speech.md) moved recognition to a hosted gateway, because our own needed a GPU host. Newer models do not. `FLOCK_LOCAL_SPEECH=1` runs NVIDIA Parakeet TDT 0.6B v2 on the processors Flock already has, for captions and transcripts, with nothing billed by the minute. It is off by default, and the hosted gateway stays the normal choice.
+[ADR 0058](0058-hosted-captions-connect-on-speech.md) moved recognition to a hosted gateway, because our own needed a GPU host. Newer models do not. `FLOCK_LOCAL_SPEECH=1` runs NVIDIA Parakeet TDT 0.6B v3 on the processors Flock already has, for captions and transcripts, with nothing billed by the minute. It is off by default, and the hosted gateway stays the normal choice.
 
 `flock-speech` answers the two requests Flock already makes, `/v1/models` and `/v1/audio/transcriptions`, on `127.0.0.1:8090`. The caption and transcription workers do not know the difference. Captions use [phrases](0069-caption-phrases-over-batch.md), because the server has no realtime endpoint.
 
-Measured on one Apple M4 core with the headsets of ES2004a, a recorded four-person meeting:
+Measured on one Apple M4 core with the headsets of ES2004a, a recorded four-person meeting. Drafts repeat an unfinished phrase about every 1.5 s, so that text appears while someone is still speaking:
 
-| Meetings captioned at once | Median answer | 95% within | Refused |
-|---|---|---|---|
-| 1 | 128 ms | 194 ms | 0 |
-| 6 | 139 ms | 359 ms | 0 |
-| 10 | 161 ms | 499 ms | 0 |
+| Meetings captioned at once | 95% of final texts within | 95% with drafts on |
+|---|---|---|
+| 4 | not measured | 481 ms |
+| 6 | 336 ms | 856 ms |
+| 10 | 552 ms | not measured |
 
-- **Drafts**: text also appears while someone is still speaking, because Flock recognizes the unfinished phrase about every 1.5 s. That is twice the work. With it one M4 core kept 95% of the answers for four meetings within 400 ms, and for seven within 1.4 s. The table is without drafts; `FLOCK_CAPTION_DRAFT_MS=0` turns them off.
-- **Load**: a second of speech takes 0.06 to 0.1 core-seconds, and the process holds about 1.2 GB. If a shared vCPU does 40 to 50% of an M4 core's work, one carries the captions of about two or three meetings with drafts, or four or five without. Nobody has measured it on x86.
-- **Accuracy**: 12.1% word errors on caption phrases and 12.7% on transcript sources, over three headsets. We have no Pathway result for the same audio, so compare the two by ear before switching. Indian accents were not tested.
-- **English only**: v2 understands nothing else, and guesses instead of refusing. Parakeet v3 covers 25 European languages with the same caption accuracy, but on one headset's transcript sources it made 1.7 times as many errors as v2. Neither knows Hindi or any other Indian language.
+Word errors, without fillers such as "um":
+
+| Audio | v2, English only | **v3, 25 European languages** |
+|---|---|---|
+| Caption phrases, three headsets of ES2004a | 12.1% | 11.0% |
+| Transcript sources, the same headsets | 12.7% | 13.8% |
+| Video calls, two Indian speakers (EdAcc) | 13.2% | 11.0% |
+| Video calls, five US speakers (EdAcc) | 19.0% | 16.8% |
+| Sentences read aloud in Indian accents (Common Voice) | 9.1% | 9.1% |
+
+- **Load**: a second of speech takes 0.06 to 0.1 core-seconds, and the process holds about 1.4 GB. Drafts double the work, and `FLOCK_CAPTION_DRAFT_MS=0` turns them off. If a shared vCPU does 40 to 50% of an M4 core's work, one carries the captions of about two or three meetings with drafts, or four or five without. Nobody has measured it on x86.
+- **Accuracy**: we have no Pathway result for the same audio, so compare the two by ear before switching.
+- **Languages**: v3 detects 25 European languages by itself. It knows no Hindi or any other Indian language, and guesses instead of refusing, so Hindi or mixed speech needs the hosted gateway.
+- **Silence around a clip**: v3 returned nothing for 12 of about 200 transcript sources, mostly ones that began in the middle of a word, and made 19.0% errors. A quarter of a second of silence on each side brought that to about 13%. v2 did not need it.
 - **Media comes first**: the server uses one thread at low priority. One clip is recognized at a time. When 64 wait, more are refused, and a caption whose request has timed out is skipped, so an overloaded host drops captions instead of falling behind.
 - **Each host has its own**: a Media Node captions its own rooms, and Control transcribes. Audio does not leave the host. A Control installed with Pilot takes the same setting.
 - **Model**: the installer downloads 480 MB from the sherpa-onnx releases, only when this is on, and checks its SHA-256. The weights are NVIDIA's under CC BY 4.0.

@@ -9,9 +9,9 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-NAME = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8'
+NAME = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8'
 URL = f'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{NAME}.tar.bz2'
-SHA256 = 'a9f4d77966a4e739464084347424dbaf284f905534cf9864b76bdeb684de4bcc'
+SHA256 = 'daf34ca320386195087cf4a8fe1080b50cc3da2a5648a6a06291f69be5ca18e8'
 FILES = ('encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt', 'README.md')
 
 
