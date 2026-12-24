@@ -9,7 +9,7 @@ const PREFERENCE_MIME: Record<Exclude<VideoCodecPreference, 'auto'>, string> = {
 const SVC_TARGETS = [
   {scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000},
   {scalabilityMode: 'L2T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 500_000},
-  {scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 1, maxBitrate: 1_800_000},
+  {scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 1, maxBitrate: 1_500_000},
 ] as const;
 function findSendCodec(sendCaps: types.RtpCapabilities | undefined, mimeType: string): types.RtpCodecCapability | undefined {
   const target = mimeType.toLowerCase();
@@ -43,7 +43,7 @@ export function selectVideoPublishPlan(input: {
   const codec = picked?.codec ?? (input.sendCaps ? findSendCodec(input.sendCaps, chosen) : undefined);
   const svcLayer = (mode: string): Partial<types.RtpEncodingParameters> => (chromium ? {scalabilityMode: mode} : {});
   const encodings: types.RtpEncodingParameters[] = SVC_VIDEO_CODEC.test(chosen)
-    ? [{maxBitrate: input.source === 'camera' ? 1_800_000 : 4_000_000, ...svcLayer(input.source === 'camera' ? 'L3T3_KEY' : input.screenSimulcast ? 'L2T2_KEY' : 'L1T3')}]
+    ? [{maxBitrate: input.source === 'camera' ? 1_500_000 : 4_000_000, ...svcLayer(input.source === 'camera' ? 'L3T3_KEY' : input.screenSimulcast ? 'L2T2_KEY' : 'L1T3')}]
     : input.source === 'camera'
       ? [{scaleResolutionDownBy: 4, maxBitrate: 80_000, maxFramerate: 15, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 2, maxBitrate: 500_000, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 1, maxBitrate: 1_800_000, ...svcLayer('L1T3')}]
       : input.screenSimulcast

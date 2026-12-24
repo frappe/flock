@@ -1,0 +1,35 @@
+# Send less video for the same picture
+
+Most of what a Media Node sends is video, and hosts bill for transfer. We measured in Chrome 153, on real camera clips and on drawn documents and slides, comparing the decoded picture with the original.
+
+## Screen shares use AV1 when everyone can decode it
+
+A 1080p share at 10 frames a second:
+
+| Content | VP9 | AV1 | Quality, VP9 to AV1 (PSNR) |
+|---|---|---|---|
+| Typing in a document | 1,510 kbit/s | 208 kbit/s | 44.2 to 48.5 dB |
+| A new slide every 3 s | 827 kbit/s | 395 kbit/s | 35.4 to 40.7 dB |
+| Scrolling a document fast | 2,814 kbit/s | 2,266 kbit/s | 30.3 to 45.7 dB |
+| Video in a window | 2,296 kbit/s | 2,225 kbit/s | 44.0 to 46.9 dB |
+
+Chrome turns on AV1's tools for repeated shapes, such as letters, when a track is marked as detail. AV1 took no longer to encode, and a scrolling document took 0.4 ms a frame to decode instead of 1.7 ms.
+
+- **When**: `videoCodec: "auto"` picks AV1 for a screen share from Chromium when the room's shared codec list ([ADR 0050](0050-codec-modernization-and-room-negotiation.md)) has it. If someone who cannot decode AV1 joins, the list changes and the share continues as VP9.
+- **Not for transformed media**: with `onRtpSender` set the share stays on VP9, because encrypted AV1 gave no video in Chrome ([ADR 0062](0062-app-owned-media-encryption.md)).
+- **Not for cameras**: at the same bitrate AV1 looked only 0.2 dB better than VP9 and took twice as long to encode.
+- **Not with screen simulcast, and not from Firefox or Safari**: we did not measure those.
+
+The person who cannot decode the old share asks for it once before the presenter has switched. The gateway now answers `policy_paused`, which Finch waits out, instead of `scope_mismatch`, which it reports to the app as an error.
+
+## VP9 cameras are capped at 1.5 Mbit/s
+
+The cap covers all three sizes. The small ones take the same share at either cap, so the whole cut falls on 720p, which only large tiles receive:
+
+| Cap | 720p layer | Quality, two clips (PSNR) |
+|---|---|---|
+| 1.8 Mbit/s | 1,230 kbit/s | 40.3 and 39.4 dB |
+| **1.5 Mbit/s** | **935 kbit/s** | **39.7 and 38.6 dB** |
+| 1.2 Mbit/s | 643 kbit/s | 38.6 and 37.6 dB |
+
+1.5 Mbit/s sends 24% less to a large tile for 0.6 to 0.8 dB, which is hard to see at this quality. 1.2 Mbit/s would send 48% less, but the loss starts to show, so that is a choice for the product. VP8 and H.264 cameras keep 1.8 Mbit/s, since they need more for the same picture.
