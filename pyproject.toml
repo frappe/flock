@@ -28,6 +28,10 @@ stop_timeout = 20
 frappe_command = ["flock", "run", "recorder"]
 stop_timeout = 15
 
+[tool.pilot.processes.speech]
+frappe_command = ["flock", "run", "speech"]
+stop_timeout = 15
+
 [tool.pilot.processes.transcription_1]
 frappe_command = ["flock", "run", "transcription"]
 stop_timeout = 15

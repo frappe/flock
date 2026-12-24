@@ -16,8 +16,6 @@ MARIADB_VERSION=11.8.6
 MARIADB_SHA256=9367b26f63a7f4936acf914a987d15f37e2449ef568552b70d3c4ffa48896f8b
 REDIS_VERSION=7.2.17
 REDIS_SHA256=07c679c013fd82513299733bddf91999bbbc830351ec9ea985a533b09a595d76
-SPEECH_MODEL=sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8
-SPEECH_MODEL_SHA256=a9f4d77966a4e739464084347424dbaf284f905534cf9864b76bdeb684de4bcc
 FRAPPE_REVISION=1bb71e74436a8837b861082cd1b0a6e2901b496d
 PYTHON_VERSION=3.14
 PREFIX=${FLOCK_PREFIX:-/opt/flock}
@@ -228,6 +226,10 @@ prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
   share_secret "$STT_API_KEY_FILE"
   as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
+  if local_speech; then
+    python3 "$release/scripts/install-speech-model.py" "$VENDOR/speech" || die 'could not install the speech model; run this again'
+    chmod -R go-w,a+rX "$VENDOR/speech"
+  fi
   has control || return 0
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
@@ -353,7 +355,7 @@ if [[ -n "$activate" ]]; then
 fi
 
 log 'Installing system packages'
-packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils bzip2 openssl perl)
+packages=(build-essential pkg-config python3 git curl ca-certificates xz-utils openssl perl)
 ! has control || packages+=(libaio1t64 liburing2 libnuma1 libncurses6)
 ((${#certificate_domains[@]} == 0)) || packages+=(certbot)
 ((${#certificate_domains[@]} == 0)) || [[ "$role" == tern ]] || packages+=(nginx libnginx-mod-stream)
@@ -421,13 +423,7 @@ if has control && [[ ! -x "$redis_home/bin/redis-server" ]]; then
   install "$stage/redis-$REDIS_VERSION/src/redis-server" "$stage/redis-$REDIS_VERSION/src/redis-cli" "$stage/redis-bin/bin/"
   place "$stage/redis-bin" "$redis_home"
 fi
-if local_speech && [[ ! -d "$VENDOR/$SPEECH_MODEL" ]]; then
-  fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$SPEECH_MODEL.tar.bz2" "$SPEECH_MODEL_SHA256" "$stage/speech.tar.bz2"
-  unpack -xjf "$stage/speech.tar.bz2" -C "$stage" --exclude='*/test_wavs'
-  place "$stage/$SPEECH_MODEL" "$VENDOR/$SPEECH_MODEL"
-fi
 links=("node:$node_home" "uv:$uv_home")
-! local_speech || links+=("speech:$VENDOR/$SPEECH_MODEL")
 ! has control || links+=("mariadb:$mariadb_home" "redis:$redis_home")
 for link in "${links[@]}"; do
   ln -sfn "${link#*:}" "$VENDOR/${link%%:*}"

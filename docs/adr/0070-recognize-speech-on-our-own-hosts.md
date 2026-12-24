@@ -17,7 +17,7 @@ Measured on one Apple M4 core with the headsets of ES2004a, a recorded four-pers
 - **Accuracy**: 12.1% word errors on caption phrases and 12.7% on transcript sources, over three headsets. We have no Pathway result for the same audio, so compare the two by ear before switching. Indian accents were not tested.
 - **English only**: v2 understands nothing else, and guesses instead of refusing. Parakeet v3 covers 25 European languages with the same caption accuracy, but on one headset's transcript sources it made 1.7 times as many errors as v2. Neither knows Hindi or any other Indian language.
 - **Media comes first**: the server uses one thread at low priority. One clip is recognized at a time. When 64 wait, more are refused, and a caption whose request has timed out is skipped, so an overloaded host drops captions instead of falling behind.
-- **Each host has its own**: a Media Node captions its own rooms, and Control transcribes. Audio does not leave the host. A Control installed with Pilot cannot run it yet and keeps using a hosted gateway.
+- **Each host has its own**: a Media Node captions its own rooms, and Control transcribes. Audio does not leave the host. A Control installed with Pilot takes the same setting.
 - **Model**: the installer downloads 480 MB from the sherpa-onnx releases, only when this is on, and checks its SHA-256. The weights are NVIDIA's under CC BY 4.0.
 
 At OpenAI's list prices, captions cost about $1.46 for each meeting hour in `live` mode and transcripts about $0.30. One extra 2 vCPU host for $40 a month therefore pays for itself after about 27 captioned hours a month.

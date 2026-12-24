@@ -10,7 +10,7 @@ def flock():
 
 
 @flock.command('run')
-@click.argument('name', type=click.Choice(['internal', 'gateway', 'transcription', 'recorder']))
+@click.argument('name', type=click.Choice(['internal', 'gateway', 'transcription', 'speech', 'recorder']))
 def run_process(name):
     """Run one of Control's processes. Pilot starts these."""
     from flock_control import pilot
