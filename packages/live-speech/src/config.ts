@@ -15,10 +15,11 @@ export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|u
  const mode=env.FLOCK_CAPTION_MODE?.trim()||'live';
  if(mode!=='live'&&mode!=='phrases')throw Error('FLOCK_CAPTION_MODE must be live or phrases');
  const phrases=mode==='phrases';
+ const language=env.STT_LANGUAGE?.trim()||undefined;
  const path=url.pathname.replace(/\/+$/,'');
  return {
   url:url.origin+(path||'/v1'),key,phrases,
   model:phrases?env.STT_BATCH_MODEL?.trim()||'morph/transcribe':env.STT_MODEL?.trim()||'morph/transcribe-live',
-  language:env.STT_LANGUAGE?.trim()||undefined,
+  language:phrases?language?.split('-')[0].toLowerCase():language,
  };
 }

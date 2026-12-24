@@ -424,6 +424,12 @@ class GatewayTests(ByLoudness):
         with wave.open(io.BytesIO(clip.get_payload(decode=True))) as sound:
             self.assertEqual((sound.getframerate(), sound.getnchannels(), sound.readframes(-1)), (24000, 1, pcm))
 
+    def test_a_chosen_language_is_sent_as_two_letters(self):
+        gateway = Gateway(self.gateway.url.removesuffix('/audio/transcriptions'), self.gateway.key_file, language='en-US')
+        self.answers = [(200, b'{"text": "Hi"}')]
+        gateway.transcribe(b'\0\0', 24000, lambda _wait: False)
+        self.assertIn(b'name="language"\r\n\r\nen\r\n', self.requests[0][2])
+
     def test_waits_out_a_rate_limit_but_not_a_refusal(self):
         self.answers = [(429, b''), (503, b''), (200, b'{"text": "Hi"}')]
         self.assertEqual(self.gateway.transcribe(b'\0\0', 24000, lambda _wait: False), 'Hi')

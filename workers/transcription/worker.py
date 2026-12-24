@@ -304,7 +304,8 @@ def main():
         'last_ok_at': None,
     }
     recognizer = Gateway(os.environ['STT_URL'], os.environ['STT_API_KEY_FILE'],
-                         os.environ.get('STT_BATCH_MODEL') or 'morph/transcribe')
+                         os.environ.get('STT_BATCH_MODEL') or 'morph/transcribe',
+                         language=os.environ.get('STT_LANGUAGE', ''))
     stats['model_ready'] = True
     stopping = threading.Event()
 
