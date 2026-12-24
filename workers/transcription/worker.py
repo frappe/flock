@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from http.client import HTTPException
 from urllib.request import Request, build_opener
 
+from detector import Detector
 from gateway import Gateway, NoRedirect
 from protocol import Source, WorkError, origin
 
@@ -48,7 +49,7 @@ MIN_SOUNDING_FRAMES = 13
 PAD_FRAMES = 25
 
 
-def speech(pcm: bytes) -> bytes:
+def speech(pcm: bytes, voiced=None) -> bytes:
     """The part of a source worth recognizing, or nothing.
 
     A turn often begins in the last moment of a 10 s source. Given seconds of
@@ -58,6 +59,10 @@ def speech(pcm: bytes) -> bytes:
     bills every second it is sent. Recognize only the sounding frames with
     half a second around each, which shortens longer pauses to one second, and
     treat a source with under a quarter second of sound as silence.
+
+    Sound alone also keeps breathing and other people heard through this
+    microphone, so when `voiced` can tell which 40 ms hold speech, its answer
+    decides instead.
     """
     if not pcm:
         return b''
@@ -65,6 +70,11 @@ def speech(pcm: bytes) -> bytes:
     sounding = [i for i in range(0, len(signal), FRAME) if max(map(abs, signal[i:i + FRAME])) > LEVEL]
     if len(sounding) < MIN_SOUNDING_FRAMES:
         return b''
+    marks = voiced(pcm) if voiced else None
+    if marks is not None:
+        sounding = [i for i in range(0, len(signal), FRAME) if marks[i // (2 * FRAME)]]
+        if len(sounding) < MIN_SOUNDING_FRAMES:
+            return b''
     pad = PAD_FRAMES * FRAME
     spans = []
     for i in sounding:
@@ -101,7 +111,7 @@ def check_health(path_str, max_age_s=60):
 
 
 def process(control, recognizer, claim, stats=None, health_file=None, stopping=None,
-            stall_timeout_s=None, hard_exit_grace_s=None, on_hard_exit=None):
+            stall_timeout_s=None, hard_exit_grace_s=None, on_hard_exit=None, detector=None):
     fence = {key: claim[key] for key in ('run', 'attempt', 'credential')}
     job = claim.get('work')
     if not isinstance(job, dict):
@@ -167,6 +177,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
     renewal = threading.Thread(target=renew, daemon=True)
     renewal.start()
     uploaded = 0
+    detector = detector or Detector()
     try:
         incomplete = False
         sources = job.get('sources')
@@ -183,7 +194,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
                 response = control.call('source', fence, source=source.source_id)
                 pcm = bytes.fromhex(response['pcm'])
                 source.check_audio(pcm)
-                heard = speech(pcm)
+                heard = speech(pcm, detector.voiced)
                 transcribed = bool(heard)
                 if transcribed:
                     transcribe_started[0] = time.monotonic()
@@ -221,6 +232,7 @@ def process(control, recognizer, claim, stats=None, health_file=None, stopping=N
     finally:
         done.set()
         renewal.join()
+        detector.close()
         print(json.dumps({'transcriptionUsage': {'run': claim['run'], 'seconds': round(uploaded / 48000)}}), flush=True)
 
 

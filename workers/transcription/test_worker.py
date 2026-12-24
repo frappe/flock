@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from detector import Detector
 from gateway import Gateway
 from protocol import WorkError
 from worker import Control as HttpControl, check_health, drain, main, process, speech
@@ -54,7 +55,22 @@ def fast_heartbeat_wait(ev, timeout=None):
     return _REAL_EVENT_WAIT(ev, 0.01 if timeout in (5.0, 2.0) else timeout)
 
 
-class WorkerTests(unittest.TestCase):
+class Deaf:
+    def voiced(self, _pcm):
+        return None
+
+    def close(self):
+        pass
+
+
+class ByLoudness(unittest.TestCase):
+    def setUp(self):
+        patched = mock.patch('worker.Detector', Deaf)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+
+class WorkerTests(ByLoudness):
     def source(self, pcm):
         return {'source_id': 's', 'speaker_id': 'ada', 'speaker_name': 'Ada', 'start_ms': 0,
                 'end_ms': len(pcm) / 48, 'size': len(pcm), 'sha256': hashlib.sha256(pcm).hexdigest(),
@@ -89,6 +105,13 @@ class WorkerTests(unittest.TestCase):
     def test_a_short_pause_inside_a_source_is_kept(self):
         pcm = audio((1, 4000), (0.9, 0), (1, 4000))
         self.assertEqual(speech(pcm), pcm)
+
+    def test_sound_that_is_not_speech_is_left_out(self):
+        pcm = audio((1, 4000), (4, 900), (1, 4000))
+        marks = [True] * 25 + [False] * 100 + [True] * 25
+        self.assertEqual(speech(pcm, lambda _pcm: marks), pcm[:72000] + pcm[-72000:])
+        self.assertEqual(speech(pcm, lambda _pcm: [False] * 150), b'')
+        self.assertEqual(speech(pcm, lambda _pcm: None), pcm)
 
     def claim(self):
         return {'run': 'run', 'attempt': 'attempt', 'credential': 'fixture-credential',
@@ -327,8 +350,34 @@ class WorkerTests(unittest.TestCase):
             self.assertIs(control.actions[-1][1]['retry'], True)
 
 
-class GatewayTests(unittest.TestCase):
+class DetectorTests(unittest.TestCase):
+    def detector(self, code, timeout=20):
+        detector = Detector([sys.executable, '-c', 'import struct, sys, time\nread, write = sys.stdin.buffer.read, sys.stdout.buffer\n' + code], timeout)
+        self.addCleanup(detector.close)
+        return detector
+
+    def test_the_real_detector_ignores_a_tone_and_silence(self):
+        detector = Detector()
+        self.addCleanup(detector.close)
+        self.assertEqual(detector.voiced(audio((1.01, 4000))), [False] * 26)
+        self.assertEqual(detector.voiced(audio((0.5, 0))), [False] * 13)
+
+    def test_answers_are_probabilities_in_tenths(self):
+        detector = self.detector("read(struct.unpack('<I', read(4))[0]); write.write(b'0239\\n'); write.flush(); time.sleep(60)")
+        self.assertEqual(detector.voiced(bytes(7000)), [False, False, True, True])
+
+    def test_a_detector_that_ends_hangs_or_miscounts_is_given_up_on(self):
+        for code in ('', 'time.sleep(60)', "write.write(b'33\\n'); write.flush(); time.sleep(60)"):
+            detector = self.detector(code, timeout=0.5)
+            with mock.patch('sys.stderr', io.StringIO()):
+                self.assertIsNone(detector.voiced(bytes(480000)))
+            self.assertIsNone(detector.voiced(bytes(480000)))
+            self.assertIsNone(detector.process)
+
+
+class GatewayTests(ByLoudness):
     def setUp(self):
+        super().setUp()
         self.answers, self.requests, self.answered = [], [], lambda: None
         test = self
 

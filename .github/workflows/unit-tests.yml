@@ -206,6 +206,7 @@ jobs:
         if: matrix.suite == 'Python'
         run: |
           ./scripts/control-bench.sh test
+          yarn build
           python3 -m unittest discover -s workers/transcription
           python3 tests/turn-supervisor.py
       - name: Test capture decoder with FFmpeg and libopus

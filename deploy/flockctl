@@ -86,7 +86,7 @@ if [[ "${1:-}" == run ]]; then
       exec node packages/live-speech/dist/index.js
       ;;
     transcription)
-      export FLOCK_TRANSCRIPTION_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/transcription STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key}
+      export FLOCK_TRANSCRIPTION_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/transcription STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_NODE=$PREFIX/vendor/node/bin/node
       exec "$STATE/control/env/bin/python" workers/transcription/worker.py
       ;;
     recording)

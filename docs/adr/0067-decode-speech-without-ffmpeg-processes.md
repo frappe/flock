@@ -8,6 +8,15 @@ A Media Node ran one ffmpeg for each captioned speaker, and one Node process plu
 - **Silence**: silent packets never start a source, so a quiet participant is not stored, sent to Control or read by the transcription worker.
 - **Unreadable audio**: Control checks that a source decodes to its stated length. One that does not becomes a gap instead of ending the capture, because its bytes now come from a participant.
 - **Pauses**: the transcription worker shortens pauses inside a source to one second before upload. Over 171 AMI meetings this removes about 15% of the billed time. On the audio of one of them, ES2004a, it removed 22%, and a local Whisper `small.en` made half as many word errors (26% instead of 53%), because it invented words in the long pauses.
+- **Sounds that are not speech**: loudness alone keeps keyboards, breathing and other people heard through a headset. The transcription worker now also asks the Silero model that captions use, and sends only what is within half a second of speech. It starts one Node process per job, which uses up to 190 MB while the job runs and about 1% of the audio's duration in CPU time. If that process fails or takes over 20 s for a source, loudness decides alone for the rest of the job.
+
+| Kept around | Billed seconds, four microphones | Billed seconds, three microphones | Word errors, three microphones |
+|---|---|---|---|
+| Sound | 1,813 | 1,577 | 25.1% |
+| Speech, probability 0.15 or more | not measured | 1,088 | 24.5% |
+| Speech, probability 0.3 or more (chosen) | 1,145 | 1,028 | 20.5% |
+
+These are headset microphones from one AMI meeting, ES2004a, read by Whisper `small.en`. At 0.3 the audio still held 96.2% of the time in which the wearer's words were spoken, against 98.3% before, so a few quiet words can be lost. Errors fell because the recognizer no longer sees other people's faint voices. Headsets in one room are a harder case than separate homes, so expect a smaller saving where people are quiet between turns.
 
 A source now has the bitrate the browser chose, normally 32 kbit/s, as before. An app that publishes high-bitrate audio uses up its transcription storage sooner.
 
