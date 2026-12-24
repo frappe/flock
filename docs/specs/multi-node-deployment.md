@@ -92,6 +92,8 @@ Start with these sizes. They cost $125 a month at [Frappe Cloud's prices](https:
 | Media Node, each of two | 2 vCPU, 8 GB | $40 | 50 four-person calls, each person receiving the other three at 360p, took 51% of an M4 core including the gateway. The gateway and one Worker used 560 MB. Two caption workers add about 85 MB idle and 130 MB each with 32 speakers |
 | Tern | 0.25 vCPU, 1 GB | $5 | 48 relayed people at 1.1 Mbit/s each way took 8% of an M4 core and 22 MB, and 24 over TLS took the same. Building coturn on it takes a while; resize if the first install runs out of memory |
 
+While fewer than about 80 people are in calls at once, two Media Nodes of 1 vCPU and 4 GB at $20 each should do, which brings the total to $85. Traffic equal to 27 four-person calls at 360p took 22% of an M4 core and about 390 MB, so perhaps half of one vCPU. These are too small for `FLOCK_LOCAL_SPEECH=1`. A second Media Node is there for upgrades and failures; without it the total is $20 less, but calls stop while the node is upgraded.
+
 Captions and transcripts are billed by the minute on top, and at any real use they cost more than the servers. With `FLOCK_LOCAL_SPEECH=1` ([ADR 0070](../adr/0070-recognize-speech-on-our-own-hosts.md)) they cost nothing extra: the spare half of each Media Node should carry two or three captioned meetings at once, and the model takes 1.4 GB on each host. Buy a larger Media Node when more meetings than that need captions.
 
 These loads were measured on an M4 with made-up callers. We assume a shared vCPU does 40 to 50% of an M4 core's work, which nobody has checked on Frappe Cloud. Measure it on the first node before the cutover, then resize: billing is by the hour, but a resize restarts the server, so drain it first.
