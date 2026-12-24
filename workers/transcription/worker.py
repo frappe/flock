@@ -54,9 +54,10 @@ def speech(pcm: bytes) -> bytes:
     A turn often begins in the last moment of a 10 s source. Given seconds of
     room noise ending in a breath, the model detects the wrong language and
     repeats one token until it runs out, so every attempt fails and the source
-    becomes a gap; given the breath alone, it invents a word. Recognize only
-    the span from the first to the last sounding frame, padded, and treat a
-    source with under a quarter second of sound as silence.
+    becomes a gap; given the breath alone, it invents a word. The provider also
+    bills every second it is sent. Recognize only the sounding frames with
+    half a second around each, which shortens longer pauses to one second, and
+    treat a source with under a quarter second of sound as silence.
     """
     if not pcm:
         return b''
@@ -64,9 +65,15 @@ def speech(pcm: bytes) -> bytes:
     sounding = [i for i in range(0, len(signal), FRAME) if max(map(abs, signal[i:i + FRAME])) > LEVEL]
     if len(sounding) < MIN_SOUNDING_FRAMES:
         return b''
-    start = max(0, sounding[0] - PAD_FRAMES * FRAME)
-    end = min(len(signal), sounding[-1] + FRAME + PAD_FRAMES * FRAME)
-    return pcm[2 * start:2 * end]
+    pad = PAD_FRAMES * FRAME
+    spans = []
+    for i in sounding:
+        start, end = max(0, i - pad), min(len(signal), i + FRAME + pad)
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = end
+        else:
+            spans.append([start, end])
+    return b''.join(pcm[2 * start:2 * end] for start, end in spans)
 
 
 def _write_health(path_str, state):

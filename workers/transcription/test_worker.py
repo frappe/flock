@@ -80,8 +80,15 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(heard, [])
         self.assertEqual((checkpoint['text'], checkpoint['transcribed']), ('', False))
 
-    def test_speech_spread_across_a_source_is_recognized_whole(self):
-        self.assertEqual(len(speech(audio((1, 4000), (8, 0), (1, 4000)))), 10 * 24000 * 2)
+    def test_a_long_pause_inside_a_source_is_shortened_to_a_second(self):
+        pcm, turn = audio((1, 4000), (8, 0), (1, 4000)), 3 * 24000
+        heard = speech(pcm)
+        self.assertEqual(len(heard), 3 * 24000 * 2)
+        self.assertEqual((heard[:turn], heard[turn:]), (pcm[:turn], pcm[-turn:]))
+
+    def test_a_short_pause_inside_a_source_is_kept(self):
+        pcm = audio((1, 4000), (0.9, 0), (1, 4000))
+        self.assertEqual(speech(pcm), pcm)
 
     def claim(self):
         return {'run': 'run', 'attempt': 'attempt', 'credential': 'fixture-credential',
