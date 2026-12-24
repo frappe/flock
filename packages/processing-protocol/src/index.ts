@@ -1,5 +1,6 @@
 export {opusSamples,rtpPayload} from './opus.js';
 export type CaptionText = {id:string; text:string; final:boolean};
+export type Spoken = {startedMsAgo:number; endedMsAgo:number; paused:boolean};
 export const captionStatuses = ['connecting','ready','unavailable','capacity','overloaded','expired','closed'] as const;
 export type CaptionStatus = typeof captionStatuses[number];
 export type SpeechHints = {names:string[]; title:string; vocabulary_version:string};
@@ -19,7 +20,7 @@ export type TrackMessage =
 export type WorkerEvent =
  | {type:'receive'; stream:number}
  | {type:'status'; stream:number; status:CaptionStatus}
- | {type:'text'; stream:number; text:CaptionText}
+ | {type:'text'; stream:number; text:CaptionText; spoken?:Spoken}
  | {type:'samples'; stream:number; total:number};
 
 export const MAX_TRACKS = 32;

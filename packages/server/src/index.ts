@@ -1088,14 +1088,19 @@ export async function start(
       },
       process:(source,events)=>{
         const {owner,producer}=source;
-        return run!.track({
-          router:owner.shard.router,producer,events,
+        const {captioned}=transcription;
+        const close=run!.track({
+          router:owner.shard.router,producer,
+          events:{...events,
+            status:value=>{events.status(value);captioned.listening(producer.id,value==='ready');},
+            spoken:phrase=>captioned.phrase(producer.id,phrase)},
           hints:()=>captionHints(fresh.captionTitle,[owner,...[...peers].filter(p=>p!==owner&&dailyEligible(p))].map(p=>p.grant.display_name??p.grant.subject)),
           authorized:()=>!!source.speaker()&&captions.hasAuthorizedSubscribers(),
           meter:()=>meter.processing.open(()=>({
             project,connection:owner.grant.connection,execution_generation:owner.shard.generation,jti:owner.grant.jti,exp:owner.grant.exp,
           }),producer.id),
         });
+        return ()=>{captioned.listening(producer.id,false);close();};
       },
     });
     let cached=roomDataSessions.get(session);

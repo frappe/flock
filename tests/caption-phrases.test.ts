@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
 import {CaptionPhrases} from '../packages/live-speech/src/phrases.js';
+import type {Spoken} from '@flock/processing-protocol';
 import {captionStandIn} from './fixtures/caption-server.js';
 
 const FRAME=1920;
@@ -141,5 +142,29 @@ test('drafts show an unfinished phrase, are replaced by its final text and are n
   phrases.commit(0);
   await until(()=>shown.length===4);
   assert.deepEqual(shown[3],{id:shown[2].id,text:'',final:true});
+ }finally{phrases.close();await standIn.close();}
+});
+
+test('a phrase says when it was spoken',async()=>{
+ const standIn=await captionStandIn();
+ const spoken:(Spoken&{told:number})[]=[];
+ const phrases=new CaptionPhrases({
+  server:{url:standIn.url+'/v1',model:'morph/transcribe',phrases:true,key:()=>'local-caption-fixture'},
+  onTranscript:(_,when)=>{spoken.push({...when!,told:performance.now()});},onSamples:()=>{},onFailure:()=>{},onRecovery:()=>{},onUpload:()=>{},
+  leased:()=>true,retryMs:()=>40,maxPhraseMs:2000,
+ });
+ try{
+  const began=performance.now();
+  for(let i=0;i<50;i++){if(i===45)await wait(200);phrases.append(i===46?quiet:loud);}
+  const paused=performance.now();
+  await wait(100);
+  for(let i=0;i<5;i++)phrases.append(quiet);
+  phrases.commit(8*FRAME);
+  await until(()=>spoken.length===2);
+  const [cut,ended]=spoken,near=(value:number,expected:number)=>assert.ok(Math.abs(value-expected)<60,`${value} is not near ${expected}`);
+  assert.deepEqual([cut.paused,ended.paused],[false,true]);
+  near(cut.startedMsAgo,cut.told-began+40);
+  near(cut.startedMsAgo-cut.endedMsAgo,200);
+  near(ended.endedMsAgo,ended.told-paused-100);
  }finally{phrases.close();await standIn.close();}
 });

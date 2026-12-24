@@ -1,4 +1,4 @@
-import type {CaptionStatus,SpeechHints,WorkerEvent} from '@flock/processing-protocol';
+import type {CaptionStatus,CaptionText,SpeechHints,Spoken,WorkerEvent} from '@flock/processing-protocol';
 import {AudioTap} from './audio-tap.js';
 import type {CaptionServer} from './config.js';
 import {CaptionConnection} from './connection.js';
@@ -35,7 +35,7 @@ export class LiveSpeechStream {
   const events={
    server:speech.server,retryMs,leased,
    onSamples:samples=>{this.total+=samples;this.send({type:'samples',stream:this.stream,total:this.total});},
-   onTranscript:text=>{this.send({type:'text',stream:this.stream,text});},
+   onTranscript:(text:CaptionText,spoken?:Spoken)=>{this.send({type:'text',stream:this.stream,text,spoken});},
    onFailure:status=>{this.failure=true;this.report(status);},
    onRecovery:()=>{this.failure=false;this.settle();},
   } satisfies Partial<ConstructorParameters<typeof CaptionPhrases>[0]>;

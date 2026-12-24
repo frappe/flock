@@ -197,6 +197,7 @@ _CHECKS = {
     'transcription-start': _scoped_session,
     'transcription-touch': _open,
     'transcription-append': _open,
+    'transcription-captioned': _open,
     'transcription-gap': _open,
     'transcription-audio-interrupted': _open,
     'transcription-stop': _open,

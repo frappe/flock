@@ -256,3 +256,25 @@ test('Ogg Opus made from received packets decodes to the stated length',async t=
   assert.ok(Math.abs(decoded.stdout.length/48-ms)<=20,`${decoded.stdout.length/48} ms decoded of ${ms}`);
  }
 });
+
+test('a source captions already heard is reported to Control before the capture stops',async()=>{
+ const calls:{action:string;source?:string;text?:string}[]=[];
+ let write:Write|undefined;
+ const capture=new TranscriptionCapture({
+  call:async(action,body)=>{
+   calls.push({action,source:body.source,text:body.text});
+   return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
+  },
+  changed:()=>{},names:()=>[],
+  sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
+ });
+ capture.captioned.listening('track',true);
+ await capture.toggle(true,{role:'host',encrypted:false,title:''});
+ const now=performance.now();
+ speak(write!,200,now);
+ capture.captioned.phrase('track',{text:'Hello.',from:now,to:now+200,ended:true});
+ await capture.toggle(false,{role:'host',encrypted:false,title:''});
+ assert.deepEqual(calls.map(({action})=>action),['start','append','captioned','stop']);
+ assert.equal(calls[2].source,calls[1].source);
+ assert.equal(calls[2].text,'Hello.');
+});

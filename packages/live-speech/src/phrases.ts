@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto';
-import type {CaptionStatus,CaptionText} from '@flock/processing-protocol';
+import type {CaptionStatus,CaptionText,Spoken} from '@flock/processing-protocol';
 import type {CaptionServer} from './config.js';
 
 type Options={
  server:CaptionServer;
- onTranscript:(text:CaptionText)=>void;
+ onTranscript:(text:CaptionText,spoken?:Spoken)=>void;
  onSamples:(samples:number)=>void;
  onFailure:(status:CaptionStatus)=>void;
  onRecovery:()=>void;
@@ -16,6 +16,7 @@ type Options={
  timeoutMs?:number;
  draftMs?:number;
 };
+type Frame={pcm:Buffer;at:number};
 const RATE=24000;
 const BYTES_PER_MS=RATE*2/1000;
 const KEPT_TAIL_BYTES=280*BYTES_PER_MS;
@@ -41,6 +42,8 @@ function wav(pcm:Buffer){
  return Buffer.concat([header,pcm]);
 }
 
+const joined=(frames:Frame[])=>Buffer.concat(frames.map(({pcm})=>pcm));
+
 function quietest(pcm:Buffer){
  let cut=pcm.length,quiet=Infinity;
  for(let at=pcm.length-CUT_BYTES;at>=Math.max(0,pcm.length-CUT_WITHIN_BYTES);at-=CUT_BYTES/2){
@@ -55,7 +58,7 @@ export class CaptionPhrases {
  readonly connected=false;
  private readonly lifetime=new AbortController();
  private readonly prefix=randomUUID();
- private frames:Buffer[]=[];
+ private frames:Frame[]=[];
  private bytes=0;
  private count=0;
  private id=this.next();
@@ -72,13 +75,10 @@ export class CaptionPhrases {
 
  append(pcm:Buffer){
   if(this.lifetime.signal.aborted||this.retry||!this.options.leased())return false;
-  this.frames.push(Buffer.from(pcm));
+  this.frames.push({pcm:Buffer.from(pcm),at:performance.now()});
   this.bytes+=pcm.length;
   if(this.bytes<(this.options.maxPhraseMs??6000)*BYTES_PER_MS){this.preview();return true;}
-  const held=Buffer.concat(this.frames),cut=quietest(held);
-  this.frames=cut<held.length?[held.subarray(cut)]:[];
-  this.bytes=held.length-cut;
-  this.upload(held.subarray(0,cut));
+  this.end(quietest(joined(this.frames)),false);
   return true;
  }
 
@@ -87,7 +87,7 @@ export class CaptionPhrases {
   if(!draftMs||this.draft||this.pending||this.bytes-this.drafted<Math.max(draftMs,this.draftTook*3)*BYTES_PER_MS)return;
   const {id}=this,draft=this.draft=new AbortController(),asked=performance.now();
   this.drafted=this.bytes;
-  request(server,wav(Buffer.concat(this.frames)),AbortSignal.any([draft.signal,AbortSignal.timeout(this.options.timeoutMs??10000)]))
+  request(server,wav(joined(this.frames)),AbortSignal.any([draft.signal,AbortSignal.timeout(this.options.timeoutMs??10000)]))
    .then(text=>{if(text&&this.draft===draft&&!this.pending&&leased()){this.shown=id;onTranscript({id,text,final:false});}},()=>{})
    .finally(()=>{this.draftTook=performance.now()-asked;if(this.draft===draft)this.draft=undefined;});
  }
@@ -99,25 +99,45 @@ export class CaptionPhrases {
  }
 
  commit(silent=0){
-  const held=Buffer.concat(this.frames);
-  this.frames=[];
-  this.bytes=0;
-  this.upload(held.subarray(0,held.length-Math.min(held.length,Math.max(0,silent-KEPT_TAIL_BYTES))));
+  this.end(this.bytes-Math.min(this.bytes,Math.max(0,silent-KEPT_TAIL_BYTES)),true);
  }
 
- private upload(pcm:Buffer){
+ private end(cut:number,paused:boolean){
+  const spoken:Frame[]=[],rest:Frame[]=[];
+  let start=0;
+  for(const frame of this.frames){
+   const {pcm,at}=frame,inside=cut-start;
+   if(inside>=pcm.length)spoken.push(frame);
+   else if(inside<=0)rest.push(frame);
+   else{
+    spoken.push({pcm:pcm.subarray(0,inside),at:at-(pcm.length-inside)/BYTES_PER_MS});
+    rest.push({pcm:pcm.subarray(inside),at});
+   }
+   start+=pcm.length;
+  }
+  this.frames=paused?[]:rest;
+  this.bytes=paused?0:start-cut;
+  this.upload(spoken,paused);
+ }
+
+ private upload(frames:Frame[],paused:boolean){
   this.endDraft();
-  if(!pcm.length||this.lifetime.signal.aborted||this.retry||!this.options.leased())return;
+  const [first]=frames,last=frames.at(-1);
+  if(!last||this.lifetime.signal.aborted||this.retry||!this.options.leased())return;
   if(this.pending>=MAX_PENDING){this.fail('overloaded');return;}
   this.pending++;
+  const pcm=joined(frames);
   for(let left=pcm.length/2;left>0;left-=RATE)this.options.onSamples(Math.min(left,RATE));
-  const {id}=this;
+  const {id}=this,started=first.at-first.pcm.length/BYTES_PER_MS;
   this.id=this.next();
   const answer=this.transcribe(wav(pcm),pcm.length/2/RATE),before=this.previous;
   this.previous=(async()=>{
    try{
     const [text]=await Promise.all([answer,before]);
-    if((text||this.shown===id)&&!this.lifetime.signal.aborted&&this.options.leased())this.options.onTranscript({id,text,final:true});
+    if((text||this.shown===id)&&!this.lifetime.signal.aborted&&this.options.leased()){
+     const now=performance.now();
+     this.options.onTranscript({id,text,final:true},{startedMsAgo:now-started,endedMsAgo:now-last.at,paused});
+    }
    }catch(error){this.fail(error instanceof Refused&&error.status===429?'capacity':'unavailable');}
    finally{this.pending--;}
   })();

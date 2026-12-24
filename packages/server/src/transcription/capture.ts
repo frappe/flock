@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {AuthError} from '../auth.js';
 import {isSilence,oggOpus,opusMs,silence} from './opus.js';
 import {decodeOpus} from './pcm.js';
+import {CaptionedSources} from './captioned.js';
 
 export type CaptureOutputs={video:boolean;transcription:boolean};
 export type CaptureRecordingOptions={recording_url:string;connection:string;generation:string};
@@ -28,6 +29,7 @@ type CaptureBody={
  end_ms?:number;
  binding?:CaptureBinding|'';
  source?:string;
+ text?:string;
  speaker_id?:string;
  speaker_name?:string;
  opus?:string;
@@ -51,6 +53,7 @@ type Options={
  sources:()=>Iterable<Track>;
 };
 type OpenTrack={
+ id:string;
  abort:AbortController;
  speaker:Speaker;
  packets:Buffer[];
@@ -87,6 +90,7 @@ const CAP_MS=14_400_000;
 export class TranscriptionCapture {
  private active?:Active;
  state?:CaptureState;
+ readonly captioned=new CaptionedSources();
 
  constructor(private options:Options){}
 
@@ -142,6 +146,7 @@ export class TranscriptionCapture {
    }
   }
   run.started=performance.now()-Math.max(0,Date.now()-run.state.started_ms);
+  this.captioned.begin();
   this.publish(run.state);
   run.heartbeat=setInterval(()=>this.tick(run),1000).unref();
   run.cap=setTimeout(()=>void this.stop('capture_cap'),Math.max(0,run.state.max_ms-(Date.now()-run.state.started_ms))).unref();
@@ -162,7 +167,8 @@ export class TranscriptionCapture {
   run.stopped=performance.now();
   run.closing=(async()=>{
    for(const id of run.tracks.keys())this.detach(run,id);
-   await Promise.allSettled(run.flushes);
+   while(run.flushes.size)await Promise.allSettled(run.flushes);
+   this.captioned.end();
    clearInterval(run.heartbeat);
    try{
     const state=await this.call(run,'stop',{reason:run.lost?'source_interrupted':reason});
@@ -194,7 +200,7 @@ export class TranscriptionCapture {
     }
     continue;
    }
-   const track:OpenTrack={abort:new AbortController(),speaker,packets:[],bytes:0,length:0,start:0,next:this.offset(run),
+   const track:OpenTrack={id:source.id,abort:new AbortController(),speaker,packets:[],bytes:0,length:0,start:0,next:this.offset(run),
     tail:Promise.resolve(),pending:0,failed:false};
    run.tracks.set(source.id,track);
    const lost=()=>{
@@ -219,6 +225,7 @@ export class TranscriptionCapture {
 
  private tick(run:Active){
   this.reconcile();
+  this.captioned.tick();
   if(run.touching)return;
   run.touching=true;
   void this.call(run,'touch',{names:run.outputs?.transcription===false?[]:this.options.names()}).then(state=>{
@@ -335,12 +342,20 @@ export class TranscriptionCapture {
     await this.gap(run,start,start+ms);
     return;
    }
+   if(state.state==='capturing'&&!state.transcription_interrupted)this.captioned.source(track.id,{start:run.started+start,end:run.started+start+ms,
+    fill:text=>this.fill(run,source.source,text)});
    if(state.transcription_interrupted)await this.interruptAudio(run);
    if(state.state==='stopped'&&this.active===run&&!run.closing){
     this.publish(state);
     queueMicrotask(()=>void this.stop('source_interrupted'));
    }
   });
+ }
+
+ private fill(run:Active,source:string,text:string){
+  const task=this.call(run,'captioned',{source,text}).then(()=>{},()=>{});
+  run.flushes.add(task);
+  void task.then(()=>run.flushes.delete(task));
  }
 
  private async append(run:Active,payload:CaptureBody){
