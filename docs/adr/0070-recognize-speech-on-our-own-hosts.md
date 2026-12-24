@@ -22,6 +22,16 @@ Word errors, without fillers such as "um":
 | Video calls, five US speakers (EdAcc) | 19.0% | 16.8% |
 | Sentences read aloud in Indian accents (Common Voice) | 9.1% | 9.1% |
 
+- **Other models tried**: none was worth changing to.
+
+| Model | Errors, caption phrases | Core-seconds per second of speech, caption phrases |
+| --- | --- | --- |
+| Parakeet v3 | 11.1% | 0.09 |
+| Parakeet Ultra | 11.3% | 0.09 |
+| Parakeet Redux | 14.0% | 0.11 |
+| Parakeet 110M, English only | 14.5% | 0.02 |
+| Nemotron 3.5 streaming, which knows Hindi | 16.6% | 0.36 |
+
 - **Load**: a second of speech takes 0.06 to 0.1 core-seconds, and the process holds about 1.4 GB. Drafts double the work, and `FLOCK_CAPTION_DRAFT_MS=0` turns them off. If a shared vCPU does 40 to 50% of an M4 core's work, one carries the captions of about two or three meetings with drafts, or four or five without. Nobody has measured it on x86.
 - **Accuracy**: we have no Pathway result for the same audio, so compare the two by ear before switching.
 - **Languages**: v3 detects 25 European languages by itself. It knows no Hindi or any other Indian language, and guesses instead of refusing, so Hindi or mixed speech needs the hosted gateway.
