@@ -61,6 +61,7 @@ export class CaptionPhrases {
  private id=this.next();
  private draft?:AbortController;
  private drafted=0;
+ private shown?:string;
  private draftTook=0;
  private pending=0;
  private previous=Promise.resolve();
@@ -87,7 +88,7 @@ export class CaptionPhrases {
   const {id}=this,draft=this.draft=new AbortController(),asked=performance.now();
   this.drafted=this.bytes;
   request(server,wav(Buffer.concat(this.frames)),AbortSignal.any([draft.signal,AbortSignal.timeout(this.options.timeoutMs??10000)]))
-   .then(text=>{if(text&&this.draft===draft&&!this.pending&&leased())onTranscript({id,text,final:false});},()=>{})
+   .then(text=>{if(text&&this.draft===draft&&!this.pending&&leased()){this.shown=id;onTranscript({id,text,final:false});}},()=>{})
    .finally(()=>{this.draftTook=performance.now()-asked;if(this.draft===draft)this.draft=undefined;});
  }
 
@@ -116,7 +117,7 @@ export class CaptionPhrases {
   this.previous=(async()=>{
    try{
     const [text]=await Promise.all([answer,before]);
-    if(text&&!this.lifetime.signal.aborted&&this.options.leased())this.options.onTranscript({id,text,final:true});
+    if((text||this.shown===id)&&!this.lifetime.signal.aborted&&this.options.leased())this.options.onTranscript({id,text,final:true});
    }catch(error){this.fail(error instanceof Refused&&error.status===429?'capacity':'unavailable');}
    finally{this.pending--;}
   })();

@@ -133,9 +133,13 @@ test('drafts show an unfinished phrase, are replaced by its final text and are n
   assert.deepEqual(shown.map(({text,final})=>[text,final]),[['the mor',false],['The morning train.',true]]);
   assert.equal(shown[0].id,shown[1].id);
   assert.equal(samples,6*FRAME/2);
+  standIn.answers.push({text:''});
   phrases.append(loud);
   await until(()=>shown.length===3);
   assert.equal(shown[2].final,false);
   assert.notEqual(shown[2].id,shown[0].id);
+  phrases.commit(0);
+  await until(()=>shown.length===4);
+  assert.deepEqual(shown[3],{id:shown[2].id,text:'',final:true});
  }finally{phrases.close();await standIn.close();}
 });

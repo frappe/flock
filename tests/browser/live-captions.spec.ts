@@ -205,6 +205,25 @@ test('phrase captions arrive as finals without a realtime session',async({browse
  }finally{await f.close();}
 });
 
+for(const mode of ['live','phrases'])test(`words spoken just before muting are still captioned in ${mode} mode`,async({browser})=>{
+ const f=await fixture(browser,mode);
+ try{
+  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  await play(b);
+  await b.waitForTimeout(1500);
+  await b.evaluate(()=>(window as any).finch.setMuted('mic',true));
+  await expect.poll(async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text),{timeout:4500,intervals:[50]})
+   .toEqual(['The morning train leaves at seven.']);
+  await expect.poll(async()=>Object.keys((await state(a)).sources),{timeout:7000,intervals:[100]}).toEqual([]);
+  expect((await state(a)).items).toHaveLength(1);
+  await b.evaluate(()=>(window as any).finch.setMuted('mic',false));
+  await expect.poll(async()=>Object.values((await state(a)).sources),{timeout:7000,intervals:[50]}).toEqual(['ready']);
+ }finally{await f.close();}
+});
+
 test('capacity and disconnect report status without interrupting media, then processing reconnects',async({browser})=>{
  const f=await fixture(browser);
  try{

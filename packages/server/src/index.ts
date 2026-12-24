@@ -131,6 +131,7 @@ type WorkerObservation = WorkerSnapshotRow & {
   endpointConsumers: number | null;
 };
 const MAX_PENDING_SESSIONS=1024;
+const CAPTION_LINGER_MS=5000;
 type PendingAuthorityRow = {
   id: string;
   payload: {
@@ -1005,6 +1006,7 @@ export async function start(
     if(next)next();
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
+  const mutedAt=new WeakMap<mediasoup.types.Producer,number>();
   const createRoom=(grant:Grant,routerCaps:mediasoup.types.RtpCapabilities):Room=>{
     const {project,session,room:roomId}=grant;
     const peers=new Set<Peer>();
@@ -1012,11 +1014,12 @@ export async function start(
     const producersById=new Map<string,{peer:Peer;producer:mediasoup.types.Producer}>();
     const find=(connection:string)=>peersByConnection.get(connection);
     const run=processing?.room({project,room:roomId,session});
-    const sources=function*(){
+    const audible=(producer:mediasoup.types.Producer,lingerMs:number)=>!producer.closed&&(!producer.paused||performance.now()-(mutedAt.get(producer)??-Infinity)<lingerMs);
+    const sources=function*(lingerMs=0){
         for(const owner of peers)for(const producer of owner.producers.values()){
-          if(producer.kind!=='audio'||producer.closed||producer.paused)continue;
+          if(producer.kind!=='audio'||!audible(producer,lingerMs))continue;
           yield {id:producer.id,owner,producer,speaker:()=>{
-            if(!peers.has(owner)||owner.captionRevoked||!dailyEligible(owner)||producer.closed||producer.paused||!owner.grant.actions.includes('publish_audio'))return;
+            if(!peers.has(owner)||owner.captionRevoked||!dailyEligible(owner)||!audible(producer,lingerMs)||!owner.grant.actions.includes('publish_audio'))return;
             const {connection,subject,display_name}=owner.grant;
             return {connection,subject,displayName:display_name??subject};
           }};
@@ -1078,7 +1081,7 @@ export async function start(
         }
       },
       sources:function*(){
-        const all=[...sources()];
+        const all=[...sources(CAPTION_LINGER_MS)];
         if(all.length<=captionMaxSpeakers){yield* all;return;}
         const activeIds=fresh.audio.rankActive(all.map(s=>s.id),performance.now());
         for(const item of selectCaptionSources(all.map(s=>({producerId:s.id,source:s})),activeIds,fresh.captionLastActive,captionMaxSpeakers))yield item.source;
@@ -1740,6 +1743,7 @@ export async function start(
                   const publisher = peer;
                   watchLoss(p, String(p.appData.source), (event, fields) => connectionLog(event, publisher, undefined, fields));
                   const publicationRoom=room;
+                  if(p.kind==='audio')p.observer.on('pause',()=>{mutedAt.set(p,performance.now());});
                   p.observer.on('close',()=>{if(p.kind==='audio'){publicationRoom.captions.reconcile();publicationRoom.transcription.reconcile();}publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
                   if(p.kind==='audio'){
                     room.captions.reconcile();room.transcription.reconcile();
