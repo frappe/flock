@@ -205,6 +205,33 @@ test('phrase captions arrive as finals without a realtime session',async({browse
  }finally{await f.close();}
 });
 
+test('a captioned phrase fills the transcript of the audio it came from',async({browser})=>{
+ const f=await fixture(browser,'phrases');
+ try{
+  const calls:{action:string;body:any;state?:string}[]=[],call=f.store.call.bind(f.store);
+  f.store.call=async(action:string,body:any)=>{
+   const result:any=await call(action,body);
+   if(action.startsWith('transcription-'))calls.push({action,body,state:result?.state});
+   return result;
+  };
+  const a=await f.join('Ada','host',['publish_audio','subscribe','use_captions','capture_transcription']),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  await a.evaluate(()=>(window as any).finch.toggleTranscription(true));
+  await play(b);
+  const filled=()=>calls.find(({action})=>action==='transcription-captioned');
+  await expect.poll(async()=>(await state(a)).items.length,{timeout:15000,intervals:[50]}).toBe(1);
+  await b.waitForTimeout(2500);
+  await play(b);
+  await expect.poll(()=>filled()?.body.text,{timeout:20000,intervals:[50]}).toBe('The morning train leaves at seven.');
+  const stored=calls.find(({action,body})=>action==='transcription-append'&&body.source===filled()!.body.source)!;
+  expect(stored.body.speaker_name).toBe('Bilal Example');
+  expect(filled()!.state).toBe('capturing');
+  await a.evaluate(()=>(window as any).finch.toggleTranscription(false));
+ }finally{await f.close();}
+});
+
 for(const mode of ['live','phrases'])test(`words spoken just before muting are still captioned in ${mode} mode`,async({browser})=>{
  const f=await fixture(browser,mode);
  try{
