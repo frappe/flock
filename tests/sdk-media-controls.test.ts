@@ -135,7 +135,7 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
   const applied: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}> = []; let rejectMode = false;
   const svcProducer = {kind: 'video', rtpParameters: {encodings: [{scalabilityMode: 'L3T3_KEY'}]}, rtpSender: {getParameters: () => ({encodings: [{active: true, scalabilityMode: 'L3T3_KEY'}]}), setParameters: async (p: {encodings: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}>}) => { if (rejectMode && p.encodings[0]!.scalabilityMode !== 'L3T3_KEY') throw new Error('mode rejected'); applied.push({...p.encodings[0]!}); }}};
   await applySvcSenderDemand(svcProducer as never, 0); rejectMode = true; await applySvcSenderDemand(svcProducer as never, 1);
-  assert.deepEqual(applied, [{active: true, scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000}, {active: true, scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 500_000}]);
+  assert.deepEqual(applied, [{active: true, scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000}, {active: true, scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 400_000}]);
   const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!, prevMs = Object.getOwnPropertyDescriptor(globalThis, 'MediaStream');
   let gumCalls = 0, prodSeq = 0, failProduce = false, holdProduce: (() => void) | undefined;
   const gumConstraints: MediaStreamConstraints[] = [], produced: Array<{codec?: {mimeType?: string}; encodings?: unknown[]; contentHint: string}> = [], closedProducers: string[] = [], degradationPrefs: Array<string | undefined> = [], roomCodecEvents: Array<readonly string[]> = [];

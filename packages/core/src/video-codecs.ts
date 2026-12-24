@@ -8,7 +8,7 @@ const SVC_VIDEO_CODEC = /^video\/(vp9|av1)$/i;
 const PREFERENCE_MIME: Record<Exclude<VideoCodecPreference, 'auto'>, string> = {vp9: 'video/VP9', av1: 'video/AV1', h264: 'video/H264', vp8: 'video/VP8'};
 const SVC_TARGETS = [
   {scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000},
-  {scalabilityMode: 'L2T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 500_000},
+  {scalabilityMode: 'L2T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 400_000},
   {scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 1, maxBitrate: 1_500_000},
 ] as const;
 function findSendCodec(sendCaps: types.RtpCapabilities | undefined, mimeType: string): types.RtpCodecCapability | undefined {
