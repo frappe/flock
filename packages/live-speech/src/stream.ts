@@ -11,7 +11,7 @@ type Send=(event:WorkerEvent)=>boolean;
 export type Speech={server:CaptionServer;health:CaptionHealth;warm:WarmSocket;disconnected:(connectedMs:number)=>void};
 
 export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
-const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:2000;})();
+const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:3000;})();
 const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 
 export class LiveSpeechStream {

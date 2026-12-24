@@ -26,7 +26,7 @@ async function fixture(run:(f:{standIn:StandIn;connection:CaptionConnection;text
   server:server(standIn),hints:()=>({names:['Ada'],title:'',vocabulary_version:'frappe-v1'}),
   onTranscript:text=>texts.push(text),onSamples:count=>{samples+=count;},
   onFailure:status=>failures.push(status),onRecovery:()=>recovered.push(connection.connected),onDisconnect:ms=>connected.push(ms),leased:()=>leased,
-  retryMs:()=>40,idleMs:80,maxQueuedBytes,
+  retryMs:()=>40,idleMs:80,paddingMs:0,maxQueuedBytes,
  });
  try{await run({standIn,connection,texts,failures,connected,recovered,samples:()=>samples,lease:held=>{leased=held;}});}
  finally{connection.close();await standIn.close();}
@@ -52,6 +52,25 @@ test('a connection opens on speech, keeps the opening audio and closes once idle
  assert.equal(new Set(f.texts.filter(text=>text.final).map(text=>text.id)).size,2);
  assert.deepEqual(f.failures,[]);
 }));
+
+test('a session outlasts its last utterance by no more than that utterance',async()=>{
+ const standIn=await captionStandIn(),connected:number[]=[];
+ const connection=new CaptionConnection({server:server(standIn),hints:()=>({names:[],title:'',vocabulary_version:'frappe-v1'}),
+  onTranscript:()=>{},onSamples:()=>{},onFailure:()=>{},onRecovery:()=>{},onDisconnect:ms=>connected.push(ms),leased:()=>true,
+  retryMs:()=>40,idleMs:600,paddingMs:200});
+ const say=async(chunks:number)=>{
+  const session=connected.length;
+  for(let i=0;i<chunks;i++)connection.append(chunk);
+  connection.commit();
+  await until(()=>connected.length===session+1);
+  return connected[session];
+ };
+ try{
+  const short=await say(2),middle=await say(5),long=await say(20);
+  assert.ok(middle-short>200&&middle-short<450,`${short} ${middle}`);
+  assert.ok(long-short>500&&long-short<800,`${short} ${long}`);
+ }finally{connection.close();await standIn.close();}
+});
 
 test('speech keeps an idle connection open',async()=>fixture(async f=>{
  for(let i=0;i<4;i++){
