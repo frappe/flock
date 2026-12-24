@@ -62,7 +62,6 @@
     },
     "packages/live-speech": {
       "entry": [
-        "src/index.ts",
         "src/detect.ts"
       ],
       "project": [
