@@ -3,7 +3,7 @@ import {test,expect,type Browser,type Page} from '@playwright/test';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {networkInterfaces,tmpdir} from 'node:os';
 import {start} from '../../packages/server/src/index.js';
@@ -27,12 +27,10 @@ async function fixture(browser:Browser){
  const workerKey=resolve(workerKeys,pool);
  mkdirSync(workerKeys,{recursive:true,mode:0o700});
  writeFileSync(workerKey,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'});
- const decoder=resolve('.dev/captions/bin/ffmpeg');
  let worker:ChildProcess|undefined;
  async function startWorker(){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
-    FFMPEG_PATH:existsSync(decoder)?decoder:process.env.FFMPEG_PATH,
     FLOCK_PROCESSING_KEY_FILE:workerKey,
     FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],

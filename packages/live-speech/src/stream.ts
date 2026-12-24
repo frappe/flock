@@ -50,7 +50,7 @@ export class LiveSpeechStream {
    this.tap=await AudioTap.open(this.payloadType,()=>{
     this.report('unavailable');
     this.transport.abort();
-   },this.lifetime.signal,{lowLatency:true});
+   },this.lifetime.signal);
    if(this.lifetime.signal.aborted){await this.tap.close();return;}
    this.send({type:'receive',stream:this.stream});
    void this.listen();

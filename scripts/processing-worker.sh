@@ -24,7 +24,7 @@ case "${1:-status}" in
       --property=Restart=on-failure --property=RestartSec=1s --property=KillMode=control-group \
       env "PATH=$PATH" "FLOCK_PROCESSING_POOL=$profile" "CONTROL_URL=$control" \
       "FLOCK_PROCESSING_KEY_FILE=$data/processing-workers/$profile" "STT_URL=$STT_URL" \
-      "STT_API_KEY_FILE=$STT_API_KEY_FILE" "STT_MODEL=${STT_MODEL:-}" "STT_LANGUAGE=${STT_LANGUAGE:-}" "FFMPEG_PATH=${FFMPEG_PATH:-$PWD/.dev/captions/bin/ffmpeg}" \
+      "STT_API_KEY_FILE=$STT_API_KEY_FILE" "STT_MODEL=${STT_MODEL:-}" "STT_LANGUAGE=${STT_LANGUAGE:-}" \
       "$(command -v node)" "$PWD/packages/live-speech/dist/index.js"
     ;;
   stop) systemctl --user stop "$unit" ;;

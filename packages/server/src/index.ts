@@ -1,6 +1,5 @@
 import {AdmissionPacer} from './admission-pacer.js';
-import {openCaptureDecoder} from './transcription/decoder.js';
-import {opusEncoder} from './transcription/opus.js';
+import {rtpTimeline} from './transcription/rtp-timeline.js';
 import {RtpTap} from './captions/rtp-tap.js';
 import {acceptRecorder,type RecorderHandle} from './recording/receiver.js';
 import {TranscriptionCapture} from './transcription/capture.js';
@@ -21,9 +20,7 @@ import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer} from "./udp.js";
-import { existsSync } from "node:fs";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
 import {CloseCauses, MediaGapDetector, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
 import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
@@ -281,9 +278,6 @@ export async function start(
   let meter:Awaited<ReturnType<typeof metering>>;
   try{meter=await metering(store,String(options.port??process.env.SERVER_PORT??7880));}
   catch(error){loopDelay.disable();await processing?.close();await stopWebhooks();throw error;}
-  const localDecoder=resolve(repoRoot,'.dev/captions/bin/ffmpeg');
-  const captureDecoder=process.env.FFMPEG_PATH??(existsSync(localDecoder)?localDecoder:'ffmpeg');
-  const captureEncoder=opusEncoder(captureDecoder);
   const captureGateway=generation.replaceAll('-','');
   let lagWindow = { p50: 0, p99: 0, max: 0, lifetimeMax: 0 };
   const sampleLagWindow = () => {
@@ -1044,7 +1038,6 @@ export async function start(
         const prepared=prepareBroadcast({event:'transcription',data:state});
         for(const p of peers)if(dailyEligible(p))sendBroadcast(p.ws,prepared);
       },
-      encode:captureEncoder,
       names:()=>{
         const unique=new Set<string>();
         for(const p of peers)if(dailyEligible(p))unique.add(p.grant.display_name??p.grant.subject);
@@ -1054,30 +1047,11 @@ export async function start(
         for(const source of sources())yield {id:source.id,speaker:()=>{
           const speaker=source.speaker();
           return speaker&&{...speaker,generation:source.owner.shard.generation};
-        },tap:async(frame,lost,signal,gap)=>{
-          let decoder:Awaited<ReturnType<typeof openCaptureDecoder>>|undefined,firstPacket:number|undefined;
-          let lastSequence:number|undefined,lastTimestamp=0,lastArrival=0;
-          const tap=await RtpTap.open(source.owner.shard.router,source.producer,packet=>{
-            if(!source.speaker()||!decoder)return;
-            const arrival=performance.now(),sequence=packet.readUInt16BE(2),timestamp=packet.readUInt32BE(4);
-            firstPacket??=arrival;
-            if(lastSequence!==undefined){
-              const step=(sequence-lastSequence+65536)%65536;
-              if(step===0||step>=32768)return;
-              if(step>1){
-                const delta=((timestamp-lastTimestamp)>>>0)/48;
-                if(delta<=2000)gap(lastArrival,lastArrival+delta);
-                else gap(lastArrival,arrival);
-              }
-            }
-            lastSequence=sequence;lastTimestamp=timestamp;lastArrival=arrival;
-            decoder.packet(packet);
-          },signal,'capture');
-          try{
-            decoder=await openCaptureDecoder(tap.payloadType,captureDecoder,pcm=>frame(pcm,firstPacket),lost,signal);
-            await tap.resume();
-            return ()=>{tap.close();decoder?.close();};
-          }catch(error){tap.close();decoder?.close();throw error;}
+        },tap:async(packet,signal,gap)=>{
+          const read=rtpTimeline(packet,gap);
+          const tap=await RtpTap.open(source.owner.shard.router,source.producer,rtp=>{if(source.speaker())read(rtp);},signal,'capture');
+          try{await tap.resume();}catch(error){tap.close();throw error;}
+          return ()=>tap.close();
         }};
       },
     });
@@ -2148,11 +2122,6 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  if (process.argv[2] === '--decoder-worker') {
-    const {runDecoderWorker} = await import('./transcription/decoder-worker.js');
-    await runDecoderWorker(process.argv[3], process.argv[4]);
-    process.exit(0);
-  }
   const startOptions: StartOptions = {};
   if (process.argv.includes('--fixture-ports')) {
     startOptions.rtcPort = Number(process.env.RTC_PORT);

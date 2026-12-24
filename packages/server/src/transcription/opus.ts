@@ -1,27 +1,62 @@
-import {spawn} from 'node:child_process';
+import {opusSamples} from '@flock/processing-protocol';
 
-const TIMEOUT_MS=10_000;
-const MAX_OUTPUT_BYTES=1024**2;
+const SAMPLES_PER_MS=48;
+const SERIAL=1;
+const MAX_PAGE_SEGMENTS=255;
+const CRC=Uint32Array.from({length:256},(_,byte)=>{
+ let value=byte<<24;
+ for(let bit=0;bit<8;bit++)value=value<0?(value<<1)^0x04c11db7:value<<1;
+ return value>>>0;
+});
 
-export function opusEncoder(ffmpeg:string){
- return (pcm:Buffer)=>new Promise<Buffer>((resolve,reject)=>{
-  const child=spawn(ffmpeg,['-nostdin','-v','error','-f','s16le','-ar','24000','-ac','1','-i','pipe:0',
-   '-c:a','libopus','-b:a','32k','-application','voip','-f','ogg','pipe:1'],{stdio:['pipe','pipe','ignore']});
-  const chunks:Buffer[]=[];
-  let bytes=0;
-  const timeout=setTimeout(()=>child.kill('SIGKILL'),TIMEOUT_MS);
-  child.stdout.on('data',(chunk:Buffer)=>{
-   bytes+=chunk.length;
-   if(bytes>MAX_OUTPUT_BYTES)child.kill('SIGKILL');
-   else chunks.push(chunk);
-  });
-  child.once('error',error=>{clearTimeout(timeout);reject(error);});
-  child.once('close',code=>{
-   clearTimeout(timeout);
-   if(code===0&&bytes>0&&bytes<=MAX_OUTPUT_BYTES)resolve(Buffer.concat(chunks));
-   else reject(Error('Opus encoding failed'));
-  });
-  child.stdin.on('error',()=>{});
-  child.stdin.end(pcm);
- });
+function page(sequence:number,granule:number,flags:number,packets:readonly Buffer[]):Buffer{
+ const lacing:number[]=[];
+ for(const {length} of packets){
+  for(let left=length;left>=255;left-=255)lacing.push(255);
+  lacing.push(length%255);
+ }
+ const header=Buffer.alloc(27+lacing.length);
+ header.write('OggS');
+ header[5]=flags;
+ header.writeBigUInt64LE(BigInt(granule),6);
+ header.writeUInt32LE(SERIAL,14);
+ header.writeUInt32LE(sequence,18);
+ header[26]=lacing.length;
+ header.set(lacing,27);
+ const data=Buffer.concat([header,...packets]);
+ let crc=0;
+ for(const byte of data)crc=((crc<<8)^CRC[(crc>>>24)^byte])>>>0;
+ data.writeUInt32LE(crc,22);
+ return data;
+}
+
+export function oggOpus(packets:readonly Buffer[]):Buffer{
+ const head=Buffer.alloc(19);
+ head.write('OpusHead');
+ head[8]=1;
+ head[9]=packets.some(packet=>packet[0]&4)?2:1;
+ head.writeUInt32LE(48000,12);
+ const tags=Buffer.alloc(21);
+ tags.write('OpusTags');
+ tags.writeUInt32LE(5,8);
+ tags.write('flock',12);
+ const pages=[page(0,0,2,[head]),page(1,0,0,[tags])];
+ let batch:Buffer[]=[],segments=0,granule=0;
+ for(const [index,packet] of packets.entries()){
+  const size=Math.floor(packet.length/255)+1;
+  if(segments+size>MAX_PAGE_SEGMENTS){pages.push(page(pages.length,granule,0,batch));batch=[];segments=0;}
+  batch.push(packet);
+  segments+=size;
+  granule+=opusSamples(packet);
+  if(index===packets.length-1)pages.push(page(pages.length,granule,4,batch));
+ }
+ return Buffer.concat(pages);
+}
+
+export const opusMs=(packet:Buffer)=>opusSamples(packet)/SAMPLES_PER_MS;
+export const isSilence=(packet:Buffer)=>packet.length<=2;
+
+export function silence(like:Buffer,ms:number):Buffer[]{
+ const packet=Buffer.from([like[0]&252]);
+ return Array.from({length:Math.max(0,Math.floor(ms/opusMs(packet)))},()=>packet);
 }

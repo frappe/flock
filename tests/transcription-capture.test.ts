@@ -1,10 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {AuthError} from '../packages/server/src/auth.js';
 import {TranscriptionCapture} from '../packages/server/src/transcription/capture.js';
+import {rtpTimeline} from '../packages/server/src/transcription/rtp-timeline.js';
+
+type Write=(opus:Buffer,at:number)=>void;
+const PACKET=Buffer.concat([Buffer.from([0x78]),Buffer.alloc(60,1)]);
+const PACKET_MS=20;
+const speak=(write:Write,ms=PACKET_MS,at=performance.now())=>{
+ for(let sent=0;sent<ms;sent+=PACKET_MS)write(PACKET,at+sent);
+};
+const oggPackets=(ogg:Buffer)=>{
+ const packets:Buffer[]=[];
+ let parts:Buffer[]=[];
+ for(let at=0;at<ogg.length;){
+  const lacing=ogg.subarray(at+27,at+27+ogg[at+26]);
+  at+=27+lacing.length;
+  for(const size of lacing){
+   parts.push(ogg.subarray(at,at+size));
+   at+=size;
+   if(size<255){packets.push(Buffer.concat(parts));parts=[];}
+  }
+ }
+ return packets.slice(2);
+};
 
 test('capture control refuses participants and encryption and preserves committed audio on stop',async()=>{
  const actions:string[]=[];
- let write:((pcm:Buffer)=>void)|undefined;
+ let write:Write|undefined;
  const capture=new TranscriptionCapture({
   call:async (action,body)=>{
    actions.push(action);
@@ -22,7 +45,7 @@ test('capture control refuses participants and encryption and preserves committe
  const started=await capture.toggle(true,{role:'cohost',encrypted:false,title:'Meeting'});
  assert.equal(started?.state,'capturing');
  await assert.rejects(capture.toggle(true,{role:'host',encrypted:false,title:''}),{code:'capture_busy'});
- write!(Buffer.alloc(4800,1));
+ speak(write!);
  await capture.toggle(false,{role:'host',encrypted:false,title:''});
  assert.deepEqual(actions,['start','append','stop']);
  assert.equal(capture.state?.state,'stopped');
@@ -31,7 +54,7 @@ test('capture control refuses participants and encryption and preserves committe
 test('a stopping capture keeps its lease until the last audio is stored',async t=>{
  t.mock.timers.enable({apis:['setInterval']});
  const actions:string[]=[],stopping:string[]=[];
- let write:((pcm:Buffer)=>void)|undefined,store:(()=>void)|undefined;
+ let write:Write|undefined,store:(()=>void)|undefined;
  const capture=new TranscriptionCapture({
   call:async(action,body)=>{
    actions.push(action);
@@ -43,7 +66,7 @@ test('a stopping capture keeps its lease until the last audio is stored',async t
   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
  });
  await capture.toggle(true,{role:'host',encrypted:false,title:''});
- write!(Buffer.alloc(4800,1));
+ speak(write!);
  const stopped=capture.stop('host_stop');
  await new Promise(resolve=>setImmediate(resolve));
  t.mock.timers.tick(1000);
@@ -59,7 +82,7 @@ test('a stopping capture keeps its lease until the last audio is stored',async t
 test('a renewal told to stop stores the last audio before the stop',async t=>{
  t.mock.timers.enable({apis:['setInterval']});
  const actions:string[]=[];
- let write:((pcm:Buffer)=>void)|undefined;
+ let write:Write|undefined;
  const capture=new TranscriptionCapture({
   call:async(action,body)=>{
    actions.push(action);
@@ -70,7 +93,7 @@ test('a renewal told to stop stores the last audio before the stop',async t=>{
   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
  });
  await capture.toggle(true,{role:'host',encrypted:false,title:''});
- write!(Buffer.alloc(4800,1));
+ speak(write!);
  t.mock.timers.tick(1000);
  await new Promise(resolve=>setImmediate(resolve));
  await capture.stop('host_stop');
@@ -80,7 +103,7 @@ test('a renewal told to stop stores the last audio before the stop',async t=>{
 test('a stop reports final audio that could not be stored',async()=>{
  for(const video of [false,true])for(const reachable of video?[true,false]:[true]){
   const calls:string[]=[],states:string[]=[];
-  let write:((pcm:Buffer)=>void)|undefined;
+  let write:Write|undefined;
   const capture=new TranscriptionCapture({
    call:async(action,body)=>{
     calls.push(action+(body.reason?':'+body.reason:''));
@@ -91,7 +114,7 @@ test('a stop reports final audio that could not be stored',async()=>{
    sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
   });
   await capture.toggle(true,{role:'host',encrypted:false,title:''},{video,transcription:true});
-  write!(Buffer.alloc(4800,1));
+  speak(write!);
   await capture.stop('host_stop');
   assert.deepEqual(calls,['start','append','append',...(video?['audio-interrupted']:[]),
    video&&reachable?'stop:host_stop':'stop:source_interrupted']);
@@ -121,58 +144,115 @@ test('last leave closes the run and a new host start creates a different capture
  assert.deepEqual(states,['capturing','stopped','capturing','stopped']);
 });
 
-test('segments go as Opus only where control decodes it, and as raw PCM when encoding fails',async()=>{
- for(const [advertised,encodes,expected] of [[true,true,'opus'],[false,true,'pcm'],[true,false,'pcm']] as const){
-  const appends:Record<string,unknown>[]=[];
-  const published:Record<string,unknown>[]=[];
-  let write:((pcm:Buffer)=>void)|undefined;
-  const capture=new TranscriptionCapture({
-   call:async (action,body)=>{
-    if(action==='append')appends.push(body);
-    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000,
-     ...(action==='start'&&advertised&&{audio:'opus'})};
-   },
-   changed:state=>published.push(state),
-   names:()=>['Ada'],
-   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
-   encode:async pcm=>{if(!encodes)throw Error('no encoder');return Buffer.from([pcm.length%256,1,2,3]);},
-  });
-  await capture.toggle(true,{role:'host',encrypted:false,title:'Meeting'});
-  write!(Buffer.alloc(4800,1));
-  await capture.toggle(false,{role:'host',encrypted:false,title:''});
-  const [segment]=appends;
-  if(expected==='opus'){
-   assert.equal(segment.opus,Buffer.from([4800%256,1,2,3]).toString('hex'));
-   assert.equal(segment.samples,2400);
-   assert.equal(segment.pcm,undefined);
-  }else{
-   assert.equal(segment.pcm,Buffer.alloc(4800,1).toString('hex'));
-   assert.equal(segment.opus,undefined);
-  }
-  assert.ok(published.every(state=>!('audio' in state)),'the codec offer stays between gateway and control');
- }
-});
-
-test('the Opus encoder compresses a segment with the local ffmpeg',async t=>{
- const {existsSync}=await import('node:fs');
- const ffmpeg=new URL('../.dev/captions/bin/ffmpeg',import.meta.url).pathname;
- if(!existsSync(ffmpeg)){t.skip('no local ffmpeg');return;}
- const {opusEncoder}=await import('../packages/server/src/transcription/opus.js');
- const pcm=Buffer.alloc(480_000);
- for(let i=0;i<pcm.length/2;i++)pcm.writeInt16LE(Math.round(8000*Math.sin(i/10)),2*i);
- const opus=await opusEncoder(ffmpeg)(pcm);
- assert.equal(opus.subarray(0,4).toString(),'OggS');
- assert.ok(opus.length<pcm.length/8,`${opus.length} bytes is not compressed`);
-});
-
-test('openCaptureDecoder forks the built server decoder worker and receives ready',async t=>{
+const ffmpeg=async()=>{
  const {existsSync}=await import('node:fs');
  const {spawnSync}=await import('node:child_process');
  const local=new URL('../.dev/captions/bin/ffmpeg',import.meta.url).pathname;
- const ffmpeg=existsSync(local)?local:'ffmpeg';
- if(ffmpeg==='ffmpeg'&&spawnSync('ffmpeg',['-version'],{stdio:'ignore'}).status!==0){t.skip('no ffmpeg');return;}
- const {openCaptureDecoder}=await import('../packages/server/src/transcription/decoder.js');
- const abort=new AbortController();
- const decoder=await openCaptureDecoder(111,ffmpeg,()=>{},()=>{},abort.signal);
- decoder.close();
+ const path=process.env.FFMPEG_PATH??(existsSync(local)?local:'ffmpeg');
+ return spawnSync(path,['-version'],{stdio:'ignore'}).status===0?path:undefined;
+};
+
+async function captured(opus:boolean,feed:(write:Write,started:number)=>void,append?:()=>void){
+ const sources:Record<string,unknown>[]=[],gaps:Record<string,unknown>[]=[],published:Record<string,unknown>[]=[];
+ let write:Write|undefined;
+ const capture=new TranscriptionCapture({
+  call:async(action,body)=>{
+   if(action==='append'){append?.();sources.push(body);}
+   if(action==='gap')gaps.push(body);
+   return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000,
+    ...(action==='start'&&opus&&{audio:'opus'})};
+  },
+  changed:state=>published.push(state),names:()=>['Ada'],
+  sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async packet=>{write=packet;return ()=>{};}}],
+ });
+ await capture.toggle(true,{role:'host',encrypted:false,title:'Meeting'});
+ feed(write!,performance.now());
+ await capture.stop('host_stop');
+ assert.ok(published.every(state=>!('audio' in state)),'the codec offer stays between gateway and control');
+ return {sources,gaps,reason:capture.state};
+}
+
+test('a source is the received Opus where control decodes it, and PCM elsewhere',async()=>{
+ const [opus]=(await captured(true,write=>speak(write,100))).sources;
+ assert.equal(opus.samples,2400);
+ assert.equal(opus.pcm,undefined);
+ assert.deepEqual(oggPackets(Buffer.from(String(opus.opus),'hex')),Array.from({length:5},()=>PACKET));
+ const [pcm]=(await captured(false,write=>speak(write,100))).sources;
+ assert.equal(String(pcm.pcm).length,2*4800);
+ assert.equal(pcm.opus,undefined);
+});
+
+test('sources keep the time things were said, across short and long silences',async()=>{
+ const silent=PACKET.subarray(0,1);
+ const {sources}=await captured(true,(write,at)=>{
+  speak(write,1000,at);
+  write(silent,at+1000);
+  write(silent,at+1400);
+  speak(write,1000,at+1800);
+  for(let ms=2800;ms<600_000;ms+=400)write(silent,at+ms);
+  speak(write,1000,at+600_000);
+ });
+ assert.equal(sources.length,2);
+ const [first,second]=sources;
+ assert.equal(first.samples,2800*24);
+ assert.equal(oggPackets(Buffer.from(String(first.opus),'hex')).filter(packet=>packet.length===1).length,40);
+ assert.equal(second.samples,1000*24);
+ const apart=Number(second.start_ms)-Number(first.start_ms);
+ assert.ok(Math.abs(apart-600_000)<=1,`${apart} ms apart`);
+});
+
+test('silence is never sent, and long speech is cut every ten seconds',async()=>{
+ assert.deepEqual((await captured(true,(write,at)=>{for(let ms=0;ms<60_000;ms+=400)write(PACKET.subarray(0,1),at+ms);})).sources,[]);
+ const {sources}=await captured(true,(write,at)=>speak(write,20_000,at));
+ assert.deepEqual(sources.map(source=>source.samples),[240_000,240_000]);
+ assert.equal(Number(sources[1].start_ms)-Number(sources[0].start_ms),10_000);
+});
+
+test('audio control cannot read becomes a gap without ending the capture',async()=>{
+ let refused=false;
+ const {sources,gaps,reason}=await captured(true,(write,at)=>speak(write,20_000,at),()=>{
+  if(!refused){refused=true;throw new AuthError('invalid_capture_request','unreadable');}
+ });
+ assert.equal(sources.length,1);
+ assert.equal(gaps.length,1);
+ assert.equal(Number(gaps[0].end_ms)-Number(gaps[0].start_ms),10_000);
+ assert.equal(reason?.state,'stopped');
+});
+
+test('the RTP timeline follows media time, reports lost packets and drops late ones',()=>{
+ const heard:number[]=[],gaps:[number,number][]=[];
+ const read=rtpTimeline((_,at)=>heard.push(at),(start,end)=>gaps.push([start,end]));
+ const packet=(sequence:number,ms:number)=>{
+  const header=Buffer.alloc(12);
+  header[0]=0x80;
+  header.writeUInt16BE(sequence&65535,2);
+  header.writeUInt32BE((4294960000+ms*48)%4294967296,4);
+  return Buffer.concat([header,PACKET]);
+ };
+ read(packet(65534,0),1000);
+ read(packet(65535,20),1090);
+ read(packet(65534,0),1095);
+ read(packet(2,80),1100);
+ read(packet(3,480),1480);
+ read(packet(4,500),9000);
+ assert.deepEqual(heard,[1000,1020,1080,1480,9000]);
+ assert.deepEqual(gaps,[[1090,1150]]);
+});
+
+test('Ogg Opus made from received packets decodes to the stated length',async t=>{
+ const path=await ffmpeg();
+ if(!path){t.skip('no ffmpeg');return;}
+ const {spawnSync}=await import('node:child_process');
+ const {oggOpus,opusMs,silence}=await import('../packages/server/src/transcription/opus.js');
+ for(const [frame,bitrate,application,channels] of [['40','32k','voip','1'],['20','16k','voip','1'],['60','24k','voip','1'],['20','96k','audio','2'],['10','510k','audio','2']]){
+  const encoded=spawnSync(path,['-v','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=3','-ac',channels,'-c:a','libopus',
+   '-b:a',bitrate,'-application',application,'-frame_duration',frame,'-f','ogg','pipe:1'],{maxBuffer:1024**2}).stdout;
+  const packets=oggPackets(encoded);
+  const spoken=[...packets.slice(0,20),...silence(packets[19],1000),...packets.slice(20)];
+  const ms=spoken.reduce((total,packet)=>total+opusMs(packet),0);
+  const ogg=oggOpus(spoken);
+  const decoded:{stdout:Buffer;stderr:Buffer}=spawnSync(path,['-v','error','-f','ogg','-i','pipe:0','-f','s16le','-ar','24000','-ac','1','pipe:1'],{input:ogg,maxBuffer:1024**2});
+  assert.equal(decoded.stderr.toString(),'');
+  assert.ok(Math.abs(decoded.stdout.length/48-ms)<=20,`${decoded.stdout.length/48} ms decoded of ${ms}`);
+ }
 });

@@ -48,15 +48,6 @@ try {
       process.exit(1);
     }
   }
-  await compile(
-    process.env.CC || 'cc',
-    [
-      '-O2', '-Wall', '-Wextra', '-Werror',
-      'packages/live-speech/native/pdeathsig-exec.c',
-      '-o', 'packages/live-speech/dist/pdeathsig-exec',
-    ],
-    'cc pdeathsig-exec',
-  );
   const copy = spawn(process.execPath, [resolve(root, 'scripts/copy-ui-css.mjs')], {cwd: root, stdio: 'inherit'});
   copy.on('error', error => { console.error(error); process.exit(1); });
   copy.on('close', code => process.exit(code ?? 1));

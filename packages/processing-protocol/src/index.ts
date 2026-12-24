@@ -1,3 +1,4 @@
+export {opusSamples,rtpPayload} from './opus.js';
 export type CaptionText = {id:string; text:string; final:boolean};
 export const captionStatuses = ['connecting','ready','unavailable','capacity','overloaded','expired','closed'] as const;
 export type CaptionStatus = typeof captionStatuses[number];
