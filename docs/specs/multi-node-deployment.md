@@ -84,13 +84,15 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 6. Give each node a DNS name under `flock.frappe.cloud` and its own certificate.
 7. Test with a separate project: a call with captions, a transcript and a recording, then a drain and a killed node.
 
-Start with these sizes. They cost $130 a month at [Frappe Cloud's prices](https://docs.frappe.io/cloud/new/servers/price-comparison) of November 2026, against $220 for the first guess of 4 vCPU and 16 GB for each Media Node and 1 vCPU and 4 GB for Tern. Tax, public IPv4 and transfer are extra.
+Start with these sizes. They cost $125 a month at [Frappe Cloud's prices](https://docs.frappe.io/cloud/new/servers/price-comparison) of November 2026, against $220 for the first guess of 4 vCPU and 16 GB for each Media Node and 1 vCPU and 4 GB for Tern. Tax, public IPv4 and transfer are extra.
 
 | Server | Size | Price | Why |
 |---|---|---|---|
 | Control | 2 vCPU, 8 GB | $40 | One recording takes about a quarter of an Apple M4 core, so perhaps 60% of a vCPU. Everything on Control together used about 650 MB when idle |
 | Media Node, each of two | 2 vCPU, 8 GB | $40 | 50 four-person calls, each person receiving the other three at 360p, took 51% of an M4 core including the gateway. The gateway and one Worker used 560 MB. Two caption workers add about 85 MB idle and 130 MB each with 32 speakers |
-| Tern | 0.5 vCPU, 2 GB | $10 | Relays packets for the few people who cannot connect directly. Not measured |
+| Tern | 0.25 vCPU, 1 GB | $5 | 48 relayed people at 1.1 Mbit/s each way took 8% of an M4 core and 22 MB, and 24 over TLS took the same. Building coturn on it takes a while; resize if the first install runs out of memory |
+
+Captions and transcripts are billed by the minute on top, and at any real use they cost more than the servers. With `FLOCK_LOCAL_SPEECH=1` ([ADR 0070](../adr/0070-recognize-speech-on-our-own-hosts.md)) they cost nothing extra: the spare half of each Media Node should carry two or three captioned meetings at once, and the model takes 1.4 GB on each host. Buy a larger Media Node when more meetings than that need captions.
 
 These loads were measured on an M4 with made-up callers. We assume a shared vCPU does 40 to 50% of an M4 core's work, which nobody has checked on Frappe Cloud. Measure it on the first node before the cutover, then resize: billing is by the hour, but a resize restarts the server, so drain it first.
 
