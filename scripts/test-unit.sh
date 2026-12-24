@@ -17,6 +17,7 @@ exec tsx --test --test-reporter=tap \
   tests/caption-room.test.ts \
   tests/caption-speech-limit.test.ts \
   tests/caption-vad.test.ts \
+  tests/caption-warm-socket.test.ts \
   tests/connection-diagnostics.test.ts \
   tests/execution-pool-sim.test.ts \
   tests/framework-ssr.test.ts \
@@ -33,6 +34,7 @@ exec tsx --test --test-reporter=tap \
   tests/metering-retirement.test.ts \
   tests/metering-spool.test.ts \
   tests/pilot-usage-readback.test.ts \
+  tests/opus.test.ts \
   tests/playback.test.ts \
   tests/port-plan.test.ts \
   tests/problem-report.test.ts \
@@ -58,6 +60,7 @@ exec tsx --test --test-reporter=tap \
   tests/stack-health.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \
+  tests/thumbnail-layers.test.ts \
   tests/transcription-capture.test.ts \
   tests/transport-lifecycle.test.ts \
   tests/turn.test.ts \
