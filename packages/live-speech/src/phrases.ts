@@ -14,6 +14,7 @@ type Options={
  maxPhraseMs?:number;
  againMs?:number;
  timeoutMs?:number;
+ draftMs?:number;
 };
 const RATE=24000;
 const BYTES_PER_MS=RATE*2/1000;
@@ -57,21 +58,43 @@ export class CaptionPhrases {
  private frames:Buffer[]=[];
  private bytes=0;
  private count=0;
+ private id=this.next();
+ private draft?:AbortController;
+ private drafted=0;
+ private draftTook=0;
  private pending=0;
  private previous=Promise.resolve();
  private retry?:NodeJS.Timeout;
  constructor(private options:Options){}
 
+ private next(){return this.prefix+':'+(++this.count);}
+
  append(pcm:Buffer){
   if(this.lifetime.signal.aborted||this.retry||!this.options.leased())return false;
   this.frames.push(Buffer.from(pcm));
   this.bytes+=pcm.length;
-  if(this.bytes<(this.options.maxPhraseMs??6000)*BYTES_PER_MS)return true;
+  if(this.bytes<(this.options.maxPhraseMs??6000)*BYTES_PER_MS){this.preview();return true;}
   const held=Buffer.concat(this.frames),cut=quietest(held);
   this.frames=cut<held.length?[held.subarray(cut)]:[];
   this.bytes=held.length-cut;
   this.upload(held.subarray(0,cut));
   return true;
+ }
+
+ private preview(){
+  const {draftMs,server,leased,onTranscript}=this.options;
+  if(!draftMs||this.draft||this.pending||this.bytes-this.drafted<Math.max(draftMs,this.draftTook*3)*BYTES_PER_MS)return;
+  const {id}=this,draft=this.draft=new AbortController(),asked=performance.now();
+  this.drafted=this.bytes;
+  request(server,wav(Buffer.concat(this.frames)),AbortSignal.any([draft.signal,AbortSignal.timeout(this.options.timeoutMs??10000)]))
+   .then(text=>{if(text&&this.draft===draft&&!this.pending&&leased())onTranscript({id,text,final:false});},()=>{})
+   .finally(()=>{this.draftTook=performance.now()-asked;if(this.draft===draft)this.draft=undefined;});
+ }
+
+ private endDraft(){
+  this.draft?.abort();
+  this.draft=undefined;
+  this.drafted=0;
  }
 
  commit(silent=0){
@@ -82,11 +105,14 @@ export class CaptionPhrases {
  }
 
  private upload(pcm:Buffer){
+  this.endDraft();
   if(!pcm.length||this.lifetime.signal.aborted||this.retry||!this.options.leased())return;
   if(this.pending>=MAX_PENDING){this.fail('overloaded');return;}
   this.pending++;
   for(let left=pcm.length/2;left>0;left-=RATE)this.options.onSamples(Math.min(left,RATE));
-  const id=this.prefix+':'+(++this.count),answer=this.transcribe(wav(pcm),pcm.length/2/RATE),before=this.previous;
+  const {id}=this;
+  this.id=this.next();
+  const answer=this.transcribe(wav(pcm),pcm.length/2/RATE),before=this.previous;
   this.previous=(async()=>{
    try{
     const [text]=await Promise.all([answer,before]);
@@ -107,27 +133,14 @@ export class CaptionPhrases {
  }
 
  private async send(audio:Buffer,seconds:number){
-  const {server,timeoutMs=10000}=this.options;
-  const form=new FormData();
-  form.set('model',server.model);
-  if(server.language)form.set('language',server.language);
-  form.set('file',new Blob([new Uint8Array(audio)],{type:'audio/wav'}),'speech.wav');
-  const response=await fetch(server.url+'/audio/transcriptions',{
-   method:'POST',headers:{authorization:'Bearer '+server.key()},body:form,redirect:'error',
-   signal:AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(timeoutMs)]),
-  });
-  if(!response.ok){
-   await response.body?.cancel();
-   throw new Refused(response.status);
-  }
+  const text=await request(this.options.server,audio,AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(this.options.timeoutMs??10000)]));
   this.options.onUpload(seconds);
-  const answer:unknown=await response.json();
-  if(!answer||typeof answer!=='object'||!('text' in answer)||typeof answer.text!=='string'||answer.text.length>8192)throw Error('Unreadable transcript');
-  return answer.text.trim();
+  return text;
  }
 
  private fail(status:CaptionStatus){
   if(this.lifetime.signal.aborted||this.retry)return;
+  this.endDraft();
   this.frames=[];
   this.bytes=0;
   this.retry=setTimeout(()=>{this.retry=undefined;this.options.onRecovery();},this.options.retryMs()).unref();
@@ -136,6 +149,7 @@ export class CaptionPhrases {
 
  close(){
   this.lifetime.abort();
+  this.endDraft();
   clearTimeout(this.retry);
   this.frames=[];
   this.bytes=0;
@@ -144,4 +158,21 @@ export class CaptionPhrases {
 
 class Refused extends Error {
  constructor(readonly status:number){super('Caption gateway refused a phrase: HTTP '+status);}
+}
+
+async function request(server:CaptionServer,audio:Buffer,signal:AbortSignal){
+ const form=new FormData();
+ form.set('model',server.model);
+ if(server.language)form.set('language',server.language);
+ form.set('file',new Blob([new Uint8Array(audio)],{type:'audio/wav'}),'speech.wav');
+ const response=await fetch(server.url+'/audio/transcriptions',{
+  method:'POST',headers:{authorization:'Bearer '+server.key()},body:form,redirect:'error',signal,
+ });
+ if(!response.ok){
+  await response.body?.cancel();
+  throw new Refused(response.status);
+ }
+ const answer:unknown=await response.json();
+ if(!answer||typeof answer!=='object'||!('text' in answer)||typeof answer.text!=='string'||answer.text.length>8192)throw Error('Unreadable transcript');
+ return answer.text.trim();
 }

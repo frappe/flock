@@ -40,7 +40,6 @@ async function clip(request:IncomingMessage){
  return samples;
 }
 
-/** Answers the two OpenAI-compatible requests Flock makes, one clip at a time. */
 export function speechServer(options:Options){
  const {maxWaiting=64}=options;
  let waiting=0;

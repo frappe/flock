@@ -12,7 +12,8 @@ Measured on one Apple M4 core with the headsets of ES2004a, a recorded four-pers
 | 6 | 139 ms | 359 ms | 0 |
 | 10 | 161 ms | 499 ms | 0 |
 
-- **Load**: a second of speech takes 0.06 to 0.1 core-seconds, and the process holds about 1.2 GB. If a shared vCPU does 40 to 50% of an M4 core's work, one carries the captions of about four or five meetings with some room left. Nobody has measured it on x86.
+- **Drafts**: text also appears while someone is still speaking, because Flock recognizes the unfinished phrase about every 1.5 s. That is twice the work. With it one M4 core kept 95% of the answers for four meetings within 400 ms, and for seven within 1.4 s. The table is without drafts; `FLOCK_CAPTION_DRAFT_MS=0` turns them off.
+- **Load**: a second of speech takes 0.06 to 0.1 core-seconds, and the process holds about 1.2 GB. If a shared vCPU does 40 to 50% of an M4 core's work, one carries the captions of about two or three meetings with drafts, or four or five without. Nobody has measured it on x86.
 - **Accuracy**: 12.1% word errors on caption phrases and 12.7% on transcript sources, over three headsets. We have no Pathway result for the same audio, so compare the two by ear before switching. Indian accents were not tested.
 - **English only**: v2 understands nothing else, and guesses instead of refusing. Parakeet v3 covers 25 European languages with the same caption accuracy, but on one headset's transcript sources it made 1.7 times as many errors as v2. Neither knows Hindi or any other Indian language.
 - **Media comes first**: the server uses one thread at low priority. One clip is recognized at a time. When 64 wait, more are refused, and a caption whose request has timed out is skipped, so an overloaded host drops captions instead of falling behind.

@@ -107,3 +107,35 @@ test('a phrase is neither sent nor shown without the lease, or after closing',as
  await wait(80);
  assert.deepEqual([f.texts,f.failures],[[],[]]);
 }));
+
+test('drafts show an unfinished phrase, are replaced by its final text and are not counted',async()=>{
+ const standIn=await captionStandIn(),shown:{id:string;text:string;final:boolean}[]=[];
+ let samples=0;
+ const phrases=new CaptionPhrases({
+  server:{url:standIn.url+'/v1',model:'morph/transcribe',phrases:true,key:()=>'local-caption-fixture'},
+  onTranscript:text=>shown.push(text),onSamples:count=>{samples+=count;},onFailure:status=>assert.fail(status),onRecovery:()=>{},
+  onUpload:()=>{},leased:()=>true,retryMs:()=>40,draftMs:80,
+ });
+ try{
+  standIn.answers.push({text:'the mor'},{status:503},{text:'the morning tr',wait:60},{text:'The morning train.',wait:30},{text:'next'});
+  for(let i=0;i<2;i++)phrases.append(loud);
+  await until(()=>shown.length===1);
+  for(let i=0;i<2;i++)phrases.append(loud);
+  await until(()=>standIn.uploads.length===2);
+  await wait(20);
+  for(let i=0;i<2;i++)phrases.append(loud);
+  await until(()=>standIn.uploads.length===3);
+  phrases.commit(0);
+  await until(()=>standIn.uploads.length===4);
+  for(let i=0;i<3;i++)phrases.append(loud);
+  await until(()=>shown.length===2);
+  await wait(60);
+  assert.deepEqual(shown.map(({text,final})=>[text,final]),[['the mor',false],['The morning train.',true]]);
+  assert.equal(shown[0].id,shown[1].id);
+  assert.equal(samples,6*FRAME/2);
+  phrases.append(loud);
+  await until(()=>shown.length===3);
+  assert.equal(shown[2].final,false);
+  assert.notEqual(shown[2].id,shown[0].id);
+ }finally{phrases.close();await standIn.close();}
+});

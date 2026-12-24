@@ -13,6 +13,7 @@ export type Speech={server:CaptionServer;health:CaptionHealth;warm:WarmSocket;bi
 
 export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
 const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:3000;})();
+const draftMs=(()=>{const value=Number(process.env.FLOCK_CAPTION_DRAFT_MS);return Number.isFinite(value)&&value>0?value:undefined;})();
 const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 
 export class LiveSpeechStream {
@@ -39,7 +40,7 @@ export class LiveSpeechStream {
    onRecovery:()=>{this.failure=false;this.settle();},
   } satisfies Partial<ConstructorParameters<typeof CaptionPhrases>[0]>;
   this.connection=speech.server.phrases
-   ?new CaptionPhrases({...events,onUpload:speech.billed})
+   ?new CaptionPhrases({...events,onUpload:speech.billed,draftMs})
    :new CaptionConnection({...events,warm:speech.warm,hints:()=>this.hints,idleMs,
     onDisconnect:connectedMs=>speech.billed(Math.ceil(connectedMs/1000))});
   this.stopHealth=speech.health.subscribe(()=>this.settle());
