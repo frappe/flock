@@ -3,14 +3,15 @@ import {AudioTap} from './audio-tap.js';
 import type {CaptionServer} from './config.js';
 import {CaptionConnection} from './connection.js';
 import type {CaptionHealth} from './health.js';
+import type {WarmSocket} from './warm-socket.js';
 import {SpeechGate} from './speech-gate.js';
 import {SileroSpeechDetector} from './speech-detector.js';
 
 type Send=(event:WorkerEvent)=>boolean;
-export type Speech={server:CaptionServer;health:CaptionHealth;disconnected:(connectedMs:number)=>void};
+export type Speech={server:CaptionServer;health:CaptionHealth;warm:WarmSocket;disconnected:(connectedMs:number)=>void};
 
 export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
-const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:10000;})();
+const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:2000;})();
 const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 
 export class LiveSpeechStream {
@@ -18,6 +19,7 @@ export class LiveSpeechStream {
  private readonly transport=new AbortController();
  private readonly connection:CaptionConnection;
  private readonly stopHealth:()=>void;
+ private readonly releaseWarm:()=>void;
  private tap?:AudioTap;
  private total=0;
  private status?:CaptionStatus;
@@ -29,7 +31,7 @@ export class LiveSpeechStream {
  constructor(private stream:number,private payloadType:number,private hints:SpeechHints,
              private speech:Speech,private send:Send,private leased:()=>boolean){
   this.connection=new CaptionConnection({
-   server:speech.server,hints:()=>this.hints,retryMs,idleMs,
+   server:speech.server,warm:speech.warm,hints:()=>this.hints,retryMs,idleMs,
    onSamples:samples=>{this.total+=samples;this.send({type:'samples',stream:this.stream,total:this.total});},
    onTranscript:text=>{this.send({type:'text',stream:this.stream,text});},
    onFailure:status=>{this.failure=true;this.report(status);},
@@ -37,6 +39,7 @@ export class LiveSpeechStream {
    onDisconnect:speech.disconnected,leased,
   });
   this.stopHealth=speech.health.subscribe(()=>this.settle());
+  this.releaseWarm=speech.warm.hold();
   this.opening=this.open();
  }
  update(hints:SpeechHints){this.hints=hints;}
@@ -93,6 +96,7 @@ export class LiveSpeechStream {
   this.lifetime.abort();
   clearTimeout(this.restart);
   this.stopHealth();
+  this.releaseWarm();
   this.connection.close();
   this.stopListening?.();
   await this.opening;

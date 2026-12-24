@@ -2,9 +2,11 @@ import {randomUUID} from 'node:crypto';
 import type {CaptionStatus,CaptionText,SpeechHints} from '@flock/processing-protocol';
 import type {CaptionServer} from './config.js';
 import {CaptionProcessor} from './processor.js';
+import type {WarmSocket} from './warm-socket.js';
 
 type Options={
  server:CaptionServer;
+ warm?:Pick<WarmSocket,'take'>;
  hints:()=>SpeechHints;
  onTranscript:(text:CaptionText)=>void;
  onSamples:(samples:number)=>void;
@@ -49,9 +51,9 @@ export class CaptionConnection {
 
  private open(){
   const prefix=randomUUID();
-  const {server,hints,onSamples,timeoutMs}=this.options;
+  const {server,warm,hints,onSamples,timeoutMs}=this.options;
   const processor:CaptionProcessor=this.processor=new CaptionProcessor({
-   server,hints,onSamples,timeoutMs,
+   server,warm,hints,onSamples,timeoutMs,
    onTranscript:text=>{if(this.processor===processor)this.options.onTranscript({...text,id:prefix+':'+text.id});},
    onStatus:status=>{if(this.processor===processor&&status!=='connecting'&&status!=='ready')this.fail(status);},
    onSettled:()=>{if(this.processor===processor)this.rest();},
@@ -78,7 +80,7 @@ export class CaptionConnection {
 
  private rest(){
   clearTimeout(this.idle);
-  this.idle=setTimeout(()=>{this.release();this.options.onRecovery();},this.options.idleMs??10000).unref();
+  this.idle=setTimeout(()=>{this.release();this.options.onRecovery();},this.options.idleMs??2000).unref();
  }
 
  private release(){

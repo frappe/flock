@@ -6,9 +6,10 @@ import {
  MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,controlUrl,privateUrl,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
-import {captionConfig,type CaptionServer} from './config.js';
+import {captionConfig} from './config.js';
 import {CaptionHealth} from './health.js';
-import {LiveSpeechStream,retryBase} from './stream.js';
+import {LiveSpeechStream,retryBase,type Speech} from './stream.js';
+import {WarmSocket} from './warm-socket.js';
 
 type Control={
  claim:()=>Promise<Claim|null>;
@@ -41,7 +42,7 @@ function options(){
  return {control,capacity,server};
 }
 
-async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;health:CaptionHealth},until:number,
+async function handle(claim:Claim,control:Control,speech:Omit<Speech,'disconnected'>,until:number,
                       signal:AbortSignal,reserve:()=>boolean,release:()=>void){
  const url=privateUrl(claim.url,'wss:','ws:');
  if(url.pathname!==TRACK_PATH||claim.kind!=='live_speech'||signal.aborted||performance.now()>=until)return;
@@ -120,7 +121,7 @@ async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;h
 
 async function main(){
  const {control,capacity,server}=options();
- const speech={server,health:new CaptionHealth(server,{retryMs:retryBase})};
+ const speech={server,health:new CaptionHealth(server,{retryMs:retryBase}),warm:new WarmSocket(server.url)};
  const lifetime=new AbortController();
  for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>lifetime.abort());
  const running=new Set<Promise<void>>();
