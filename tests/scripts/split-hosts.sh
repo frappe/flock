@@ -122,6 +122,13 @@ if [[ "$control_from" == pilot ]]; then flock_on_pilot node secret media-1; else
 on tern 'cat /var/lib/flock/data/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
 installer media
 
+setting tern FLOCK_DATUM_AGENT 1
+setting tern CONTROL_URL "http://[$control]:8020"
+if installer tern; then echo 'The Tern Node turned on its agent without a secret' >&2; exit 1; fi
+if [[ "$control_from" == pilot ]]; then flock_on_pilot tern secret tern-1; else on control 'flockctl tern secret tern-1'; fi | jq -r .secret | on tern 'umask 077; cat >/etc/flock/tern-secret'
+serve_datum tern
+installer tern
+
 for role in "${roles[@]}"; do
   on "$role" 'flockctl status; flockctl wait; test -z "$(systemctl list-units --plain --no-legend --state=failed "flock*")"'
 done
@@ -189,9 +196,13 @@ else
 fi
 on media 'timeout 120 bash -c "until grep -q flock_workers_available /root/seen.jsonl; do sleep 2; done"'
 test "$(on media 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:media-1
+on tern 'timeout 120 bash -c "until grep -q flock_tern_sessions /root/seen.jsonl && grep -q system_boot_time_seconds /root/seen.jsonl; do sleep 2; done"'
+test "$(on tern 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:tern:tern-1
+on tern 'jq -se "[.[].samples[]? | select(.metric == \"flock_tern_ready\") | .value] | last == 1" /root/seen.jsonl'
+if on media 'curl -fsS --globoff "http://[$1]:3480/metrics"' "$tern"; then echo 'Tern showed its metrics to another host' >&2; exit 1; fi
 if [[ "$control_from" == pilot ]]; then beacon=$(flock_on_pilot beacon-token | jq -r .token); else beacon=$(on control 'flockctl beacon-token' | jq -r .token); fi
 beacon=(curl -fsS -H "Authorization: token $beacon" "$api/v1/beacon/resources")
-"${beacon[@]}" -D "$archive.headers" | jq -e '[.resources[] | [.resource_id, .status]] == [["flock:control", "Active"], ["flock:media-1", "Active"]]'
+"${beacon[@]}" -D "$archive.headers" | jq -e '[.resources[] | [.resource_id, .status]] == [["flock:control", "Active"], ["flock:media-1", "Active"], ["flock:tern:tern-1", "Active"]]'
 etag=$(sed -n 's/^etag: *//Ip' "$archive.headers" | tr -d '\r')
 test "$("${beacon[@]}" -H "If-None-Match: $etag" -o /dev/null -w '%{http_code}')" = 304
 if [[ "$control_from" == installer ]] && on control 'flockctl beacon-token show'; then echo 'flockctl replaced a token it was asked to show' >&2; exit 1; fi

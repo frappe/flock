@@ -18,4 +18,4 @@ Flock sends telemetry to Datum (ADR 0066), but nobody is told when something bre
 
 The limits are guesses until production data arrives. **Control's web server can fail unseen.** Its telemetry job reads the database directly, so `flock-control-silent` stays quiet. With separate Media Nodes, they alert as down, because their heartbeats fail. On a host that runs every part of Flock, no new call starts and nothing alerts. An HTTP check in Beacon should cover this next.
 
-A failed upload of a backup raises no alert, because the age is that of the local file. A stopped Datum agent on a Media Node raises no alert, and neither does a full disk. Tern Nodes are seen only through the gateways that use them.
+A failed upload of a backup raises no alert, because the age is that of the local file. A stopped Datum agent on a Media Node raises no alert, and neither does a full disk. A Tern Node sends its own telemetry, but only charts read it: `flock-relay-down` already pages from the gateways, which see what people see.

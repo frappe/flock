@@ -1,4 +1,4 @@
-# The gateway's metrics that an alert, an SLO or an investigation reads. The rest stay on /metrics.
+# The metrics of the gateway, or of Tern on its own host, that an alert, an SLO or an investigation reads. The rest stay on /metrics.
 sources:
   flock_gateway:
     type: prometheus_scrape
@@ -30,6 +30,8 @@ transforms:
           "flock_recording_healthy_workers",
           "flock_rooms_active",
           "flock_stuck_native_closures",
+          "flock_tern_ready",
+          "flock_tern_sessions",
           "flock_transcription_failures_total",
           "flock_transcription_healthy_workers",
           "flock_transcription_queued_jobs",

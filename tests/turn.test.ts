@@ -83,7 +83,7 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
     writeFileSync(`${dir}/secret`,'remote-secret',{mode:0o600});
     const fields=readFileSync('/proc/self/stat','ascii').split(') ').at(-1)!.split(' ');
     const me={pid:process.pid,started:fields[19]};
-    const heartbeat=(generation:string,validMs=1000)=>{const boot=bootMs();writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot,deadline:boot+validMs,processes:[me,me,me]}));};
+    const heartbeat=(generation:string,validMs=1000)=>{const boot=bootMs();writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot,deadline:boot+validMs,processes:[me,me,me],sessions:5}));};
     const port=await freePort();
     const relay=spawn('python3',['scripts/turn-health-server.py','::1',String(port),`${dir}/secret`,`${dir}/health`],{stdio:'ignore'});
     servers.push({close:()=>relay.kill()});
@@ -100,7 +100,11 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
       assert.equal(turn.credentials({v:1,iss:'flock-local',aud:'flock-participant',project:'alpha',room:'room',subject:'alice',jti:'remote',connection:'c',session:'s',endpoint:'alice',actions:['join'],incarnation:1,exp:Math.floor(Date.now()/1000)+60}).iceServers.length,1);
     } finally { clearInterval(beat); }
     assert.ok(await until(()=>!turn.available(),2500),'a stalled scanner lapses within the remote heartbeat window');
+    const metrics=async(host='[::1]')=>(await fetch(`http://${host}:${port}/metrics`)).text();
+    assert.doesNotMatch(await metrics(),/flock_tern_sessions/,'a relay that is not ready has no session count');
+    assert.match(await metrics(),/^flock_tern_ready 0$/m);
     heartbeat('remote-two');
+    assert.match(await metrics(),/^flock_tern_ready 1$[^]*^flock_tern_sessions 5$/m);
     assert.ok(await until(()=>turn.available()));
     rmSync(`${dir}/health`);
     assert.ok(await until(()=>!turn.available(),1500),'a TURN host without supervision withdraws readiness');

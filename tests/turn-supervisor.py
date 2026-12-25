@@ -66,7 +66,7 @@ if sys.argv[1] == 'scan':
     owner = os.getppid()
     os.kill(owner, signal.SIGSTOP)
     sent = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
-    os.write(1, f'{{sent}}\\n{{sent}}\\n'.encode())
+    os.write(1, f'{{sent}} 3\\n{{sent}} 4\\n'.encode())
     print(f'queued heartbeats: {{sent}}, {{sent}}', file=sys.stderr, flush=True)
     os.kill(owner, signal.SIGCONT)
     time.sleep(5)
@@ -90,6 +90,7 @@ else:
                     print(f'accepted scans={state["scans"]} heartbeat={state["heartbeat"]} '
                           f'deadline={state["deadline"]}', flush=True)
                     self.assertEqual(state['scans'], 2)
+                    self.assertEqual(state['sessions'], 4)
                     self.assertEqual(state['deadline'], state['heartbeat'] + 1000)
                 finally:
                     if owner.poll() is None:

@@ -154,9 +154,17 @@ Run the installer from `/opt/flock/current/deploy/` as above, not from an old ch
 
 Flock sends no telemetry unless you set it up. On Frappe Cloud, set `FLOCK_DATUM_URL`, `FLOCK_DATUM_REGION` and `FLOCK_CENTRAL_URL` in `/etc/flock/flock.env`, put the token that Central accepts for Flock in `/etc/flock/central-token`, and run the installer again. On a Pilot bench, add the same settings and `FLOCK_CENTRAL_TOKEN` to the site's `flock` config. Control then sends its metrics and errors every minute.
 
-To also send a host's own metrics, its journal lines at `warning` and higher, and its gateway's metrics, set `FLOCK_DATUM_AGENT=1` in that host's `/etc/flock/flock.env` and run the installer again. This installs Vector. A Media Node gets its token from Control, so set up Control first. `flockctl status` shows `datum-agent`. To stop it, remove the setting and run the installer again. It does not work on a Tern Node yet, and `FLOCK_DATUM_AGENT` does nothing on a Pilot bench: whoever runs that machine installs its agent. Media Nodes still get their tokens from a Control on Pilot.
+To also send a host's own metrics, its journal lines at `warning` and higher, and its gateway's metrics, set `FLOCK_DATUM_AGENT=1` in that host's `/etc/flock/flock.env` and run the installer again. This installs Vector. A Media Node gets its token from Control, so set up Control first. `flockctl status` shows `datum-agent`. To stop it, remove the setting and run the installer again. `FLOCK_DATUM_AGENT` does nothing on a Pilot bench: whoever runs that machine installs its agent. Media Nodes and Tern Nodes still get their tokens from a Control on Pilot.
 
-Beacon alerts only about machines it knows. Run `sudo flockctl beacon-token` on Control, or `pilot frappe flock beacon-token` on a Pilot bench, and add a Resource Source in Beacon for the same region, with `https://<your Flock address>/v1` as its Base URL. The command prints JSON; put only the value of `token`, starting with `flbc_`, in the source's Token field. Beacon then reads Control and each Media Node from `/v1/beacon/resources` every minute. Running the command again replaces the token. Then add `frappe/flock` as a Definition Source in Beacon Settings, with the branch `main` and the folder `beacon`, and select Sync Definitions. [ADR 0075](adr/0075-alert-through-beacon.md) explains the alerts.
+A Tern Node also sends whether the relay is ready and how many sessions use it. Upgrade it first, then:
+
+1. On Control, run `sudo flockctl tern secret tern-1`, or `pilot frappe flock tern secret tern-1` on a Pilot bench. It prints JSON; put only the value of `secret`, starting with `fltn_`, in `/etc/flock/tern-secret` on the Tern host.
+2. Let the Tern host reach TCP 8020 on Control.
+3. In `/etc/flock/flock.env` on the Tern host, set `CONTROL_URL` as on a Media Node, and `FLOCK_DATUM_AGENT=1`. Run the installer again. This restarts the relay, which cuts off the people who use it.
+
+When a Tern host is gone for good, run `flockctl tern retire <name>` on Control.
+
+Beacon alerts only about machines it knows. Run `sudo flockctl beacon-token` on Control, or `pilot frappe flock beacon-token` on a Pilot bench, and add a Resource Source in Beacon for the same region, with `https://<your Flock address>/v1` as its Base URL. The command prints JSON; put only the value of `token`, starting with `flbc_`, in the source's Token field. Beacon then reads Control, each Media Node and each Tern Node with a secret from `/v1/beacon/resources` every minute. Running the command again replaces the token. Then add `frappe/flock` as a Definition Source in Beacon Settings, with the branch `main` and the folder `beacon`, and select Sync Definitions. [ADR 0075](adr/0075-alert-through-beacon.md) explains the alerts.
 
 See [ADR 0066](adr/0066-telemetry-to-datum.md) for what they contain.
 
@@ -209,7 +217,7 @@ The hosts need a private network between them. A host cannot change its role lat
 
 Open these ports in each host's firewall:
 
-| Host | Open to everyone | Open to the Media Nodes only |
+| Host | Open to everyone | Open to the Media Nodes only, and on Control also to a Tern Node that sends telemetry |
 |---|---|---|
 | Control | TCP 80 and 443 | TCP 8020 |
 | Media Node | TCP 80 and 443; `RTC_PORT` and up over UDP and TCP | |

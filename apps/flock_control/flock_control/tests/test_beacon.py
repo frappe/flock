@@ -5,7 +5,7 @@ import frappe
 import pytest
 
 from flock_control import beacon
-from flock_control.authority import node_access, nodes
+from flock_control.authority import node_access, nodes, tern_nodes
 from flock_control.authority.operations import ControlError
 
 
@@ -23,10 +23,16 @@ def test_each_machine_is_listed_as_its_telemetry_names_it(session):
     odd = f'odd-{uuid.uuid4().hex[:8]}'
     node_access.issue_secret(odd)
     frappe.db.set_value('Media Node', odd, 'status', 'From a newer release')
+    same, gone = names['Active'], f'gone-{uuid.uuid4().hex[:8]}'
+    tern_nodes.issue_secret(same)
+    tern_nodes.issue_secret(gone)
+    tern_nodes.retire(gone)
     rows = listed(beacon.issue_token()['token'])
     assert rows[0] == dict(resource_id='flock:control', resource_type='Flock Control', parent_id='',
                            title='Flock Control', status='Active')
-    found = {row['title']: row for row in rows}
+    terns = {row['resource_id']: row for row in rows if row['resource_type'] == 'Flock Tern Node'}
+    assert (terns[f'flock:tern:{same}']['status'], terns[f'flock:tern:{gone}']['status']) == ('Active', 'Terminated')
+    found = {row['title']: row for row in rows if row['resource_type'] != 'Flock Tern Node'}
     assert {status: found[name]['status'] for status, name in names.items()} == {
         'Pending': 'Pending', 'Active': 'Active', 'Draining': 'Active', 'Retired': 'Terminated'}
     assert found[odd]['status'] == 'Pending'
