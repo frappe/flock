@@ -50,6 +50,12 @@ test('mediasoup pause, resume and close events move the minimum', async () => {
     assert.equal(minimum, 200_000);
     second.consumer.close();
     assert.equal(minimum, 0);
+
+    const closing = await camera(3000);
+    const resuming = closing.consumer.resume().catch(() => {});
+    closing.consumer.close();
+    await resuming;
+    assert.equal(minimum, 0);
   } finally {
     worker.close();
   }

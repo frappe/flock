@@ -29,6 +29,7 @@ export class VideoStartFloor {
   watch(consumer: Consumer) {
     if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
     consumer.observer.on('resume', () => {
+      if (consumer.closed) return;
       const flowing = Boolean(consumer.currentLayers);
       this.active.set(consumer.id, { flowing, pending: !flowing });
       this.update();
