@@ -84,13 +84,22 @@ def node_token(b):
     node = nodes.node_name(b.get('node'))
     if node.lower() == CONTROL:
         raise ControlError('invalid_request')
+    return _machine_token(node)
+
+
+def control_token():
+    """The same for the Datum agent on Control's own host. Only `flockctl` calls it."""
+    return _machine_token(CONTROL)
+
+
+def _machine_token(machine):
     if not enabled():
         raise ControlError('telemetry_disabled')
     settings = _settings()
     try:
-        return dict(url=settings.FLOCK_DATUM_URL, **_token(settings, node))
+        return dict(url=settings.FLOCK_DATUM_URL, **_token(settings, machine))
     except requests.RequestException as error:
-        print(f'Flock telemetry: {type(error).__name__}: no token for {node}', flush=True)
+        print(f'Flock telemetry: {type(error).__name__}: no token for {machine}', flush=True)
         raise ControlError('telemetry_unavailable') from None
 
 
