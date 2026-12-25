@@ -2,7 +2,8 @@ import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
-test('hidden camera keeps base upload and a pin restores full demand through the packed SDK',async({browser})=>{
+for(const [codec,query] of [['negotiated',''],['VP8','?videoCodec=vp8']] as const)test(`hidden camera keeps base upload and a pin restores full demand through the packed SDK with ${codec} video`,async({browser})=>{
+ test.skip(codec==='VP8'&&browser.browserType().name()!=='chromium','other browsers already negotiate their simulcast codec');
  const restoreTurn=useTurnEnv(turnUdpUrl);
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
  const port=await freePort();
@@ -20,7 +21,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   for(const [p,subject] of [[a,'a'],[b,'b'],[c,'thumbnail']] as const){
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
+   await p.goto(demoOrigin+query);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   await c.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
   await a.locator('#camera').click();
@@ -42,6 +43,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   console.log('THUMBNAIL_DECODE',JSON.stringify(await decoded()));
   const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters&{scalabilityMode?:string})=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid,maxBitrate:e.maxBitrate,maxFramerate:e.maxFramerate,scalabilityMode:e.scalabilityMode})));
   const initialEncodings=await encodings(),isSvc=initialEncodings.length===1;
+  if(codec==='VP8')expect(isSvc).toBe(false);
   if(isSvc)expect(initialEncodings[0]?.scalabilityMode).toBe('L3T3_KEY');else expect(initialEncodings).toHaveLength(3);
   const began=Date.now();await b.evaluate(async()=>(window as any).finch.setReceiverDemand(3,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length).toBe(0);
