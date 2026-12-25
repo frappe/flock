@@ -21,7 +21,7 @@ export interface SpeechDetector {
 	reset(): void;
 }
 
-class Resampler {
+class VadResampler {
 	private history = new Float64Array(64);
 	private inputCount = 0;
 	private outputCount = 0;
@@ -50,7 +50,7 @@ class Resampler {
 			this.history[index % this.history.length] = sample;
 			while (Math.floor((this.outputCount * 3) / 2) <= index) {
 				const source = Math.floor((this.outputCount * 3) / 2);
-				const taps = Resampler.kernels[this.outputCount % 2];
+				const taps = VadResampler.kernels[this.outputCount % 2];
 				let value = 0;
 				for (let tap = 0; tap < taps.length; tap++) {
 					if (source >= tap)
@@ -89,7 +89,7 @@ async function session(): Promise<ort.InferenceSession> {
 
 export class SileroSpeechDetector implements SpeechDetector {
 	readonly mode = 'silero';
-	private resampler = new Resampler();
+	private resampler = new VadResampler();
 	private state = new Float32Array(256);
 	private context = new Float32Array(CONTEXT_SAMPLES);
 	private pending = new Float32Array(0);
