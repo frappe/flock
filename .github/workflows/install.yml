@@ -194,6 +194,8 @@ jobs:
           /opt/flock/current/deploy/install.sh
           if systemctl is-active --quiet vector; then echo 'The Datum agent was not stopped' >&2; exit 1; fi
           test ! -e /etc/vector/datum.env
+          if flockctl datum-agent; then echo 'The Datum agent ran while it was off' >&2; exit 1; fi
+          test ! -e /etc/vector/datum.env
           test "$(systemctl is-enabled flock-datum-agent.timer)" = disabled
           systemctl stop datum-stand-in
           rm -rf "$seen"

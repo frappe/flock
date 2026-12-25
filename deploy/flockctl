@@ -456,8 +456,8 @@ PY
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     ! has control || [[ -f "$previous/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
     if [[ "$ROLE" != tern && ! -f "$previous/deploy/systemd/flock-datum-agent.timer" ]]; then
-      systemctl disable --quiet --now flock-datum-agent.timer
-      "$0" datum-agent remove
+      "$0" datum-agent remove ||
+        echo 'Warning: the Datum agent did not stop; check systemctl status flock-datum-agent.timer vector' >&2
     fi
     "$previous/deploy/install.sh" --activate "$previous"
     ;;

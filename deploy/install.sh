@@ -154,7 +154,7 @@ fi
 FLOCK_CENTRAL_TOKEN_FILE=${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}
 if has control && [[ -n "${FLOCK_DATUM_URL:-}" ]]; then
   for url in "$FLOCK_DATUM_URL" "${FLOCK_CENTRAL_URL:-}"; do
-    [[ "$url" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'FLOCK_DATUM_URL needs FLOCK_CENTRAL_URL, and both must use https outside this host'
+    [[ "$url" =~ ^(https://|http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)) ]] || die 'FLOCK_DATUM_URL needs FLOCK_CENTRAL_URL, and both must use https outside this host'
   done
   require FLOCK_DATUM_REGION
   grep -qs '[^[:space:]]' "$FLOCK_CENTRAL_TOKEN_FILE" || die "FLOCK_DATUM_URL needs the token for Central in $FLOCK_CENTRAL_TOKEN_FILE"
@@ -221,8 +221,8 @@ stop_unsupported() {
   [[ "$role" == tern || -f "$1/deploy/systemd/flock-datum-agent.timer" ]] || stop_datum_agent
 }
 stop_datum_agent() {
-  systemctl disable --quiet --now flock-datum-agent.timer
-  /usr/local/sbin/flockctl datum-agent remove
+  /usr/local/sbin/flockctl datum-agent remove ||
+    echo 'Warning: the Datum agent did not stop; check systemctl status flock-datum-agent.timer vector' >&2
 }
 switch_to() {
   local target=$1 current
@@ -237,9 +237,8 @@ configure_telemetry() {
   ! has control || systemctl "$action" --quiet --now flock-telemetry.timer
   [[ "$role" != tern ]] || return 0
   [[ "${FLOCK_DATUM_AGENT:-0}" == 1 ]] || { stop_datum_agent; return; }
-  systemctl enable --quiet --now flock-datum-agent.timer
-  systemctl start flock-datum-agent.service ||
-    echo 'Warning: the Datum agent did not start, and Flock tries again every hour; see journalctl -u flock-datum-agent' >&2
+  { systemctl enable --quiet --now flock-datum-agent.timer && systemctl start flock-datum-agent.service; } ||
+    echo 'Warning: the Datum agent did not start; if its timer is active, Flock tries again every hour. See journalctl -u flock-datum-agent' >&2
 }
 share_secret() {
   chown root:flock "$1"
