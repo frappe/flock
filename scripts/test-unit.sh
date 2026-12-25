@@ -68,4 +68,5 @@ exec tsx --test --test-reporter=tap \
   tests/turn.test.ts \
   tests/uplink-probe.test.ts \
   tests/video-layer-recovery.test.ts \
+  tests/video-start-floor.test.ts \
   tests/webhooks.test.ts
