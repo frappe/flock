@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 
 type Internals={bindSignalMessages:(socket:unknown)=>void;subscriptions:Promise<void>;transports:object;successions:Map<string,unknown>;consumers:Map<string,unknown>};
+type Socket={readyState:number;close():void;onmessage?:(event:{data:string})=>void};
+type Signal={id:string;kind?:string;source?:string;connection?:string;expected?:boolean;replaces?:string};
+const internals=(call:never):Internals=>call;
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 
 async function viewer(t:TestContext){
- const call=new Call(),inner=call as never as Internals,log:string[]=[],requests:string[]=[],decoded=new Set<string>(),closed:string[]=[];
+ const call=new Call(),inner=internals(call as never),log:string[]=[],requests:string[]=[],decoded=new Set<string>(),closed:string[]=[];
  Reflect.set(call,'state','joined');
  Reflect.set(call,'actions',new Set(['subscribe']));
  const recv={id:'recv',closed:false,async consume({id,producerId}:{id:string;producerId:string}){
@@ -23,10 +26,10 @@ async function viewer(t:TestContext){
  call.onTrack=(_track,id)=>log.push('track '+id);
  call.onTrackClosed=id=>log.push('closed '+id);
  call.onPublications=rows=>log.push('list '+rows.map(row=>row.id).join());
- const socket:{readyState:number;close():void;onmessage?:(event:{data:string})=>void}={readyState:1,close(){}};
+ const socket:Socket={readyState:1,close(){}};
  Reflect.set(call,'socket',socket);
  inner.bindSignalMessages.call(call,socket);
- const signal=(event:string,data:object)=>socket.onmessage?.({data:JSON.stringify({event,data})});
+ const signal=(event:string,data:Signal)=>socket.onmessage?.({data:JSON.stringify({event,data})});
  const share=(id:string,replaces?:string)=>signal('producer',{id,kind:'video',source:'screen',connection:'ada',expected:true,replaces});
  share('av1');
  await inner.subscriptions;
