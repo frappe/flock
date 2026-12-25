@@ -1,6 +1,8 @@
 import { repoRoot } from './paths.js';
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { AuthError } from "./auth.js";
 
 const retryableMethods = new Set([
@@ -11,7 +13,11 @@ const retryableMethods = new Set([
   'recording-usage-ack', 'recording-status', 'recording-verify', 'release-connection',
 ]);
 
+const compress = promisify(gzip);
+const SMALLEST_COMPRESSED_BODY = 1024;
+
 export function openStore() {
+  let controlReadsGzip = false;
   const dir = process.env.FLOCK_DATA_DIR ?? resolve(repoRoot,'.dev/data');
   const secretFile = process.env.FLOCK_NODE_SECRET_FILE || resolve(dir, 'fleet-secret');
   const readSecret = () => readFileSync(secretFile, 'utf8').trim();
@@ -24,18 +30,24 @@ export function openStore() {
   async function invoke<T>(method: string, body: unknown, observe?: (timing: {elapsedMs:number;serverTiming:string|null})=>void): Promise<T> {
     const started = performance.now();
     const sent = secret;
+    const json = JSON.stringify(body);
+    const compressed = controlReadsGzip && json.length >= SMALLEST_COMPRESSED_BODY;
+    const headers = new Headers({ authorization: `Bearer ${sent}`, 'x-flock-protocol': '1', 'content-type': 'application/json' });
+    if (compressed) headers.set('content-encoding', 'gzip');
     let response: Response;
     try {
       response = await fetch(`${process.env.CONTROL_URL ?? `http://127.0.0.1:${process.env.CONTROL_PORT ?? 8020}`}/internal/v1/${method}`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${sent}`, 'x-flock-protocol': '1', 'content-type': 'application/json' },
-        body: JSON.stringify(body),
+        headers,
+        body: compressed ? new Uint8Array(await compress(json)) : json,
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       throw new AuthError('control_unavailable', error instanceof Error ? error.message : String(error));
     }
+    controlReadsGzip = /\bgzip\b/.test(response.headers.get('accept-encoding') ?? '');
     const text = await response.text().catch(() => '');
+    if (compressed && !controlReadsGzip) return invoke<T>(method, body, observe);
     let result: unknown;
     try {
       result = text ? JSON.parse(text) : {};
