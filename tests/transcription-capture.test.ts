@@ -28,6 +28,29 @@ test('capture control refuses participants and encryption and preserves committe
  assert.equal(capture.state?.state,'stopped');
 });
 
+test('a renewal sends only names Control has not stored',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const sent:(string[]|undefined)[]=[];
+ let names=['Ada','Bo'],fail=false;
+ const capture=new TranscriptionCapture({
+  call:async(action,body)=>{
+   if(action==='touch'){sent.push(body.names);if(fail)throw Error('lost');}
+   return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
+  },
+  changed:()=>{},names:()=>names,sources:()=>[],
+ });
+ const renew=async()=>{t.mock.timers.tick(1000);await new Promise(resolve=>setImmediate(resolve));};
+ await capture.toggle(true,{role:'host',encrypted:false,title:''});
+ await renew();
+ names=['Ada','Bo','Cy'];fail=true;
+ await renew();
+ fail=false;
+ await renew();
+ await renew();
+ await capture.stop('host_stop');
+ assert.deepEqual(sent,[undefined,['Cy'],['Cy'],undefined]);
+});
+
 test('a stopping capture keeps its lease until the last audio is stored',async t=>{
  t.mock.timers.enable({apis:['setInterval']});
  const actions:string[]=[],stopping:string[]=[];

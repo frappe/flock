@@ -5,6 +5,7 @@ type Publication={id:string;connection:string;shard:string;kind:'audio'|'video';
 type ContentShare={title:string;sharer_name:string;kind:string};
 type Snapshot={version:1;revision:number;observedMs:number;members:Member[];stage:string[];
  spotlight:string|null;activeSpeaker:string|null;contentShare?:ContentShare|null;publications:Publication[]};
+type UnchangedSnapshot=Pick<Snapshot,'version'|'revision'|'observedMs'>&{unchanged:true};
 type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
 
 type Feed={consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement};
@@ -14,7 +15,7 @@ type RecorderRequest={
  (method:'consume',data:{transport:string;publication:string;rtpCapabilities:types.RtpCapabilities}):Promise<types.ConsumerOptions>;
  (method:'resume'|'release',data:{consumer:string}):Promise<void>;
  (method:'setPreferredLayers',data:{layers:{producerId:string;spatialLayer:number;temporalLayer?:number}[]}):Promise<void>;
- (method:'snapshot'):Promise<Snapshot>;
+ (method:'snapshot',data:{since?:number}):Promise<Snapshot|UnchangedSnapshot>;
 };
 type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
 declare global {
@@ -261,8 +262,10 @@ async function attach(publication:Publication){
 }
 
 async function refresh(){
- const next:Snapshot=await window.recorderRequest('snapshot');
- if(next.version!==1||next.revision<=(snapshot?.revision??0))throw Error('projection_version');
+ const reply=await window.recorderRequest('snapshot',{since:snapshot?.revision});
+ if(reply.version!==1||reply.revision<=(snapshot?.revision??0))throw Error('projection_version');
+ if('unchanged' in reply&&!snapshot)throw Error('projection_version');
+ const next:Snapshot='unchanged' in reply?{...snapshot!,revision:reply.revision,observedMs:reply.observedMs}:reply;
  const live=new Set(next.publications.map(p=>p.id));
  for(const [id,feed] of feeds)if(!live.has(id)){
   feed.audio?.disconnect();

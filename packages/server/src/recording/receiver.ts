@@ -21,7 +21,7 @@ export type Projection={
 type ContentShare={title:string;sharer_name:string;kind:string};
 type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number;content_share?:ContentShare|null};
 type LayerPreference={producerId:string;spatialLayer:number;temporalLayer:number};
-type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities;layers?:unknown};
+type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities;layers?:unknown;since?:unknown};
 
 function isLoopbackHost(hostname:string):boolean{
  return hostname==='127.0.0.1'||hostname==='localhost'||hostname==='::1'||hostname==='[::1]';
@@ -72,7 +72,7 @@ export function acceptRecorder(
  hooks?:RecorderHooks,
 ):RecorderHandle{
  let grant:Grant|undefined, expires=0, refreshing=false, closed=false, attached=false, hasLayerPreferences=false;
- let revision=0;
+ let revision=0, lastView='';
  const transports=new Map<string,{transport:types.WebRtcTransport;shard:ExecutionShard}>();
  const consumers=new Map<string,{consumer:types.Consumer;transport:types.WebRtcTransport}>();
  const preferredLayers=new Map<string,{spatialLayer:number;temporalLayer:number}>();
@@ -135,10 +135,15 @@ export function acceptRecorder(
   switch(method){
    case 'snapshot':
     if(b.rtpCapabilities&&grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
-    return {version:1,revision:++revision,observedMs:Date.now(),members:view.members,spotlight:view.spotlight,
-     activeSpeaker:view.activeSpeaker,stage:view.stage,contentShare:grant?.content_share??null,publications:view.publications.map(({producer,connection,shard})=>({
-      id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
-     }))};
+    {
+     const seen=b.since===revision, state={members:view.members,spotlight:view.spotlight,
+      activeSpeaker:view.activeSpeaker,stage:view.stage,contentShare:grant?.content_share??null,publications:view.publications.map(({producer,connection,shard})=>({
+       id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
+      }))};
+     const previous=lastView, head={version:1,revision:++revision,observedMs:Date.now()};
+     lastView=JSON.stringify(state);
+     return seen&&previous===lastView?{...head,unchanged:true}:{...head,...state};
+    }
    case 'transport': {
     const source=view.publications.find(p=>p.producer.id===b.publication);
     if(!source)throw reject();
