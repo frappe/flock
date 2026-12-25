@@ -143,10 +143,15 @@ One worker records one call at a time and uses up to 2 CPU cores and 2 GB of mem
 | Upgrade | `sudo flockctl upgrade --ref <tag-or-commit>` |
 | Apply changes to `/etc/flock/flock.env` | `sudo /opt/flock/current/deploy/install.sh` |
 | Go back one release | `sudo flockctl rollback` |
+| Send metrics and errors to Datum now | `sudo flockctl telemetry` |
 
 An upgrade builds the new release next to the running one, updates the service files and nginx, points `/opt/flock/current` at the new release, migrates the database, and restarts Redis, control, TURN, the gateway and any speech or recording workers. MariaDB restarts only when its settings changed. Calls in progress end. If the migration fails, control or the gateway does not answer afterwards, or a speech or recording worker does not become ready, the installer switches back to the previous release. It does not check TURN, so look at `/health` after every upgrade. Flock's database changes only add tables and columns, so the previous release still runs after a rollback. A rollback restores the release, its service files and `flockctl`, but not nginx or MariaDB settings.
 
 Run the installer from `/opt/flock/current/deploy/` as above, not from an old checkout: an older checkout installs its own, older release.
+
+### Telemetry
+
+Flock sends no telemetry unless you set it up. On Frappe Cloud, set `FLOCK_DATUM_URL`, `FLOCK_DATUM_REGION` and `FLOCK_CENTRAL_URL` in `/etc/flock/flock.env`, put the token that Central accepts for Flock in `/etc/flock/central-token`, and run the installer again. On a Pilot bench, add the same settings and `FLOCK_CENTRAL_TOKEN` to the site's `flock` config. Control then sends its metrics and errors every minute. See [ADR 0066](adr/0066-telemetry-to-datum.md) for what they contain.
 
 ### Where things live
 
