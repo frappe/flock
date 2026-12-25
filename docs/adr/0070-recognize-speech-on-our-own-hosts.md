@@ -31,10 +31,12 @@ Word errors, without fillers such as "um":
 | Parakeet Redux | 14.0% | 0.11 |
 | Parakeet 110M, English only | 14.5% | 0.02 |
 | Nemotron 3.5 streaming, which knows Hindi | 16.6% | 0.36 |
+| Omnilingual 300M, which knows Hindi | 29.0% | 0.19 |
+| Shruti Hindi, which knows Hindi and English | 45.9% | 0.03 |
 
 - **Load**: a second of speech takes 0.06 to 0.1 core-seconds, and the process holds about 1.4 GB. Drafts double the work, and `FLOCK_CAPTION_DRAFT_MS=0` turns them off. If a shared vCPU does 40 to 50% of an M4 core's work, one carries the captions of about two or three meetings with drafts, or four or five without. Nobody has measured it on x86.
 - **Accuracy**: we have no Pathway result for the same audio, so compare the two by ear before switching.
-- **Languages**: v3 detects 25 European languages by itself. It knows no Hindi or any other Indian language, and guesses instead of refusing, so Hindi or mixed speech needs the hosted gateway.
+- **Languages**: v3 detects 25 European languages by itself. It knows no Hindi or any other Indian language, and guesses instead of refusing, so Hindi or mixed speech needs the hosted gateway. [Shruti](https://huggingface.co/udgamlabs/Shruti-ONNX), a 54 MB Apache-2.0 model that sherpa-onnx can already run, comes closest: 19.0% errors on 50 Hindi sentences read aloud, against 19.6% for Qwen and 26.8% for Omnilingual. It wrote much of our English meeting in Hindi, though, and its authors report 26 to 40% errors on Hindi conversation and more on x86 servers. Test it on real Hindi calls before offering it. Until then Qwen, hosted for a cent or two a meeting hour, is the better choice.
 - **Silence around a clip**: v3 returned nothing for 12 of about 200 transcript sources, mostly ones that began in the middle of a word, and made 19.0% errors. A quarter of a second of silence on each side brought that to about 13%. v2 did not need it. The EdAcc and Common Voice rows were measured without it.
 - **Media comes first**: the server uses one thread at low priority. One clip is recognized at a time. When 64 wait, more are refused, and a caption whose request has timed out is skipped, so an overloaded host drops captions instead of falling behind.
 - **Each host has its own**: a Media Node captions its own rooms, and Control transcribes. Audio does not leave the host. A Control installed with Pilot takes the same setting.
