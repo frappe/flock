@@ -28,6 +28,7 @@ Usage: flockctl <command>
   retention                    prune expired metering data per retention policy
   telemetry                    send Control's metrics and errors to Datum
   datum-agent [remove]         install Datum's agent on this host or renew its token, or stop it
+  beacon-token                 make the token that Beacon lists this Flock's machines with, replacing any earlier one
   backup                       write an encrypted database and state backup
   binlog-archive [--flush]     encrypt and archive closed MariaDB binary logs
   restore <file> [--binlog-dir DIR]
@@ -39,7 +40,7 @@ Usage: flockctl <command>
   rollback                     switch back to the previous release
   logs [service]               follow logs (gateway, captions, transcription, recording, control, turn, turn-health, mariadb, redis)
 
-On a host with one role, project, node, database and backup commands work only on Control.
+On a host with one role, project, node, beacon-token, database and backup commands work only on Control.
 EOF
   exit 2
 }
@@ -180,7 +181,7 @@ site_of() {
 }
 
 case "${1:-}" in
-  project|node|migrate|retention|telemetry|backup|binlog-archive|restore)
+  project|node|migrate|retention|telemetry|beacon-token|backup|binlog-archive|restore)
     has control || { echo "flockctl: run '$1' on the Control host; this one runs $ROLE" >&2; exit 1; }
     ;;
 esac
@@ -241,6 +242,9 @@ case "${1:-}" in
     newest=${newest:-$(stat -c %Y "$BACKUP_KEY")}
     cli_args=(execute flock_control.telemetry.publish --kwargs "{\"backup_at\":$newest}")
     frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}"
+    ;;
+  beacon-token)
+    cli_args=(execute flock_control.beacon.issue_token); frappe_cli
     ;;
   datum-agent)
     [[ "$ROLE" != tern ]] || { echo 'flockctl: the Datum agent does not run on a Tern Node yet' >&2; exit 1; }
