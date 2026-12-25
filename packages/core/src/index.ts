@@ -12,7 +12,7 @@ import {MediaHealth, sourceCounters, type ConnectionQualitySnapshot, type Eviden
 export {computeConnectionQuality, type ConnectionQuality, type ConnectionQualitySnapshot} from "./media-health.js";
 import {markSuccessor} from "./successors.js";
 import {probeUplink} from "./uplink-probe.js";
-import {VIDEO_CODEC_PREFERENCES, applySvcSenderDemand, isSpatialSvcProducer, producerVideoMimeType, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
+import {VIDEO_CODEC_PREFERENCES, applySvcSenderDemand, isSpatialSvcProducer, producerVideoMimeType, receivableCapabilities, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
 export type {VideoCodecPreference} from "./video-codecs.js";
 export class AuthorizationError extends Error {
   constructor(
@@ -382,7 +382,7 @@ export class Call {
   }
   private async syncReceiveCapabilities(generation: number, reconcile: boolean) {
     if (!this.actions.has("subscribe") || this.receiveCapsSent || !this.transports.rtpCapabilities) return;
-    const reply = await this.request<{roomVideoCodecs?: string[]}>("setReceiveCapabilities", {rtpCapabilities: this.transports.rtpCapabilities}).catch(() => undefined);
+    const reply = await this.request<{roomVideoCodecs?: string[]}>("setReceiveCapabilities", {rtpCapabilities: receivableCapabilities(this.transports.rtpCapabilities, this.detectedHandlerName)}).catch(() => undefined);
     if (generation !== this.generation || !reply) return;
     this.receiveCapsSent = true; if (reply.roomVideoCodecs) this.applyRoomCodecs(reply.roomVideoCodecs, generation, reconcile);
   }

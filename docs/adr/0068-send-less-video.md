@@ -20,7 +20,7 @@ Chrome turns on AV1's tools for repeated shapes, such as letters, when a track i
 - **Attaching the new track**: giving a video element a new stream blanks it for about 0.12 s in Chrome, so `attachTrack` changes the track inside the stream it already has. Firefox ignores that, and there the ordinary change takes about 20 ms. This helps apps that attach the new track to the same element.
 - **Older apps and gateways**: both sides say at join whether they know `replaces`. A viewer that does not gets the old behavior, and so does a presenter whose gateway does not.
 - **Cameras still change the old way**, because which cameras a viewer receives depends on their Producer ids.
-- **Viewers**: Firefox 146 played these shares. We could not test Safari, which reports AV1 only on devices with a hardware decoder, so rooms with other Apple devices stay on VP9.
+- **Viewers**: Firefox 151 played these shares in Suite, with one blank frame when the codec changed. Safari 27 on an M4 played them too, but was blank for up to 1.4 s at the change. So Finch leaves AV1 out of what Safari says it can receive, and a call with a Safari viewer keeps its shares on VP9.
 - **Not for transformed media**: with `onRtpSender` set the share stays on VP9, because encrypted AV1 gave no video in Chrome ([ADR 0062](0062-app-owned-media-encryption.md)).
 - **Not for cameras**: at the same bitrate AV1 looked only 0.2 dB better than VP9 and took twice as long to encode.
 - **Not with screen simulcast, and not from Firefox or Safari**: we did not measure those.

@@ -51,6 +51,11 @@ export function selectVideoPublishPlan(input: {
         : [{maxBitrate: 4_000_000}];
   return codec ? {codec, mimeType: chosen, encodings} : {mimeType: chosen, encodings};
 }
+export function receivableCapabilities(caps: types.RtpCapabilities, handlerName?: string): types.RtpCapabilities {
+  if (handlerName !== 'Safari12') return caps;
+  const av1 = new Set(caps.codecs?.flatMap(c => c.mimeType.toLowerCase() === 'video/av1' ? [c.preferredPayloadType] : []));
+  return {...caps, codecs: caps.codecs?.filter(c => !av1.has(c.preferredPayloadType) && !av1.has(Number(c.parameters?.apt)))};
+}
 export function isSpatialSvcProducer(producer: types.Producer): boolean {
   return producer.kind === 'video' && producer.appData?.source !== 'screen'
     && producer.rtpParameters.encodings?.length === 1 && /^L3T/i.test(producer.rtpParameters.encodings[0]?.scalabilityMode ?? '');
