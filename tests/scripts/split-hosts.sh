@@ -17,6 +17,9 @@ serve_speech() {
   on "$1" 'systemd-run --quiet --unit=speech-stand-in --working-directory="$1" \
     "$2/node" node_modules/tsx/dist/cli.mjs tests/scripts/speech-stand-in.ts 9100' "$2" "$3"
 }
+serve_datum() {
+  on "$1" 'systemd-run --quiet --unit=datum-stand-in python3 /root/flock/tests/scripts/datum-stand-in.py 9200 /root'
+}
 create() {
   lxc launch "ubuntu:$2" "$1" -c limits.kernel.nofile=1048576
   for _ in {1..60}; do
@@ -81,7 +84,13 @@ if [[ "$control_from" == installer ]]; then
   setting control NODE_EXTRA_CA_CERTS /etc/ssl/media-1.pem
   setting control FLOCK_RECORDING_MIN_FREE_BYTES 1
   setting control FLOCK_TRANSCRIPTION_MIN_FREE_BYTES 1
-  on control 'umask 077; printf local-caption-fixture >/etc/flock/stt-key'
+  setting control FLOCK_DATUM_URL http://127.0.0.1:9200
+  setting control FLOCK_DATUM_REGION test
+  setting control FLOCK_CENTRAL_URL http://127.0.0.1:9200
+  on control 'umask 077; printf local-caption-fixture >/etc/flock/stt-key; echo stand-in >/etc/flock/central-token'
+  serve_datum control
+  setting media FLOCK_DATUM_AGENT 1
+  serve_datum media
 fi
 setting tern PUBLIC_IP "$(address tern inet)"
 setting tern PRIVATE_IP "$tern"
@@ -174,6 +183,8 @@ if [[ "$control_from" == pilot ]]; then
 else
   serve_speech control /opt/flock/current /opt/flock/vendor/node/bin
   on control 'flockctl node list' | jq -e '.[] | select(.name == "media-1") | .status == "Active" and .own_secret' >/dev/null
+  on media 'timeout 120 bash -c "until grep -q flock_workers_available /root/seen.jsonl; do sleep 2; done"'
+  test "$(on media 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:media-1
   on control 'flockctl project create split >/dev/null; cat /var/lib/flock/credentials/split.json' >"$archive.credential"
   lxc config device add control api proxy listen=tcp:127.0.0.1:18880 connect=tcp:127.0.0.1:7880
   api=http://127.0.0.1:18880
