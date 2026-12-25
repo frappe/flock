@@ -8,7 +8,7 @@ from time import perf_counter, sleep
 from pathlib import Path
 from functools import partial
 import frappe
-from flock_control import telemetry
+from flock_control import beacon, telemetry
 from flock_control.authority import grants, enforcement, sessions, lobby, node_access, nodes, webhooks
 from flock_control.processing import recording, runs, transcription
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
@@ -115,6 +115,7 @@ _INTERNAL_ROUTES = {
     'moderate': _backend_call(enforcement.moderate),
     'node-heartbeat': nodes.heartbeat,
     'datum-token': telemetry.node_token,
+    'beacon-resources': beacon.resources,
     'lease': enforcement.lease,
     'activate': enforcement.activate,
     'pending': enforcement.pending,
