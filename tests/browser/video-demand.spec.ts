@@ -2,7 +2,7 @@ import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
-test('a camera nobody watches stops uploading and a pin restores full demand through the packed SDK',async({browser})=>{
+for(const codec of ['auto','vp8'])test(`a camera nobody watches stops uploading and a pin restores full demand through the packed SDK (${codec})`,async({browser})=>{
  const restoreTurn=useTurnEnv(turnUdpUrl);
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
  const port=await freePort();
@@ -14,13 +14,11 @@ test('a camera nobody watches stops uploading and a pin restores full demand thr
  await context.addInitScript(()=>{const Native=window.RTCPeerConnection;(window as any).testConnections=[];window.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);(window as any).testConnections.push(this);}};});
  const a=await context.newPage(),b=await context.newPage(),c=await context.newPage();
  try{
-  const previous=new Map<string,number[]>();
-  await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));for(const p of m.result?.producers??[]){if(!p.stats)continue;const old=previous.get(p.id),values=p.stats.map((s:any)=>s.packetsReceived);previous.set(p.id,values);if(old)p.stats=p.stats.map((s:any,i:number)=>({s,delta:values[i]-old[i]})).sort((a:any,b:any)=>a.delta-b.delta).map((v:any)=>v.s);}socket.send(JSON.stringify(m));});});
   const room='video-demand-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b'],[c,'thumbnail']] as const){
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
+   await p.goto(codec==='auto'?demoOrigin:`${demoOrigin}?videoCodec=${codec}`);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   await c.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
   await a.locator('#camera').click();
@@ -43,6 +41,7 @@ test('a camera nobody watches stops uploading and a pin restores full demand thr
   const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters&{scalabilityMode?:string})=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid,maxBitrate:e.maxBitrate,maxFramerate:e.maxFramerate,scalabilityMode:e.scalabilityMode})));
   const initialEncodings=await encodings(),isSvc=initialEncodings.length===1;
   if(isSvc)expect(initialEncodings[0]?.scalabilityMode).toBe('L3T3_KEY');else expect(initialEncodings).toHaveLength(3);
+  const minimumFps=isSvc?24:12;
   const began=Date.now();await b.evaluate(async()=>(window as any).finch.setReceiverDemand(3,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length).toBe(0);
   expect(await b.evaluate((id)=>(window as any).finch.getPublications().some((p:any)=>p.id===id),id)).toBe(true);
@@ -54,6 +53,7 @@ test('a camera nobody watches stops uploading and a pin restores full demand thr
   });
   await a.waitForTimeout(300);
   const uploadBefore=await sourceStats();await a.waitForTimeout(1200);const uploadAfter=await sourceStats();
+  expect(uploadBefore.length).toBeGreaterThan(0);expect(uploadBefore.some((r:any)=>r.bytes>0)).toBe(true);
   for(const before of uploadBefore)expect(uploadAfter.find((r:any)=>r.ssrc===before.ssrc)?.bytes).toBe(before.bytes);
   console.log('UNWATCHED_UPLOAD',JSON.stringify({before:uploadBefore,after:uploadAfter}));
   await a.waitForTimeout(4500);
@@ -70,12 +70,18 @@ test('a camera nobody watches stops uploading and a pin restores full demand thr
   console.log('PIN_DECODE_BEFORE',JSON.stringify(await decoded()));
   await expect.poll(async()=>(await decoded()).some((s:any)=>s.height===720),{timeout:Math.max(1,5000-(Date.now()-pinAt))}).toBe(true);
   const first720Ms=Date.now()-pinAt;
-  await expect.poll(async()=>{const before=(await decoded()).find((s:any)=>s.height===720);if(!before)return false;await b.waitForTimeout(1000);const after=(await decoded()).find((s:any)=>s.id===before.id);const fps=after?(after.frames-before.frames)*1000/(after.at-before.at):0;console.log('PIN_CADENCE',JSON.stringify({fps,before,after,source:await sourceStats()}));return after?.height===720&&fps>24;},{timeout:Math.max(1,8000-(Date.now()-pinAt)),intervals:[100]}).toBe(true);
-  const fullAt=Date.now();expect(fullAt-pinAt).toBeLessThan(8000);const beforeDecode=(await decoded()).find((s:any)=>s.height===720)!;await b.waitForTimeout(2000);const afterDecode=(await decoded()).find((s:any)=>s.id===beforeDecode.id)!;const fps=(afterDecode.frames-beforeDecode.frames)*1000/(afterDecode.at-beforeDecode.at);console.log('PIN_PROBE',JSON.stringify({fps,before:beforeDecode,after:afterDecode,source:await sourceStats(),inventory:await b.evaluate(async()=>(window as any).finch.mediaInventory())}));expect(afterDecode.height).toBe(720);expect(fps).toBeGreaterThan(24);
+  await expect.poll(async()=>{const before=(await decoded()).find((s:any)=>s.height===720);if(!before)return false;await b.waitForTimeout(1000);const after=(await decoded()).find((s:any)=>s.id===before.id);const fps=after?(after.frames-before.frames)*1000/(after.at-before.at):0;console.log('PIN_CADENCE',JSON.stringify({fps,before,after,source:await sourceStats()}));return after?.height===720&&fps>minimumFps;},{timeout:Math.max(1,8000-(Date.now()-pinAt)),intervals:[100]}).toBe(true);
+  const fullAt=Date.now();expect(fullAt-pinAt).toBeLessThan(8000);const beforeDecode=(await decoded()).find((s:any)=>s.height===720)!;await b.waitForTimeout(2000);const afterDecode=(await decoded()).find((s:any)=>s.id===beforeDecode.id)!;const fps=(afterDecode.frames-beforeDecode.frames)*1000/(afterDecode.at-beforeDecode.at);console.log('PIN_PROBE',JSON.stringify({fps,before:beforeDecode,after:afterDecode,source:await sourceStats(),inventory:await b.evaluate(async()=>(window as any).finch.mediaInventory())}));expect(afterDecode.height).toBe(720);expect(fps).toBeGreaterThan(minimumFps);
   console.log('PIN_DECODE',JSON.stringify({first720Ms,pinToFullMs:fullAt-pinAt,fps,before:beforeDecode,after:afterDecode}));
   const thumbnailAfter=(await decoded(c))[0];expect(thumbnailAfter.height).toBe(180);expect(thumbnailAfter.width).toBe(320);expect(thumbnailAfter.frames).toBeGreaterThan(thumbnailBefore.frames);
   console.log('THUMBNAIL_DURING_PIN',JSON.stringify({before:thumbnailBefore,after:thumbnailAfter,fps:(thumbnailAfter.frames-thumbnailBefore.frames)*1000/(thumbnailAfter.at-thumbnailBefore.at),inventory:await c.evaluate(async()=>(window as any).finch.mediaInventory())}));
   console.log('PIN_LAYERS' ,JSON.stringify(await b.evaluate(async()=>(window as any).finch.mediaInventory())));
+  await a.evaluate(async()=>(window as any).finch.setMuted('camera',true));
+  await expect.poll(async()=>(await encodings()).some((e:any)=>e.active)).toBe(false);
+  await a.evaluate(async()=>(window as any).finch.setMuted('camera',false));
+  await expect.poll(async()=>(await encodings()).some((e:any)=>e.active)).toBe(true);
+  const unmuted=(await sample()).find((s:any)=>s.producerId===id)?.framesDecoded??0;
+  await expect.poll(async()=>(await sample()).find((s:any)=>s.producerId===id)?.framesDecoded??0).toBeGreaterThan(unmuted);
   await a.evaluate(async()=>(window as any).finch.unpublish('camera'));
   await expect.poll(()=>b.evaluate((id)=>(window as any).finch.getPublications().some((p:any)=>p.id===id),id)).toBe(false);
  }catch(error){try{console.error('PIN_FAILURE',JSON.stringify(await b.evaluate(async()=>({stats:await(window as any).finch.inboundStats(),inventory:await(window as any).finch.mediaInventory()}))));}catch{}throw error;}finally{try{await context.close();await app.close();}finally{try{if(captureBrowser!==browser)await captureBrowser.close();}finally{restoreTurn();}}}

@@ -13,7 +13,7 @@ export {computeConnectionQuality, type ConnectionQuality, type ConnectionQuality
 import {HealthEvidence, type HealthReply} from "./health-evidence.js";
 import {fingerprintText} from "./caps-fingerprint.js";
 import {probeUplink} from "./uplink-probe.js";
-import {VIDEO_CODEC_PREFERENCES, applySvcSenderDemand, isSpatialSvcProducer, producerVideoMimeType, selectVideoPublishPlan, setEncodingsActive, type VideoCodecPreference} from "./video-codecs.js";
+import {VIDEO_CODEC_PREFERENCES, applyVideoSenderDemand, producerVideoMimeType, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
 export type {VideoCodecPreference} from "./video-codecs.js";
 export class AuthorizationError extends Error {
   constructor(
@@ -41,6 +41,8 @@ type InitialDemand = CameraSelection & {revision: number};
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
 export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 const NOBODY_WATCHING=-1;
+const SENDER_RETRY_MS=[250,1000,4000];
+const PAUSE_RETRY_MS=10000;
 export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;readonly paused?:boolean;}
 export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
@@ -716,8 +718,13 @@ export class Call {
   private localConnection?:string;
   private lastCloseReason?:string;
   private healthEvidence=new HealthEvidence();
-  private async readHealthEvidence():Promise<Evidence>{
-    return this.healthEvidence.apply(await this.request<HealthReply>("mediaEvidence",this.healthEvidence.request));
+  private healthRead?:Promise<Evidence>;
+  private readHealthEvidence():Promise<Evidence>{
+    if(this.healthRead)return this.healthRead;
+    const evidence=this.healthEvidence;
+    const read=this.request<HealthReply>("mediaEvidence",evidence.request).then(reply=>evidence.apply(reply)).finally(()=>{if(this.healthRead===read)this.healthRead=undefined;});
+    this.healthRead=read;
+    return read;
   }
   private health = new MediaHealth<Source,types.Producer,types.Consumer>({
     isCurrent:generation=>generation===this.generation,
@@ -884,14 +891,8 @@ export class Call {
           if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();return;
         }
         await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
-        if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
-          const sender=p.rtpSender;
-          await this.queueSenderChange(async()=>{
-            if(p.closed)return;
-            const layer=this.senderLayer(p)??2;
-            if(isSpatialSvcProducer(p)) await applySvcSenderDemand(p,layer);
-            else { const parameters=sender.getParameters(); if(parameters.encodings.length>1){parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});await sender.setParameters(parameters);} }
-          });
+        if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video'){
+          await this.applySenderDemand(p.id,2);
         }
       } catch(error) {
         if(generation!==this.generation || this.publications.get(source)!==p){
@@ -1139,7 +1140,7 @@ export class Call {
         if (reason !== "replacement_unavailable") this.failAuthority(new AuthorizationError(reason, "Participant Connection closed"));
       } else if(m.event==='producerDemand'){
         const d=m.data,old=this.senderDemand.get(d.producerId);
-        if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
+        if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});void this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
         const id=m.data.producerId,c=this.consumers.get(id);
         const pending=this.subscriptionAttempts.get(id);if(pending)pending.evicted=true;
@@ -1308,6 +1309,7 @@ export class Call {
           this.resumingSignal = false;
           socket.onclose = event => this.signalClosed(socket!, event);
           this.onRecoveryChange?.(undefined);
+          void this.syncReceiveCapabilities(this.generation, true);
           this.scheduleRenewal(this.authorityDeadline, wasRenewing ? 1 : undefined);
           return;
         } catch (error) {
@@ -1469,14 +1471,26 @@ export class Call {
     return change;
   }
   private senderLayer(p:types.Producer){return p.paused?NOBODY_WATCHING:this.senderDemand.get(p.id)?.layer;}
-  private applySenderDemand(id:string,fallback?:number){
+  private senderRetries=new Map<string,ReturnType<typeof setTimeout>>();
+  private applySenderDemand(id:string,fallback?:number,attempt=0):Promise<void>{
     const generation=this.generation;
-    void this.queueSenderChange(async()=>{
-      const p=[...this.publications.values()].find(p=>p.id===id),layer=p&&(this.senderLayer(p)??fallback);
-      if(generation!==this.generation||!p||p.kind!=='video'||layer===undefined)return;
-      if(p.rtpParameters.encodings?.length===3){try{await p.setMaxSpatialLayer(layer);}catch{try{await p.setMaxSpatialLayer(2);}catch{}}}
-      else if(isSpatialSvcProducer(p)) await applySvcSenderDemand(p,layer);
-      else await setEncodingsActive(p,layer!==NOBODY_WATCHING);
+    clearTimeout(this.senderRetries.get(id));this.senderRetries.delete(id);
+    return this.queueSenderChange(async()=>{
+      const entry=[...this.publications].find(([,p])=>p.id===id);
+      if(generation!==this.generation||!entry)return;
+      const [source,p]=entry,layer=this.senderLayer(p)??fallback;
+      if(p.kind!=='video'||p.closed||layer===undefined)return;
+      try{await applyVideoSenderDemand(p,layer);}
+      catch(error){
+        if(generation!==this.generation||this.publications.get(source)!==p)return;
+        if(layer!==NOBODY_WATCHING&&attempt>=SENDER_RETRY_MS.length&&p.track){
+          void this.republishRetained(source,p,p.track,generation).catch(()=>this.reportError(error));
+          return;
+        }
+        const timer=setTimeout(()=>{if(generation===this.generation)void this.applySenderDemand(id,fallback,attempt+1);},SENDER_RETRY_MS[attempt]??PAUSE_RETRY_MS);
+        unrefTimer(timer);
+        clearTimeout(this.senderRetries.get(id));this.senderRetries.set(id,timer);
+      }
     }).catch(()=>{});
   }
   async setReceiverDemand(revision:number,selection:CameraSelection){
@@ -1576,7 +1590,7 @@ export class Call {
       const opus = joined.rtpCapabilities?.codecs?.find(codec => codec.mimeType.toLowerCase() === 'audio/opus');
       this.gatewayPtime = opus?.parameters?.ptime === 60 ? 60 : 40;
       this.receiveCapsSent = false; this.receiveCapsStored = false; this.serverStoresCaps = joined.storesReceiveCapabilities === true;
-      this.healthEvidence.reset(); this.applyRoomCodecs(joined.roomVideoCodecs, generation, false);
+      this.healthEvidence = new HealthEvidence(); this.healthRead = undefined; this.applyRoomCodecs(joined.roomVideoCodecs, generation, false);
       this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
       if(joined.session)this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:joined.session,incarnation:joined.incarnation});
@@ -2012,11 +2026,15 @@ export class Call {
           let options: types.ConsumerOptions;
           this.beginConsumeRequest(recv);
           try {
-            options = await this.request<types.ConsumerOptions>("consume", {
+            const consume = () => this.request<types.ConsumerOptions>("consume", {
               transportId: recv.id, producerId: id, rtpCapabilities: this.receiveCapsStored ? undefined : this.transports.rtpCapabilities,
             });
+            options = await consume().catch(error => {
+              if (!(error instanceof FinchError) || error.code !== 'capabilities_required') throw error;
+              this.receiveCapsStored = false;
+              return consume();
+            });
           } catch (error) {
-            if (error instanceof FinchError && error.code === 'capabilities_required') this.receiveCapsStored = false;
             this.endConsumeRequest(recv);
             throw error;
           }
@@ -2108,7 +2126,7 @@ export class Call {
     if (p.track) p.track.enabled = !muted;
     if (muted === p.paused) return;
     if (muted) p.pause(); else p.resume();
-    if (p.kind === "video") this.applySenderDemand(p.id, 2);
+    if (p.kind === "video") void this.applySenderDemand(p.id, 2);
   }
   isMuted(source: "mic" | "camera") { return this.muted.has(source); }
   async setMuted(source: "mic" | "camera", muted: boolean): Promise<boolean> {
@@ -2277,7 +2295,7 @@ export class Call {
         }
         if (deviceId) await this.saveStoredDevice(source, deviceId);
       }
-      this.applySenderDemand(producer.id);this.emitLocalTracks();
+      void this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
         void (source==='screen'?this.unpublish(source):this.replaceInput(source,'')).catch((e) => this.reportError(e));
@@ -2645,7 +2663,7 @@ export class Call {
     this.setActiveSpeakers([]);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.serverDemandRevision=0;
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();for(const timer of this.senderRetries.values())clearTimeout(timer);this.senderRetries.clear();this.serverDemandRevision=0;
     ++this.generation;
     this.lobbyWakePending = false;
     this.lobbyWake?.();
