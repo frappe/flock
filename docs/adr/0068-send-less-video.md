@@ -21,6 +21,7 @@ Chrome turns on AV1's tools for repeated shapes, such as letters, when a track i
 - **Older apps and gateways**: both sides say at join whether they know `replaces`. A viewer that does not gets the old behavior, and so does a presenter whose gateway does not.
 - **Cameras still change the old way**, because which cameras a viewer receives depends on their Producer ids.
 - **Viewers**: Firefox 151 played these shares in Suite, with one blank frame when the codec changed. Safari 27 on an M4 played them too, but was blank for up to 1.4 s at the change. So Finch leaves AV1 out of what Safari says it can receive, and a call with a Safari viewer keeps its shares on VP9.
+- **One layer**: AV1 shares are sent as `L1T1`, while VP9 shares keep `L1T3`. mediasoup 3.32.1 can start forwarding a higher AV1 temporal layer at any frame, where for VP9 it waits for a switching point. A viewer could then get frames that depend on one it never received, and the picture stood still for about a second until the next key frame. So a viewer on a slow connection can't get an AV1 share at a lower frame rate.
 - **Not for transformed media**: with `onRtpSender` set the share stays on VP9, because encrypted AV1 gave no video in Chrome ([ADR 0062](0062-app-owned-media-encryption.md)).
 - **Not for cameras**: at the same bitrate AV1 looked only 0.2 dB better than VP9 and took twice as long to encode.
 - **Not with screen simulcast, and not from Firefox or Safari**: we did not measure those.
