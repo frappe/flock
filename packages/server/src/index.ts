@@ -4,7 +4,7 @@ import {RtpTap} from './captions/rtp-tap.js';
 import {acceptRecorder,type RecorderHandle} from './recording/receiver.js';
 import {TranscriptionCapture} from './transcription/capture.js';
 import {ProcessingGateway} from './captions/processing.js';
-import {CaptionRoom,selectCaptionSources,type CaptionSource} from './captions/room.js';
+import {CaptionRoom,selectCaptionSources,withMutedSources,type CaptionSource} from './captions/room.js';
 import {captionHints} from './captions/hints.js';
 import {deliverWebhooks} from './webhooks.js';
 import {startApiGateway} from './api-gateway.js';
@@ -1081,8 +1081,8 @@ export async function start(
         }
       },
       sources:function*(){
-        const all=[...sources(CAPTION_LINGER_MS)];
-        if(all.length<=captionMaxSpeakers){yield* all;return;}
+        const known=[...sources(Infinity)],all=known.filter(({producer})=>audible(producer,CAPTION_LINGER_MS));
+        if(all.length<=captionMaxSpeakers){yield* withMutedSources(all,known,({producer})=>mutedAt.get(producer)??0,captionMaxSpeakers);return;}
         const activeIds=fresh.audio.rankActive(all.map(s=>s.id),performance.now());
         for(const item of selectCaptionSources(all.map(s=>({producerId:s.id,source:s})),activeIds,fresh.captionLastActive,captionMaxSpeakers))yield item.source;
       },

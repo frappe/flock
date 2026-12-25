@@ -49,6 +49,11 @@ export function selectCaptionSources<T extends {producerId:string}>(
  return selected;
 }
 
+export function withMutedSources<T>(speaking:readonly T[],known:readonly T[],mutedAt:(source:T)=>number,limit:number):T[]{
+ const muted=known.filter(source=>!speaking.includes(source)).sort((a,b)=>mutedAt(b)-mutedAt(a));
+ return [...speaking,...muted.slice(0,Math.max(0,limit-1-speaking.length))];
+}
+
 export class CaptionRoom<S extends CaptionSource> {
  private subscribers=new Set<string>();
  private streams=new Map<string,Subscription>();

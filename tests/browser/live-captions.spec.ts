@@ -232,7 +232,7 @@ test('a captioned phrase fills the transcript of the audio it came from',async({
  }finally{await f.close();}
 });
 
-for(const mode of ['live','phrases'])test(`words spoken just before muting are still captioned in ${mode} mode`,async({browser})=>{
+for(const mode of ['live','phrases'])test(`words around a mute are captioned without reconnecting in ${mode} mode`,async({browser})=>{
  const f=await fixture(browser,mode);
  try{
   const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
@@ -244,10 +244,16 @@ for(const mode of ['live','phrases'])test(`words spoken just before muting are s
   await b.evaluate(()=>(window as any).finch.setMuted('mic',true));
   await expect.poll(async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text),{timeout:4500,intervals:[50]})
    .toEqual(['The morning train leaves at seven.']);
-  await expect.poll(async()=>Object.keys((await state(a)).sources),{timeout:7000,intervals:[100]}).toEqual([]);
+  await b.waitForTimeout(6000);
+  expect(Object.values((await state(a)).sources)).toEqual(['ready']);
   expect((await state(a)).items).toHaveLength(1);
+  expect(f.standIn.active()).toBe(0);
   await b.evaluate(()=>(window as any).finch.setMuted('mic',false));
-  await expect.poll(async()=>Object.values((await state(a)).sources),{timeout:7000,intervals:[50]}).toEqual(['ready']);
+  await play(b);
+  await expect.poll(async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text),{timeout:7000,intervals:[50]})
+   .toEqual(['The morning train leaves at seven.','The morning train leaves at seven.']);
+  expect((await events(a)).filter(e=>e.type==='status').map(e=>e.status).filter(status=>status!=='connecting')).toEqual(['ready']);
+  expect((await events(a)).findLast(e=>e.type==='status')).toMatchObject({status:'ready'});
  }finally{await f.close();}
 });
 
