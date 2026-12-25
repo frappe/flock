@@ -22,7 +22,6 @@ type Options={
 };
 const STABLE_MS=60000;
 const PCM_BYTES_PER_MS=48;
-const UTTERANCE_PADDING_MS=900;
 
 export class CaptionConnection {
  private processor?:CaptionProcessor;
@@ -88,7 +87,7 @@ export class CaptionConnection {
 
  private rest(){
   clearTimeout(this.idle);
-  const {idleMs=3000,paddingMs=UTTERANCE_PADDING_MS}=this.options;
+  const {idleMs=3000,paddingMs=900}=this.options;
   const wait=Math.min(idleMs,Math.max(0,this.utterance-paddingMs));
   this.idle=setTimeout(()=>{this.release();this.options.onRecovery();},wait).unref();
  }

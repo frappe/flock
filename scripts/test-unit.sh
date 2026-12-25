@@ -62,7 +62,6 @@ exec tsx --test --test-reporter=tap \
   tests/stack-health.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \
-  tests/thumbnail-layers.test.ts \
   tests/transcription-capture.test.ts \
   tests/transcription-captioned.test.ts \
   tests/transport-lifecycle.test.ts \

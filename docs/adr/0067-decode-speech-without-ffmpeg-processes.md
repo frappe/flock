@@ -20,14 +20,4 @@ These are headset microphones from one AMI meeting, ES2004a, read by Whisper `sm
 
 A source now has the bitrate the browser chose, normally 32 kbit/s, as before. An app that publishes high-bitrate audio uses up its transcription storage sooner.
 
-We rejected one shared decoding process for all transcripts, which still decodes and encodes for nothing.
-
-We tried two ways to send less transcript audio, on two or three of the headset microphones from ES2004a with Whisper `small.en`, and kept neither:
-
-| What the worker sent | Billed seconds | Word errors |
-|---|---|---|
-| Half a second kept around speech (two microphones) | 968 | 18.5% |
-| The same, played 1.2 times faster | 807 | 22.9% |
-| The same, played 1.4 times faster | 692 | 23.4% |
-| Half a second kept around speech (three microphones) | 1,577 | 25.1% |
-| 0.3 s kept instead | 1,362 | 31.3% |
+We rejected one shared decoding process for all transcripts, which still decodes and encodes for nothing. We also rejected playing the audio 1.2 to 1.4 times faster and keeping 0.3 s around speech instead of half a second: each billed 14 to 29% less, but word errors rose by 4 to 6 points.

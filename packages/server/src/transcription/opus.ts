@@ -1,7 +1,5 @@
 import {opusSamples} from '@flock/processing-protocol';
 
-const SAMPLES_PER_MS=48;
-const SERIAL=1;
 const MAX_PAGE_SEGMENTS=255;
 const CRC=Uint32Array.from({length:256},(_,byte)=>{
  let value=byte<<24;
@@ -19,7 +17,7 @@ function page(sequence:number,granule:number,flags:number,packets:readonly Buffe
  header.write('OggS');
  header[5]=flags;
  header.writeBigUInt64LE(BigInt(granule),6);
- header.writeUInt32LE(SERIAL,14);
+ header.writeUInt32LE(1,14);
  header.writeUInt32LE(sequence,18);
  header[26]=lacing.length;
  header.set(lacing,27);
@@ -53,10 +51,10 @@ export function oggOpus(packets:readonly Buffer[]):Buffer{
  return Buffer.concat(pages);
 }
 
-export const opusMs=(packet:Buffer)=>opusSamples(packet)/SAMPLES_PER_MS;
+export const opusMs=(packet:Buffer)=>opusSamples(packet)/48;
 export const isSilence=(packet:Buffer)=>packet.length<=2;
 
 export function silence(like:Buffer,ms:number):Buffer[]{
  const packet=Buffer.from([like[0]&252]);
- return Array.from({length:Math.max(0,Math.floor(ms/opusMs(packet)))},()=>packet);
+ return Array.from({length:Math.floor(ms/opusMs(packet))},()=>packet);
 }

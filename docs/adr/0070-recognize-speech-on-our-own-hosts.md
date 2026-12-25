@@ -22,18 +22,7 @@ Word errors, without fillers such as "um":
 | Video calls, five US speakers (EdAcc) | 19.0% | 16.8% |
 | Sentences read aloud in Indian accents (Common Voice) | 9.1% | 9.1% |
 
-- **Other models tried**: none was worth changing to.
-
-| Model | Errors, caption phrases | Core-seconds per second of speech, caption phrases |
-| --- | --- | --- |
-| Parakeet v3 | 11.1% | 0.09 |
-| Parakeet Ultra | 11.3% | 0.09 |
-| Parakeet Redux | 14.0% | 0.11 |
-| Parakeet 110M, English only | 14.5% | 0.02 |
-| Nemotron 3.5 streaming, which knows Hindi | 16.6% | 0.36 |
-| Omnilingual 300M, which knows Hindi | 29.0% | 0.19 |
-| Shruti Hindi, which knows Hindi and English | 45.9% | 0.03 |
-
+- **Other models tried**: none was worth changing to. Parakeet Ultra, Redux and 110M made 11.3 to 14.5% errors on the caption phrases. The three that know Hindi made 16.6% (Nemotron 3.5 streaming), 29.0% (Omnilingual 300M) and 45.9% (Shruti).
 - **Load**: a second of speech takes 0.06 to 0.1 core-seconds, and the process holds about 1.4 GB. Drafts double the work, and `FLOCK_CAPTION_DRAFT_MS=0` turns them off. If a shared vCPU does 40 to 50% of an M4 core's work, one carries the captions of about two or three meetings with drafts, or four or five without. Nobody has measured it on x86.
 - **Accuracy**: we have no Pathway result for the same audio, so compare the two by ear before switching.
 - **Languages**: v3 detects 25 European languages by itself. It knows no Hindi or any other Indian language, and guesses instead of refusing, so Hindi or mixed speech needs the hosted gateway. [Shruti](https://huggingface.co/udgamlabs/Shruti-ONNX), a 54 MB Apache-2.0 model that sherpa-onnx can already run, comes closest: 19.0% errors on 50 Hindi sentences read aloud, against 19.6% for Qwen and 26.8% for Omnilingual. It wrote much of our English meeting in Hindi, though, and its authors report 26 to 40% errors on Hindi conversation and more on x86 servers. Test it on real Hindi calls before offering it. Until then Qwen, hosted for a cent or two a meeting hour, is the better choice.

@@ -15,21 +15,20 @@ SHA256 = 'daf34ca320386195087cf4a8fe1080b50cc3da2a5648a6a06291f69be5ca18e8'
 FILES = ('encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt', 'README.md')
 
 
-def install(target, url=URL, digest=SHA256):
-    target = Path(target)
+def install(target):
     marker = target / 'sha256'
-    if marker.is_file() and marker.read_text() == digest:
+    if marker.is_file() and marker.read_text() == SHA256:
         print('Speech model verified')
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.speech-', dir=target.parent))
     try:
         archive, seen = stage / 'archive', hashlib.sha256()
-        with urllib.request.urlopen(url, timeout=60) as response, archive.open('wb') as out:
+        with urllib.request.urlopen(URL, timeout=60) as response, archive.open('wb') as out:
             while chunk := response.read(1 << 20):
                 seen.update(chunk)
                 out.write(chunk)
-        if seen.hexdigest() != digest:
+        if seen.hexdigest() != SHA256:
             raise ValueError('Speech model checksum mismatch')
         model = stage / 'model'
         model.mkdir()
@@ -41,7 +40,7 @@ def install(target, url=URL, digest=SHA256):
                         shutil.copyfileobj(source, out)
         if missing := [name for name in FILES if not (model / name).is_file()]:
             raise ValueError(f'Speech model lacks {", ".join(missing)}')
-        (model / 'sha256').write_text(digest)
+        (model / 'sha256').write_text(SHA256)
         if target.exists():
             os.rename(target, stage / 'old')
         os.rename(model, target)
@@ -53,4 +52,4 @@ def install(target, url=URL, digest=SHA256):
 if __name__ == '__main__':
     if len(sys.argv) != 2:
         raise SystemExit('Usage: install-speech-model.py <directory>')
-    install(sys.argv[1])
+    install(Path(sys.argv[1]))

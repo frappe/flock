@@ -5,16 +5,10 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {CaptionConnection} from '../packages/live-speech/src/connection.js';
 import {WarmSocket} from '../packages/live-speech/src/warm-socket.js';
 import {captionStandIn} from './fixtures/caption-server.js';
+import {until} from './fixtures/until.js';
 
 const chunk=Buffer.alloc(4800);
 
-async function until(check:()=>boolean){
- const end=performance.now()+3000;
- while(!check()){
-  if(performance.now()>end)throw Error('Warm socket condition timed out');
-  await wait(5);
- }
-}
 async function listener(run:(url:string,sockets:Socket[])=>Promise<void>){
  const sockets:Socket[]=[];
  const server=createServer(socket=>{sockets.push(socket);socket.on('error',()=>{});});

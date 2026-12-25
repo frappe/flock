@@ -4,6 +4,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import type {AddressInfo} from 'node:net';
 import {speechServer} from '../packages/live-speech/src/speech-server.js';
 import {CaptionPhrases} from '../packages/live-speech/src/phrases.js';
+import {until} from './fixtures/until.js';
 
 const key='local-key';
 
@@ -18,13 +19,6 @@ function phrases(url:string,texts:string[],failures:string[]){
  return new CaptionPhrases({server:{url,model:'parakeet',phrases:true,key:()=>key},
   onTranscript:({text})=>texts.push(text),onSamples:()=>{},onFailure:status=>failures.push(status),onRecovery:()=>{},
   onUpload:()=>{},leased:()=>true,retryMs:()=>1000,againMs:5});
-}
-async function until(check:()=>boolean){
- const end=performance.now()+3000;
- while(!check()){
-  if(performance.now()>end)throw Error('Speech server condition timed out');
-  await wait(5);
- }
 }
 
 test('phrases are recognized one at a time from the samples that were sent',async()=>{

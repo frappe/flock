@@ -13,7 +13,6 @@ type Options={
  retryMs:()=>number;
  maxPhraseMs?:number;
  againMs?:number;
- timeoutMs?:number;
  draftMs?:number;
 };
 type Frame={pcm:Buffer;at:number};
@@ -23,6 +22,7 @@ const KEPT_TAIL_BYTES=280*BYTES_PER_MS;
 const CUT_BYTES=120*BYTES_PER_MS;
 const CUT_WITHIN_BYTES=2000*BYTES_PER_MS;
 const MAX_PENDING=8;
+const TIMEOUT_MS=10000;
 const BUSY=new Set([408,429,500,502,503,504]);
 
 function wav(pcm:Buffer){
@@ -87,7 +87,7 @@ export class CaptionPhrases {
   if(!draftMs||this.draft||this.pending||this.bytes-this.drafted<Math.max(draftMs,this.draftTook*3)*BYTES_PER_MS)return;
   const {id}=this,draft=this.draft=new AbortController(),asked=performance.now();
   this.drafted=this.bytes;
-  request(server,wav(joined(this.frames)),AbortSignal.any([draft.signal,AbortSignal.timeout(this.options.timeoutMs??10000)]))
+  request(server,wav(joined(this.frames)),draft.signal)
    .then(text=>{if(text&&this.draft===draft&&!this.pending&&leased()){this.shown=id;onTranscript({id,text,final:false});}},()=>{})
    .finally(()=>{this.draftTook=performance.now()-asked;if(this.draft===draft)this.draft=undefined;});
  }
@@ -145,18 +145,16 @@ export class CaptionPhrases {
 
  private async transcribe(audio:Buffer,seconds:number){
   for(let attempt=0;;attempt++){
-   try{return await this.send(audio,seconds);}
+   try{
+    const text=await request(this.options.server,audio,this.lifetime.signal);
+    this.options.onUpload(seconds);
+    return text;
+   }
    catch(error){
     if(attempt||this.lifetime.signal.aborted||!(error instanceof Refused&&BUSY.has(error.status)))throw error;
     await new Promise(resolve=>{setTimeout(resolve,this.options.againMs??500).unref();});
    }
   }
- }
-
- private async send(audio:Buffer,seconds:number){
-  const text=await request(this.options.server,audio,AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(this.options.timeoutMs??10000)]));
-  this.options.onUpload(seconds);
-  return text;
  }
 
  private fail(status:CaptionStatus){
@@ -187,7 +185,8 @@ async function request(server:CaptionServer,audio:Buffer,signal:AbortSignal){
  if(server.language)form.set('language',server.language);
  form.set('file',new Blob([new Uint8Array(audio)],{type:'audio/wav'}),'speech.wav');
  const response=await fetch(server.url+'/audio/transcriptions',{
-  method:'POST',headers:{authorization:'Bearer '+server.key()},body:form,redirect:'error',signal,
+  method:'POST',headers:{authorization:'Bearer '+server.key()},body:form,redirect:'error',
+  signal:AbortSignal.any([signal,AbortSignal.timeout(TIMEOUT_MS)]),
  });
  if(!response.ok){
   await response.body?.cancel();

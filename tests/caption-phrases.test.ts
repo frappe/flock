@@ -4,19 +4,13 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {CaptionPhrases} from '../packages/live-speech/src/phrases.js';
 import type {Spoken} from '@flock/processing-protocol';
 import {captionStandIn} from './fixtures/caption-server.js';
+import {until} from './fixtures/until.js';
 
 const FRAME=1920;
 const loud=Buffer.alloc(FRAME);
 for(let i=0;i<FRAME;i+=2)loud.writeInt16LE(i%4?4000:-4000,i);
 const quiet=Buffer.alloc(FRAME);
 
-async function until(check:()=>boolean){
- const end=performance.now()+3000;
- while(!check()){
-  if(performance.now()>end)throw Error('Caption phrase condition timed out');
-  await wait(5);
- }
-}
 async function fixture(run:(f:{standIn:Awaited<ReturnType<typeof captionStandIn>>;phrases:CaptionPhrases;texts:string[];ids:string[];
  failures:string[];recovered:()=>number;samples:()=>number;billed:()=>number;lease:(held:boolean)=>void})=>Promise<void>){
  const standIn=await captionStandIn();

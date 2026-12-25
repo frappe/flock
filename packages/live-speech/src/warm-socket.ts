@@ -10,7 +10,7 @@ export class WarmSocket {
  private ready=false;
  private detach=()=>{};
  private timer?:NodeJS.Timeout;
- constructor(url:string,private options:{maxAgeMs?:number;retryMs?:number;timeoutMs?:number}={}){
+ constructor(url:string,private options:{maxAgeMs?:number;retryMs?:number}={}){
   const {protocol,hostname,port}=new URL(url);
   this.secure=protocol==='https:';
   this.host=hostname.replace(/^\[|\]$/g,'');
@@ -50,7 +50,7 @@ export class WarmSocket {
    if(this.holders)this.timer=setTimeout(()=>this.open(),this.options.retryMs??5000).unref();
   };
   socket.setNoDelay(true);
-  socket.setTimeout(this.options.timeoutMs??5000);
+  socket.setTimeout(5000);
   const connected=()=>{
    socket.setTimeout(0);
    if(this.socket!==socket)return;

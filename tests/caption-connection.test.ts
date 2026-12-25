@@ -4,18 +4,12 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {CaptionConnection} from '../packages/live-speech/src/connection.js';
 import {CaptionHealth} from '../packages/live-speech/src/health.js';
 import {captionStandIn} from './fixtures/caption-server.js';
+import {until} from './fixtures/until.js';
 
 type StandIn=Awaited<ReturnType<typeof captionStandIn>>;
 const chunk=Buffer.alloc(4800);
 const server=(standIn:StandIn)=>({url:standIn.url+'/v1',model:'morph/transcribe-live',key:()=>'local-caption-fixture'});
 
-async function until(check:()=>boolean){
- const end=performance.now()+3000;
- while(!check()){
-  if(performance.now()>end)throw Error('Caption connection condition timed out');
-  await wait(5);
- }
-}
 async function fixture(run:(f:{standIn:StandIn;connection:CaptionConnection;texts:{id:string;text:string;final:boolean}[];
  failures:string[];recovered:boolean[];samples:()=>number;connected:number[];lease:(held:boolean)=>void})=>Promise<void>,maxQueuedBytes?:number){
  const standIn=await captionStandIn();

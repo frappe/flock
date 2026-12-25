@@ -14,10 +14,6 @@ Three headsets of ES2004a, played in real time through the caption worker and th
 
 The transcript improves because a phrase ends where the speaker pauses, while a source is cut every ten seconds, often inside a word.
 
-The recording had no silence suppression, which browsers use.
-
-Muting used to spoil this: captions closed five seconds later, and the source after unmuting began before they were ready again. Later phrases then crossed from an unfilled source into the next one, so 130 of the 191 seconds were sent again. Captions now stay open through a mute ([ADR 0069](0069-caption-phrases-over-batch.md)).
-
 - **Anything uncertain goes to the batch job**: a source is only filled if the speaker's captions were ready before it began and stayed ready until every phrase in it was answered. Captions opened halfway, a failed phrase, a full queue or a restarted worker leave the source for the batch job, which works as before. So does a late or lost `transcription-captioned`.
 - **Nothing from before the capture**: a phrase that began before the host started the transcript never fills a source.
 - **Quiet after a sentence**: a source that holds only the end of a phrase from the one before is filled with nothing, because captions heard no more speech in it. Leaving it to the batch job repeated those words.

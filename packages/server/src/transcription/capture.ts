@@ -273,8 +273,7 @@ export class TranscriptionCapture {
    run.lost=true;
    queueMicrotask(()=>void this.stop('source_interrupted'));
   }).finally(()=>{track.pending--;});
-  run.flushes.add(task);
-  void task.then(()=>run.flushes.delete(task));
+  this.settle(run,task);
  }
 
  private add(run:Active,track:OpenTrack,opus:Buffer,at:number){
@@ -343,7 +342,7 @@ export class TranscriptionCapture {
     return;
    }
    if(state.state==='capturing'&&!state.transcription_interrupted)this.captioned.source(track.id,{start:run.started+start,end:run.started+start+ms,
-    fill:text=>this.fill(run,source.source,text)});
+    fill:text=>this.settle(run,this.call(run,'captioned',{source:source.source,text}).then(()=>{},()=>{}))});
    if(state.transcription_interrupted)await this.interruptAudio(run);
    if(state.state==='stopped'&&this.active===run&&!run.closing){
     this.publish(state);
@@ -352,8 +351,7 @@ export class TranscriptionCapture {
   });
  }
 
- private fill(run:Active,source:string,text:string){
-  const task=this.call(run,'captioned',{source,text}).then(()=>{},()=>{});
+ private settle(run:Active,task:Promise<void>){
   run.flushes.add(task);
   void task.then(()=>run.flushes.delete(task));
  }
