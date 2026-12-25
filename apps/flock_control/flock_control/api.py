@@ -139,8 +139,8 @@ def _read_body(environ, maximum):
     if not 0 <= length <= maximum:
         raise ControlError('invalid_request')
     raw = environ['wsgi.input'].read(length)
-    encoding = environ.get('HTTP_CONTENT_ENCODING')
-    if encoding is None:
+    encoding = environ.get('HTTP_CONTENT_ENCODING', 'identity').strip().lower()
+    if encoding == 'identity':
         return raw
     if encoding != 'gzip':
         raise ControlError('invalid_request')
@@ -154,10 +154,25 @@ def _read_body(environ, maximum):
     return body
 
 
+def _accepts_gzip(header):
+    wildcard = False
+    for part in header.lower().split(','):
+        coding, *parameters = (value.strip() for value in part.split(';'))
+        quality = next((value[2:] for value in parameters if value.startswith('q=')), '1')
+        try:
+            willing = float(quality) > 0
+        except ValueError:
+            willing = False
+        if coding == 'gzip':
+            return willing
+        if coding == '*':
+            wildcard = willing
+    return wildcard
+
+
 def _encode_result(environ, result):
     body = json.dumps(result, separators=(',', ':')).encode()
-    accepted = {part.strip() for part in environ.get('HTTP_ACCEPT_ENCODING', '').split(',')}
-    if len(body) < SMALLEST_COMPRESSED_BODY or 'gzip' not in accepted:
+    if len(body) < SMALLEST_COMPRESSED_BODY or not _accepts_gzip(environ.get('HTTP_ACCEPT_ENCODING', '')):
         return body, []
     return gzip.compress(body, 5, mtime=0), [('Content-Encoding', 'gzip')]
 

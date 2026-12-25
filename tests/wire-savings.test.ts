@@ -16,8 +16,8 @@ const settle = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve
 async function gateway(rtcPort: number) {
   const app = await start({port: 0, rtcPort, workerCount: 1}), sockets: WebSocket[] = [], room = `wire-${randomUUID()}`;
   const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
-  const grant = async (subject: string, extra: object) => await (await fetch(`${base}/v1/grants`, {method: 'POST', headers: {authorization: `Bearer ${fixture.alpha.secret}`}, body: JSON.stringify({room, subject, ...extra})})).json();
-  async function member(subject: string, options: {grant?: object; join?: object} = {}) {
+  const grant = async (subject: string, extra: Record<string, unknown>) => await (await fetch(`${base}/v1/grants`, {method: 'POST', headers: {authorization: `Bearer ${fixture.alpha.secret}`}, body: JSON.stringify({room, subject, ...extra})})).json();
+  async function member(subject: string, options: {grant?: Record<string, unknown>; join?: Record<string, unknown>} = {}) {
     const ws = new WebSocket(base.replace('http:', 'ws:') + '/signal'), events: any[] = [], waiting = new Map<number, (reply: any) => void>();
     sockets.push(ws);
     await new Promise(resolve => ws.once('open', resolve));
@@ -27,7 +27,7 @@ async function gateway(rtcPort: number) {
       else waiting.get(message.id)?.(message);
     });
     let next = 0;
-    const ask = (method: string, data: object = {}) => new Promise<any>((resolve, reject) => {
+    const ask = (method: string, data: Record<string, unknown> = {}) => new Promise<any>((resolve, reject) => {
       const id = ++next, timer = setTimeout(() => reject(new Error(`${method} timed out`)), 5000);
       waiting.set(id, reply => { clearTimeout(timer); waiting.delete(id); resolve(reply); });
       ws.send(JSON.stringify({id, method, data}));

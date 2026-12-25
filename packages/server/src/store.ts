@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { AuthError } from "./auth.js";
+import { acceptsGzip } from "./http-encoding.js";
 
 const retryableMethods = new Set([
   'health', 'pending', 'reconcile', 'retire', 'lease', 'receipt',
@@ -31,7 +32,7 @@ export function openStore() {
     const started = performance.now();
     const sent = secret;
     const json = JSON.stringify(body);
-    const compressed = controlReadsGzip && json.length >= SMALLEST_COMPRESSED_BODY;
+    const compressed = controlReadsGzip && retryableMethods.has(method) && json.length >= SMALLEST_COMPRESSED_BODY;
     const headers = new Headers({ authorization: `Bearer ${sent}`, 'x-flock-protocol': '1', 'content-type': 'application/json' });
     if (compressed) headers.set('content-encoding', 'gzip');
     let response: Response;
@@ -45,9 +46,8 @@ export function openStore() {
     } catch (error) {
       throw new AuthError('control_unavailable', error instanceof Error ? error.message : String(error));
     }
-    controlReadsGzip = /\bgzip\b/.test(response.headers.get('accept-encoding') ?? '');
+    controlReadsGzip = acceptsGzip(response.headers.get('accept-encoding'));
     const text = await response.text().catch(() => '');
-    if (compressed && !controlReadsGzip) return invoke<T>(method, body, observe);
     let result: unknown;
     try {
       result = text ? JSON.parse(text) : {};

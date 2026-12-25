@@ -79,17 +79,50 @@ test('large bodies are compressed only while Control says it can read them', asy
   await new Promise<void>(resolve => control.listen(0, '127.0.0.1', resolve));
   process.env.CONTROL_URL = `http://127.0.0.1:${(control.address() as AddressInfo).port}`;
   const store = openStore(), large = {rows: Array.from({length: 100}, () => 'usage checkpoint')};
-  await store.call('recording-attach', large);
+  await store.call('usage-checkpoints', large);
   readsGzip = true;
+  await store.call('usage-checkpoints', large);
+  await store.call('usage-checkpoints', large);
   await store.call('recording-attach', large);
-  await store.call('recording-attach', large);
-  await store.call('recording-attach', {rows: []});
+  await store.call('usage-checkpoints', {rows: []});
   readsGzip = false;
-  await store.call('recording-attach', large);
+  await store.call('usage-checkpoints', large);
   assert.deepEqual(seen, [
     {encoding: undefined, rows: 100}, {encoding: undefined, rows: 100}, {encoding: 'gzip', rows: 100},
-    {encoding: undefined, rows: 0}, {encoding: undefined, rows: 100},
+    {encoding: undefined, rows: 100}, {encoding: undefined, rows: 0}, {encoding: undefined, rows: 100},
   ]);
+});
+test('an answer without the gzip advertisement never repeats the request', async t => {
+  const calls: string[] = [];
+  let advertise = true, status = 200;
+  const control = createServer((req, res) => {
+    req.resume().on('end', () => {
+      calls.push(String(req.url).split('/').at(-1)!);
+      if (advertise) res.setHeader('accept-encoding', 'gzip');
+      res.statusCode = status;
+      res.end(status === 200 ? '{"done":true}' : '{"code":"control_unavailable"}');
+    });
+  });
+  const original = process.env.CONTROL_URL;
+  t.after(async () => {
+    if (original === undefined) delete process.env.CONTROL_URL; else process.env.CONTROL_URL = original;
+    await closeHttp(control);
+  });
+  await new Promise<void>(resolve => control.listen(0, '127.0.0.1', resolve));
+  process.env.CONTROL_URL = `http://127.0.0.1:${(control.address() as AddressInfo).port}`;
+  const store = openStore(), large = {rows: Array.from({length: 100}, () => 'usage checkpoint')};
+  await store.call('health', {});
+  calls.length = 0;
+  advertise = false;
+  assert.deepEqual(await store.call('usage-checkpoints', large), {done: true});
+  assert.deepEqual(calls, ['usage-checkpoints']);
+  advertise = true;
+  await store.call('health', {});
+  calls.length = 0;
+  advertise = false;
+  status = 502;
+  await assert.rejects(store.call('transcription-append', large), {code: 'control_unavailable'});
+  assert.deepEqual(calls, ['transcription-append']);
 });
 test('Control reads and answers in gzip', async () => {
   const store = openStore(), sessions = Array.from({length: 100}, (_, index) => ({project: fixture.alpha.id, room: `room-${index}`, session: `session-${index}`}));

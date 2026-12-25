@@ -17,7 +17,9 @@ def request(raw, encoding='gzip'):
 def test_bodies_are_read_plain_or_compressed():
     body = b'{"rows":[' + b'1,' * 1000 + b'1]}'
     assert api._read_body(request(body, None), LIMIT) == body
-    assert api._read_body(request(gzip.compress(body)), LIMIT) == body
+    assert api._read_body(request(body, 'identity'), LIMIT) == body
+    for encoding in ('gzip', ' GZIP '):
+        assert api._read_body(request(gzip.compress(body), encoding), LIMIT) == body
 
 
 @pytest.mark.parametrize('raw,encoding', [
@@ -42,3 +44,11 @@ def test_only_large_answers_to_willing_callers_are_compressed():
     assert headers == [('Content-Encoding', 'gzip')]
     assert gzip.decompress(packed) == plain and len(packed) * 5 < len(plain)
     assert api._encode_result({'HTTP_ACCEPT_ENCODING': 'gzip'}, small) == (b'{"ok":true}', [])
+
+
+@pytest.mark.parametrize('header,willing', [
+    ('gzip', True), ('deflate, GZIP;q=0.5', True), ('*', True), ('br;q=1, gzip ; q=1', True),
+    ('', False), ('gzip;q=0', False), ('gzip;q=0, *', False), ('*;q=0', False), ('identity', False), ('gzip;q=x', False),
+])
+def test_gzip_needs_a_positive_weight(header, willing):
+    assert api._accepts_gzip(header) is willing
