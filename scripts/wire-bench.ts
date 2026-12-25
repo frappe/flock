@@ -7,7 +7,7 @@ import {chromium} from '@playwright/test';
 import {build} from 'esbuild';
 import {connectSignaling, MEDIA_BROWSER_ARGS, mint, readSecret, type SignalPeer} from './reliability-harness.js';
 
-type Meter = {up: number; down: number; connections: number; routes: Record<string, number>};
+type Meter = {up: number; down: number; requests: number; routes: Record<string, number>};
 type Rates = {signalingUp: number; signalingDown: number; controlUp: number; controlDown: number; controlCalls: number; controlRoutes: Record<string, number>};
 
 const browsers = Number(process.env.WIRE_BROWSERS ?? 4);
@@ -15,6 +15,7 @@ const members = Number(process.env.WIRE_MEMBERS ?? 30);
 const seconds = Number(process.env.WIRE_SECONDS ?? 8);
 const serverPort = Number(process.env.WIRE_SERVER_PORT ?? 7985);
 const rtcPort = Number(process.env.WIRE_RTC_PORT ?? 49985);
+const succeeded = (reply: {error?: {code: string}}) => { if (reply.error) throw new Error(`Benchmark request refused: ${reply.error.code}`); };
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 const portOf = (server: {address(): AddressInfo | string | null}) => {
   const address = server.address();
@@ -23,14 +24,14 @@ const portOf = (server: {address(): AddressInfo | string | null}) => {
 };
 
 async function countingProxy(target: URL): Promise<{url: string; meter: Meter; close(): void}> {
-  const meter: Meter = {up: 0, down: 0, connections: 0, routes: {}};
+  const meter: Meter = {up: 0, down: 0, requests: 0, routes: {}};
   const server = createTcpServer(client => {
-    meter.connections++;
     const upstream = connect(Number(target.port), target.hostname);
     let route = '';
     const count = (bytes: number) => { if (route) meter.routes[route] = (meter.routes[route] ?? 0) + bytes; };
     client.on('data', (chunk: Buffer) => {
       meter.up += chunk.length;
+      meter.requests += chunk.toString('latin1').split('POST /internal/v1/').length - 1;
       route = /^POST \/internal\/v1\/(\S+)/.exec(chunk.toString('latin1', 0, 80))?.[1] ?? route;
       count(chunk.length);
     });
@@ -104,7 +105,7 @@ async function during(ms: number, work: () => Promise<unknown> = async () => {})
   return {
     signalingUp: signaling.meter.up - before.s.up, signalingDown: signaling.meter.down - before.s.down,
     controlUp: control.meter.up - before.c.up, controlDown: control.meter.down - before.c.down,
-    controlCalls: control.meter.connections - before.c.connections,
+    controlCalls: control.meter.requests - before.c.requests,
     controlRoutes: Object.fromEntries(Object.entries(control.meter.routes)
       .flatMap(([route, bytes]) => bytes > (before.c.routes[route] ?? 0) ? [[route, bytes - (before.c.routes[route] ?? 0)]] : [])),
   };
@@ -123,6 +124,7 @@ try {
     await view.evaluate(`window.bench.join(${JSON.stringify(signalUrl)}, ${JSON.stringify(grant)}, true)`);
   };
   type Media = {videoSent: number; audioSent: number; received: number; frames: number};
+  // SAFETY: the page script defines bench.media with this shape.
   const media = async () => await view.evaluate('window.bench.media()') as Media;
   const mediaDuring = async (ms: number) => {
     const from = await media(), wire = await during(ms), to = await media();
@@ -159,17 +161,17 @@ try {
   }
   report.crowdSteady = await during(4000);
   report.crowdChat = await during(500, async () => {
-    for (let index = 0; index < 10; index++) await peers[index].request('sendChat', {text: `Reply ${index}`});
+    for (let index = 0; index < 10; index++) succeeded(await peers[index].request('sendChat', {text: `Reply ${index}`}));
   });
   report.crowdHands = await during(500, async () => {
-    for (let index = 0; index < 10; index++) await peers[index].request('setHand', {raised: true});
+    for (let index = 0; index < 10; index++) succeeded(await peers[index].request('setHand', {raised: true}));
   });
   report.crowdVotes = await during(500, async () => {
     const poll = await peers[0].request('createPoll', {question: 'Ship it this week?', options: ['Yes', 'No']});
     if (poll.error) throw new Error(`createPoll: ${poll.error.code}`);
     // SAFETY: createPoll replies with the poll view.
     const {id} = poll.result as {id: string};
-    for (let index = 0; index < 10; index++) await peers[index].request('votePoll', {poll: id, option: index % 2});
+    for (let index = 0; index < 10; index++) succeeded(await peers[index].request('votePoll', {poll: id, option: index % 2}));
   });
   report.capabilities = await during(0, async () => { await (await fetch(signaling.url + '/v1/rtp-capabilities')).text(); });
 } finally {
