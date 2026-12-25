@@ -151,6 +151,13 @@ if [[ -z "${FLOCK_RECORDING:-}" ]] && systemctl is-enabled --quiet flock-recordi
   die "this host already runs a recording worker; set FLOCK_RECORDING=1 in $ETC/flock.env to keep it, or 0 to remove it"
 fi
 
+FLOCK_CENTRAL_TOKEN_FILE=${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}
+if has control && [[ -n "${FLOCK_DATUM_URL:-}" ]]; then
+  [[ "$FLOCK_DATUM_URL" == https://* && "${FLOCK_CENTRAL_URL:-}" == https://* ]] || die 'FLOCK_DATUM_URL needs FLOCK_CENTRAL_URL, and both must use https'
+  require FLOCK_DATUM_REGION
+  grep -qs '[^[:space:]]' "$FLOCK_CENTRAL_TOKEN_FILE" || die "FLOCK_DATUM_URL needs the token for Central in $FLOCK_CENTRAL_TOKEN_FILE"
+fi
+
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 
@@ -202,6 +209,7 @@ stop_unsupported() {
     [[ -f "$1/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
   done
   ! has control || [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
+  ! has control || [[ -f "$1/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
 }
 switch_to() {
   local target=$1 current
@@ -209,6 +217,11 @@ switch_to() {
   [[ "$current" != "$target" ]] || return 0
   [[ -z "$current" ]] || ln -sfn "$current" "$PREFIX/previous"
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
+}
+configure_telemetry() {
+  local action=disable
+  [[ -z "${FLOCK_DATUM_URL:-}" ]] || action=enable
+  ! has control || systemctl "$action" --quiet --now flock-telemetry.timer
 }
 share_secret() {
   chown root:flock "$1"
@@ -220,6 +233,11 @@ prepare_speech() {
   as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
+}
+prepare_telemetry() {
+  has control && [[ -n "${FLOCK_DATUM_URL:-}" ]] || return 0
+  share_secret "$FLOCK_CENTRAL_TOKEN_FILE"
+  as_flock test -r "$FLOCK_CENTRAL_TOKEN_FILE" || die "the flock user cannot read $FLOCK_CENTRAL_TOKEN_FILE"
 }
 prepare_recording() {
   [[ "${FLOCK_RECORDING:-0}" == 1 && ! -f "$release/.recording-ready" ]] || return 0
@@ -329,6 +347,7 @@ if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
   prepare_speech
+  prepare_telemetry
   prepare_recording
   install_units
   if (( drain == 1 )); then
@@ -336,6 +355,7 @@ if [[ -n "$activate" ]]; then
   fi
   switch_to "$release"
   restart_app
+  configure_telemetry
   echo "Flock is running $(basename "$release")"
   exit 0
 fi
@@ -366,6 +386,7 @@ if has control; then
     (umask 077; openssl rand -hex 32 >"$backup_key")
   fi
 fi
+prepare_telemetry
 if [[ "$role" == media ]]; then
   share_secret "$ETC/node-secret"
   share_secret "$ETC/turn-secret"
@@ -740,6 +761,7 @@ if (( started != 0 )); then
 fi
 systemctl enable flock.target >/dev/null
 ! has control || systemctl enable --now flock-backup.timer flock-binlog-archive.timer flock-retention.timer >/dev/null
+configure_telemetry
 echo
 echo "Flock $version is running."
 [[ "$role" != tern ]] || { echo "Copy $STATE/data/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }

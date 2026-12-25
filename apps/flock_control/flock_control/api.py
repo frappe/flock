@@ -10,6 +10,7 @@ from time import perf_counter, sleep
 from pathlib import Path
 from functools import partial
 import frappe
+from flock_control import telemetry
 from flock_control.authority import grants, enforcement, sessions, lobby, node_access, nodes, webhooks
 from flock_control.processing import recording, runs, transcription
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
@@ -38,6 +39,7 @@ _UNAVAILABLE_CODES = frozenset({
     'processing_busy',
     'processing_capacity',
     'replacement_unavailable',
+    'telemetry_unavailable',
 })
 
 
@@ -116,6 +118,7 @@ _INTERNAL_ROUTES = {
     'admit': grants.admit,
     'moderate': _backend_call(enforcement.moderate),
     'node-heartbeat': nodes.heartbeat,
+    'datum-token': telemetry.node_token,
     'lease': enforcement.lease,
     'activate': enforcement.activate,
     'pending': enforcement.pending,
@@ -343,6 +346,8 @@ def application(environ, start_response):
                 frappe.local._flock_session_ready = False
         if reuse and session_started:
             frappe.local._flock_session_ready = False
+        if session_started:
+            telemetry.record_error(error)
         import traceback
         if capture_action is None and recording_action is None and processing_action is None and provisioning_action is None:
             traceback.print_exc()

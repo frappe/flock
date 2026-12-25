@@ -1,0 +1,8 @@
+[Unit]
+Description=Flock metrics and errors for Datum
+After=flock-mariadb.service flock-redis.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flockctl telemetry
+TimeoutStartSec=50
