@@ -483,3 +483,24 @@ test('cold svc consumers schedule an 80 ms startup reallocation on initial ingre
   assert.equal(clock.timers.size, 0);
   assert.equal(warmSetup.clock.timers.size, 0);
 });
+
+test('a simulcast camera watched again while every encoding was silent gets a startup reallocation', async () => {
+  for (const whileAttaching of [true, false]) {
+    const { clock, allocation } = setup();
+    const consumer = new FakeConsumer();
+    consumer.layersChanged();
+    consumer.scoreChanged(0, 0, 0);
+    allocation.register(consumer.asConsumer(), () => true);
+    if (whileAttaching) consumer.scoreChanged(10, 0, 0);
+    allocation.ready(consumer.asConsumer());
+    if (!whileAttaching) consumer.scoreChanged(10, 0, 0);
+    await clock.tick(79);
+    assert.deepEqual(consumer.requests, []);
+    await clock.tick(1);
+    assert.deepEqual(consumer.requests, [2, 1]);
+    consumer.layersChanged(0);
+    await clock.tick(1000);
+    assert.deepEqual(consumer.requests, [2, 1]);
+    assert.equal(clock.timers.size, 0);
+  }
+});
