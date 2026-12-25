@@ -1,0 +1,33 @@
+# Send only what changed, and nothing that nobody watches
+
+A four-person call that nobody touched pulled about 31 KB a second of signaling through its browsers. Almost all of it was the same health report, repeated twice a second to every participant. The camera of a person alone in a room was uploaded and thrown away. Control calls repeated state that Control had already stored.
+
+## Browser and gateway
+
+- **Health reports are deltas.** The browser asks for `mediaEvidence` with `{detail: 'health', since}` and gets only the fields that moved since the last report it applied. A sequence the gateway no longer recognises gets a full report. The 500 ms cadence is unchanged, so faults are found as fast as before.
+- **Signaling is compressed** with `permessage-deflate`, a 4 KB window kept between messages, and memory level 5. It costs about 135 KB of gateway memory for each connection and about 25 ms of CPU for a broadcast to 1,000 sockets. Set `FLOCK_WS_DEFLATE=0` to turn it off. Clients that offer a smaller window are left uncompressed rather than refused. Compressed requests are unpacked one at a time, so a burst from one client is now slowed down and served where it used to hit the 64-request limit and close the connection. The limit itself is unchanged.
+- **Replies that carry a secret are never compressed.** These are join, renew, transport creation, ICE restart, signaling resume and lobby entry. A participant can put chosen text into the same connection, and a shared compression window would let the message size reveal the secret.
+- **Codec capabilities are sent once.** The gateway keeps the capabilities a browser reported, so `consume` no longer repeats them. The browser sends a fingerprint of the router capabilities it has stored, and the gateway leaves them out of the reply when it matches.
+- **A poll vote sends the poll,** not the whole daily activity. Raised hands are broadcast on join only if they changed.
+- **Unwatched cameras stop sending.** A browser that joins with `demandPause: 1` can be told that nobody is watching (layer `-1`), and it then turns off every encoding. A muted camera does the same instead of sending black frames. Media repair does not treat either as a fault. The first viewer to come back waits for the encoder to start: 0.9 seconds in the browser test. Before this, a hidden camera kept uploading its smallest layer. Microphones keep sending, because the first word would otherwise be lost.
+
+## Gateway and Control
+
+- **Bodies of 1 KB or more are gzipped** in both directions. The gateway compresses only after Control has answered with `Accept-Encoding: gzip`. Control applies the existing size limits to the decompressed body.
+- **Room reconciliation runs every 2.9 seconds** instead of every second, and not at all on a gateway with no sessions. Signals and commands still arrive through their own path. The one visible effect is that the `participant_left` webhook for a participant whose authority expired can be about three seconds late instead of one.
+- **A rejected usage checkpoint is retried alone,** with gaps that double up to 30 seconds. The gateway used to resend the full batch, about 60 KB, twice a second until an operator stepped in. Order and custody are unchanged ([ADR 0011](0011-operator-quarantine-custody.md)): nothing behind the rejected checkpoint moves until Control accepts it. After a quarantine, delivery can take up to 30 seconds to resume. Failures to reach Control still retry every 500 ms.
+- **Recording snapshots and transcript names** are sent only when they changed.
+
+## Compatibility
+
+Every change is negotiated or added beside the old form. Old SDKs get full health reports and keep sending their capabilities, and an old Control never receives a gzipped body. Upgrade Control before gateways, as usual.
+
+## Measuring
+
+`scripts/wire-bench.ts` runs real browsers and simulated members against a local gateway and counts the bytes of each phase. It needs `./scripts/control-bench.sh start`. Set `WIRE_REPORT` to write the numbers as JSON.
+
+## Left alone
+
+- **Watched media** keeps its bitrates. It is most of the traffic in a busy call, and cutting it further costs picture quality.
+- **Webhook claim polling** stays on the machine that runs Control.
+- **A lower health cadence** would save little now and would find faults later.
