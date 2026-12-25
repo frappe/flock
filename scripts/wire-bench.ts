@@ -17,6 +17,7 @@ const serverPort = Number(process.env.WIRE_SERVER_PORT ?? 7985);
 const rtcPort = Number(process.env.WIRE_RTC_PORT ?? 49985);
 const succeeded = (reply: {error?: {code: string}}) => { if (reply.error) throw new Error(`Benchmark request refused: ${reply.error.code}`); };
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
+const requestLine = 'POST /internal/v1/';
 const portOf = (server: {address(): AddressInfo | string | null}) => {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('No TCP address');
@@ -27,11 +28,13 @@ async function countingProxy(target: URL): Promise<{url: string; meter: Meter; c
   const meter: Meter = {up: 0, down: 0, requests: 0, routes: {}};
   const server = createTcpServer(client => {
     const upstream = connect(Number(target.port), target.hostname);
-    let route = '';
+    let route = '', tail = '';
     const count = (bytes: number) => { if (route) meter.routes[route] = (meter.routes[route] ?? 0) + bytes; };
     client.on('data', (chunk: Buffer) => {
       meter.up += chunk.length;
-      meter.requests += chunk.toString('latin1').split('POST /internal/v1/').length - 1;
+      const text = tail + chunk.toString('latin1');
+      meter.requests += text.split(requestLine).length - 1;
+      tail = text.slice(1 - requestLine.length);
       route = /^POST \/internal\/v1\/(\S+)/.exec(chunk.toString('latin1', 0, 80))?.[1] ?? route;
       count(chunk.length);
     });
@@ -57,7 +60,7 @@ window.bench = {
     await call.connect(url);
     await call.join(grant);
     if (publish) { await call.publishCamera(); await call.publishMic(); }
-    await call.setReceiverDemand(1, {visible: [...call.getPublications()].filter(p => p.kind === 'video').map(p => ({producerId: p.id, spatialLayer: 0, temporalLayer: 2})), pins: []}).catch(() => {});
+    await call.setReceiverDemand(1, {visible: [...call.getPublications()].filter(p => p.kind === 'video').map(p => ({producerId: p.id, spatialLayer: 0, temporalLayer: 2})), pins: []});
   },
   async show(layer) {
     let revision = 10;
