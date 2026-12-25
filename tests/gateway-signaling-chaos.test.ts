@@ -186,7 +186,9 @@ test('room churn tears down rooms and volumes listeners cleanly', {timeout: 20_0
     const metrics = await metricsRes.text();
     assert.match(metrics, /flock_authority_available 1/);
     assert.match(metrics, /flock_degraded 0/);
-    assert.match(metrics, /flock_event_loop_lag_ms\{quantile="0\.99"\}/);
+    assert.match(metrics, /flock_event_loop_lag_seconds\{quantile="0\.99"\}/);
+    assert.match(metrics, /^flock_joins_total\{result="ok"\} 10$/m);
+    assert.match(metrics, /^flock_joins_total\{result="failed"\} 0$/m);
     assert.match(metrics, /flock_workers_available 1/);
     assert.match(metrics, /flock_process_resident_memory_bytes \d+/);
   } finally {

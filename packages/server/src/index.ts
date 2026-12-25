@@ -22,7 +22,9 @@ import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer} from "./udp.js";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
-import {CloseCauses, MediaGapDetector, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
+import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
+import {tagJournalPriorities, writesToJournal} from "./journal.js";
+import {JoinCounter} from "./joins.js";
 import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
 import {decodeRawData} from "./ws-data.js";
 import { createServer } from "node:http";
@@ -394,6 +396,7 @@ export async function start(
   const resumable = new Map<string, {peer: Peer; room: Room}>();
   const socketSignaling = new WeakMap<WebSocket, SignalingContinuity>();
   const closeCauses = new CloseCauses<WebSocket>();
+  const joins = new JoinCounter();
   const connectionLog = (event: string, peer: Peer, reason?: string, fields?: DiagnosticFields) =>
     console.info(JSON.stringify({event, connection: peer.grant.connection, reason, ...fields}));
   const send = (ws: WebSocket, message: SignalMessage) => {
@@ -881,6 +884,7 @@ export async function start(
         const workers = await withTimeout(workerObservations(), 1500, 'metrics.workers').catch(() => []);
         const liveWorkers = workers.filter(worker => worker.available).length;
         const peersCount = [...rooms.values()].reduce((n, r) => n + r.peers.size, 0);
+        const publications = publicationQuality([...rooms.values()].flatMap(room => [...room.peers].flatMap(p => [...p.producers.values()])));
         const rss = process.memoryUsage().rss;
         const mh = readMeterHealth();
         const lines = [
@@ -890,16 +894,16 @@ export async function start(
           '# HELP flock_degraded 1 when the media authority, every worker slot, or the metering spool is unavailable',
           '# TYPE flock_degraded gauge',
           `flock_degraded ${!pool.authorityAvailable || liveWorkers === 0 || !mh.spoolAlive ? 1 : 0}`,
-          '# HELP flock_event_loop_lag_ms Windowed (10s) Gateway Node event-loop delay quantiles in milliseconds',
-          '# TYPE flock_event_loop_lag_ms gauge',
-          `flock_event_loop_lag_ms{quantile="0.5"} ${p50}`,
-          `flock_event_loop_lag_ms{quantile="0.99"} ${p99}`,
-          '# HELP flock_event_loop_lag_max_ms Windowed (10s) maximum observed Node event-loop delay in milliseconds',
-          '# TYPE flock_event_loop_lag_max_ms gauge',
-          `flock_event_loop_lag_max_ms ${max}`,
-          '# HELP flock_event_loop_lag_lifetime_max_ms Lifetime high-water Node event-loop delay in milliseconds',
-          '# TYPE flock_event_loop_lag_lifetime_max_ms gauge',
-          `flock_event_loop_lag_lifetime_max_ms ${lifetimeMax}`,
+          '# HELP flock_event_loop_lag_seconds Windowed (10s) Gateway Node event-loop delay quantiles in seconds',
+          '# TYPE flock_event_loop_lag_seconds gauge',
+          `flock_event_loop_lag_seconds{quantile="0.5"} ${p50 / 1000}`,
+          `flock_event_loop_lag_seconds{quantile="0.99"} ${p99 / 1000}`,
+          '# HELP flock_event_loop_lag_max_seconds Windowed (10s) maximum observed Node event-loop delay in seconds',
+          '# TYPE flock_event_loop_lag_max_seconds gauge',
+          `flock_event_loop_lag_max_seconds ${max / 1000}`,
+          '# HELP flock_event_loop_lag_lifetime_max_seconds Lifetime high-water Node event-loop delay in seconds',
+          '# TYPE flock_event_loop_lag_lifetime_max_seconds gauge',
+          `flock_event_loop_lag_lifetime_max_seconds ${lifetimeMax / 1000}`,
           '# HELP flock_event_loop_lag_alarm 1 when event-loop p99 lag exceeds 100ms',
           '# TYPE flock_event_loop_lag_alarm gauge',
           `flock_event_loop_lag_alarm ${alarm ? 1 : 0}`,
@@ -912,6 +916,16 @@ export async function start(
           '# HELP flock_peers_active Active participant connections hosted on this gateway',
           '# TYPE flock_peers_active gauge',
           `flock_peers_active ${peersCount}`,
+          ...joins.lines(),
+          '# HELP flock_publications_active Unmuted published streams that are sending media',
+          '# TYPE flock_publications_active gauge',
+          `flock_publications_active ${publications.active}`,
+          '# HELP flock_publications_degraded Active published streams losing packets on the way to the gateway',
+          '# TYPE flock_publications_degraded gauge',
+          `flock_publications_degraded ${publications.degraded}`,
+          '# HELP flock_turn_available 0 when TURN is configured but not answering',
+          '# TYPE flock_turn_available gauge',
+          `flock_turn_available ${turn.health().status === 'unavailable' ? 0 : 1}`,
           '# HELP flock_workers_total Configured mediasoup execution worker slots',
           '# TYPE flock_workers_total gauge',
           `flock_workers_total ${workers.length}`,
@@ -2028,7 +2042,9 @@ export async function start(
               opResolve?.(result);
             }
             send(ws, { id, result });
+            if (method === "join") joins.joined();
           } catch (e) {
+            if (method === "join") joins.rejected(e, ws.readyState === WebSocket.OPEN);
             if (opId && opSignaling && opPromise) {
               opSignaling.clearInflight(opId, opPromise);
               opReject?.(e);
@@ -2139,6 +2155,7 @@ if (
       startOptions.testNativeLeaseMs = Number(process.env.FLOCK_TEST_NATIVE_LEASE_MS);
     }
   }
+  if (writesToJournal()) tagJournalPriorities();
   const mode = process.env.FLOCK_GATEWAY_MODE || 'all';
   if (mode !== 'all' && mode !== 'api' && mode !== 'media') throw new Error('FLOCK_GATEWAY_MODE must be all, api or media');
   if (mode === 'media' && !process.env.FLOCK_SIGNALING_URL?.trim()) throw new Error('A media gateway needs FLOCK_SIGNALING_URL');

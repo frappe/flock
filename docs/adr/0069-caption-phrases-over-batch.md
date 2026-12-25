@@ -6,7 +6,7 @@ The real speech gate over the four headsets of one recorded meeting, ES2004a, 17
 
 | Mode | Billed seconds | Cost at OpenAI's list prices |
 |---|---|---|
-| `live`, with [ADR 0066](0066-close-idle-caption-sessions-sooner.md) | 1,428 | $0.40 |
+| `live`, with [ADR 0073](0073-close-idle-caption-sessions-sooner.md) | 1,428 | $0.40 |
 | `phrases` | 932 | $0.07 |
 
 - **What a viewer sees without drafts**: a phrase appears complete, about 0.6 s plus the request after the speaker pauses, instead of growing word by word. Half the phrases were under two seconds. Someone who does not pause is cut every six seconds, at the quietest moment of the last two.

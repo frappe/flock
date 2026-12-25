@@ -187,7 +187,7 @@ export class AsyncSpool {
           this.respawnAttempts = 0;
           this.restartDelayMs = this.restartBaseMs;
           this.alive = true;
-          console.error(JSON.stringify({event: 'metering_spool_recovered', restarts: this.restarts}));
+          console.info(JSON.stringify({event: 'metering_spool_recovered', restarts: this.restarts}));
         } catch (error) {
           this.markDead(error);
           console.error(JSON.stringify({event: 'metering_spool_restart_failed', error: String(error)}));

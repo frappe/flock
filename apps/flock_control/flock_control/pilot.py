@@ -78,6 +78,7 @@ def prepare(site):
     values['CONTROL_URL'] = values['FLOCK_TRANSCRIPTION_CONTROL'] = f'http://127.0.0.1:{values["CONTROL_PORT"]}'
     key = values.pop('STT_API_KEY', '')
     local = _use_local_speech(values)
+    values.pop('FLOCK_CENTRAL_TOKEN', None)
     data = Path(values['FLOCK_DATA_DIR'])
     with filelock('flock_prepare'):
         workers = data / 'processing-workers'

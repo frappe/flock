@@ -180,6 +180,8 @@ jobs:
         run: |
           systemctl is-enabled --quiet flock-backup.timer
           systemctl is-enabled --quiet flock-binlog-archive.timer
+          test "$(systemctl is-enabled flock-telemetry.timer)" = disabled
+          flockctl telemetry
           offhost=$(mktemp -d)
           chmod 700 "$offhost"
           upload_cmd="install -d -m 700 \"$offhost/\$(dirname \"\$2\")\" && cp \"\$1\" \"$offhost/\$2\""
