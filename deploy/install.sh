@@ -234,6 +234,11 @@ prepare_speech() {
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
 }
+prepare_telemetry() {
+  has control && [[ -n "${FLOCK_DATUM_URL:-}" ]] || return 0
+  share_secret "$FLOCK_CENTRAL_TOKEN_FILE"
+  as_flock test -r "$FLOCK_CENTRAL_TOKEN_FILE" || die "the flock user cannot read $FLOCK_CENTRAL_TOKEN_FILE"
+}
 prepare_recording() {
   [[ "${FLOCK_RECORDING:-0}" == 1 && ! -f "$release/.recording-ready" ]] || return 0
   (
@@ -342,6 +347,7 @@ if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
   prepare_speech
+  prepare_telemetry
   prepare_recording
   install_units
   if (( drain == 1 )); then
@@ -380,7 +386,7 @@ if has control; then
     (umask 077; openssl rand -hex 32 >"$backup_key")
   fi
 fi
-! has control || [[ -z "${FLOCK_DATUM_URL:-}" ]] || share_secret "$FLOCK_CENTRAL_TOKEN_FILE"
+prepare_telemetry
 if [[ "$role" == media ]]; then
   share_secret "$ETC/node-secret"
   share_secret "$ETC/turn-secret"

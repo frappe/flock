@@ -234,7 +234,7 @@ case "${1:-}" in
     cli_args=(execute flock_control.metering.retention.run); frappe_cli
     ;;
   telemetry)
-    newest=$(find "$BACKUP_DIR" -maxdepth 1 -name 'flock-backup-*.tar.gz.enc' -printf '%T@\n' | sort -rn | head -n 1)
+    newest=$(find "$BACKUP_DIR" -maxdepth 1 -name 'flock-backup-*.tar.gz.enc' -printf '%T@\n' | sort -rn | head -n 1) || true
     newest=${newest:-$(stat -c %Y "$BACKUP_KEY")}
     cli_args=(execute flock_control.telemetry.publish --kwargs "{\"backup_at\":$newest}")
     frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}"

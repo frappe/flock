@@ -1,13 +1,17 @@
 """What Flock sends to Datum: Control's metrics and errors, and a token for each Media Node."""
+import io
 import json
 import os
 import time
 from collections import defaultdict
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from threading import Thread
 
 import frappe
 import pytest
+from frappe.utils import now_datetime
 
 from flock_control import api, pilot, telemetry
 from flock_control.authority import node_access, nodes
@@ -65,15 +69,32 @@ def services(session, monkeypatch):
     services.server.server_close()
 
 
-def finish(session, name, kind, state, *, size=1, age=0):
+def finish(session, name, kind, state, *, attempt='failed', age=0):
     now = int(time.time() * 1000)
     run = name.ljust(32, '0')
     frappe.db.sql("""insert into jb_processing_run
-        (id,kind,project,session,pool,gateway,configuration,output_refs,state,owner_until,retry_at)
-        values (%s,%s,%s,%s,'test','test','{}','{}',%s,0,%s)""",
-        (run, kind, session['project'], session['session'], state, now - age))
-    frappe.db.sql("""insert into jb_capture (id,job,project,room,started,title,names,gaps,bytes,allowance,last_seen)
-        values (%s,%s,%s,'room',0,'','{}','[]',%s,0,0)""", (run, run, session['project'], size))
+        (id,kind,project,session,pool,gateway,configuration,output_refs,state,owner_until,retry_at,attempt)
+        values (%s,%s,%s,%s,'test','test','{}','{}',%s,0,%s,%s)""",
+        (run, kind, session['project'], session['session'], state, now - age, run))
+    frappe.db.sql("""insert into jb_processing_attempt (id,run,ordinal,state,credential_hash,lease_until)
+        values (%s,%s,1,%s,'',0)""", (run, run, attempt))
+
+
+def fail_job(job, *, age=0):
+    log = frappe.new_doc('Scheduled Job Log', status='Failed', scheduled_job_type=job)
+    log.name = frappe.generate_hash()
+    log.creation = log.modified = now_datetime() - timedelta(minutes=age)
+    log.db_insert()
+
+
+def call_api(action, body):
+    content, answer = json.dumps(body).encode(), {}
+    secret = (Path(os.environ['FLOCK_DATA_DIR']) / 'fleet-secret').read_text().strip()
+    result = api.application({
+        'PATH_INFO': f'/internal/v1/{action}', 'REQUEST_METHOD': 'POST', 'HTTP_AUTHORIZATION': f'Bearer {secret}',
+        'HTTP_X_FLOCK_PROTOCOL': '1', 'CONTENT_LENGTH': str(len(content)), 'wsgi.input': io.BytesIO(content),
+    }, lambda status, _headers: answer.update(status=status))
+    return answer['status'][:3], json.loads(b''.join(result))['code']
 
 
 def test_nothing_is_sent_until_telemetry_is_set_up(services, monkeypatch):
@@ -107,7 +128,9 @@ def test_control_reports_nodes_and_finished_work(services, session):
     finish(session, 'a1', 'recording', 'failed')
     finish(session, 'a2', 'recording', 'failed', age=2 * 3600 * 1000)
     finish(session, 'a3', 'batch_transcription', 'failed')
-    finish(session, 'a4', 'batch_transcription', 'failed', size=0)
+    finish(session, 'a4', 'batch_transcription', 'failed', attempt='complete')
+    fail_job('nightly')
+    fail_job('nightly', age=61)
     for node in ('up', 'quiet', 'retired'):
         nodes.heartbeat(dict(node=node, signaling_url=f'wss://{node}.example.com/signal', participants=0, workers=2))
     frappe.db.set_value('Media Node', 'quiet', dict(status='Draining', heartbeat_at='2026-01-01'))
@@ -121,6 +144,7 @@ def test_control_reports_nodes_and_finished_work(services, session):
     assert added('flock_recordings_finished_last_hour', 'failed') == 1
     assert added('flock_transcripts_finished_last_hour', 'failed') == 1
     assert added('flock_transcripts_finished_last_hour', 'no_audio') == 1
+    assert after['flock_scheduled_jobs_failed_last_hour', 'nightly'] == 1
     assert (after['flock_node_up', 'up', 'active'], after['flock_node_up', 'quiet', 'draining']) == (1, 0)
     assert not any('retired' in key for key in after)
     assert 7200 <= after['flock_backup_age_seconds',] < 7300
@@ -162,6 +186,31 @@ def test_api_failures_reach_datum_once_without_their_message(services):
     assert 'somebody' not in json.dumps(sent[1]) + frappe.get_doc('Error Log', line['attributes']['error_log']).error
 
 
+def test_an_error_log_on_a_whole_second_is_sent_once(services):
+    telemetry._send_errors(telemetry._settings())
+    services.seen.clear()
+    log = frappe.new_doc('Error Log', method='whole second')
+    log.creation = log.modified = f'{now_datetime() + timedelta(seconds=1):%Y-%m-%d %H:%M:%S}.000000'
+    log.db_insert()
+    time.sleep(1)
+    telemetry.publish()
+    telemetry.publish()
+    assert len(services.seen['/v1/logs/ingest']) == 1
+
+
+def test_the_api_keeps_its_failures_and_answers_when_central_does_not(services, monkeypatch):
+    monkeypatch.setattr(api, '_ensure_frappe_session', lambda _reuse: None)
+    monkeypatch.setattr(frappe, 'destroy', lambda: None)
+    telemetry._send_errors(telemetry._settings())
+    services.seen.clear()
+    assert call_api('lease', {}) == ('500', 'control_unavailable')
+    telemetry.publish()
+    [(_, sent)] = services.seen['/v1/logs/ingest']
+    assert any(line['message'].startswith('KeyError in enforcement.py:') for line in sent['lines'])
+    services.answers['token'] = 500
+    assert call_api('datum-token', dict(node='media-1')) == ('503', 'telemetry_unavailable')
+
+
 def test_a_node_gets_only_its_own_token(services, monkeypatch):
     monkeypatch.setitem(os.environ, 'FLOCK_MEDIA_NODES', '1')
     node = node_access.authenticate(node_access.issue_secret('media-1')['secret'])
@@ -172,8 +221,9 @@ def test_a_node_gets_only_its_own_token(services, monkeypatch):
     assert (answer['url'], answer['token']) == (services.url, 'jwt-1')
     assert answer['expires_at'] > time.time() + 6 * 86400
     assert services.seen['token'][0][0].endswith('resource_id=flock%3Amedia-1')
-    with pytest.raises(ControlError, match='invalid_request'):
-        telemetry.node_token(dict(node='control'))
+    for reserved in ('control', 'Control'):
+        with pytest.raises(ControlError, match='invalid_request'):
+            telemetry.node_token(dict(node=reserved))
     services.answers['token'] = 401
     with pytest.raises(ControlError, match='telemetry_unavailable'):
         telemetry.node_token(dict(node='media-3'))

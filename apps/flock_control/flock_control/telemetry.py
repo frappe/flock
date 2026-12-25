@@ -82,7 +82,7 @@ def _token(settings, machine):
 def node_token(b):
     """What a Media Node needs to send its own metrics and logs. It asks again before `expires_at`."""
     node = nodes.node_name(b.get('node'))
-    if node == CONTROL:
+    if node.lower() == CONTROL:
         raise ControlError('invalid_request')
     if not enabled():
         raise ControlError('telemetry_disabled')
@@ -112,8 +112,8 @@ def collect(backup_at=None):
         samples.append(dict(metric=metric, value=float(value), ts=at.isoformat(), labels=labels))
 
     for metric, (kind, outcomes) in OUTCOMES.items():
-        counts = dict(frappe.db.sql("""select if(r.kind='batch_transcription' and r.state='failed' and c.bytes=0, 'no_audio', r.state),
-                count(*) from jb_processing_run r left join jb_capture c on c.job=r.id
+        counts = dict(frappe.db.sql("""select if(r.kind='batch_transcription' and r.state='failed' and a.state='complete', 'no_audio', r.state),
+                count(*) from jb_processing_run r left join jb_processing_attempt a on a.id=r.attempt
             where r.kind=%s and r.state in ('complete','partial','failed') and r.retry_at>%s group by 1""",
             (kind, int((at.timestamp() - 3600) * 1000))))
         for outcome in outcomes:
@@ -142,13 +142,13 @@ def _send_errors(settings):
     """The cursor is stored before the first push and moves only once Datum has the lines."""
     cursor = frappe.cache.get_value(CURSOR)
     if not cursor:
-        cursor = str(now_datetime() - timedelta(minutes=5))
+        cursor = (now_datetime() - timedelta(minutes=5)).isoformat(' ', 'microseconds')
         frappe.cache.set_value(CURSOR, cursor)
     rows = frappe.get_all('Error Log', filters=dict(creation=['>', cursor]), fields=['name', 'creation', 'method'],
                           order_by='creation asc', limit_page_length=MAXIMUM_LINES)
     if rows:
         _send(settings, '/v1/logs/ingest', dict(lines=[_log_line(row) for row in rows]))
-        frappe.cache.set_value(CURSOR, str(rows[-1].creation))
+        frappe.cache.set_value(CURSOR, rows[-1].creation.isoformat(' ', 'microseconds'))
 
 
 def publish(backup_at=None):
