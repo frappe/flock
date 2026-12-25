@@ -244,6 +244,7 @@ case "${1:-}" in
     frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}"
     ;;
   beacon-token)
+    [[ -z "${2:-}" ]] || usage
     cli_args=(execute flock_control.beacon.issue_token); frappe_cli
     ;;
   datum-agent)

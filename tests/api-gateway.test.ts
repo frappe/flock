@@ -74,11 +74,14 @@ test('an API gateway manages a call that runs on a media gateway',async()=>{
   assert.equal(fromApi.status,200);
   assert.deepEqual(await fromApi.json(),await fromMedia.json());
   assert.equal((await post(baseOf(media),'/v1/grants',{subject:'host'})).status,404);
-  assert.equal((await fetch(baseOf(media)+'/v1/beacon/resources')).status,404);
   const beacon=await beaconToken(),machines=(headers:Record<string,string>)=>fetch(baseOf(api)+'/v1/beacon/resources',{headers});
-  assert.equal((await machines({authorization:'Bearer '+fixture.alpha.secret})).status,403);
+  assert.equal((await fetch(baseOf(media)+'/v1/beacon/resources',{headers:{authorization:'token '+beacon}})).status,404);
+  for(const authorization of ['Bearer '+fixture.alpha.secret,'token '+fixture.alpha.secret])assert.equal((await machines({authorization})).status,403);
+  for(const authorization of ['token '+beacon,'Bearer '+beacon])
+   assert.equal((await fetch(baseOf(api)+'/v1/grants',{method:'POST',headers:{authorization},body:JSON.stringify({room,subject:'host'})})).status,403);
   const listed=await machines({authorization:'token '+beacon});
   assert.equal(listed.status,200);
+  assert.equal(listed.headers.get('cache-control'),'no-store');
   const {resources}=await listed.json();
   assert.equal(resources[0].resource_id,'flock:control');
   assert.equal(resources.find((row:{title:string})=>row.title===node.id).status,'Active');

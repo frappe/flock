@@ -20,12 +20,16 @@ def test_each_machine_is_listed_as_its_telemetry_names_it(session):
         if status != 'Pending':
             nodes.set_status(name, status)
     node_access.issue_secret('Control')
+    odd = f'odd-{uuid.uuid4().hex[:8]}'
+    node_access.issue_secret(odd)
+    frappe.db.set_value('Media Node', odd, 'status', 'From a newer release')
     rows = listed(beacon.issue_token()['token'])
     assert rows[0] == dict(resource_id='flock:control', resource_type='Flock Control', parent_id='',
                            title='Flock Control', status='Active')
     found = {row['title']: row for row in rows}
     assert {status: found[name]['status'] for status, name in names.items()} == {
         'Pending': 'Pending', 'Active': 'Active', 'Draining': 'Active', 'Retired': 'Terminated'}
+    assert found[odd]['status'] == 'Pending'
     assert found[names['Active']]['resource_id'] == f'flock:{names["Active"]}'
     assert found[names['Active']]['resource_type'] == 'Flock Media Node'
     identities = [row['resource_id'].lower() for row in rows]
@@ -37,7 +41,10 @@ def test_only_the_newest_token_is_accepted(session):
     for authorization in (None, 7, '', 'token ', 'token None'):
         with pytest.raises(ControlError, match='invalid_beacon_credentials'):
             beacon.resources(dict(beacon_authorization=authorization))
+    frappe.cache.set_value('beacon-test-kept', 'yes')
     old, new = (beacon.issue_token()['token'] for _ in range(2))
+    assert frappe.cache.get_value('beacon-test-kept') == 'yes'
+    frappe.cache.delete_value('beacon-test-kept')
     assert listed(new)
     for authorization in (f'token {old}', f'Bearer {new}', new, f'token {new} '):
         with pytest.raises(ControlError, match='invalid_beacon_credentials'):

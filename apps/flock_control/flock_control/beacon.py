@@ -18,15 +18,20 @@ def _hash(token):
 
 
 def issue_token():
-    """Replace the token that Beacon reads the list with. It is shown once."""
+    """Replace the token that Beacon reads the list with. It is shown once.
+
+    Frappe's own `set_global` would clear the site's whole Redis cache, which holds state of running recordings."""
     token = PREFIX + secrets.token_hex(32)
-    frappe.db.set_global(TOKEN_HASH, _hash(token))
+    frappe.db.sql("""insert into `tabDefaultValue`
+        (name, creation, modified, owner, modified_by, docstatus, idx, parent, parenttype, parentfield, defkey, defvalue)
+        values (%s, NOW(6), NOW(6), 'Administrator', 'Administrator', 0, 0, '__global', '__default', 'system_defaults', %s, %s)
+        on duplicate key update modified=NOW(6), defvalue=values(defvalue)""", (TOKEN_HASH, TOKEN_HASH, _hash(token)))
     return dict(token=token)
 
 
 def _authenticate(authorization):
     scheme, _, token = authorization.partition(' ') if isinstance(authorization, str) else ('', '', '')
-    saved = frappe.db.get_value('DefaultValue', dict(parent='__global', defkey=TOKEN_HASH), 'defvalue')
+    saved = frappe.db.get_value('DefaultValue', TOKEN_HASH, 'defvalue')
     if scheme.lower() != 'token' or not saved or not hmac.compare_digest(_hash(token), saved):
         raise ControlError('invalid_beacon_credentials')
 
@@ -41,5 +46,5 @@ def resources(b):
     nodes = frappe.get_all('Media Node', fields=['name', 'status'], order_by='name', limit_page_length=0)
     return dict(resources=[
         _row(CONTROL, 'Flock Control', 'Flock Control', 'Active'),
-        *(_row(node.name, 'Flock Media Node', node.name, STATUSES[node.status]) for node in nodes if node.name.lower() != CONTROL),
+        *(_row(node.name, 'Flock Media Node', node.name, STATUSES.get(node.status, 'Pending')) for node in nodes if node.name.lower() != CONTROL),
     ])

@@ -190,8 +190,12 @@ fi
 on media 'timeout 120 bash -c "until grep -q flock_workers_available /root/seen.jsonl; do sleep 2; done"'
 test "$(on media 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:media-1
 if [[ "$control_from" == pilot ]]; then beacon=$(flock_on_pilot beacon-token | jq -r .token); else beacon=$(on control 'flockctl beacon-token' | jq -r .token); fi
-curl -fsS -H "Authorization: token $beacon" "$api/v1/beacon/resources" |
-  jq -e '[.resources[] | [.resource_id, .status]] == [["flock:control", "Active"], ["flock:media-1", "Active"]]'
+beacon=(curl -fsS -H "Authorization: token $beacon" "$api/v1/beacon/resources")
+"${beacon[@]}" -D "$archive.headers" | jq -e '[.resources[] | [.resource_id, .status]] == [["flock:control", "Active"], ["flock:media-1", "Active"]]'
+etag=$(sed -n 's/^etag: *//Ip' "$archive.headers" | tr -d '\r')
+test "$("${beacon[@]}" -H "If-None-Match: $etag" -o /dev/null -w '%{http_code}')" = 304
+if [[ "$control_from" == installer ]] && on control 'flockctl beacon-token show'; then echo 'flockctl replaced a token it was asked to show' >&2; exit 1; fi
+"${beacon[@]}" -o /dev/null
 node node_modules/tsx/dist/cli.mjs tests/scripts/split-call.ts "$api" "$archive.credential" "MAP media-1.example.com $(address media inet)"
 
 for role in "${roles[@]}"; do
