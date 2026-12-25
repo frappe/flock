@@ -4,7 +4,7 @@ const WINDOW_BITS = 12;
 const SMALLEST_COMPRESSED_FRAME = 48;
 const SECRET_REPLIES = new Set(['join', 'renew', 'createTransport', 'restartIce', 'resumeSignal', 'enterLobby']);
 
-const EXTENSION = /^[\w-]+(?:\s*;\s*[\w-]+(?:=(?:[\w.-]+|"[\w.-]+"))?)*$/;
+const EXTENSION = /^[ \t]*[\w-]+(?:[ \t]*;[ \t]*[\w-]+(?:=(?:[\w.-]+|"[\w.-]+"))?)*[ \t]*$/;
 
 type Offer = {server?: number; client?: number | true};
 
@@ -26,8 +26,8 @@ function readOffer(parameters: string[]): Offer | undefined {
 
 export function signalDeflate(header: string | undefined, setting = process.env.FLOCK_WS_DEFLATE): PerMessageDeflateOptions | false {
   if (setting?.trim() === '0' || !header) return false;
-  const extensions = header.split(',').map(part => part.trim());
-  if (!extensions.every(part => EXTENSION.test(part))) return false;
+  const extensions = header.split(',');
+  if (header !== header.trim() || !extensions.every(part => EXTENSION.test(part))) return false;
   const offers = extensions.map(part => part.split(';').map(value => value.trim()))
     .filter(([name]) => name === 'permessage-deflate').map(([, ...parameters]) => readOffer(parameters));
   if (!offers.length || !offers.every(offer => offer && (offer.server ?? WINDOW_BITS) >= WINDOW_BITS)) return false;

@@ -62,9 +62,9 @@ export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
     const body = JSON.stringify(generateRouterRtpCapabilities(routerCodecs));
     capabilities = { body, compressed: gzipSync(body, { level: 9 }), hash: createHash('sha256').update(body).digest('base64url') };
   }
-  const plainTag = `"${capabilities.hash}"`, gzipTag = `"${capabilities.hash}-gzip"`, gzip = acceptsGzip(req.headers['accept-encoding']);
-  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('ETag', gzip ? gzipTag : plainTag).setHeader('Vary', 'Accept-Encoding');
-  if ([plainTag, gzipTag].some(tag => etagMatches(req.headers['if-none-match'], tag))) {
+  const gzip = acceptsGzip(req.headers['accept-encoding']), etag = gzip ? `"${capabilities.hash}-gzip"` : `"${capabilities.hash}"`;
+  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('ETag', etag).setHeader('Vary', 'Accept-Encoding');
+  if (etagMatches(req.headers['if-none-match'], etag)) {
     res.statusCode = 304;
     res.end();
   } else if (gzip) {

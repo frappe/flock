@@ -28,6 +28,7 @@ test('every browser offer is either accepted or declined, never refused', async 
     ['permessage-deflate; server_max_window_bits=12, permessage-deflate; server_max_window_bits=9; client_max_window_bits', undefined],
     ['permessage-deflate; server_max_window_bits=15; client_max_window_bits=10, permessage-deflate; client_max_window_bits', 'permessage-deflate; server_max_window_bits=12; client_max_window_bits=10; client_no_context_takeover'],
     ...['foo=bar', 'client_max_window_bits=16', 'server_max_window_bits', 'server_no_context_takeover=1', 'client_max_window_bits; client_max_window_bits', '=', ''].map((parameter): [string, undefined] => [`permessage-deflate; ${parameter}`, undefined]),
+    ['permessage-deflate;\u00a0client_max_window_bits', undefined],
     ['x-other', undefined],
     ['permessage-deflate; server_max_window_bits=9; client_max_window_bits', undefined],
     [undefined, undefined],

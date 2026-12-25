@@ -47,6 +47,13 @@ test('capabilities cross the wire once and health polls carry only changes', asy
     assert.equal(compressed.headers.get('content-encoding'), 'gzip');
     assert.equal(plain.headers.get('content-encoding'), null);
     assert.equal(await compressed.text(), await plain.text());
+    for (const [encoding, tag, status] of [
+      ['gzip', compressed, 304], ['identity', plain, 304], ['identity', compressed, 200], ['gzip', plain, 200],
+    ] as const) {
+      const again = await fetch(`${base}/v1/rtp-capabilities`, {headers: {'accept-encoding': encoding, 'if-none-match': String(tag.headers.get('etag'))}});
+      assert.equal(again.status, status);
+      await again.arrayBuffer();
+    }
 
     const alice = await member('alice', {join: {receiverDemandProtocol: 1}});
     const capabilities = alice.joined.rtpCapabilities, known = fingerprintText(JSON.stringify(capabilities));

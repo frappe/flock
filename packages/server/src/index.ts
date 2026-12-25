@@ -1953,7 +1953,7 @@ export async function start(
                   if(healthOnly&&typeof b.since==='number'){
                     const currentRoom=room;
                     const rows=(await Promise.all(producerTasks)).map(({stats,...row})=>({...row,
-                      ...summarizeIngress(stats,row.connection===peer!.grant.connection&&!currentRoom.publisherDemand.paused(row.id))}));
+                      ...summarizeIngress(stats,row.connection===peer!.grant.connection&&!row.paused&&!currentRoom.publisherDemand.paused(row.id))}));
                     return (peer.health??=new HealthFeed()).next(b.since,peer.grant.connection,rows,await Promise.all(consumerTasks));
                   }
                   const evidence:MediaEvidenceReply={
@@ -2072,7 +2072,7 @@ export async function start(
             send(ws, {
               id,
               error: errorPayload,
-            });
+            }, !carriesSecret(method));
           }
         })
         .catch(() => {closeCauses.record(ws,"internal_error");ws.close(1011);}).finally(()=>{queued--;});
