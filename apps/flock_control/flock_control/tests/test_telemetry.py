@@ -14,6 +14,10 @@ from flock_control.authority import node_access, nodes
 from flock_control.authority.operations import ControlError
 
 
+def keyed(samples):
+    return {(row['metric'], *row['labels'].values()): row['value'] for row in samples}
+
+
 class Services:
     """Central and Datum in one server. `answers` overrides the status of a path."""
 
@@ -46,19 +50,15 @@ class Services:
         self.url = f'http://127.0.0.1:{self.server.server_port}'
         Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def samples(self):
-        return {(row['metric'], *row['labels'].values()): row['value'] for row in self.seen['/v1/ingest'][-1][1]['samples']}
-
 
 @pytest.fixture
 def services(session, monkeypatch):
     services = Services()
-    region = 'region-' + session['project']
+    services.region = 'region-' + session['project']
     monkeypatch.setitem(frappe.local.conf, 'flock', dict(
-        FLOCK_DATUM_URL=services.url, FLOCK_DATUM_REGION=region, FLOCK_CENTRAL_URL=services.url + '/', FLOCK_CENTRAL_TOKEN='shared'))
+        FLOCK_DATUM_URL=services.url, FLOCK_DATUM_REGION=services.region, FLOCK_CENTRAL_URL=services.url + '/', FLOCK_CENTRAL_TOKEN='shared'))
     monkeypatch.setattr(telemetry, '_recorded', {})
     frappe.cache.delete_value(telemetry.CURSOR)
-    services.region = region
     yield services
     frappe.cache.delete_value(telemetry.CURSOR)
     services.server.shutdown()
@@ -103,7 +103,7 @@ def test_the_token_for_central_can_come_from_a_file(services, monkeypatch, tmp_p
 
 
 def test_control_reports_nodes_and_finished_work(services, session):
-    before = {(row['metric'], *row['labels'].values()): row['value'] for row in telemetry.collect()}
+    before = keyed(telemetry.collect())
     finish(session, 'a1', 'recording', 'failed')
     finish(session, 'a2', 'recording', 'failed', age=2 * 3600 * 1000)
     finish(session, 'a3', 'batch_transcription', 'failed')
@@ -113,7 +113,7 @@ def test_control_reports_nodes_and_finished_work(services, session):
     frappe.db.set_value('Media Node', 'quiet', dict(status='Draining', heartbeat_at='2026-01-01'))
     nodes.set_status('retired', 'Retired')
     telemetry.publish(backup_at=time.time() - 7200)
-    after = services.samples()
+    after = keyed(services.seen['/v1/ingest'][-1][1]['samples'])
 
     def added(*key):
         return after[key] - before.get(key, 0)
@@ -144,13 +144,9 @@ def test_a_token_is_reused_until_datum_refuses_it(services, capsys):
 def test_api_failures_reach_datum_once_without_their_message(services):
     telemetry._send_errors(telemetry._settings())
     services.seen.clear()
-
-    def explode():
-        raise KeyError('what somebody said')
-
     for _ in range(2):
         try:
-            explode()
+            raise KeyError('what somebody said')
         except KeyError as error:
             telemetry.record_error(error)
     services.answers['/v1/logs/ingest'] = 503

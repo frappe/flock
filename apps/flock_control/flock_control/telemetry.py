@@ -104,12 +104,6 @@ def _send(settings, path, payload):
         raise requests.HTTPError(f'Datum refused {path}: {response.status_code}')
 
 
-def _finished(kind, since):
-    return dict(frappe.db.sql("""select if(r.kind='batch_transcription' and r.state='failed' and c.bytes=0, 'no_audio', r.state),
-            count(*) from jb_processing_run r left join jb_capture c on c.job=r.id
-        where r.kind=%s and r.state in ('complete','partial','failed') and r.retry_at>%s group by 1""", (kind, since)))
-
-
 def collect(backup_at=None):
     at = datetime.now(UTC)
     samples = []
@@ -118,7 +112,10 @@ def collect(backup_at=None):
         samples.append(dict(metric=metric, value=float(value), ts=at.isoformat(), labels=labels))
 
     for metric, (kind, outcomes) in OUTCOMES.items():
-        counts = _finished(kind, int((at.timestamp() - 3600) * 1000))
+        counts = dict(frappe.db.sql("""select if(r.kind='batch_transcription' and r.state='failed' and c.bytes=0, 'no_audio', r.state),
+                count(*) from jb_processing_run r left join jb_capture c on c.job=r.id
+            where r.kind=%s and r.state in ('complete','partial','failed') and r.retry_at>%s group by 1""",
+            (kind, int((at.timestamp() - 3600) * 1000))))
         for outcome in outcomes:
             add(metric, counts.get(outcome, 0), outcome=outcome)
     alive_since = at.replace(tzinfo=None) - nodes.HEARTBEAT_TIMEOUT

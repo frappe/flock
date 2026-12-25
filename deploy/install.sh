@@ -219,12 +219,9 @@ switch_to() {
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
 }
 configure_telemetry() {
-  has control || return 0
-  if [[ -n "${FLOCK_DATUM_URL:-}" ]]; then
-    systemctl enable --quiet --now flock-telemetry.timer
-  else
-    systemctl disable --quiet --now flock-telemetry.timer
-  fi
+  local action=disable
+  [[ -z "${FLOCK_DATUM_URL:-}" ]] || action=enable
+  ! has control || systemctl "$action" --quiet --now flock-telemetry.timer
 }
 share_secret() {
   chown root:flock "$1"
