@@ -39,6 +39,21 @@ With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degrad
   - A recording row failed attempt/artifact cleanup 5 consecutive ticks (`MAX_GC_FAILURES`) due to a non-contention error (corrupt JSON metadata, filesystem permission error, or unremovable artifact directory) and was moved to `attempt_gc = 2` or `cleaned = 2` so it cannot starve other recordings.
   - Inspect quarantined rows (`SELECT capture, run, outcome, cleaned, attempt_gc, gc_failures, retained, source_bytes FROM jb_recording WHERE attempt_gc = 2 OR cleaned = 2`), check the corresponding directory under `$FLOCK_DATA_DIR/recordings/<capture>` and Control stderr logs (`Recording attempt GC error` / `Recording cleanup error`), fix or remove the bad files/metadata, then release quarantine (`UPDATE jb_recording SET attempt_gc = IF(attempt_gc = 2, 0, attempt_gc), cleaned = IF(cleaned = 2, 0, cleaned), gc_failures = 0 WHERE run = '<run>'`) so the next `recording-maintain` tick completes cleanup and reclaims quota.
 
+## Joins and Media Quality
+
+- **`flock_joins_total{result}`** counts join requests since the gateway started. Alert on `failed`. Each one also logs `join_failed` with its `code`:
+  - `control_unavailable`: Control did not answer. Check `flockctl logs control`.
+  - `metering_unavailable`: the metering spool is down. Check `flock_metering_spool_alive`.
+  - `replacement_unavailable`, `fence_required`, `lease_expired`, `media_capacity`: no media Worker could take the call. Check `flock_workers_available`.
+  - `internal_error`: a bug. Read `message`.
+  - `refused` (expired grant, full room, ban), `retry` (busy room) and `abandoned` (the client left first) are not gateway faults. A sudden rise in `retry` or `abandoned` means joins are slow.
+- **`flock_publications_degraded` / `flock_publications_active`** is the share of sending streams that lose packets on the way to the gateway. One is a person's network. Many at once is the host's network or CPU.
+- **`flock_turn_available == 0`**: TURN is configured but not answering. It is `1` when TURN is not configured.
+
+## Log Severity
+
+Under systemd, errors, warnings and other lines have journal priorities 3, 4 and 6. Read only problems with `journalctl -u flock-gateway -p warning`.
+
 ## Connection Log Events
 
 One JSON line per event, keyed by `connection`. `transport` is `send`, `recv`, `recv-audio` or `recv-video`. See [ADR 0060](../adr/0060-connection-diagnostics.md).

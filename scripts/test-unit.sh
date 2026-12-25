@@ -23,6 +23,8 @@ exec tsx --test --test-reporter=tap \
   tests/framework.test.ts \
   tests/initial-sdk-demand.test.ts \
   tests/join-budget-joined.test.ts \
+  tests/joins.test.ts \
+  tests/journal.test.ts \
   tests/known-intermittent.test.ts \
   tests/input-ownership.test.ts \
   tests/media-codecs-transport.test.ts \
