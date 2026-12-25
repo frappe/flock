@@ -1,4 +1,5 @@
 import {Device,type types} from 'mediasoup-client';
+import {CameraLayer} from './layers.js';
 
 type Member={connection:string;name:string};
 type Publication={id:string;connection:string;shard:string;kind:'audio'|'video';source:string};
@@ -7,7 +8,7 @@ type Snapshot={version:1;revision:number;observedMs:number;members:Member[];stag
  spotlight:string|null;activeSpeaker:string|null;contentShare?:ContentShare|null;publications:Publication[]};
 type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
 
-type Feed={consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement};
+type Feed={consumer:types.Consumer;layer:CameraLayer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement};
 type RecorderRequest={
  (method:'transport',data:{publication:string}):Promise<types.TransportOptions&{routerRtpCapabilities:types.RtpCapabilities}>;
  (method:'connect',data:{transport:string;dtlsParameters:types.DtlsParameters}):Promise<void>;
@@ -80,10 +81,6 @@ async function toBase64(blob:Blob):Promise<string>{
  });
 }
 
-function cameraLayerForTile(w:number,h:number):number{
- return w<=360&&h<=240?0:w<=720&&h<=480?1:2;
-}
-
 function tileLayout(state:Snapshot){
  const shares=state.publications.filter(p=>p.source==='screen'&&p.kind==='video');
  const focused=shares.length>0||!!state.contentShare;
@@ -106,15 +103,13 @@ function syncPreferredLayers(state:Snapshot){
   for(const pub of videoPubs)layers.push({producerId:pub.id,spatialLayer:2});
  }else{
   const {camera,visible,w,h}=tileLayout(state);
-  const visibleCameraIds=new Set<string>();
-  for(const member of visible){
-   const camId=camera.get(member.connection);
-   if(camId)visibleCameraIds.add(camId);
-  }
-  const camLayer=cameraLayerForTile(w-8,h-8);
+  const visibleCameraIds=new Set(visible.map(member=>camera.get(member.connection)));
   for(const pub of videoPubs){
    if(pub.source==='screen')layers.push({producerId:pub.id,spatialLayer:2});
-   else layers.push({producerId:pub.id,spatialLayer:visibleCameraIds.has(pub.id)?camLayer:0});
+   else{
+    const feed=visibleCameraIds.has(pub.id)?feeds.get(pub.id):undefined;
+    layers.push({producerId:pub.id,spatialLayer:feed?.layer.choose(w-8,h-8,feed.video)??0});
+   }
   }
  }
  const key=layers.map(l=>`${l.producerId}:${l.spatialLayer}`).sort().join(',');
@@ -240,7 +235,7 @@ async function attach(publication:Publication){
  const options=await window.recorderRequest('consume',{transport:transport.id,publication:publication.id,rtpCapabilities:device.recvRtpCapabilities});
  const consumer=await transport.consume(options);
  const stream=new MediaStream([consumer.track]);
- const feed:Feed={consumer};
+ const feed:Feed={consumer,layer:new CameraLayer()};
  if(publication.kind==='audio'){
   const player=document.createElement('audio');
   player.volume=0;
