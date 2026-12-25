@@ -1,6 +1,6 @@
 import type {CaptionStatus,CaptionText,SpeechHints,Spoken,WorkerEvent} from '@flock/processing-protocol';
 import {AudioTap} from './audio-tap.js';
-import type {CaptionServer} from './config.js';
+import {draftInterval,type CaptionServer} from './config.js';
 import {CaptionConnection} from './connection.js';
 import type {CaptionHealth} from './health.js';
 import {CaptionPhrases} from './phrases.js';
@@ -13,7 +13,7 @@ export type Speech={server:CaptionServer;health:CaptionHealth;warm:WarmSocket;bi
 
 export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
 const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:3000;})();
-const draftMs=(()=>{const value=Number(process.env.FLOCK_CAPTION_DRAFT_MS);return Number.isFinite(value)&&value>0?value:undefined;})();
+const draftMs=draftInterval();
 const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 
 export class LiveSpeechStream {

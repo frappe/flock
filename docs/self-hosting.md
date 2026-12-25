@@ -119,16 +119,15 @@ Live captions and after-call transcripts need a speech gateway. Flock sends the 
 
 One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two transcription workers handle after-call transcripts. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
 
-Captions are usually the largest cost of a call, because the gateway bills every second a speaker's session is open. Set `FLOCK_CAPTION_MODE=phrases` in `/etc/flock/flock.env` and run the installer again to send each phrase to the cheaper batch model when it ends. Captions then appear a phrase at a time, about a second after the speaker pauses, instead of word by word. See [ADR 0069](adr/0069-caption-phrases-over-batch.md) for the measured difference.
+Captions are usually the largest cost of a call, because the gateway bills every second a speaker's session is open. Set `FLOCK_CAPTION_MODE=phrases` in `/etc/flock/flock.env` and run the installer again to use the cheaper batch model. Captions then grow about every 1.5 seconds while someone speaks, instead of word by word. `FLOCK_CAPTION_DRAFT_MS=0` more than halves the cost again, but captions then wait for a pause, or six seconds when nobody pauses. See [ADR 0069](adr/0069-caption-phrases-over-batch.md) for the measured difference.
 
-The gateway and model matter more than the mode. These settings use a small open model at $0.0002 a minute by its December 2026 price list, instead of $0.0045 to $0.017 for OpenAI's. Small models guess badly when no language is set. For Hindi, use `Qwen/Qwen3-ASR-0.6B` with `hi`. The last line shows unfinished phrases as people speak, which costs too much on an expensive model and about two cents a meeting hour on this one. Compare its captions with yours before switching; [ADR 0069](adr/0069-caption-phrases-over-batch.md) has error rates and prices.
+The gateway and model matter more than the mode. These settings use a small open model at $0.0002 a minute by its December 2026 price list, instead of $0.0045 to $0.017 for OpenAI's. Small models guess badly when no language is set. For Hindi, use `Qwen/Qwen3-ASR-0.6B` with `hi`. Captions of a meeting hour then cost about two cents. Compare its captions with yours before switching; [ADR 0069](adr/0069-caption-phrases-over-batch.md) has error rates and prices.
 
 ```sh
 STT_URL=https://api.deepinfra.com/v1/openai
 STT_BATCH_MODEL=openai/whisper-large-v3-turbo
 STT_LANGUAGE=en
 FLOCK_CAPTION_MODE=phrases
-FLOCK_CAPTION_DRAFT_MS=1500
 ```
 
 To pay nothing by the minute, remove `STT_URL`, set `FLOCK_LOCAL_SPEECH=1` and run the installer again. Flock then recognizes speech on this host, in English and 24 other European languages, but not in Hindi or other Indian languages. It downloads a 480 MB model, needs about 1.5 GB of memory, and uses roughly one vCPU for every two or three captioned meetings at once. `FLOCK_CAPTION_DRAFT_MS=0` about halves that; captions then appear only when a phrase ends. On separate hosts, set it on Control for transcripts and on each Media Node for captions. [ADR 0070](adr/0070-recognize-speech-on-our-own-hosts.md) has the measurements.

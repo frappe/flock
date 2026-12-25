@@ -23,3 +23,7 @@ export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|u
   language:phrases?language?.split('-')[0].toLowerCase():language,
  };
 }
+export function draftInterval(env:NodeJS.ProcessEnv=process.env):number{
+ const value=Number(env.FLOCK_CAPTION_DRAFT_MS?.trim()||1500);
+ return Number.isFinite(value)&&value>=0?value:1500;
+}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {captionConfig} from '../packages/live-speech/src/config.js';
+import {captionConfig,draftInterval} from '../packages/live-speech/src/config.js';
 test('caption configuration is optional and requires paired URL/key-file configuration',()=>{
  assert.equal(captionConfig({}),undefined);assert.throws(()=>captionConfig({STT_URL:'http://localhost'}));
  assert.throws(()=>captionConfig({STT_URL:'http://inline:credential@localhost',STT_API_KEY_FILE:'/does-not-exist'}),/Invalid STT_URL/);
@@ -31,4 +31,8 @@ test('caption configuration keeps a path prefix, defaults the model and reads a 
   writeFileSync(path,'');
   assert.throws(()=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234'}),/Invalid caption key file/);
  }finally{rmSync(dir,{recursive:true});}
+});
+test('unfinished phrases are shown every second and a half unless that is changed or turned off',()=>{
+ const drafts=(value?:string)=>draftInterval({FLOCK_CAPTION_DRAFT_MS:value});
+ assert.deepEqual([undefined,'','oops','-1','800','0'].map(drafts),[1500,1500,1500,1500,800,0]);
 });
