@@ -59,7 +59,14 @@ export function producerVideoMimeType(producer: types.Producer): string | undefi
   return producer.rtpParameters.codecs?.find(c => /^video\//i.test(c.mimeType) && !AUX_VIDEO_CODEC.test(c.mimeType))?.mimeType;
 }
 const svcLayerTarget = (layer: number) => SVC_TARGETS[layer <= 0 ? 0 : layer === 1 ? 1 : 2];
+export async function setEncodingsActive(producer: types.Producer, active: boolean): Promise<void> {
+  const sender = producer.rtpSender, parameters = sender?.getParameters();
+  if (!sender || !parameters?.encodings?.some(encoding => (encoding.active !== false) !== active)) return;
+  for (const encoding of parameters.encodings) encoding.active = active;
+  await sender.setParameters(parameters);
+}
 export async function applySvcSenderDemand(producer: types.Producer, layer: number): Promise<void> {
+  if (layer < 0) return setEncodingsActive(producer, false);
   const sender = producer.rtpSender, initial: SvcEncoding | undefined = sender?.getParameters().encodings?.[0];
   if (!sender || !initial) return;
   const origMode = initial.scalabilityMode, t = svcLayerTarget(layer);

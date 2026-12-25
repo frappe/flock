@@ -2,7 +2,7 @@ import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
-test('hidden camera keeps base upload and a pin restores full demand through the packed SDK',async({browser})=>{
+test('a camera nobody watches stops uploading and a pin restores full demand through the packed SDK',async({browser})=>{
  const restoreTurn=useTurnEnv(turnUdpUrl);
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
  const port=await freePort();
@@ -46,35 +46,23 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const began=Date.now();await b.evaluate(async()=>(window as any).finch.setReceiverDemand(3,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.length).toBe(0);
   expect(await b.evaluate((id)=>(window as any).finch.getPublications().some((p:any)=>p.id===id),id)).toBe(true);
-  await expect.poll(async()=>isSvc?((e)=>e?.scalabilityMode==='L1T3'&&e?.maxBitrate===120000&&e?.scale===4)((await encodings())[0]):(await encodings()).filter((e:any)=>e.active).length===1,{timeout:5000}).toBe(true);
+  await expect.poll(async()=>(await encodings()).every((e:any)=>!e.active),{timeout:5000}).toBe(true);
   const downshiftObservedMs=Date.now()-began;
   const sourceStats=()=>a.evaluate(async()=>{
     const senders=(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video');
     return (await Promise.all(senders.map(async(s:RTCRtpSender)=>{const report=await s.getStats();return [...report.values()].flatMap((r:any)=>r.type==='outbound-rtp'&&(r.kind??r.mediaType)==='video'&&!/rtx$/i.test(report.get(r.codecId)?.mimeType??'')?[{rid:r.rid,ssrc:r.ssrc,bytes:r.bytesSent,frames:r.framesEncoded,at:r.timestamp,width:r.frameWidth,height:r.frameHeight,fps:r.framesPerSecond,qualityLimitationReason:r.qualityLimitationReason,targetBitrate:r.targetBitrate}]:[]);} ))).flat();
   });
-  if(isSvc)await expect.poll(async()=>(await sourceStats())[0]?.height,{timeout:5000}).toBe(180);
+  await a.waitForTimeout(300);
   const uploadBefore=await sourceStats();await a.waitForTimeout(1200);const uploadAfter=await sourceStats();
-  expect(uploadBefore).toHaveLength(isSvc?1:3);expect(uploadAfter).toHaveLength(isSvc?1:3);
-  if(isSvc){
-    expect(uploadAfter[0].height).toBe(180);expect(uploadAfter[0].bytes).toBeGreaterThan(uploadBefore[0].bytes);
-    expect(uploadAfter[0].frames).toBeGreaterThan(uploadBefore[0].frames);expect((uploadAfter[0].frames-uploadBefore[0].frames)*1000/(uploadAfter[0].at-uploadBefore[0].at)).toBeGreaterThan(24);
-  }else{
-    expect((await encodings()).find((e:any)=>e.active)).toMatchObject({scale:4,maxBitrate:80000,maxFramerate:15});
-    let advancing=0;
-    for(const before of uploadBefore){
-      const after=uploadAfter.find((r:any)=>r.ssrc===before.ssrc);expect(after).toBeTruthy();
-      if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);const fps=(after.frames-before.frames)*1000/(after.at-before.at);expect(fps).toBeGreaterThanOrEqual(10);expect(fps).toBeLessThanOrEqual(17);}
-      else {expect(after.bytes).toBe(before.bytes);expect(after.frames).toBe(before.frames);}
-    }
-    expect(advancing).toBe(1);
-  }
-  console.log('BASE_ONLY_UPLOAD',JSON.stringify({before:uploadBefore,after:uploadAfter}));
+  for(const before of uploadBefore)expect(uploadAfter.find((r:any)=>r.ssrc===before.ssrc)?.bytes).toBe(before.bytes);
+  console.log('UNWATCHED_UPLOAD',JSON.stringify({before:uploadBefore,after:uploadAfter}));
   await a.waitForTimeout(4500);
   const hiddenReport=JSON.parse(await a.evaluate(async()=>(window as any).finch.exportDiagnostics()));
   expect(hiddenReport.recovery.filter((r:any)=>r.action==='replace_track')).toHaveLength(0);
   console.log('LAYER_DOWNSHIFT_MS',downshiftObservedMs,JSON.stringify(await encodings()));
-  await c.evaluate(async(id)=>(window as any).finch.setReceiverDemand(2,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),id);
+  const shownAt=Date.now();await c.evaluate(async(id)=>(window as any).finch.setReceiverDemand(2,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),id);
   await expect.poll(async()=>(await decoded(c)).some((s:any)=>s.height===180)).toBe(true);
+  console.log('SHOWN_AGAIN_MS',Date.now()-shownAt);
   const thumbnailBefore=(await decoded(c))[0];
   const pinAt=Date.now();await b.evaluate(async(id)=>(window as any).finch.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),id);
   await expect.poll(async()=>isSvc?(await encodings())[0]?.scalabilityMode==='L3T3_KEY':(await encodings()).filter((e:any)=>e.active).length===3).toBe(true);

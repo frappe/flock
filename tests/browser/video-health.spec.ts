@@ -1,3 +1,4 @@
+import {askForFullHealthReports} from './full-health';
 import {test,expect} from '@playwright/test';
 import {open} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
@@ -16,7 +17,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  await observeReceiveEpochs(context);
  const a=await context.newPage(),b=await context.newPage();let hideSourceStats=false,hideIngress=false;const layers:any[]=[];
- await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'a',...m.data});if((hideSourceStats||hideIngress)&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
+ await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();askForFullHealthReports(socket,server);server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'a',...m.data});if((hideSourceStats||hideIngress)&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
  await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'b',...m.data});socket.send(raw);});});
  const turnLog=forcedRelay?await open(turnProtocolLog!,'r'):undefined;
  try{

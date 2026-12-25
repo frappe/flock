@@ -67,7 +67,7 @@ export class Daily {
   times.push(now);this.rates.set(key,times);
  }
  private key(g:Grant){return JSON.stringify([g.subject,g.endpoint]);}
- attach(g:Grant){const hand=this.hands.get(this.key(g));if(hand)hand.connection=g.connection;}
+ attach(g:Grant){const hand=this.hands.get(this.key(g));if(!hand||hand.connection===g.connection)return false;hand.connection=g.connection;return true;}
  forget(g:Grant){return this.hands.delete(this.key(g));}
  hand(g:Grant,raw:unknown){
   const b=inputEntries(raw,'invalid_hand','Specify raised');

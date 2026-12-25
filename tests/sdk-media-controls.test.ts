@@ -3,7 +3,7 @@ import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 import {TransportLifecycle} from '../packages/core/src/transport-lifecycle.js';
-import {applySvcSenderDemand, isSpatialSvcProducer, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
+import {applySvcSenderDemand, isSpatialSvcProducer, selectVideoPublishPlan, setEncodingsActive} from '../packages/core/src/video-codecs.js';
 class FakeTrack extends EventTarget {
   readyState = 'live'; enabled = true; stops = 0; contentHint = '';
   constructor(readonly kind: 'audio' | 'video', readonly deviceId = 'dev-1') { super(); }
@@ -196,4 +196,18 @@ test('microphone packet duration respects gateway and client ceilings', async t 
     assert.equal(duration,expected);
     await call.leave();
   }
+});
+
+test('an unwatched camera stops every encoding and comes back when someone watches',async()=>{
+ const parameters={encodings:[{active:true},{active:true},{active:true}]};
+ let writes=0;
+ const sender={getParameters:()=>structuredClone(parameters),setParameters:async(next:typeof parameters)=>{writes++;parameters.encodings=next.encodings;}};
+ const producer={rtpSender:sender,rtpParameters:{encodings:[{}]},closed:false};
+ await applySvcSenderDemand(producer as never,-1);
+ assert.deepEqual(parameters.encodings.map(e=>e.active),[false,false,false]);
+ const paused=writes;
+ await setEncodingsActive(producer as never,false);
+ assert.equal(writes,paused,'an unchanged state writes nothing');
+ await setEncodingsActive(producer as never,true);
+ assert.deepEqual(parameters.encodings.map(e=>e.active),[true,true,true]);
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { generateRouterRtpCapabilities } from 'mediasoup/ortc';
 import { AuthError } from './auth.js';
@@ -53,17 +54,20 @@ async function sendRecording(res: ServerResponse, capture: string, artifact: Art
   await pipeline(stream, res).catch(() => {});
 }
 
-let capabilities: { body: string; etag: string } | undefined;
+let capabilities: { body: string; compressed: Buffer; etag: string } | undefined;
 export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET' || req.url !== '/v1/rtp-capabilities') return false;
   if (!capabilities) {
     const body = JSON.stringify(generateRouterRtpCapabilities(routerCodecs));
-    capabilities = { body, etag: `"${createHash('sha256').update(body).digest('base64url')}"` };
+    capabilities = { body, compressed: gzipSync(body, { level: 9 }), etag: `"${createHash('sha256').update(body).digest('base64url')}"` };
   }
-  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('ETag', capabilities.etag);
+  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('ETag', capabilities.etag).setHeader('Vary', 'Accept-Encoding');
   if (etagMatches(req.headers['if-none-match'], capabilities.etag)) {
     res.statusCode = 304;
     res.end();
+  } else if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.end(capabilities.compressed);
   } else res.end(capabilities.body);
   return true;
 }

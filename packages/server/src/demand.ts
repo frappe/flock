@@ -1,4 +1,5 @@
 import {AuthError} from './auth.js';
+export const NOBODY_WATCHING=-1;
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
 export class ReceiverDemand {
   revision=0;
@@ -37,6 +38,7 @@ export class PublisherDemand {
     const apply=()=>{if(this.sources.get(id)!==current)return;current.layer=layer;emit(++current.revision,layer);};
     if(layer>=state.layer)apply();else{state.timer=setTimeout(apply,3000);state.timer.unref();}
   }
+  paused(id:string){return this.sources.get(id)?.layer===NOBODY_WATCHING;}
   remove(id:string){clearTimeout(this.sources.get(id)?.timer);this.sources.delete(id);}
   close(){for(const id of this.sources.keys())this.remove(id);}
 }
