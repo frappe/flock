@@ -153,9 +153,16 @@ fi
 
 FLOCK_CENTRAL_TOKEN_FILE=${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}
 if has control && [[ -n "${FLOCK_DATUM_URL:-}" ]]; then
-  [[ "$FLOCK_DATUM_URL" == https://* && "${FLOCK_CENTRAL_URL:-}" == https://* ]] || die 'FLOCK_DATUM_URL needs FLOCK_CENTRAL_URL, and both must use https'
+  for url in "$FLOCK_DATUM_URL" "${FLOCK_CENTRAL_URL:-}"; do
+    [[ "$url" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'FLOCK_DATUM_URL needs FLOCK_CENTRAL_URL, and both must use https outside this host'
+  done
   require FLOCK_DATUM_REGION
   grep -qs '[^[:space:]]' "$FLOCK_CENTRAL_TOKEN_FILE" || die "FLOCK_DATUM_URL needs the token for Central in $FLOCK_CENTRAL_TOKEN_FILE"
+fi
+[[ ${FLOCK_DATUM_AGENT:-0} =~ ^[01]$ ]] || die 'FLOCK_DATUM_AGENT must be 0 or 1'
+if [[ "${FLOCK_DATUM_AGENT:-0}" == 1 ]]; then
+  [[ "$role" != tern ]] || die 'FLOCK_DATUM_AGENT does not work on a Tern Node yet'
+  ! has control || require FLOCK_DATUM_URL
 fi
 
 stage=$(mktemp -d)
@@ -172,6 +179,7 @@ unit_in_role() {
     flock-captions@.service) has media ;;
     flock-turn.service) has tern ;;
     flock-turn-health.service) [[ "$role" == tern ]] ;;
+    flock-datum-agent.*) [[ "$role" != tern ]] ;;
     *) has control ;;
   esac
 }
@@ -210,6 +218,11 @@ stop_unsupported() {
   done
   ! has control || [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
   ! has control || [[ -f "$1/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
+  [[ "$role" == tern || -f "$1/deploy/systemd/flock-datum-agent.timer" ]] || stop_datum_agent
+}
+stop_datum_agent() {
+  systemctl disable --quiet --now flock-datum-agent.timer
+  /usr/local/sbin/flockctl datum-agent remove
 }
 switch_to() {
   local target=$1 current
@@ -222,6 +235,11 @@ configure_telemetry() {
   local action=disable
   [[ -z "${FLOCK_DATUM_URL:-}" ]] || action=enable
   ! has control || systemctl "$action" --quiet --now flock-telemetry.timer
+  [[ "$role" != tern ]] || return 0
+  [[ "${FLOCK_DATUM_AGENT:-0}" == 1 ]] || { stop_datum_agent; return; }
+  systemctl enable --quiet --now flock-datum-agent.timer
+  systemctl start flock-datum-agent.service ||
+    echo 'Warning: the Datum agent did not start, and Flock tries again every hour; see journalctl -u flock-datum-agent' >&2
 }
 share_secret() {
   chown root:flock "$1"

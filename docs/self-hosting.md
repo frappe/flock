@@ -151,7 +151,11 @@ Run the installer from `/opt/flock/current/deploy/` as above, not from an old ch
 
 ### Telemetry
 
-Flock sends no telemetry unless you set it up. On Frappe Cloud, set `FLOCK_DATUM_URL`, `FLOCK_DATUM_REGION` and `FLOCK_CENTRAL_URL` in `/etc/flock/flock.env`, put the token that Central accepts for Flock in `/etc/flock/central-token`, and run the installer again. On a Pilot bench, add the same settings and `FLOCK_CENTRAL_TOKEN` to the site's `flock` config. Control then sends its metrics and errors every minute. See [ADR 0066](adr/0066-telemetry-to-datum.md) for what they contain.
+Flock sends no telemetry unless you set it up. On Frappe Cloud, set `FLOCK_DATUM_URL`, `FLOCK_DATUM_REGION` and `FLOCK_CENTRAL_URL` in `/etc/flock/flock.env`, put the token that Central accepts for Flock in `/etc/flock/central-token`, and run the installer again. On a Pilot bench, add the same settings and `FLOCK_CENTRAL_TOKEN` to the site's `flock` config. Control then sends its metrics and errors every minute.
+
+To also send a host's own metrics, its journal lines at `warning` and higher, and its gateway's metrics, set `FLOCK_DATUM_AGENT=1` in that host's `/etc/flock/flock.env` and run the installer again. This installs Vector. A Media Node gets its token from Control, so set up Control first. `flockctl status` shows `datum-agent`. To stop it, remove the setting and run the installer again. It does not work on a Tern Node yet.
+
+See [ADR 0066](adr/0066-telemetry-to-datum.md) for what they contain.
 
 ### Where things live
 
