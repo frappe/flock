@@ -109,25 +109,25 @@ test('drafts show an unfinished phrase, are replaced by its final text and are n
  const phrases=new CaptionPhrases({
   server:{url:standIn.url+'/v1',model:'morph/transcribe',phrases:true,key:()=>'local-caption-fixture'},
   onTranscript:text=>shown.push(text),onSamples:count=>{samples+=count;},onFailure:status=>assert.fail(status),onRecovery:()=>{},
-  onUpload:()=>{},leased:()=>true,retryMs:()=>40,draftMs:80,
+  onUpload:()=>{},leased:()=>true,retryMs:()=>40,draftMs:400,
  });
  try{
   standIn.answers.push({text:'the mor'},{status:503},{text:'the morning tr',wait:60},{text:'The morning train.',wait:30},{text:'next'});
-  for(let i=0;i<2;i++)phrases.append(loud);
+  for(let i=0;i<10;i++)phrases.append(loud);
   await until(()=>shown.length===1);
-  for(let i=0;i<2;i++)phrases.append(loud);
+  for(let i=0;i<10;i++)phrases.append(loud);
   await until(()=>standIn.uploads.length===2);
-  await wait(20);
-  for(let i=0;i<2;i++)phrases.append(loud);
+  await wait(100);
+  for(let i=0;i<10;i++)phrases.append(loud);
   await until(()=>standIn.uploads.length===3);
   phrases.commit(0);
   await until(()=>standIn.uploads.length===4);
-  for(let i=0;i<3;i++)phrases.append(loud);
+  for(let i=0;i<10;i++)phrases.append(loud);
   await until(()=>shown.length===2);
   await wait(60);
   assert.deepEqual(shown.map(({text,final})=>[text,final]),[['the mor',false],['The morning train.',true]]);
   assert.equal(shown[0].id,shown[1].id);
-  assert.equal(samples,6*FRAME/2);
+  assert.equal(samples,30*FRAME/2);
   standIn.answers.push({text:''});
   phrases.append(loud);
   await until(()=>shown.length===3);
