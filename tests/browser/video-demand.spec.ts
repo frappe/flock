@@ -56,6 +56,17 @@ for(const codec of ['auto','vp8'])test(`a camera nobody watches stops uploading 
   expect(uploadBefore.length).toBeGreaterThan(0);expect(uploadBefore.some((r:any)=>r.bytes>0)).toBe(true);
   for(const before of uploadBefore)expect(uploadAfter.find((r:any)=>r.ssrc===before.ssrc)?.bytes).toBe(before.bytes);
   console.log('UNWATCHED_UPLOAD',JSON.stringify({before:uploadBefore,after:uploadAfter}));
+  const renegotiate=async()=>{
+    const layers=(await encodings()).map((e:any)=>e.active);
+    await a.evaluate(async()=>{
+      const call=(window as any).finch;await call.publishMic();
+      const send=call.transports.send;await send.restartIce({iceParameters:await call.request('restartIce',{transportId:send.id})});
+      await call.unpublish('mic');
+    });
+    await a.waitForTimeout(500);
+    expect((await encodings()).map((e:any)=>e.active)).toEqual(layers);
+  };
+  await renegotiate();
   await a.waitForTimeout(4500);
   const hiddenReport=JSON.parse(await a.evaluate(async()=>(window as any).finch.exportDiagnostics()));
   expect(hiddenReport.recovery.filter((r:any)=>r.action==='replace_track')).toHaveLength(0);
@@ -63,6 +74,9 @@ for(const codec of ['auto','vp8'])test(`a camera nobody watches stops uploading 
   const shownAt=Date.now();await c.evaluate(async(id)=>(window as any).finch.setReceiverDemand(2,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),id);
   await expect.poll(async()=>(await decoded(c)).some((s:any)=>s.height===180)).toBe(true);
   console.log('SHOWN_AGAIN_MS',Date.now()-shownAt);
+  await renegotiate();
+  const renegotiated=(await decoded(c))[0].frames;
+  await expect.poll(async()=>(await decoded(c))[0].frames).toBeGreaterThan(renegotiated);
   const thumbnailBefore=(await decoded(c))[0];
   const pinAt=Date.now();await b.evaluate(async(id)=>(window as any).finch.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),id);
   await expect.poll(async()=>isSvc?(await encodings())[0]?.scalabilityMode==='L3T3_KEY':(await encodings()).filter((e:any)=>e.active).length===3).toBe(true);

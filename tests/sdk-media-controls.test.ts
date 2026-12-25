@@ -206,10 +206,13 @@ type DemandInternals = {
 };
 function fakeCamera(id: string, layers: number) {
  const parameters={encodings:Array.from({length:layers},()=>({active:true}))};
- const state={writes:0,failures:0};
+ const state={writes:0,failures:0,negotiated:0};
  const track=new FakeTrack('video',`track-${id}`);
  const sender={getParameters:()=>structuredClone(parameters),setParameters:async(next:typeof parameters)=>{if(state.failures>0){state.failures--;throw new Error('InvalidStateError');}state.writes++;parameters.encodings=next.encodings;}};
- const producer={id,kind:'video',paused:false,closed:false,track,appData:{source:'camera'},rtpSender:sender,rtpParameters:{encodings:Array.from({length:layers},()=>({}))},close(){producer.closed=true;}};
+ const producer={id,kind:'video',paused:false,closed:false,track,appData:{source:'camera'},rtpSender:sender,rtpParameters:{encodings:Array.from({length:layers},()=>({}))},close(){producer.closed=true;},
+  // SAFETY: a new producer has no layer limit until one is set.
+  maxSpatialLayer:undefined as number|undefined,
+  async setMaxSpatialLayer(layer:number){const next=sender.getParameters();next.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});await sender.setParameters(next);producer.maxSpatialLayer=layer;state.negotiated++;}};
  return {producer,state,active:()=>parameters.encodings.map(encoding=>encoding.active)};
 }
 
@@ -222,11 +225,15 @@ test('sender demand picks layers for simulcast and turns a single encoding on or
  const writes=simulcast.state.writes;
  await applyVideoSenderDemand(simulcast.producer as never,2);
  assert.equal(simulcast.state.writes,writes,'an unchanged state writes nothing');
+ assert.deepEqual([simulcast.state.negotiated,pair.state.negotiated,single.state.negotiated],[3,3,0],'simulcast layers go through the negotiated limit');
+ await simulcast.producer.rtpSender.setParameters({encodings:[{active:false},{active:false},{active:false}]});
+ await applyVideoSenderDemand(simulcast.producer as never,2);
+ assert.deepEqual(simulcast.active(),[true,true,true],'layers that drifted from the limit are set again');
  single.state.failures=1;
  await assert.rejects(applyVideoSenderDemand(single.producer as never,-1));
 });
 
-test('a camera the browser refuses to pause or restart is retried, then replaced',async t=>{
+test('a camera the browser refuses to pause or restart is retried and never replaced',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  const call=new Call(),{producer,state,active}=fakeCamera('camera',3),replaced:string[]=[];
  const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
@@ -247,12 +254,21 @@ test('a camera the browser refuses to pause or restart is retried, then replaced
  assert.deepEqual(active(),[true,false,false],'a failed restart is tried again');
  state.failures=Infinity;
  await apply(2);
- for(const wait of [250,1000,4000]){assert.deepEqual(replaced,[]);t.mock.timers.tick(wait);await flush();}
- assert.deepEqual(replaced,['camera'],'a camera that never restarts is published again');
- await apply(-1);
- for(const wait of [250,1000,4000,10000]){t.mock.timers.tick(wait);await flush();}
- assert.equal(replaced.length,1,'a pause never replaces the camera');
+ for(const wait of [250,1000,4000,10000,10000]){t.mock.timers.tick(wait);await flush();}
+ assert.deepEqual(active(),[true,false,false],'a refused change leaves the working layers alone');
+ assert.deepEqual(replaced,[],'replacing a silent camera is left to health repair');
  state.failures=0;
  t.mock.timers.tick(10000);await flush();
+ assert.deepEqual(active(),[true,true,true]);
+ state.failures=1;
+ demanding.senderDemand.set('camera',{revision:2,layer:0});
+ void demanding.applySenderDemand('camera');
+ demanding.senderDemand.set('camera',{revision:3,layer:-1});
+ void demanding.applySenderDemand('camera');
+ await flush();
  assert.deepEqual(active(),[false,false,false]);
+ const writes=state.writes;
+ demanding.senderDemand.set('camera',{revision:4,layer:2});
+ t.mock.timers.tick(20000);await flush();
+ assert.equal(state.writes,writes,'a newer change cancels the older retry');
 });

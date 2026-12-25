@@ -41,8 +41,7 @@ type InitialDemand = CameraSelection & {revision: number};
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
 export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 const NOBODY_WATCHING=-1;
-const SENDER_RETRY_MS=[250,1000,4000];
-const PAUSE_RETRY_MS=10000;
+const SENDER_RETRY_MS=[250,1000,4000,10000];
 export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;readonly paused?:boolean;}
 export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
@@ -1474,22 +1473,17 @@ export class Call {
   private senderRetries=new Map<string,ReturnType<typeof setTimeout>>();
   private applySenderDemand(id:string,fallback?:number,attempt=0):Promise<void>{
     const generation=this.generation;
-    clearTimeout(this.senderRetries.get(id));this.senderRetries.delete(id);
     return this.queueSenderChange(async()=>{
-      const entry=[...this.publications].find(([,p])=>p.id===id);
-      if(generation!==this.generation||!entry)return;
-      const [source,p]=entry,layer=this.senderLayer(p)??fallback;
-      if(p.kind!=='video'||p.closed||layer===undefined)return;
+      if(generation!==this.generation)return;
+      clearTimeout(this.senderRetries.get(id));this.senderRetries.delete(id);
+      const p=[...this.publications.values()].find(p=>p.id===id),layer=p&&(this.senderLayer(p)??fallback);
+      if(!p||p.kind!=='video'||p.closed||layer===undefined)return;
       try{await applyVideoSenderDemand(p,layer);}
-      catch(error){
-        if(generation!==this.generation||this.publications.get(source)!==p)return;
-        if(layer!==NOBODY_WATCHING&&attempt>=SENDER_RETRY_MS.length&&p.track){
-          void this.republishRetained(source,p,p.track,generation).catch(()=>this.reportError(error));
-          return;
-        }
-        const timer=setTimeout(()=>{if(generation===this.generation)void this.applySenderDemand(id,fallback,attempt+1);},SENDER_RETRY_MS[attempt]??PAUSE_RETRY_MS);
+      catch{
+        if(generation!==this.generation||p.closed)return;
+        const timer=setTimeout(()=>{void this.applySenderDemand(id,fallback,attempt+1);},SENDER_RETRY_MS[Math.min(attempt,SENDER_RETRY_MS.length-1)]);
         unrefTimer(timer);
-        clearTimeout(this.senderRetries.get(id));this.senderRetries.set(id,timer);
+        this.senderRetries.set(id,timer);
       }
     }).catch(()=>{});
   }

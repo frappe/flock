@@ -61,7 +61,11 @@ export function producerVideoMimeType(producer: types.Producer): string | undefi
 const svcLayerTarget = (layer: number) => SVC_TARGETS[layer <= 0 ? 0 : layer === 1 ? 1 : 2];
 async function setActiveLayers(producer: types.Producer, highest: number): Promise<void> {
   const sender = producer.rtpSender, parameters = sender?.getParameters();
-  if (!sender || !parameters?.encodings?.some((encoding, index) => (encoding.active !== false) !== index <= highest)) return;
+  if (!sender || !parameters?.encodings?.length) return;
+  const settled = parameters.encodings.every((encoding, index) => (encoding.active !== false) === index <= highest);
+  const { maxSpatialLayer } = producer;
+  if (settled && (maxSpatialLayer === undefined || maxSpatialLayer === highest)) return;
+  if (parameters.encodings.length > 1 && maxSpatialLayer !== highest) return producer.setMaxSpatialLayer(highest);
   parameters.encodings.forEach((encoding, index) => { encoding.active = index <= highest; });
   await sender.setParameters(parameters);
 }

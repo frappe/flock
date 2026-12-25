@@ -32,7 +32,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
    const setParameters=RTCRtpSender.prototype.setParameters;
    if(firefox)RTCRtpSender.prototype.setParameters=function(parameters,...rest){
     const owner=owners.get(this);
-    if(w.blockVideo&&this.track?.kind==='video'&&(mode==='permanent'||(owner!==undefined&&impaired.has(owner))))parameters.encodings.forEach(e=>e.active=false);
+    if(w.blockVideo&&this.track?.kind==='video'&&(mode==='permanent'||(owner!==undefined&&impaired.has(owner))))parameters={...parameters,encodings:parameters.encodings.map(e=>({...e,active:false}))};
     return setParameters.call(this,parameters,...rest);
    };
    const local:(description?:RTCLocalSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setLocalDescription;
