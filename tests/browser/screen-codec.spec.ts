@@ -26,9 +26,24 @@ const shareScreen = () => {
   };
 };
 const sentCodec = (page: Page) => page.evaluate(() => (window as any).finch.publications.get('screen')?.rtpParameters.codecs[0].mimeType as string | undefined);
+const receivedShare = (page: Page) => page.evaluate(() => (window as any).finch.getPublications().find((p: any) => p.source === 'screen')?.id as string | undefined);
 const decoded = (page: Page) => page.evaluate(async () => {
   const id = (window as any).finch.getPublications().find((p: any) => p.source === 'screen')?.id;
   return (await (window as any).finch.inboundStats()).find((s: any) => s.producerId === id && s.kind === 'video')?.framesDecoded ?? 0;
+});
+const watchPicture = (page: Page) => page.evaluate(() => {
+  const w = window as any, probe = document.createElement('canvas').getContext('2d', {willReadFrequently: true})!;
+  w.picture = {samples: 0, missing: 0, shares: new Set()};
+  const look = () => {
+    const videos = [...document.querySelectorAll<HTMLVideoElement>('#remote video')];
+    probe.clearRect(0, 0, 1, 1);
+    if (videos.length === 1) probe.drawImage(videos[0], 0, 0, 1, 1);
+    w.picture.samples++;
+    if (!probe.getImageData(0, 0, 1, 1).data[3]) w.picture.missing++;
+    w.picture.shares.add(w.finch.getPublications().filter((p: any) => p.source === 'screen').length);
+    requestAnimationFrame(look);
+  };
+  look();
 });
 const keepsPlaying = async (page: Page) => {
   await expect.poll(() => decoded(page), {timeout: 15_000}).toBeGreaterThan(5);
@@ -63,8 +78,15 @@ test('a screen share uses AV1 until someone who cannot decode it joins', async (
     await presenter.locator('#screen').click();
     await expect.poll(() => sentCodec(presenter)).toBe('video/AV1');
     await keepsPlaying(viewer);
+    const original = await receivedShare(viewer);
+    await watchPicture(viewer);
     const late = await join('late', false);
     await expect.poll(() => sentCodec(presenter), {timeout: 15_000}).toBe('video/VP9');
+    await expect.poll(() => receivedShare(viewer)).not.toBe(original);
     await Promise.all([keepsPlaying(viewer), keepsPlaying(late)]);
+    const picture = await viewer.evaluate(() => { const {samples, missing, shares} = (window as any).picture; return {samples, missing, shares: [...shares]}; });
+    expect(picture.samples).toBeGreaterThan(50);
+    expect(picture).toMatchObject({missing: 0, shares: [1]});
+    await expect.poll(() => presenter.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
   } finally { await context.close(); }
 });

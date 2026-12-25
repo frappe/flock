@@ -16,6 +16,10 @@ A 1080p share at 10 frames a second:
 Chrome turns on AV1's tools for repeated shapes, such as letters, when a track is marked as detail. AV1 took no longer to encode, and a scrolling document took 0.4 ms a frame to decode instead of 1.7 ms.
 
 - **When**: `videoCodec: "auto"` picks AV1 for a screen share from Chromium when the room's shared codec list ([ADR 0050](0050-codec-modernization-and-room-negotiation.md)) has it. If someone who cannot decode AV1 joins, the list changes and the share continues as VP9.
+- **The change does not show**: closing the AV1 stream before starting VP9 left viewers without a picture for 0.13 to 0.31 s on one machine, and longer on a slow connection. Now the presenter sends both for two seconds, and the gateway announces the new Producer with `replaces`. Finch keeps the old picture until the new stream has decoded a frame, then changes the track and the publication list in one step, so an app never sees zero or two shares. If the old stream ends first, its last picture stays for up to five seconds.
+- **Attaching the new track**: giving a video element a new stream blanks it for about 0.12 s in Chrome, so `attachTrack` changes the track inside the stream it already has. Firefox ignores that, and there the ordinary change takes about 20 ms. This helps apps that attach the new track to the same element.
+- **Older apps and gateways**: both sides say at join whether they know `replaces`. A viewer that does not gets the old behavior, and so does a presenter whose gateway does not.
+- **Cameras still change the old way**, because which cameras a viewer receives depends on their Producer ids.
 - **Viewers**: Firefox 146 played these shares. We could not test Safari, which reports AV1 only on devices with a hardware decoder, so rooms with other Apple devices stay on VP9.
 - **Not for transformed media**: with `onRtpSender` set the share stays on VP9, because encrypted AV1 gave no video in Chrome ([ADR 0062](0062-app-owned-media-encryption.md)).
 - **Not for cameras**: at the same bitrate AV1 looked only 0.2 dB better than VP9 and took twice as long to encode.
