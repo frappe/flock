@@ -22,4 +22,4 @@ Frappe Cloud v2 components send metrics and logs to their region's Datum, and Be
 
 ## Consequences
 
-The three `flock_event_loop_lag*_ms` metrics are renamed to `*_seconds`. `/health` keeps milliseconds. A Tern Node has no secret that Control knows, so it has no token and no agent yet, and Beacon does not know it. The Beacon rules come in a later change.
+The three `flock_event_loop_lag*_ms` metrics are renamed to `*_seconds`. `/health` keeps milliseconds. A Tern Node has no secret that Control knows, so it has no token and no agent yet, and Beacon does not know it. [ADR 0075](0075-alert-through-beacon.md) covers the alerts.
