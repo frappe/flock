@@ -36,6 +36,7 @@ import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
 import { firefoxCameraKeyFrameDelayMs, supports332Receive, VideoAllocation } from './video-layer-recovery.js';
+import { VideoStartFloor } from './video-start-floor.js';
 import { openStore } from "./store.js";
 import {renewParticipantConnection} from "./renewal.js";
 import {
@@ -103,7 +104,7 @@ type Peer = {
   ws: WebSocket;
   signaling?: SignalingContinuity;
   grant: Grant;
-  transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation }>;
+  transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation; startFloor?: VideoStartFloor }>;
   transportSlots: Set<string>;
   producers: Map<string, mediasoup.types.Producer>;
   consumers: Map<string, mediasoup.types.Consumer>;
@@ -1227,6 +1228,7 @@ export async function start(
         receiveKind,
         allocation: direction === 'recv' && receiveKind !== 'audio' ?
           VideoAllocation.create(t, receive332) : undefined,
+        startFloor: direction === 'recv' && receiveKind !== 'audio' && receive332 ? new VideoStartFloor(t) : undefined,
       });
       return {
         id: t.id,
@@ -1893,6 +1895,7 @@ export async function start(
                   c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});
                   c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
                   const receiverRoom = room;
+                  t.startFloor?.watch(c);
                   t.allocation?.register(c, () =>
                     receiver.consumers.get(c.id) === c && receiver.transports.get(t.transport.id) === t &&
                     c.appData.ready === true && !c.appData.testPaused &&
