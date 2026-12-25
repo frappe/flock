@@ -26,6 +26,7 @@ Usage: flockctl <command>
                                stop or resume giving a media node new sessions
   migrate                      apply control database migrations
   retention                    prune expired metering data per retention policy
+  telemetry                    send Control's metrics and errors to Datum
   backup                       write an encrypted database and state backup
   binlog-archive [--flush]     encrypt and archive closed MariaDB binary logs
   restore <file> [--binlog-dir DIR]
@@ -177,7 +178,7 @@ site_of() {
 }
 
 case "${1:-}" in
-  project|node|migrate|retention|backup|binlog-archive|restore)
+  project|node|migrate|retention|telemetry|backup|binlog-archive|restore)
     has control || { echo "flockctl: run '$1' on the Control host; this one runs $ROLE" >&2; exit 1; }
     ;;
 esac
@@ -231,6 +232,12 @@ case "${1:-}" in
     ;;
   retention)
     cli_args=(execute flock_control.metering.retention.run); frappe_cli
+    ;;
+  telemetry)
+    newest=$(find "$BACKUP_DIR" -maxdepth 1 -name 'flock-backup-*.tar.gz.enc' -printf '%T@\n' | sort -rn | head -n 1) || true
+    newest=${newest:-$(stat -c %Y "$BACKUP_KEY")}
+    cli_args=(execute flock_control.telemetry.publish --kwargs "{\"backup_at\":$newest}")
+    frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}"
     ;;
   backup)
     require_backup_key
@@ -431,6 +438,7 @@ PY
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
+    ! has control || [[ -f "$previous/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
   logs)
