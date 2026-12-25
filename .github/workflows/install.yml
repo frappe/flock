@@ -161,6 +161,45 @@ jobs:
           sudo flockctl rollback
           test "$(systemctl is-active flock-{captions,transcription}@{1,2} | uniq -c | xargs)" = '4 active'
           rm -rf "$archive"
+      - name: Turn telemetry and the Datum agent on and off
+        shell: sudo bash -euo pipefail {0}
+        run: |
+          seen=$(mktemp -d)
+          systemd-run --quiet --unit=datum-stand-in python3 "$PWD/tests/scripts/datum-stand-in.py" 9200 "$seen"
+          cp /etc/flock/flock.env "$seen/flock.env"
+          printf '%s\n' FLOCK_DATUM_URL=http://127.0.0.1:9200 FLOCK_CENTRAL_URL=http://127.0.0.1:9200 \
+            FLOCK_DATUM_REGION=test FLOCK_DATUM_AGENT=1 >>/etc/flock/flock.env
+          if /opt/flock/current/deploy/install.sh; then echo 'Installed telemetry without the token for Central' >&2; exit 1; fi
+          (umask 077; echo stand-in >/etc/flock/central-token)
+          /opt/flock/current/deploy/install.sh
+          test "$(stat -c %U:%G:%a /etc/flock/central-token)" = root:flock:640
+          test "$(systemctl is-active flock-{telemetry,datum-agent}.timer vector | uniq -c | xargs)" = '3 active'
+          flockctl status | grep -E '^datum-agent +active$'
+          wait_for() {
+            timeout 150 bash -c 'until jq -se --arg path "$1" "any(.[]; .machine == \"flock:control\" and .path == \$path and ($2))" "$3" >/dev/null 2>&1; do sleep 2; done' _ "$1" "$2" "$seen/seen.jsonl" ||
+              { echo "Datum did not get $2 on $1" >&2; exit 1; }
+          }
+          wait_for /v1/ingest 'any(.samples[]; .metric == "flock_backup_age_seconds")'
+          wait_for /v1/ingest/remote 'any(.samples[]; .metric == "flock_joins_total" and .labels.result == "failed")'
+          wait_for /v1/ingest/remote 'any(.samples[]; .metric == "system_boot_time_seconds")'
+          systemd-cat -p warning -t datum-agent-check echo 'a warning for Datum'
+          systemd-cat -p info -t datum-agent-check echo 'an info line that stays'
+          wait_for /v1/logs/ingest 'any(.lines[]; .message == "a warning for Datum" and .product == "flock")'
+          if grep -q -e 'an info line that stays' -e flock_worker_transports "$seen/seen.jsonl"; then echo 'The agent sent more than it should' >&2; exit 1; fi
+          (set -a; . /etc/vector/datum.env; . /etc/vector/role.env; vector test --dangerously-allow-env-var-interpolation /etc/vector/datum.d/*.yaml)
+          before=$(systemctl show -p MainPID --value vector)
+          systemctl start flock-datum-agent
+          test "$(systemctl show -p MainPID --value vector)" = "$before"
+          cp "$seen/flock.env" /etc/flock/flock.env
+          /opt/flock/current/deploy/install.sh
+          if systemctl is-active --quiet vector; then echo 'The Datum agent was not stopped' >&2; exit 1; fi
+          test ! -e /etc/vector/datum.env
+          if flockctl datum-agent 2>"$seen/refused"; then echo 'The Datum agent ran while it was off' >&2; exit 1; fi
+          grep 'the agent is off' "$seen/refused"
+          test ! -e /etc/vector/datum.env
+          test "$(systemctl is-enabled flock-datum-agent.timer)" = disabled
+          systemctl stop datum-stand-in
+          rm -rf "$seen"
       - name: Backup, off-machine binlog archive, and clean-host restore drill
         shell: sudo bash -euo pipefail {0}
         run: |

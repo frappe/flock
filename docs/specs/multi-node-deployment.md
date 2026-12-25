@@ -129,7 +129,7 @@ A gateway starts one Worker unless `FLOCK_WORKERS` says otherwise, and each Work
 
 Not needed for Suite, in likely order:
 1. A second Tern Node.
-2. Metrics to Datum, with Beacon alerts for silent nodes, event-loop lag, packet loss and failed backups. The gateway and Control sides are done ([ADR 0066](../adr/0066-telemetry-to-datum.md)).
+2. Metrics to Datum, with Beacon alerts for silent nodes, event-loop lag, packet loss and failed backups. The gateway and Control sides and the agent on each host except Tern are done ([ADR 0066](../adr/0066-telemetry-to-datum.md)).
 3. A standby for Control.
 4. A production Pathway URL and key, before any customer other than Suite.
 5. Flock as a billed service in Central: a `Service` entry with its meters, and signed usage reports.

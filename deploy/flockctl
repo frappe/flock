@@ -27,6 +27,7 @@ Usage: flockctl <command>
   migrate                      apply control database migrations
   retention                    prune expired metering data per retention policy
   telemetry                    send Control's metrics and errors to Datum
+  datum-agent [remove]         install Datum's agent on this host or renew its token, or stop it
   backup                       write an encrypted database and state backup
   binlog-archive [--flush]     encrypt and archive closed MariaDB binary logs
   restore <file> [--binlog-dir DIR]
@@ -146,13 +147,14 @@ provision() {
     "$STATE/control/env/bin/python" -m flock_control.provisioning "$@") || { echo "flockctl: $out" >&2; exit 1; }
   printf '%s\n' "$out"
 }
-control_healthy() {
+call_control() {
   local secret=$STATE/data/fleet-secret url=http://127.0.0.1:8020 body='{}'
   [[ "$ROLE" != media ]] || secret=$ETC/node-secret url=${CONTROL_URL:-} body="{\"node\":\"${FLOCK_NODE_ID:-}\"}"
   [[ -r "$secret" ]] || return 1
   printf 'header = "Authorization: Bearer %s"\n' "$(cat "$secret")" |
-    curl -fsS --max-time 5 -K - -H 'X-Flock-Protocol: 1' --data "$body" --globoff "$url/internal/v1/health" >/dev/null 2>&1
+    curl -sS -K - -H 'X-Flock-Protocol: 1' --data "$body" --globoff "${@:2}" "$url/internal/v1/$1"
 }
+control_healthy() { call_control health --fail --max-time 5 >/dev/null 2>&1; }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
 relay_ready() { curl -sS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" 2>/dev/null | grep '"turnAvailable":true' >/dev/null; }
 turn_healthy() {
@@ -197,6 +199,7 @@ case "${1:-}" in
       done
     fi
     [[ "${FLOCK_RECORDING:-0}" != 1 ]] || ! has control || printf '%-16s %s\n' flock-recording "$(systemctl is-active flock-recording 2>/dev/null || true)"
+    [[ "${FLOCK_DATUM_AGENT:-0}" != 1 ]] || printf '%-16s %s\n' datum-agent "$(systemctl is-active vector 2>/dev/null || true)"
     if [[ "$ROLE" == tern ]]; then
       if turn_healthy; then echo 'turn             healthy'; else echo 'turn             not answering'; fi
       exit 0
@@ -238,6 +241,20 @@ case "${1:-}" in
     newest=${newest:-$(stat -c %Y "$BACKUP_KEY")}
     cli_args=(execute flock_control.telemetry.publish --kwargs "{\"backup_at\":$newest}")
     frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}"
+    ;;
+  datum-agent)
+    [[ "$ROLE" != tern ]] || { echo 'flockctl: the Datum agent does not run on a Tern Node yet' >&2; exit 1; }
+    [[ -z "${2:-}" || "$2" == remove ]] || usage
+    if [[ "${2:-}" == remove ]]; then
+      answer=""
+    elif has control; then
+      cli_args=(execute flock_control.telemetry.control_token)
+      answer=$(frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}") ||
+        { printf '%s\n' "$answer" >&2; exit 1; }
+    else
+      answer=$(call_control datum-token --max-time 30)
+    fi
+    FLOCK_PREFIX=$PREFIX FLOCK_ETC=$ETC "$PREFIX/current/deploy/datum-agent.sh" ${2:+"$2"} <<<"$answer"
     ;;
   backup)
     require_backup_key
@@ -439,6 +456,10 @@ PY
     done
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     ! has control || [[ -f "$previous/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
+    if [[ "$ROLE" != tern && ! -f "$previous/deploy/systemd/flock-datum-agent.timer" ]]; then
+      "$0" datum-agent remove ||
+        echo 'Warning: the Datum agent did not stop; check systemctl status flock-datum-agent.timer vector' >&2
+    fi
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
   logs)

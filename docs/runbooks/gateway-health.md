@@ -61,6 +61,14 @@ Control posts these to Datum itself every minute, so they are not on `/metrics`.
 - **`flock_backup_age_seconds`** over a day and a half: the nightly backup failed. Check `journalctl -u flock-backup`. Before the first backup, it is the time since installation. Pilot reports its own backups.
 - **No metrics from `flock:control`**: Control is down, or its telemetry is. Look for `telemetry_push_failed` in `journalctl -u flock-telemetry`, or in the scheduler's log on a Pilot bench.
 
+## The Datum Agent
+
+With `FLOCK_DATUM_AGENT=1`, Vector sends the host's metrics, journal warnings and the gateway metrics listed in `deploy/datum-role.yaml`.
+
+- **A host sends nothing**: run `sudo flockctl datum-agent`. It says why Control gave no token. `telemetry_disabled` means that Control has no `FLOCK_DATUM_URL`, and `telemetry_unavailable` that Central refused or did not answer. Otherwise read `journalctl -u vector`.
+- **Only `flock_*` is missing**: the gateway does not answer on `/metrics`. Check `flockctl status`.
+- **`datum_agent_dropped_events_total`** grows: Vector lost data. `reason` is `cap` for more than 1,000 log lines a minute from one service.
+
 ## Log Severity
 
 Under systemd, errors, warnings and other lines have journal priorities 3, 4 and 6. Read only problems with `journalctl -u flock-gateway -p warning`.
