@@ -189,6 +189,9 @@ else
 fi
 on media 'timeout 120 bash -c "until grep -q flock_workers_available /root/seen.jsonl; do sleep 2; done"'
 test "$(on media 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:media-1
+if [[ "$control_from" == pilot ]]; then beacon=$(flock_on_pilot beacon-token | jq -r .token); else beacon=$(on control 'flockctl beacon-token' | jq -r .token); fi
+curl -fsS -H "Authorization: token $beacon" "$api/v1/beacon/resources" |
+  jq -e '[.resources[] | [.resource_id, .status]] == [["flock:control", "Active"], ["flock:media-1", "Active"]]'
 node node_modules/tsx/dist/cli.mjs tests/scripts/split-call.ts "$api" "$archive.credential" "MAP media-1.example.com $(address media inet)"
 
 for role in "${roles[@]}"; do

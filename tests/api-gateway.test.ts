@@ -30,6 +30,13 @@ async function registerNode(node:string):Promise<string>{
  return stdout.trim();
 }
 
+async function beaconToken():Promise<string>{
+ const {stdout}=await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-c',
+  "import frappe;from flock_control.beacon import issue_token;frappe.init(site='control.localhost',sites_path='.');frappe.connect();print(issue_token()['token']);frappe.db.commit();frappe.destroy()"],
+  {cwd:resolve('.dev/control-bench/sites')});
+ return stdout.trim();
+}
+
 test('an API gateway manages a call that runs on a media gateway',async()=>{
  const api=await startApiGateway({port:7823});
  const node={id:'split-'+randomUUID().slice(0,8),signalingUrl:'ws://127.0.0.1:7824/signal'};
@@ -67,6 +74,16 @@ test('an API gateway manages a call that runs on a media gateway',async()=>{
   assert.equal(fromApi.status,200);
   assert.deepEqual(await fromApi.json(),await fromMedia.json());
   assert.equal((await post(baseOf(media),'/v1/grants',{subject:'host'})).status,404);
+  assert.equal((await fetch(baseOf(media)+'/v1/beacon/resources')).status,404);
+  const beacon=await beaconToken(),machines=(headers:Record<string,string>)=>fetch(baseOf(api)+'/v1/beacon/resources',{headers});
+  assert.equal((await machines({authorization:'Bearer '+fixture.alpha.secret})).status,403);
+  const listed=await machines({authorization:'token '+beacon});
+  assert.equal(listed.status,200);
+  const {resources}=await listed.json();
+  assert.equal(resources[0].resource_id,'flock:control');
+  assert.equal(resources.find((row:{title:string})=>row.title===node.id).status,'Active');
+  assert.equal((await machines({authorization:'token '+beacon,'if-none-match':listed.headers.get('etag')??''})).status,304);
+  assert.equal((await machines({authorization:'token wrong','if-none-match':listed.headers.get('etag')??''})).status,403);
   const refused=new WebSocket(baseOf(api).replace('http:','ws:')+'/signal');
   await assert.rejects(new Promise((open,reject)=>{refused.once('open',open);refused.once('error',reject);}));
 
