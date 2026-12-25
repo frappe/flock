@@ -10,7 +10,11 @@ Frappe Cloud v2 components send metrics and logs to their region's Datum, and Be
 - **Joins are counted by who was at fault.** `failed` means Flock could not serve the join. `refused` is a grant, policy or limit doing its job, `retry` asks the client to try again, and `abandoned` means the client left first. Only `failed` counts against an SLO.
 - **Loss is a count of streams, read from scores mediasoup already keeps.** Reading exact loss needs a stats call for every stream on every scrape. The threshold is the one the `media_loss` log uses (ADR 0060).
 - **Under systemd, each log line carries a journal priority.** journald recorded every line as `info`, so a collector could not tell an error from a join. The check compares `JOURNAL_STREAM` with the actual output, because child processes inherit the variable.
+- **Control sends what only it knows**, once a minute as `flock:control`: whether each Media Node's heartbeat is fresh, how recordings and transcripts ended, scheduled jobs that failed, and the age of its last backup. Pilot runs this from Frappe's scheduler, and `install.sh` from a systemd timer. Pilot reports failed site backups itself, so the backup age is sent only from an `install.sh` host.
+- **Silence is not a failure.** A transcript with nobody speaking ends as `failed` for the app. Telemetry calls it `no_audio`, so an alert on `failed` means recognition broke.
+- **Control's errors go through Frappe's Error Log**, as in Central. The API only printed them, and a Pilot bench has no journal to collect. Each place in the code is recorded once a minute for each worker. Only the error's type and place are kept, because its message can hold a grant or a transcript.
+- **A Media Node asks Control for its Datum token** with its own secret, through the internal `datum-token` call, so Central's credential stays on Control. A token lasts days and cannot be revoked, so Control keeps it only in Redis. No Media Node may use the name `control`.
 
 ## Consequences
 
-The three `flock_event_loop_lag*_ms` metrics are renamed to `*_seconds`. `/health` keeps milliseconds. Control, Tern, the workers, the agent's role file and the Beacon rules come in later changes.
+The three `flock_event_loop_lag*_ms` metrics are renamed to `*_seconds`. `/health` keeps milliseconds. The agent and its role file, a token for Tern, and the Beacon rules come in later changes.

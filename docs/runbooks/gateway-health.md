@@ -50,6 +50,17 @@ With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degrad
 - **`flock_publications_degraded` / `flock_publications_active`** is the share of sending streams that lose packets on the way to the gateway. One is a person's network. Many at once is the host's network or CPU.
 - **`flock_turn_available == 0`**: TURN is configured but not answering. It is `1` when TURN is not configured.
 
+## Metrics from Control
+
+Control posts these to Datum itself every minute, so they are not on `/metrics`.
+
+- **`flock_node_up{node,status} == 0`** with `status="active"`: the Media Node sent no heartbeat for 15 seconds, or was stopped without being drained. Calls move to other nodes. Check the gateway on that node.
+- **`flock_recordings_finished_last_hour{outcome="failed"}`**: a recording gave up after its retries. Check `flockctl logs recording`.
+- **`flock_transcripts_finished_last_hour{outcome="failed"}`**: the speech gateway recognised nothing. Check `flockctl logs transcription` and the gateway's key and credit. `no_audio` means nobody spoke.
+- **`flock_scheduled_jobs_failed_last_hour{job}`**: read the job's Scheduled Job Log on the Control site.
+- **`flock_backup_age_seconds`** over a day and a half: the nightly backup failed. Check `journalctl -u flock-backup`. Before the first backup, it is the time since installation. Pilot reports its own backups.
+- **No metrics from `flock:control`**: Control is down, or its telemetry is. Look for `telemetry_push_failed` in `journalctl -u flock-telemetry`, or in the scheduler's log on a Pilot bench.
+
 ## Log Severity
 
 Under systemd, errors, warnings and other lines have journal priorities 3, 4 and 6. Read only problems with `journalctl -u flock-gateway -p warning`.
