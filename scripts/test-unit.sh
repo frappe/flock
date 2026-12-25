@@ -18,6 +18,7 @@ exec tsx --test --test-reporter=tap \
   tests/caption-speech-limit.test.ts \
   tests/caption-vad.test.ts \
   tests/connection-diagnostics.test.ts \
+  tests/control-health.test.ts \
   tests/datum-agent.test.ts \
   tests/datum-role.test.ts \
   tests/execution-pool-sim.test.ts \

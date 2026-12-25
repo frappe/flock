@@ -155,6 +155,21 @@ test('each file has the header that Beacon expects', () => {
   }
 });
 
+test('the HTTP check asks the public health route', () => {
+  const [check, ...others] = globSync('beacon/rules/*.http').map(path => ({ path, lines: readFileSync(path, 'utf8').trim().split('\n') }));
+  assert.ok(check);
+  assert.equal(others.length, 0);
+  const header = new Map(check.lines.map(line => {
+    const [, name = '', value = ''] = /^-- ([a-z_]+): (.+)$/.exec(line) ?? [];
+    return [name, value] as const;
+  }));
+  assert.deepEqual([...header.keys()], ['title', 'description', 'severity', 'url', 'expected_status', 'expected_text', 'timeout', 'pending_for', 'resolve_after', 'runbook_url']);
+  assert.equal(new URL(header.get('url') ?? '').pathname, '/v1/health');
+  assert.ok(readFileSync('packages/server/src/backend-routes.ts', 'utf8').includes("path === '/v1/health'"));
+  assert.equal(header.get('runbook_url'), `${REPOSITORY}beacon/runbooks/flock-control-unreachable.md`);
+  assert.ok(existsSync('beacon/runbooks/flock-control-unreachable.md'));
+});
+
 test('each metric and resource type is one that Flock sends', () => {
   const role = readFileSync('deploy/datum-role.yaml', 'utf8');
   const telemetry = readFileSync('apps/flock_control/flock_control/telemetry.py', 'utf8');

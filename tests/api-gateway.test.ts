@@ -87,6 +87,8 @@ test('an API gateway manages a call that runs on a media gateway',async()=>{
   assert.equal(resources.find((row:{title:string})=>row.title===node.id).status,'Active');
   assert.equal((await machines({authorization:'token '+beacon,'if-none-match':listed.headers.get('etag')??''})).status,304);
   assert.equal((await machines({authorization:'token wrong','if-none-match':listed.headers.get('etag')??''})).status,403);
+  assert.deepEqual(await(await fetch(baseOf(api)+'/v1/health')).json(),{status:'ok'});
+  assert.equal((await fetch(baseOf(media)+'/v1/health')).status,404);
   const refused=new WebSocket(baseOf(api).replace('http:','ws:')+'/signal');
   await assert.rejects(new Promise((open,reject)=>{refused.once('open',open);refused.once('error',reject);}));
 

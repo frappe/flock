@@ -75,7 +75,22 @@ export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
   return true;
 }
 
+const CONTROL_HEALTH_TTL_MS = 5000;
+
+function controlHealth(store: Store) {
+  let checked: { result: Promise<boolean>; until: number } | undefined;
+  return () => {
+    if (!checked || performance.now() >= checked.until) {
+      const current = { result: store.call('health', {}).then(() => true, () => false), until: Infinity };
+      checked = current;
+      void current.result.then(() => { current.until = performance.now() + CONTROL_HEALTH_TTL_MS; });
+    }
+    return checked.result;
+  };
+}
+
 export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
+  const controlAnswers = controlHealth(store);
   async function post(req: IncomingMessage, res: ServerResponse, path: string) {
     const authorization = { backend_authorization: req.headers.authorization };
     const method = BACKEND_POSTS.get(path);
@@ -116,6 +131,13 @@ export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
     if (req.method === 'POST') return post(req, res, path);
     if (req.method !== 'GET') return false;
+    if (path === '/v1/health') {
+      const healthy = await controlAnswers();
+      if (!healthy) res.statusCode = 503;
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify({ status: healthy ? 'ok' : 'unavailable' }));
+      return true;
+    }
     if (path === '/v1/beacon/resources') {
       const body = JSON.stringify(await store.call('beacon-resources', { beacon_authorization: req.headers.authorization }));
       res.setHeader('Cache-Control', 'no-store');
