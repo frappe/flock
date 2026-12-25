@@ -20,42 +20,65 @@ function setup() {
   const transport = { id: 'receive', closed: false, observer: new EventEmitter(), async setMinOutgoingBitrate(bitrate: number) { minimums.push(bitrate); } };
   const floor = new VideoStartFloor(transport as never, clock);
   const watch = (type = 'svc') => {
-    const consumer = Object.assign(new EventEmitter(), { id: crypto.randomUUID(), type, kind: 'video', observer: new EventEmitter() });
+    let paused = true;
+    const consumer = Object.assign(new EventEmitter(), {
+      id: crypto.randomUUID(), type, kind: 'video', observer: new EventEmitter(),
+      currentLayers: undefined as { spatialLayer: number } | undefined,
+    });
     floor.watch(consumer as never);
+    const layers = (spatialLayer?: number) => {
+      consumer.currentLayers = spatialLayer === undefined ? undefined : { spatialLayer };
+      consumer.emit('layerschange', consumer.currentLayers);
+    };
     return {
-      resume: () => consumer.observer.emit('resume'),
-      layers: (spatialLayer?: number) => consumer.emit('layerschange', spatialLayer === undefined ? undefined : { spatialLayer }),
+      layers,
+      resume: () => { assert.ok(paused); paused = false; consumer.observer.emit('resume'); },
+      pause: () => { assert.ok(!paused); paused = true; if (consumer.currentLayers) layers(); consumer.observer.emit('pause'); },
       close: () => consumer.observer.emit('close'),
     };
   };
   return { minimums, timers, tick, transport, watch };
 }
 
-test('the minimum holds from resume until video has flowed for two seconds', () => {
+test('the minimum holds from resume until video has flowed for one second', () => {
   const { minimums, timers, tick, watch } = setup();
   const [first, second] = [watch(), watch('simulcast')];
   assert.deepEqual(minimums, []);
   first.resume(); second.resume();
-  assert.deepEqual(minimums, [600_000]);
+  assert.deepEqual(minimums, [200_000]);
   tick(5000);
   first.layers(0);
-  tick(1000);
+  tick(500);
   first.layers(2); second.layers(0);
-  tick(999);
-  assert.deepEqual(minimums, [600_000]);
+  tick(499);
+  assert.deepEqual(minimums, [200_000]);
   tick(1);
-  assert.deepEqual(minimums, [600_000, 0]);
+  assert.deepEqual(minimums, [200_000, 0]);
   assert.equal(timers.size, 0);
 });
 
-test('the minimum is released after ten seconds when no video arrives', () => {
+test('the minimum is released after ten seconds when no video arrives, and is not retried', () => {
   const { minimums, timers, tick, watch } = setup();
+  const [first, second] = [watch(), watch()];
+  first.resume(); second.resume();
+  tick(9999);
+  assert.deepEqual(minimums, [200_000]);
+  tick(1);
+  assert.deepEqual(minimums, [200_000, 0]);
+  first.close();
+  assert.deepEqual(minimums, [200_000, 0]);
+  assert.equal(timers.size, 0);
+});
+
+test('a camera that starts late in the wait gets its own ten seconds', () => {
+  const { minimums, tick, watch } = setup();
+  watch().resume();
+  tick(9000);
   watch().resume();
   tick(9999);
-  assert.deepEqual(minimums, [600_000]);
+  assert.deepEqual(minimums, [200_000]);
   tick(1);
-  assert.deepEqual(minimums, [600_000, 0]);
-  assert.equal(timers.size, 0);
+  assert.deepEqual(minimums, [200_000, 0]);
 });
 
 test('video that stops before settling keeps the original deadline', () => {
@@ -64,24 +87,46 @@ test('video that stops before settling keeps the original deadline', () => {
   camera.resume();
   tick(3000);
   camera.layers(0);
-  tick(1000);
+  tick(500);
   camera.layers();
-  tick(5999);
-  assert.deepEqual(minimums, [600_000]);
+  tick(6499);
+  assert.deepEqual(minimums, [200_000]);
   tick(1);
-  assert.deepEqual(minimums, [600_000, 0]);
+  assert.deepEqual(minimums, [200_000, 0]);
 });
 
-test('a new camera needs no minimum while another one flows, but does once none do', () => {
+for (const stop of ['close', 'pause'] as const) {
+  test(`a camera still waiting gets the minimum when the one flowing stops (${stop})`, () => {
+    const { minimums, tick, watch } = setup();
+    const [first, second] = [watch(), watch()];
+    first.resume(); first.layers(2); tick(1000);
+    second.resume();
+    assert.deepEqual(minimums, [200_000, 0]);
+    first[stop]();
+    assert.deepEqual(minimums, [200_000, 0, 200_000]);
+    second.layers(0); tick(1000);
+    assert.deepEqual(minimums, [200_000, 0, 200_000, 0]);
+  });
+
+  test(`the minimum is released at once when no camera is left (${stop})`, () => {
+    const { minimums, timers, watch } = setup();
+    const camera = watch();
+    camera.resume();
+    camera[stop]();
+    assert.deepEqual(minimums, [200_000, 0]);
+    assert.equal(timers.size, 0);
+    watch().resume();
+    assert.deepEqual(minimums, [200_000, 0, 200_000]);
+  });
+}
+
+test('video the network later stops does not bring the minimum back', () => {
   const { minimums, tick, watch } = setup();
-  const first = watch();
-  first.resume(); first.layers(2); tick(2000);
-  const second = watch();
-  second.resume();
-  assert.deepEqual(minimums, [600_000, 0]);
-  first.close();
-  second.resume();
-  assert.deepEqual(minimums, [600_000, 0, 600_000]);
+  const camera = watch();
+  camera.resume(); camera.layers(2); tick(1000);
+  camera.layers();
+  tick(20_000);
+  assert.deepEqual(minimums, [200_000, 0]);
 });
 
 test('streams without layers are ignored and closing the transport cancels the release', () => {
@@ -93,5 +138,5 @@ test('streams without layers are ignored and closing the transport cancels the r
   transport.observer.emit('close');
   assert.equal(timers.size, 0);
   tick(20_000);
-  assert.deepEqual(minimums, [600_000]);
+  assert.deepEqual(minimums, [200_000]);
 });

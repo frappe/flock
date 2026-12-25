@@ -1,7 +1,7 @@
 import type { Consumer, WebRtcTransport } from 'mediasoup/types';
 
-const floorBitrate = 600_000;
-const settleMs = 2000;
+const floorBitrate = 200_000;
+const settleMs = 1000;
 const deadlineMs = 10_000;
 
 const systemClock = {
@@ -12,42 +12,64 @@ const systemClock = {
 };
 
 export class VideoStartFloor {
-  private readonly flowing = new Set<string>();
+  private readonly active = new Map<string, 'waiting' | 'flowing' | 'stopped'>();
   private cancelDeadline?: () => void;
   private cancelSettle?: () => void;
 
   constructor(private readonly transport: WebRtcTransport, private readonly clock = systemClock) {
-    transport.observer.once('close', () => this.cancel());
+    transport.observer.once('close', () => {
+      this.active.clear();
+      this.cancel();
+    });
   }
 
   watch(consumer: Consumer) {
     if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
-    consumer.observer.on('resume', () => this.raise());
+    consumer.observer.on('resume', () => {
+      this.active.set(consumer.id, consumer.currentLayers ? 'flowing' : 'waiting');
+      if (this.cancelDeadline && !this.has('flowing')) this.startDeadline();
+      this.update();
+    });
     consumer.on('layerschange', layers => {
-      if (layers) this.flowing.add(consumer.id);
-      else this.flowing.delete(consumer.id);
-      this.flowChanged();
+      if (!this.active.has(consumer.id)) return;
+      this.active.set(consumer.id, layers ? 'flowing' : 'stopped');
+      this.update();
     });
-    consumer.observer.once('close', () => {
-      this.flowing.delete(consumer.id);
-      this.flowChanged();
-    });
+    const remove = () => {
+      this.active.delete(consumer.id);
+      this.update();
+    };
+    consumer.observer.on('pause', remove);
+    consumer.observer.once('close', remove);
   }
 
-  private raise() {
-    if (this.transport.closed || this.cancelDeadline || this.flowing.size) return;
-    this.cancelDeadline = this.clock.schedule(deadlineMs, () => this.release());
-    this.apply(floorBitrate);
+  private has(state: 'waiting' | 'flowing') {
+    return [...this.active.values()].includes(state);
   }
 
-  private flowChanged() {
-    if (!this.cancelDeadline) return;
-    if (!this.flowing.size) {
+  private update() {
+    if (this.transport.closed) return;
+    const flowing = this.has('flowing');
+    if (!this.cancelDeadline) {
+      if (flowing || !this.has('waiting')) return;
+      this.startDeadline();
+      this.apply(floorBitrate);
+    } else if (!this.active.size) {
+      this.release();
+    } else if (flowing) {
+      this.cancelSettle ??= this.clock.schedule(settleMs, () => this.release());
+    } else {
       this.cancelSettle?.();
       this.cancelSettle = undefined;
-    } else {
-      this.cancelSettle ??= this.clock.schedule(settleMs, () => this.release());
     }
+  }
+
+  private startDeadline() {
+    this.cancelDeadline?.();
+    this.cancelDeadline = this.clock.schedule(deadlineMs, () => {
+      for (const [id, state] of this.active) if (state === 'waiting') this.active.set(id, 'stopped');
+      this.release();
+    });
   }
 
   private release() {
