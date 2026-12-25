@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import {setImmediate as turn} from 'node:timers/promises';
-import {CloseCauses, MediaGapDetector, watchLoss, watchTransport, type DiagnosticFields} from '../packages/server/src/connection-diagnostics.js';
+import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchTransport, type DiagnosticFields} from '../packages/server/src/connection-diagnostics.js';
 
 function recorder() {
   const rows: [string, DiagnosticFields][] = [];
@@ -88,4 +88,17 @@ test('close causes separate gateway kicks from client closes and drop unknown cl
   assert.deepEqual(causes.describe(left, 1006, ''), {code: 1006, closed_by: 'lost'});
   assert.deepEqual(causes.describe(left, 4008, 'leave'), {code: 4008, closed_by: 'client', cause: 'leave'});
   assert.deepEqual(causes.describe(left, 4008, 'secret'), {code: 4008, closed_by: 'client', cause: undefined});
+});
+
+test('muted, closed and silent streams do not count as losing packets', () => {
+  const stream = (scores: number[], state = {}) => ({paused: false, closed: false, score: scores.map(score => ({score})), ...state});
+  assert.deepEqual(publicationQuality([
+    stream([10]),
+    stream([2, 9]),
+    stream([3, 6]),
+    stream([0]),
+    stream([]),
+    stream([3], {paused: true}),
+    stream([3], {closed: true}),
+  ]), {active: 3, degraded: 1});
 });
