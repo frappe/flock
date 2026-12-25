@@ -1,6 +1,7 @@
 """Sends Control's metrics and errors to its region's Datum, and gets Datum tokens for Flock's machines (ADR 0066)."""
 import json
 import os
+import sys
 import time
 import traceback
 from collections import Counter
@@ -89,7 +90,10 @@ def node_token(b):
 
 def control_token():
     """The same for the Datum agent on Control's own host. Only `flockctl` calls it."""
-    return _machine_token(CONTROL)
+    try:
+        return _machine_token(CONTROL)
+    except ControlError as error:
+        return dict(code=error.code)
 
 
 def _machine_token(machine):
@@ -99,7 +103,7 @@ def _machine_token(machine):
     try:
         return dict(url=settings.FLOCK_DATUM_URL, **_token(settings, machine))
     except requests.RequestException as error:
-        print(f'Flock telemetry: {type(error).__name__}: no token for {machine}', flush=True)
+        print(f'Flock telemetry: {type(error).__name__}: no token for {machine}', file=sys.stderr, flush=True)
         raise ControlError('telemetry_unavailable') from None
 
 

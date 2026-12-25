@@ -249,7 +249,8 @@ case "${1:-}" in
       answer=""
     elif has control; then
       cli_args=(execute flock_control.telemetry.control_token)
-      answer=$(frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}")
+      answer=$(frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}") ||
+        { printf '%s\n' "$answer" >&2; exit 1; }
     else
       answer=$(call_control datum-token --max-time 30)
     fi

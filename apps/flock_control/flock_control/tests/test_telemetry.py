@@ -211,7 +211,7 @@ def test_the_api_keeps_its_failures_and_answers_when_central_does_not(services, 
     assert call_api('datum-token', dict(node='media-1')) == ('503', 'telemetry_unavailable')
 
 
-def test_a_node_gets_only_its_own_token(services, monkeypatch):
+def test_a_node_gets_only_its_own_token(services, monkeypatch, capsys):
     monkeypatch.setitem(os.environ, 'FLOCK_MEDIA_NODES', '1')
     node = node_access.authenticate(node_access.issue_secret('media-1')['secret'])
     with pytest.raises(ControlError, match='does not authorize'):
@@ -229,6 +229,10 @@ def test_a_node_gets_only_its_own_token(services, monkeypatch):
     services.answers['token'] = 401
     with pytest.raises(ControlError, match='telemetry_unavailable'):
         telemetry.node_token(dict(node='media-3'))
+    frappe.cache.delete_value(telemetry._token_key(telemetry._settings(), telemetry.CONTROL))
+    capsys.readouterr()
+    assert telemetry.control_token() == {'code': 'telemetry_unavailable'}
+    assert capsys.readouterr().out == ''
 
 
 def test_pilot_keeps_the_token_out_of_its_processes(monkeypatch, tmp_path, services):
