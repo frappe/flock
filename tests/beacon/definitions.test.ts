@@ -3,10 +3,11 @@ import { spawn } from 'node:child_process';
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import test from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 
 type Row = Record<string, string | number | null>;
 type Cases = { fails: Record<string, [Sample[], Row[]]>; passes?: Record<string, Sample[]> };
-type Sample = { metric: string; value: number; ago: number; labels?: Record<string, string>; from?: string };
+type Sample = { metric: string; value: number; ago: number; at?: number; labels?: Record<string, string>; from?: string };
 
 const REPOSITORY = 'https://github.com/frappe/flock/blob/main/';
 const HEADERS = {
@@ -32,12 +33,13 @@ const folder = (name: keyof typeof HEADERS) => globSync(`beacon/${name}/*.sql`).
 const files = { rules: folder('rules'), services: folder('services'), charts: folder('charts') };
 
 const quote = (text: string) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
-const time = (ago: number) => new Date(now - ago * 1000).toISOString().replace('T', ' ').replace('Z', '');
+const stamp = (at: number) => new Date(at).toISOString().replace('T', ' ').replace('Z', '');
+const time = (ago: number) => stamp(now - ago * 1000);
 
 async function select(path: string, samples: Sample[], parameters: Record<string, string> = {}): Promise<Row[]> {
   now = Date.now();
-  const rows = samples.map(({ metric, value, ago, labels = {}, from = control }) =>
-    `(${quote(time(ago))}, ${quote(metric)}, ${quote(from)}, map(${Object.entries(labels).flat().map(quote).join(', ')}), ${value})`);
+  const rows = samples.map(({ metric, value, ago, at = now - ago * 1000, labels = {}, from = control }) =>
+    `(${quote(stamp(at))}, ${quote(metric)}, ${quote(from)}, map(${Object.entries(labels).flat().map(quote).join(', ')}), ${value})`);
   const insert = rows.length ? `INSERT INTO datum.samples (ts, metric, resource_id, labels, value) VALUES ${rows.join(', ')};` : '';
   const child = spawn(process.env.CLICKHOUSE_BIN ?? 'clickhouse', ['local', '--output-format', 'JSONEachRow',
     '--output_format_json_quote_64bit_integers', '0', ...Object.entries({ region: 'test', excluded: '[]', ...parameters }).map(([name, value]) => `--param_${name}=${value}`)]);
@@ -119,7 +121,8 @@ const cases = {
     fails: { 'both kinds': [[...outcomes('flock_recordings_finished_last_hour', 3, 7)(30), ...outcomes('flock_transcripts_finished_last_hour', 5, 0)(30)], [
       { resource_id: control, alert_key: 'recordings', value: 3, detail: '3 of 10 recordings failed in 1 h (limit 3 and 20%)' },
       { resource_id: control, alert_key: 'transcripts', value: 5, detail: '5 of 5 transcripts failed in 1 h (limit 3 and 20%)' }]] },
-    passes: { 'a small share': outcomes('flock_recordings_finished_last_hour', 3, 40)(30),
+    passes: { 'two failures': outcomes('flock_recordings_finished_last_hour', 2, 0)(30),
+      'a small share': outcomes('flock_recordings_finished_last_hour', 3, 40)(30),
       'an old collection': [...outcomes('flock_recordings_finished_last_hour', 9, 0)(90), ...collection(30)] },
   },
   'flock-gateway-overloaded': {
@@ -128,7 +131,7 @@ const cases = {
   },
   'flock-scheduled-jobs-failing': {
     fails: { 'a failed job': [[...every(60, 600, collection), jobs(100)], [{ resource_id: control, alert_key: 'retention.run', value: 2, detail: 'retention.run failed 2 times in 1 h' }]] },
-    passes: { 'an old failure': [...every(60, 600, collection), jobs(700)] },
+    passes: { 'an old failure': [...every(60, 600, collection), jobs(700)], 'no failure': [{ ...jobs(30), value: 0 }] },
   },
 } satisfies Record<string, Cases>;
 const byKey = (rows: Row[]) => [...rows].sort((a, b) => String(a.alert_key).localeCompare(String(b.alert_key)));
@@ -139,11 +142,11 @@ test('each file has the header that Beacon expects', () => {
     assert.ok(files[kind].length, kind);
     for (const file of files[kind]) {
       assert.match(file.key, /^flock-[a-z0-9-]+$/);
-      assert.deepEqual([...file.header.keys()], HEADERS[kind], file.path);
+      assert.deepEqual([...file.header.keys()], HEADERS[kind].filter(name => name !== 'charts' || file.header.has(name)), file.path);
     }
   }
   for (const rule of files.rules) {
-    for (const key of rule.get('charts').split(', ')) assert.ok(charts.has(key), `${rule.path}: ${key}`);
+    for (const key of rule.get('charts').split(', ').filter(Boolean)) assert.ok(charts.has(key), `${rule.path}: ${key}`);
     assert.ok(Number(rule.get('pending_for')) >= Number(rule.get('interval')), rule.path);
     assert.ok(Number(rule.get('resolve_after')) >= 2 * Number(rule.get('interval')), rule.path);
     const runbook = rule.get('runbook_url').replace(REPOSITORY, '').replace(/#.*/, '');
@@ -165,11 +168,16 @@ test('each metric and resource type is one that Flock sends', () => {
   }
 });
 
-test('every rule has cases, and is quiet without data and on healthy data', async () => {
+test('every rule has cases, and is quiet without data, on healthy data and for other senders', async () => {
   assert.deepEqual(files.rules.map(rule => rule.key), Object.keys(cases).sort());
   for (const rule of files.rules) {
     assert.deepEqual(await select(rule.path, []), [], rule.key);
     assert.deepEqual(await select(rule.path, healthy), [], rule.key);
+  }
+  for (const [key, { fails }] of Object.entries<Cases>(cases)) {
+    for (const [samples] of Object.values(fails)) {
+      assert.deepEqual(await select(`beacon/rules/${key}.sql`, samples.map(sample => ({ ...sample, from: 'some-vm' }))), [], key);
+    }
   }
 });
 
@@ -188,14 +196,23 @@ test('the SLO counts only joins that Flock served or failed', async () => {
   const [service] = files.services;
   assert.ok(service);
   assert.deepEqual(await select(service.path, []), []);
-  const counts = (ok: number, failed: number) => every(60, 120, (ago): Sample[] => Object.entries({ ok, failed, refused: 70 }).map(([result, total]) =>
-    ({ metric: 'flock_joins_total', value: total * (1 - ago / 120), ago, labels: { result }, from: media })));
-  const [row, ...others] = await select(service.path, counts(18, 2));
+  const left = 60_000 - Date.now() % 60_000;
+  if (left < 15_000) await setTimeout(left + 100);
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  const totals = [[0, 0], [9, 1], [9, 1], [12, 3], [2, 1]];
+  const start = minute - 4 * 60_000 + 5000;
+  const samples = (sent: number, from: string): Sample[] => totals.slice(0, sent).flatMap(([ok = 0, failed = 0], index) =>
+    Object.entries({ ok, failed, refused: index * 70 }).map(([result, value]) =>
+      ({ metric: 'flock_joins_total', value, at: start + index * 60_000, ago: 0, labels: { result }, from })));
+  const [row, ...others] = await select(service.path, [...samples(5, media), ...samples(5, 'some-vm')]);
   assert.equal(others.length, 0);
-  assert.deepEqual([row?.resource_id, row?.good, row?.valid], [media, 18, 20]);
-  assert.equal(row?.last_ts, time(0));
-  const [idle] = await select(service.path, counts(0, 0));
-  assert.deepEqual([idle?.good, idle?.valid], [0, 0]);
+  assert.deepEqual([row?.resource_id, row?.good, row?.valid], [media, 0, 0]);
+  const counted = [];
+  for (const shift of [1, 0, -1, -2]) {
+    const [shifted] = await select(service.path, samples(5, media).map(sample => ({ ...sample, at: (sample.at ?? 0) + shift * 60_000 })));
+    counted.push([shifted?.good, shifted?.valid]);
+  }
+  assert.deepEqual(counted, [[9, 10], [0, 0], [3, 5], [2, 3]]);
 });
 
 test('each chart draws its metrics', async () => {
@@ -204,7 +221,7 @@ test('each chart draws its metrics', async () => {
     'flock-backup-age': { Backup: 25 },
     'flock-event-loop-lag': { p50: 10, p99: 20 },
     'flock-lossy-streams': { 'Losing packets': 10 },
-    'flock-media-nodes': { Up: 1 },
+    'flock-media-nodes': { Down: 0, Up: 1 },
     'flock-people': { People: 6, Rooms: 2 },
     'flock-recordings': { complete: 4, failed: 0 },
     'flock-transcripts': { complete: 1, failed: 1 },
@@ -216,10 +233,14 @@ test('each chart draws its metrics', async () => {
     assert.deepEqual(await select(chart.path, [], { ...window, resource_id: from }), [], chart.key);
     const rows = await select(chart.path, healthy, { ...window, resource_id: from });
     for (const row of rows) assert.deepEqual(Object.keys(row).sort(), ['series', 'ts', 'value'], chart.key);
+    assert.equal(new Set(rows.map(row => `${row.ts} ${row.series}`)).size, rows.length, chart.key);
     if (chart.key === 'flock-joins') {
-      const total = (name: string) => Math.round(rows.filter(row => row.series === name).reduce((sum, row) => sum + Number(row.value), 0));
+      const total = (name: string) => Math.round(rows.filter(row => row.series === name).reduce((sum, row) => sum + Number(row.value) * 5, 0));
       assert.deepEqual([total('ok'), total('failed'), total('refused')], [200, 4, 50]);
-    } else assert.deepEqual(Object.fromEntries(rows.map(row => [row.series, row.value])), series.get(chart.key), chart.key);
+    } else {
+      const drawn = [...new Set(rows.map(row => `${row.series} ${row.value}`))].sort();
+      assert.deepEqual(drawn, Object.entries(series.get(chart.key) ?? {}).map(([name, value]) => `${name} ${value}`), chart.key);
+    }
   }
 });
 
@@ -227,5 +248,15 @@ test('the joins chart survives a restart of the gateway', async () => {
   const values = [5, 8, 2, 3];
   const samples = values.map((value, index): Sample => ({ metric: 'flock_joins_total', value, ago: 300 - index * 60, labels: { result: 'ok' }, from: media }));
   const rows = await select('beacon/charts/flock-joins.sql', samples, { start: time(1200).slice(0, 19), end: time(-60).slice(0, 19), step: '3600', resource_id: media });
-  assert.equal(rows.reduce((sum, row) => sum + Number(row.value), 0), 6);
+  assert.equal(Math.round(rows.reduce((sum, row) => sum + Number(row.value) * 60, 0)), 6);
+});
+
+test('the Media Nodes chart shows an outage and its end, but no drained node', async () => {
+  const base = Math.floor(Date.now() / 300_000) * 300_000 - 900_000;
+  const at = (bucket: number, value: number, name: string, status = 'active', second = 0): Sample =>
+    ({ ...node(value, status, name)(0), at: base + bucket * 300_000 + second * 1000 });
+  const samples = [0, 1, 2].flatMap(bucket => [at(bucket, 1, 'media-1'), at(bucket, bucket === 1 ? 0 : 1, 'media-2'), at(bucket, 0, 'media-3', 'draining'),
+    at(bucket, 1, 'media-1', 'active', 60), at(bucket, 1, 'media-2', 'active', 60)]);
+  const rows = await select('beacon/charts/flock-media-nodes.sql', samples, { start: stamp(base).slice(0, 19), end: stamp(base + 900_000).slice(0, 19), step: '300', resource_id: control });
+  assert.deepEqual(rows.map(row => [row.series, row.value]), [['Down', 0], ['Up', 2], ['Down', 1], ['Up', 1], ['Down', 0], ['Up', 2]]);
 });

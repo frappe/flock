@@ -2,11 +2,11 @@
 -- resource_type: Flock Control, Flock Media Node
 -- requires_metric: flock_joins_total
 -- section: Calls
--- unit:
+-- unit: /min
 -- style: Line
 -- is_key_chart: 1
 -- sort_order: 20
-SELECT toStartOfInterval(sample_ts, toIntervalSecond({step:UInt32})) AS ts, result AS series, sum(increase) AS value
+SELECT toStartOfInterval(sample_ts, toIntervalSecond({step:UInt32})) AS ts, result AS series, sum(increase) * 60 / {step:UInt32} AS value
 FROM (
     SELECT s.ts AS sample_ts, s.labels['result'] AS result, s.value - lagInFrame(s.value, 1, s.value) OVER w AS difference,
            if(difference < 0, s.value, difference) AS increase

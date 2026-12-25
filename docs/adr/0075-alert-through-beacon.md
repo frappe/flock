@@ -9,11 +9,13 @@ Flock sends telemetry to Datum (ADR 0066), but nobody is told when something bre
 - **Only `flock:` senders count.** Any token in a region can send any metric name, and only the resource ID comes from the token.
 - **Media Nodes are judged by Control**, from `flock_node_up`. A node that is down cannot report itself. A drained node does not alert.
 - **Control is checked in two ways.** Its metrics come from its database, so they continue while its gateway is down. The gateway counts as silent only while the host's machine metrics arrive, so a stopped Datum agent does not look like an outage.
-- **Failing joins page through a rule, not through the SLO.** Beacon ignores a window with fewer than 100 events, also the 5 minute one. Flock has too few joins for that, so a full outage would page nobody. The SLO is 99.9% and only tracks the error budget.
+- **Failing joins page through a rule, not through the SLO.** Beacon ignores a window with fewer than 100 events, also the 5 minute one. Flock has too few joins for that, so a full outage would page nobody. The SLO is 99.9% and only tracks the error budget. Each minute counts the joins of the minute before the last, so that late metrics are in and no join counts twice.
 - **A scheduled job alerts after 75 minutes of failures.** One failure stays in the hourly count for up to 70 minutes, so a single one never alerts.
 - **The SLO is not on the public status page** until its numbers are known to be right.
 - **CI runs each query in ClickHouse** with Datum's own tables and views, on healthy and on failing data. A query that is wrong stops the whole sync in Beacon.
 
 ## Consequences
 
-The limits are guesses until production data arrives. A stopped Datum agent on a Media Node raises no alert, and neither does a full disk. Tern Nodes are seen only through the gateways that use them.
+The limits are guesses until production data arrives. **Control's web server can fail unseen.** Its telemetry job reads the database directly, so `flock-control-silent` stays quiet. With separate Media Nodes, they alert as down, because their heartbeats fail. On a host that runs every part of Flock, no new call starts and nothing alerts. An HTTP check in Beacon should cover this next.
+
+A failed upload of a backup raises no alert, because the age is that of the local file. A stopped Datum agent on a Media Node raises no alert, and neither does a full disk. Tern Nodes are seen only through the gateways that use them.
