@@ -13,8 +13,15 @@ function setup() {
     },
   };
   const tick = (ms: number) => {
-    time += ms;
-    for (const [run, due] of timers) if (due <= time) { timers.delete(run); run(); }
+    const end = time + ms;
+    for (;;) {
+      const next = [...timers].sort((a, b) => a[1] - b[1])[0];
+      if (!next || next[1] > end) break;
+      time = next[1];
+      timers.delete(next[0]);
+      next[0]();
+    }
+    time = end;
   };
   const minimums: number[] = [];
   const transport = { id: 'receive', closed: false, observer: new EventEmitter(), async setMinOutgoingBitrate(bitrate: number) { minimums.push(bitrate); } };
@@ -33,7 +40,7 @@ function setup() {
     return {
       layers,
       resume: () => { assert.ok(paused); paused = false; consumer.observer.emit('resume'); },
-      pause: () => { assert.ok(!paused); paused = true; if (consumer.currentLayers) layers(); consumer.observer.emit('pause'); },
+      pause: () => { assert.ok(!paused); paused = true; layers(); consumer.observer.emit('pause'); },
       close: () => consumer.observer.emit('close'),
     };
   };
@@ -119,6 +126,55 @@ for (const stop of ['close', 'pause'] as const) {
     assert.deepEqual(minimums, [200_000, 0, 200_000]);
   });
 }
+
+test('a waiting camera told it has no layers still gets the minimum when the one flowing stops', () => {
+  const { minimums, tick, watch } = setup();
+  const [first, second] = [watch(), watch()];
+  first.resume(); first.layers(2); tick(1000);
+  second.resume(); second.layers();
+  first.close();
+  assert.deepEqual(minimums, [200_000, 0, 200_000]);
+});
+
+test('a camera left waiting while the first settles gets its own ten seconds', () => {
+  const { minimums, tick, watch } = setup();
+  const [first, second] = [watch(), watch()];
+  first.resume(); tick(9200); first.layers(0); tick(300);
+  second.resume(); first.close();
+  tick(9999);
+  assert.deepEqual(minimums, [200_000]);
+  tick(1);
+  assert.deepEqual(minimums, [200_000, 0]);
+});
+
+test('video that starts just before the deadline still gets its full second', () => {
+  const { minimums, tick, watch } = setup();
+  const camera = watch();
+  camera.resume(); tick(9500); camera.layers(0); tick(999);
+  assert.deepEqual(minimums, [200_000]);
+  tick(1);
+  assert.deepEqual(minimums, [200_000, 0]);
+});
+
+for (const flowed of [false, true]) {
+  test(`a camera that gave up earlier does not delay release (${flowed ? 'after' : 'before'} video)`, () => {
+    const { minimums, timers, tick, watch } = setup();
+    const [first, second] = [watch(), watch()];
+    first.resume(); tick(10_000);
+    second.resume();
+    if (flowed) { second.layers(0); tick(500); }
+    second.close();
+    assert.deepEqual(minimums, [200_000, 0, 200_000, 0]);
+    assert.equal(timers.size, 0);
+  });
+}
+
+test('video already flowing on resume needs no minimum', () => {
+  const { minimums, watch } = setup();
+  const camera = watch();
+  camera.layers(0); camera.resume();
+  assert.deepEqual(minimums, []);
+});
 
 test('video the network later stops does not bring the minimum back', () => {
   const { minimums, tick, watch } = setup();
