@@ -130,8 +130,6 @@ STT_LANGUAGE=en
 FLOCK_CAPTION_MODE=phrases
 ```
 
-To pay nothing by the minute, remove `STT_URL`, set `FLOCK_LOCAL_SPEECH=1` and run the installer again. Flock then recognizes speech on this host, in English and 24 other European languages, but not in Hindi or other Indian languages. It downloads a 480 MB model, needs about 1.5 GB of memory, and uses roughly one vCPU for every two or three captioned meetings at once. `FLOCK_CAPTION_DRAFT_MS=0` about halves that; captions then appear only when a phrase ends. On separate hosts, set it on Control for transcripts and on each Media Node for captions. [ADR 0070](adr/0070-recognize-speech-on-our-own-hosts.md) has the measurements.
-
 To cap what one project can spend, set `FLOCK_PROJECT_SPEECH_MINUTES` in `/etc/flock/flock.env` and run the installer again. It is the number of minutes of captions and transcripts together that each project gets per calendar month (UTC). A project's own `monthly_speech_minutes` limit replaces it, and `-1` there means unlimited. When the minutes run out, captions stop within about a minute, even during a call, and new transcripts are refused. Calls and video recording carry on, and a transcript already being captured is finished. A host who asks for video and a transcript together is refused, and can start the video alone. Flock counts the audio it sent, which is a little less than the gateway bills for captions, so set the cap somewhat below your real budget.
 
 ## Turn on video recording
@@ -236,7 +234,7 @@ Each grant names the Media Node for its call in `signaling_url`, so clients must
    pilot frappe --site flock.example.com set-config -p flock '{"PRIVATE_IP":"10.0.0.2","STT_URL":"https://speech.example.com/v1","STT_API_KEY":"...","FLOCK_RECORDING":1}'
    ```
 
-3. Run `pilot install-app flock.example.com flock_control`. Pilot starts the internal API, the API gateway, the recorder, the speech server and two transcription workers. `pilot processes ls` shows them; transcription, speech and recording stop by themselves when they are not turned on. Recording runs at a lower priority than Control, but unlike with `install.sh` it has no fixed CPU or memory limit.
+3. Run `pilot install-app flock.example.com flock_control`. Pilot starts the internal API, the API gateway, the recorder and two transcription workers. `pilot processes ls` shows them; transcription and recording stop by themselves when they are not turned on. Recording runs at a lower priority than Control, but unlike with `install.sh` it has no fixed CPU or memory limit.
 4. Give each Media Node a secret with `pilot frappe flock node secret media-1`. `node list`, `node drain`, `node activate` and `node retire` work the same way.
 5. Create a project with `pilot frappe flock provision bootstrap`; add `--help` for its options.
 

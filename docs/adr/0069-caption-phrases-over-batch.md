@@ -33,7 +33,6 @@ Any gateway with OpenAI's `/models` and `/audio/transcriptions` works, so the mo
 | OpenAI, `phrases` | $0.0045 | $0.24 | not measured | not measured |
 | Whisper large-v3-turbo on DeepInfra | $0.0002 | $0.01 | 16.0% | 28.9% |
 | Qwen3-ASR 0.6B on DeepInfra | $0.0002 | $0.01 | 14.6% | 19.6% |
-| Parakeet v3 on our hosts ([ADR 0070](0070-recognize-speech-on-our-own-hosts.md)) | none | none | 11.1% | knows no Hindi |
 
 - **What was measured**: 8-bit copies of the two open models on a laptop, with 50 Hindi sentences from FLEURS. The hosted ones should be the same or slightly better, but nobody has sent them Flock's audio yet, or heard the difference from Pathway's model.
 - **Set the language**: `STT_LANGUAGE=en` for meetings in English, `hi` for Hindi. Left to detect it, Qwen answered 74 of 369 English phrases in Chinese, mostly "嗯" for "mm". Told the language, it still did for 16. Whisper, told the language, never did, which makes it the better choice for English despite its errors; Qwen is better for Hindi. Transcripts now send the language as well, which they did not before, and both send it as `en` because batch endpoints take two letters. We have no good setting for meetings that mix Hindi and English.

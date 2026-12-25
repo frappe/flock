@@ -125,7 +125,7 @@ case "$role" in
     require_private_ip
     require TURN_ALLOWED_PEER_IPS
     [[ -z "${FLOCK_TURN_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_TURN_DOMAIN")
-    FLOCK_RECORDING=0 STT_URL="" FLOCK_LOCAL_SPEECH=0
+    FLOCK_RECORDING=0 STT_URL=""
     ;;
 esac
 ((${#certificate_domains[@]} == 0)) || [[ -n "${LETSENCRYPT_EMAIL:-}" ]] || die 'a domain needs LETSENCRYPT_EMAIL'
@@ -140,13 +140,6 @@ if [[ ! ${FLOCK_PROJECT_SPEECH_MINUTES:-0} =~ ^[0-9]{1,9}$ ]]; then
 fi
 
 STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_CAPTION_WORKERS=${FLOCK_CAPTION_WORKERS:-2}
-[[ ${FLOCK_LOCAL_SPEECH:-0} =~ ^[01]$ ]] || die 'FLOCK_LOCAL_SPEECH must be 0 or 1'
-local_speech() { [[ "${FLOCK_LOCAL_SPEECH:-0}" == 1 ]]; }
-if local_speech; then
-  [[ -z "${STT_URL:-}" ]] || die 'set either FLOCK_LOCAL_SPEECH=1 or STT_URL, not both'
-  STT_URL=http://127.0.0.1:8090
-  [[ -s "$STT_API_KEY_FILE" ]] || (umask 077; openssl rand -hex 32 >"$STT_API_KEY_FILE")
-fi
 if [[ -n "${STT_URL:-}" ]]; then
   [[ "$STT_URL" =~ ^(https://|http://(127\.0\.0\.1|localhost)([:/]|$)) ]] || die 'STT_URL must use https outside this host'
   grep -qs '[^[:space:]]' "$STT_API_KEY_FILE" || die "STT_URL needs the speech gateway key in $STT_API_KEY_FILE"
@@ -175,7 +168,7 @@ url_host() { if [[ "$1" == *:* ]]; then echo "[$1]"; else echo "$1"; fi; }
 unit_in_role() {
   case "$1" in
     flock.target) ;;
-    flock-gateway.service | flock-speech.service) [[ "$role" != tern ]] ;;
+    flock-gateway.service) [[ "$role" != tern ]] ;;
     flock-captions@.service) has media ;;
     flock-turn.service) has tern ;;
     flock-turn-health.service) [[ "$role" == tern ]] ;;
@@ -215,7 +208,6 @@ stop_unsupported() {
   for kind in captions transcription; do
     [[ -f "$1/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
   done
-  [[ -f "$1/deploy/systemd/flock-speech.service" ]] || systemctl stop 'flock-speech*.service'
   ! has control || [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
   ! has control || [[ -f "$1/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
 }
@@ -239,10 +231,6 @@ prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
   share_secret "$STT_API_KEY_FILE"
   as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
-  if local_speech; then
-    python3 "$release/scripts/install-speech-model.py" "$VENDOR/speech" || die 'could not install the speech model; run this again'
-    chmod -R go-w,a+rX "$VENDOR/speech"
-  fi
   has control || return 0
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
@@ -266,7 +254,6 @@ prepare_recording() {
   touch "$release/.recording-ready"
 }
 worker_units() {
-  ! local_speech || echo flock-speech.service
   if [[ -n "${STT_URL:-}" ]]; then
     ! has media || seq -f 'flock-captions@%g.service' "$FLOCK_CAPTION_WORKERS"
     ! has control || seq -f 'flock-transcription@%g.service' 2
@@ -275,12 +262,12 @@ worker_units() {
 }
 configure_workers() {
   local keys=$STATE/data/processing-workers pool pools=()
-  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' 'flock-speech*.service'
+  systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
   if has control; then
     systemctl stop flock-recording.service
     systemctl disable --quiet flock-recording.service
   fi
-  rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service /etc/systemd/system/flock.target.wants/flock-speech.service
+  rm -f /etc/systemd/system/flock.target.wants/flock-{captions,transcription}@*.service
   systemctl daemon-reload
   [[ -n "$(worker_units)" ]] || return 0
   [[ -z "${STT_URL:-}" || "$role" != all ]] || pools+=(captions)

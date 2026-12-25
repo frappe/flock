@@ -53,15 +53,6 @@ def _write_private(path, value):
     os.replace(temporary, path)
 
 
-def _use_local_speech(values):
-    if values.get('FLOCK_LOCAL_SPEECH') != '1':
-        return False
-    if values.get('STT_URL'):
-        raise SystemExit('Flock: set either FLOCK_LOCAL_SPEECH or STT_URL, not both')
-    values.update(STT_URL='http://127.0.0.1:8090', STT_BATCH_MODEL='parakeet')
-    return True
-
-
 def prepare(site):
     """Connect to the site and put its settings in the environment, creating missing secrets."""
     from frappe.utils.synchronization import filelock
@@ -77,7 +68,6 @@ def prepare(site):
     }
     values['CONTROL_URL'] = values['FLOCK_TRANSCRIPTION_CONTROL'] = f'http://127.0.0.1:{values["CONTROL_PORT"]}'
     key = values.pop('STT_API_KEY', '')
-    local = _use_local_speech(values)
     values.pop('FLOCK_CENTRAL_TOKEN', None)
     data = Path(values['FLOCK_DATA_DIR'])
     with filelock('flock_prepare'):
@@ -89,9 +79,6 @@ def prepare(site):
                 _write_private(path, secrets.token_hex(32))
         if key:
             _write_private(data / 'stt-key', key)
-        elif local:
-            if not (data / 'stt-key').exists():
-                _write_private(data / 'stt-key', secrets.token_hex(32))
         else:
             (data / 'stt-key').unlink(missing_ok=True)
     values.setdefault('STT_API_KEY_FILE', str(data / 'stt-key'))
@@ -143,22 +130,12 @@ def _recorder(data):
     return [_node(), 'node_modules/tsx/dist/cli.mjs', 'workers/recording/worker.ts']
 
 
-def _speech(data):
-    _yield_to_control()
-    subprocess.run([sys.executable, 'scripts/install-speech-model.py', str(data / 'speech-model')], cwd=ROOT, check=True)
-    os.environ['SPEECH_MODEL_DIR'] = str(data / 'speech-model')
-    return [_node(), 'packages/live-speech/dist/local.js']
-
-
 def run(name):
     """Replace this process with one of Control's processes. One that is turned off exits cleanly, so it stays off."""
     data = prepare(find_site())
     frappe.destroy()
     if name == 'transcription' and not os.environ.get('STT_URL'):
         print('Flock: transcription is off; set STT_URL to turn it on')
-        return
-    if name == 'speech' and os.environ.get('FLOCK_LOCAL_SPEECH') != '1':
-        print('Flock: local speech recognition is off; set FLOCK_LOCAL_SPEECH to 1 to turn it on')
         return
     if name == 'recorder' and os.environ.get('FLOCK_RECORDING') != '1':
         print('Flock: recording is off; set FLOCK_RECORDING to 1 to turn it on')
@@ -170,7 +147,6 @@ def run(name):
             'gateway': lambda: [_node(), 'packages/server/dist/index.js'],
             'transcription': lambda: [sys.executable, 'workers/transcription/worker.py'],
             'recorder': lambda: _recorder(data),
-            'speech': lambda: _speech(data),
         }[name]()
         os.chdir(ROOT)
     os.execv(argv[0], argv)

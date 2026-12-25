@@ -14,6 +14,3 @@ qualify their own `FFMPEG_PATH`.
 
 Caption workers decode Opus with `opus-decoder` (MIT), which contains libopus
 (BSD 3-Clause) compiled to WebAssembly.
-
-The optional local speech server uses NVIDIA's `parakeet-tdt-0.6b-v3` model, converted to ONNX by the
-sherpa-onnx project and licensed under CC BY 4.0. The installer downloads it; it is not part of this repository.

@@ -21,7 +21,7 @@ export interface SpeechDetector {
 	reset(): void;
 }
 
-export class Resampler {
+class Resampler {
 	private history = new Float64Array(64);
 	private inputCount = 0;
 	private outputCount = 0;

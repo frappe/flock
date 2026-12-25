@@ -10,10 +10,6 @@ case "$ROLE" in
   tern) services=(flock-turn flock-turn-health) ;;
   *) services=(flock-mariadb flock-redis flock-control flock-turn flock-gateway) ;;
 esac
-use_local_speech() {
-  [[ "${FLOCK_LOCAL_SPEECH:-0}" == 1 && "$ROLE" != tern ]] || return 0
-  export STT_URL=http://127.0.0.1:8090 STT_BATCH_MODEL=parakeet FLOCK_CAPTION_MODE=phrases
-}
 has() { [[ "$ROLE" == all || "$ROLE" == "$1" ]]; }
 
 usage() {
@@ -40,7 +36,7 @@ Usage: flockctl <command>
   upgrade --source <dir> [--drain] [--drain-timeout <sec>]
                                build and switch to a local checkout or unpacked source tree
   rollback                     switch back to the previous release
-  logs [service]               follow logs (gateway, captions, speech, transcription, recording, control, turn, turn-health, mariadb, redis)
+  logs [service]               follow logs (gateway, captions, transcription, recording, control, turn, turn-health, mariadb, redis)
 
 On a host with one role, project, node, database and backup commands work only on Control.
 EOF
@@ -52,7 +48,6 @@ if [[ "${1:-}" == run ]]; then
   python=$STATE/control/env/bin/python
   has control || python=$PREFIX/vendor/python3
   [[ "$ROLE" != tern ]] || export TURN_TLS_PORT=${TURN_TLS_PORT:-443}
-  use_local_speech
   export FLOCK_DATA_DIR=$STATE/data FLOCK_PROFILE=public TURN_CONFIG_FILE=$STATE/turn/turnserver.conf
   if [[ -s "$ETC/tls/cert.pem" ]]; then
     export TURN_CERT_FILE=$ETC/tls/cert.pem TURN_KEY_FILE=$ETC/tls/key.pem
@@ -91,10 +86,6 @@ if [[ "${1:-}" == run ]]; then
       export STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key}
       exec node packages/live-speech/dist/index.js
       ;;
-    speech)
-      export STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} SPEECH_MODEL_DIR=$PREFIX/vendor/speech
-      exec node packages/live-speech/dist/local.js
-      ;;
     transcription)
       export FLOCK_TRANSCRIPTION_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/transcription STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_NODE=$PREFIX/vendor/node/bin/node
       exec "$STATE/control/env/bin/python" workers/transcription/worker.py
@@ -114,7 +105,7 @@ if [[ "${1:-}" == run ]]; then
       exec "$python" scripts/turn-health-server.py "${PRIVATE_IP:?set PRIVATE_IP in /etc/flock/flock.env}" "${TURN_HEALTH_PORT:-3480}" \
         "$FLOCK_DATA_DIR/turn-secret" "$TURN_HEALTH_FILE"
       ;;
-    *) echo 'Usage: flockctl run gateway|captions|speech|transcription|recording|turn-config|turn|turn-health' >&2; exit 2 ;;
+    *) echo 'Usage: flockctl run gateway|captions|transcription|recording|turn-config|turn|turn-health' >&2; exit 2 ;;
   esac
 fi
 [[ $EUID == 0 ]] || { echo 'flockctl: run as root' >&2; exit 1; }
@@ -122,7 +113,6 @@ set -a
 # shellcheck source=/dev/null
 [[ ! -f "$ETC/flock.env" ]] || source "$ETC/flock.env"
 set +a
-use_local_speech
 export FLOCK_DATA_DIR=$STATE/data
 BACKUP_DIR=${FLOCK_BACKUP_DIR:-$STATE/backups}
 BACKUP_KEY=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
@@ -202,7 +192,6 @@ case "${1:-}" in
       speech=()
       ! has media || mapfile -t speech < <(seq -f 'flock-captions@%g' "${FLOCK_CAPTION_WORKERS:-2}")
       ! has control || speech+=(flock-transcription@{1,2})
-      [[ "${FLOCK_LOCAL_SPEECH:-0}" != 1 ]] || speech+=(flock-speech)
       for unit in ${speech[@]+"${speech[@]}"}; do
         printf '%-16s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
       done
@@ -333,7 +322,7 @@ PY
     binlog_file=$(credential_field "$stage/manifest.json" binlog_file 2>/dev/null || true)
     binlog_pos=$(credential_field "$stage/manifest.json" binlog_pos 2>/dev/null || echo 0)
 
-    systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' 'flock-speech*.service' flock-recording.service flock-gateway.service flock-turn.service flock-control.service flock-redis.service || true
+    systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' flock-recording.service flock-gateway.service flock-turn.service flock-control.service flock-redis.service || true
     systemctl start flock-mariadb.service
     for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && break; sleep .2; done
     db_root mariadb-admin ping >/dev/null
@@ -448,7 +437,6 @@ PY
     for kind in captions transcription; do
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done
-    [[ -f "$previous/deploy/systemd/flock-speech.service" ]] || systemctl stop 'flock-speech*.service'
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     ! has control || [[ -f "$previous/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
     "$previous/deploy/install.sh" --activate "$previous"

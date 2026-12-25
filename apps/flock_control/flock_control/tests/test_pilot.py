@@ -46,16 +46,6 @@ def test_recording_gives_way_to_control():
     assert int(nice) == os.nice(0) + 5 and oom == '900'
 
 
-def test_local_speech_replaces_the_hosted_gateway():
-    hosted = {'STT_URL': 'https://speech.example.com/v1'}
-    assert not pilot._use_local_speech(hosted) and hosted == {'STT_URL': 'https://speech.example.com/v1'}
-    local = {'FLOCK_LOCAL_SPEECH': '1'}
-    assert pilot._use_local_speech(local)
-    assert (local['STT_URL'], local['STT_BATCH_MODEL']) == ('http://127.0.0.1:8090', 'parakeet')
-    with pytest.raises(SystemExit, match='not both'):
-        pilot._use_local_speech({'FLOCK_LOCAL_SPEECH': '1', **hosted})
-
-
 def _forward(monkeypatch, path, **options):
     monkeypatch.setattr(frappe.local, 'request', Request(EnvironBuilder(path=path, **options).get_environ()), raising=False)
     with pytest.raises(HTTPException) as raised:
