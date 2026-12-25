@@ -15,6 +15,7 @@ type MeteringStore={
  call(method:'usage-checkpoints',body:{checkpoints:MeteringCheckpoint[]},observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void):Promise<FlushBatchResult>;
  call(method:'usage-retirement',body:{sources:RetirementCursor[]},observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void):Promise<{retired:RetirementCursor[]}>;
 };
+const REJECTED_RETRY_MAX_MS=30000;
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -44,7 +45,13 @@ export async function metering(store:MeteringStore,instance:string) {
   return true;
  }
  let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
- const send=(checkpoints:MeteringCheckpoint[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
+ let rejections=0,retryAt=0;
+ const send=async(checkpoints:MeteringCheckpoint[])=>{
+  const result=await store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
+  rejections=result.error?(result.results.length?1:rejections+1):0;
+  retryAt=rejections?Date.now()+Math.min(REJECTED_RETRY_MAX_MS,500*2**Math.min(rejections-1,10)):0;
+  return result;
+ };
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined;
  const processing=new ProcessingMeter(spool,boot);
  async function readTransportStats(t:types.WebRtcTransport){
@@ -161,7 +168,14 @@ export async function metering(store:MeteringStore,instance:string) {
  }
  function deliver() {
   if(delivery)return delivery;
-  delivery=spool.flushBatch(send,128,()=>!closing)
+  if(rejections&&Date.now()<retryAt)return Promise.resolve();
+  let probing=false;
+  const probe=rejections>0;
+  delivery=spool.flushBatch(send,probe?1:128,()=>{
+   if(closing||probing)return false;
+   probing=probe;
+   return true;
+  })
    .then(()=>spool.retire(sources=>store.call('usage-retirement',{sources})))
    .catch(e=>{console.error('Metering delivery pending:',errorText(e));})
    .finally(()=>{delivery=undefined;});
