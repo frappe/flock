@@ -29,7 +29,7 @@ const producerFlags = (row: HealthProducer) => (row.expected ? 1 : 0) | (row.pau
 const bit = (value: boolean): 0 | 1 => value ? 1 : 0;
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-export function summarizeIngress(rows: readonly StatRow[], withScore: boolean): {packets?: number; score?: number} {
+export function summarizeIngress(rows: readonly StatRow[], withScore: boolean): Pick<HealthProducer, 'packets' | 'score'> {
   const packets = rows.flatMap(row => row.type === 'inbound-rtp' && finite(row.packetsReceived) ? [row.packetsReceived] : []);
   const scores = withScore ? rows.flatMap(row => finite(row.score) ? [row.score] : []) : [];
   return {

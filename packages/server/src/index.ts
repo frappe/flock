@@ -987,7 +987,7 @@ export async function start(
       socket.destroy();
       return;
     }
-    wss.options.perMessageDeflate = signalDeflate(req.headers['sec-websocket-extensions']);
+    wss.options.perMessageDeflate = req.headers['x-flock-recorder-run'] === undefined && signalDeflate(req.headers['sec-websocket-extensions']);
     wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
   });
   const admissionLanes = new Map<string,{active:number;waiting:Array<()=>void>}>();
@@ -1240,6 +1240,7 @@ export async function start(
           try {
             const m = JSON.parse(decodeRawData(raw));
             id = m.id;
+            if (typeof m.method !== 'string') throw new Error('Unknown method');
             method = m.method;
             opId = typeof m.opId === 'string' && m.opId.length > 0 && m.opId.length <= 128 ? m.opId : undefined;
             const b = m.data ?? {};
@@ -1279,7 +1280,7 @@ export async function start(
                 readRoster = rosterReader(room.roster, target.grant.connection);
                 socketSignaling.set(ws, signaling);
                 previousSocket.close(4008, 'signal_replaced');
-                send(ws, {id, result: {connection: target.grant.connection}});
+                send(ws, {id, result: {connection: target.grant.connection}}, !carriesSecret(method));
                 connectionLog("signaling_recovery_end", target, "resumed");
                 for (const frame of replay) sendFrame(ws, frame);
                 return;

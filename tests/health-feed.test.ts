@@ -14,9 +14,7 @@ function linked() {
     return {reply, bytes: JSON.stringify(reply).length, seen: evidence.apply(reply)};
   };
   const expected = (rows: HealthProducer[]) => rows.map(row => {
-    const stats: Record<string, unknown> = {type: 'inbound-rtp'};
-    if (row.packets !== undefined) stats.packetsReceived = row.packets;
-    if (row.score !== undefined) stats.score = row.score;
+    const stats = {type: 'inbound-rtp', ...(row.packets !== undefined && {packetsReceived: row.packets}), ...(row.score !== undefined && {score: row.score})};
     return {id: row.id, connection: row.connection, kind: row.kind, expected: row.expected, paused: row.paused,
       stats: row.packets === undefined && row.score === undefined ? [] : [stats]};
   });
@@ -29,11 +27,12 @@ test('health deltas rebuild the exact evidence through joins, leaves, flags, res
   let random = 7;
   const next = (limit: number) => (random = random * 48271 % 2147483647) % limit;
   for (let round = 0; round < 400; round++) {
-    const producers = ids.filter(() => next(5) > 0).sort(() => next(3) - 1).map(id => {
+    const present = ids.filter(() => next(5) > 0).sort(() => next(3) - 1);
+    const producers = present.map(id => {
       packets.set(id, next(20) ? packets.get(id)! + next(40) : 0);
       return camera(id, {expected: next(4) > 0, paused: next(6) === 0, packets: next(9) ? packets.get(id) : undefined, score: next(3) ? next(11) : undefined});
     });
-    const consumers = ids.filter(() => next(3) > 0).map(id => ({id: `consumer-${id}`, paused: next(2) === 0}));
+    const consumers = ids.flatMap(id => next(3) > 0 ? [{id: `consumer-${id}`, paused: next(2) === 0}] : []);
     const {seen} = poll(producers, consumers);
     const sort = <T extends {id: string}>(rows: T[]) => [...rows].sort((left, right) => left.id.localeCompare(right.id));
     assert.equal(seen.connection, 'me');

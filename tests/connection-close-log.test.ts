@@ -83,7 +83,7 @@ test('gateway logs who closed a connection and when a media transport is replace
     const burst = await join('compressed-burst');
     const answered = Array.from({length: 80}, () => burst.request('setReceiverDemand', {}));
     const outcome = await Promise.race([Promise.all(answered).then(() => 'answered'), once(burst.ws, 'close').then(([code]) => code)]);
-    assert.ok(outcome === 'answered' || outcome === 4008, `a compressed burst is answered or refused, not lost: ${outcome}`);
+    assert.ok(outcome === 'answered' || outcome === 4008, String(outcome));
   } finally {
     for (const ws of sockets) ws.terminate();
     await app.close();
