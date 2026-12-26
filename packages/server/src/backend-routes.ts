@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, readlink, realpath } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { generateRouterRtpCapabilities } from 'mediasoup/ortc';
 import { AuthError } from './auth.js';
@@ -45,24 +45,28 @@ async function sendRecording(res: ServerResponse, capture: string, artifact: Art
   if (!SAFE_RECORDING_HEX.test(capture) || !SAFE_RECORDING_HEX.test(artifact.attempt)) {
     throw new AuthError('invalid_request', 'Invalid recording identifier');
   }
-  const root = resolve(process.env.FLOCK_RECORDINGS_DIR ?? resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings'));
-  const dir = resolve(root, capture);
-  const path = resolve(dir, artifact.attempt + '.mp4');
-  const rel = relative(root, path);
+  const root = await realpath(resolve(process.env.FLOCK_RECORDINGS_DIR ?? resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings')));
+  const filename = artifact.attempt + '.mp4';
+  const expectedPath = join(root, capture, filename);
+  const rel = relative(root, expectedPath);
   if (!rel || rel.startsWith('..') || rel.includes('..')) {
     throw new AuthError('invalid_request', 'Invalid recording path');
   }
-  const dirStat = await lstat(dir);
-  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-    throw new AuthError('not_found', 'Recording directory invalid');
+  const handle = await open(expectedPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const fileStat = await handle.stat();
+    if (!fileStat.isFile()) {
+      throw new AuthError('not_found', 'Recording artifact invalid');
+    }
+    const resolvedFdPath = await readlink(`/proc/self/fd/${handle.fd}`);
+    if (resolvedFdPath !== expectedPath) {
+      throw new AuthError('not_found', 'Recording path invalid');
+    }
+  } catch (error) {
+    await handle.close().catch(() => {});
+    throw error;
   }
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  const fileStat = await handle.stat();
-  if (!fileStat.isFile()) {
-    await handle.close();
-    throw new AuthError('not_found', 'Recording artifact invalid');
-  }
-  const stream = createReadStream('', { fd: handle.fd, autoClose: true });
+  const stream = handle.createReadStream();
   res.setHeader('Content-Type', 'video/mp4');
   res.setHeader('Content-Disposition', 'attachment; filename="Recording.mp4"');
   res.setHeader('Content-Length', artifact.bytes);

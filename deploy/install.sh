@@ -286,6 +286,10 @@ configure_workers() {
   worker_units | xargs systemctl enable --quiet
 }
 sync_service_secrets() {
+  if [[ "$role" == media ]]; then
+    share_secret "$ETC/node-secret" flock-media
+    share_secret "$ETC/turn-secret" flock-turn
+  fi
   if has tern; then
     if [[ ! -s "$ETC/turn-secret" ]]; then
       if runuser -u flock -- test -f "$STATE/data/turn-secret" && ! runuser -u flock -- test -L "$STATE/data/turn-secret"; then
@@ -313,9 +317,8 @@ sync_service_secrets() {
     fi
     if runuser -u flock -- test -d "$STATE/data/recordings" && ! runuser -u flock -- test -L "$STATE/data/recordings"; then
       python3 -I - "$STATE" <<'PY'
-import os, pwd, re, stat, subprocess, sys
-rec_pw = pwd.getpwnam('flock-recording')
-dst_root = os.path.join(sys.argv[1], 'recordings')
+import os, re, stat, subprocess, sys
+state = sys.argv[1]
 listing = subprocess.run(
     ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
      'import os,re,stat,sys\n'
@@ -330,18 +333,14 @@ listing = subprocess.run(
      '  if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}",fn): continue\n'
      '  if stat.S_ISREG(os.lstat(fn,dir_fd=cfd).st_mode): print(cap+"/"+fn)\n'
      ' os.close(cfd)\n',
-     sys.argv[1]],
-    capture_output=True, text=True, check=False,
+     state],
+    capture_output=True, text=True, check=True,
 )
+caps = set()
 for rel in (listing.stdout or '').splitlines():
     cap, fn = rel.split('/', 1)
-    cap_dir = os.path.join(dst_root, cap)
-    os.makedirs(cap_dir, mode=0o2770, exist_ok=True)
-    os.chown(cap_dir, rec_pw.pw_uid, rec_pw.pw_gid)
-    dst = os.path.join(cap_dir, fn)
-    if os.path.exists(dst):
-        continue
-    data = subprocess.run(
+    caps.add(cap)
+    reader = subprocess.Popen(
         ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
          'import os,stat,sys\n'
          'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
@@ -351,13 +350,60 @@ for rel in (listing.stdout or '').splitlines():
          'f=os.open(sys.argv[3],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)\n'
          'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
          'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
-         sys.argv[1], cap, fn],
-        capture_output=True, check=True,
-    ).stdout
-    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660)
-    with os.fdopen(fd, 'wb') as out:
-        out.write(data)
-    os.chown(dst, rec_pw.pw_uid, rec_pw.pw_gid)
+         state, cap, fn],
+        stdout=subprocess.PIPE,
+    )
+    writer = subprocess.Popen(
+        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'os.umask(0o007)\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'try: os.mkdir(sys.argv[2],0o2770,dir_fd=rec)\n'
+         'except FileExistsError: pass\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'os.fchmod(c,0o2770)\n'
+         'tmp=f".{sys.argv[3]}.migrate.{os.getpid()}"\n'
+         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o660,dir_fd=c)\n'
+         'try:\n'
+         ' while b:=sys.stdin.buffer.read(65536): os.write(fd,b)\n'
+         ' os.fchmod(fd,0o660)\n'
+         ' os.fsync(fd)\n'
+         'finally:\n'
+         ' os.close(fd)\n'
+         'os.replace(tmp,sys.argv[3],src_dir_fd=c,dst_dir_fd=c)\n',
+         state, cap, fn],
+        stdin=reader.stdout,
+    )
+    assert reader.stdout is not None
+    reader.stdout.close()
+    w_rc = writer.wait()
+    r_rc = reader.wait()
+    if r_rc != 0 or w_rc != 0:
+        sys.exit(f'flock install: failed migrating recording {cap}/{fn}')
+    subprocess.run(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'os.unlink(sys.argv[3],dir_fd=c)\n',
+         state, cap, fn],
+        check=True,
+    )
+for cap in sorted(caps):
+    subprocess.run(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+         'try: os.rmdir(sys.argv[2],dir_fd=rec)\n'
+         'except OSError: pass\n',
+         state, cap],
+        check=False,
+    )
 PY
     fi
   fi
@@ -390,8 +436,8 @@ restart_changed_database() {
   wait_for_database
 }
 restart_app() {
-  sync_service_secrets
   configure_workers
+  sync_service_secrets
   case "$role" in
     all)
       systemctl restart flock-redis.service flock-control.service
@@ -459,11 +505,12 @@ DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-r
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 ! has control || [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
-for svc_user in flock flock-gateway flock-recording flock-speech flock-turn; do
-  id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
-done
 for svc_group in flock-services flock-fleet flock-tls flock-media; do
   getent group "$svc_group" >/dev/null 2>&1 || groupadd --system "$svc_group"
+done
+for svc_user in flock flock-gateway flock-recording flock-speech flock-turn; do
+  id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
+  usermod -aG flock-services "$svc_user"
 done
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
 install -d -o root -g flock-services -m 750 "$STATE"
@@ -481,10 +528,6 @@ if has control; then
     install -d -m 755 "$(dirname "$backup_key")"
     (umask 077; openssl rand -hex 32 >"$backup_key")
   fi
-fi
-if [[ "$role" == media ]]; then
-  share_secret "$ETC/node-secret" flock-media
-  share_secret "$ETC/turn-secret" flock-turn
 fi
 
 fetch() {
@@ -852,7 +895,7 @@ if (( started != 0 )); then
   if [[ -n "$previous" && "$previous" != "$release" ]]; then
     echo 'Starting the new release failed; switching back' >&2
     stop_unsupported "$previous"
-    "$previous/deploy/install.sh" --activate "$previous" || true
+    /usr/local/sbin/flockctl rollback || "$previous/deploy/install.sh" --activate "$previous" || true
   fi
   die 'install failed; see journalctl -u "flock-*"'
 fi

@@ -1,6 +1,5 @@
 """Recording admission, attempt fencing, and durable application handoff."""
 
-import errno
 import hmac
 import json
 import os
@@ -60,15 +59,15 @@ _SAFE_HEX_RE = re.compile(r'^[0-9a-f]{16,64}$')
 
 def _open_capture_dir(capture_id):
     if not isinstance(capture_id, str) or not _SAFE_HEX_RE.fullmatch(capture_id):
-        return None
+        raise ControlError('invalid_recording_result')
     root = _root()
     try:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
+    except FileNotFoundError:
         return None
     try:
         return os.open(capture_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-    except OSError:
+    except FileNotFoundError:
         return None
     finally:
         os.close(root_fd)
@@ -266,7 +265,10 @@ def _worker(action, body, now):
     if duration:
         if output.began is None:
             raise ControlError('invalid_recording_result')
-        dir_fd = _open_capture_dir(output.capture)
+        try:
+            dir_fd = _open_capture_dir(output.capture)
+        except OSError as exc:
+            raise ControlError('invalid_recording_result') from exc
         size = 0
         if dir_fd is not None:
             try:
@@ -392,9 +394,8 @@ def _maintain(now):
                     root_fd = os.open(_root(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                     try:
                         os.rmdir(output.capture, dir_fd=root_fd)
-                    except OSError as exc:
-                        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
-                            raise
+                    except FileNotFoundError:
+                        pass
                     finally:
                         os.close(root_fd)
             frappe.qb.update(Record).set(Record.cleaned, 1).set(Record.gc_failures, 0).set(Record.gc_next_at, 0).set(Record.source_bytes, 0).set(Record.retained, Case().when(Record.deleted == 1, 0).else_(Record.retained)).where(Record.run == output.run).run()

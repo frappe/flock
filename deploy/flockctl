@@ -895,9 +895,18 @@ PY
     done
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     if ! grep -q '^User=flock-turn$' "$previous/deploy/systemd/flock-turn.service" 2>/dev/null; then
+      chown root:flock "$STATE"
       [[ ! -d "$STATE/turn" ]] || chown -hR flock:flock "$STATE/turn"
       [[ ! -d "$ETC/tls" ]] || chown -hR root:flock "$ETC/tls"
+      [[ ! -f "$ETC/node-secret" ]] || { chown root:flock "$ETC/node-secret" && chmod 640 "$ETC/node-secret"; }
+      [[ ! -f "$ETC/turn-secret" ]] || { chown root:flock "$ETC/turn-secret" && chmod 640 "$ETC/turn-secret"; }
+      [[ ! -f "$ETC/stt-key" ]] || { chown root:flock "$ETC/stt-key" && chmod 640 "$ETC/stt-key"; }
       [[ ! -f "$ETC/turn-secret" || -e "$STATE/data/turn-secret" ]] || safe_write_flock_rel "$ETC/turn-secret" "data/turn-secret"
+      if [[ -d "$ETC/worker-keys" ]]; then
+        for wk in "$ETC/worker-keys"/*; do
+          [[ ! -f "$wk" || -L "$wk" ]] || safe_write_flock_rel "$wk" "data/processing-workers/$(basename "$wk")"
+        done
+      fi
     fi
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
