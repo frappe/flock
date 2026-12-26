@@ -129,7 +129,7 @@ Recording needs a worker that joins the call with its own browser and encodes th
 2. Run `sudo /opt/flock/current/deploy/install.sh`. It installs ffmpeg and a browser. Calls in progress end.
 3. Check that `sudo flockctl status` shows `flock-recording` as active.
 
-One worker records one call at a time and uses up to 2 CPU cores and 2 GB of memory. Finished files stay in `/var/lib/flock/recordings` until your app collects them. Set `FLOCK_RECORDING=0` and run the installer again to turn it off.
+One worker records one call at a time and uses up to 2 CPU cores and 2 GB of memory. Finished files stay in `/var/lib/flock/recordings` until your app collects them. Set `FLOCK_RECORDING=0` and run the installer again to turn it off. If a Media Node's `wss://` signaling hostname resolves to a private RFC1918/ULA address (e.g. split-horizon DNS or VPC), set `FLOCK_RECORDING_ALLOW_PRIVATE=1` on Control and the recording worker (link-local and cloud metadata addresses remain blocked).
 
 ## Run it
 

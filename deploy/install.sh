@@ -264,8 +264,6 @@ share_secret() {
 }
 prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
-  share_secret "$STT_API_KEY_FILE" flock-speech
-  runuser -u flock-speech -- test -r "$STT_API_KEY_FILE" || die "the flock-speech user cannot read $STT_API_KEY_FILE"
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   runuser -u flock-speech -- "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock-speech user cannot run ffmpeg'
 }
@@ -334,9 +332,14 @@ configure_workers() {
   worker_units | xargs systemctl enable --quiet
 }
 sync_service_secrets() {
+  ! has media || systemctl stop flock-gateway.service 2>/dev/null || true
   chown root:flock-services "$STATE"
   chmod 750 "$STATE"
   [[ ! -d "$ETC/tls" ]] || chown -hR root:flock-tls "$ETC/tls"
+  if [[ -n "${STT_URL:-}" && -f "${STT_API_KEY_FILE:-}" ]]; then
+    share_secret "$STT_API_KEY_FILE" flock-speech
+    runuser -u flock-speech -- test -r "$STT_API_KEY_FILE" || die "the flock-speech user cannot read $STT_API_KEY_FILE"
+  fi
   if [[ "$role" == media ]]; then
     share_secret "$ETC/node-secret" flock-media
     share_secret "$ETC/turn-secret" flock-turn
@@ -358,6 +361,61 @@ sync_service_secrets() {
     runuser -u flock -- rm -f "$STATE/data/turn-secret" || true
     chown -hR flock-turn:flock-turn "$STATE/turn"
     chmod 750 "$STATE/turn"
+  fi
+  if has media; then
+    python3 -I - "$STATE" <<'PY'
+import os, re, stat, subprocess, sys
+state = sys.argv[1]
+listing = subprocess.run(
+    ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+     'import os,re,stat,sys\n'
+     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+     'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+     'for fn in sorted(os.listdir(d)):\n'
+     ' if re.fullmatch(r"metering-[0-9]+\\.sqlite(?:-(?:wal|shm))?",fn) and stat.S_ISREG(os.lstat(fn,dir_fd=d).st_mode): print(fn)\n',
+     state],
+    capture_output=True, text=True, check=False,
+)
+for fn in (listing.stdout or '').splitlines():
+    reader = subprocess.Popen(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,stat,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'f=os.open(sys.argv[2],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=d)\n'
+         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
+         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
+         state, fn],
+        stdout=subprocess.PIPE,
+    )
+    writer = subprocess.Popen(
+        ['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'tmp=f".{sys.argv[2]}.mig.{os.getpid()}"\n'
+         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=g)\n'
+         'with os.fdopen(fd,"wb") as out:\n'
+         ' while b:=sys.stdin.buffer.read(65536): out.write(b)\n'
+         ' out.flush(); os.fsync(out.fileno())\n'
+         'os.replace(tmp,sys.argv[2],src_dir_fd=g,dst_dir_fd=g)\n',
+         state, fn],
+        stdin=reader.stdout,
+    )
+    assert reader.stdout is not None
+    reader.stdout.close()
+    if writer.wait() != 0 or reader.wait() != 0:
+        sys.exit(f'flock install: failed migrating metering spool {fn}')
+    subprocess.run(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'os.unlink(sys.argv[2],dir_fd=d)\n',
+         state, fn],
+        check=True,
+    )
+PY
   fi
   if has control; then
     if runuser -u flock -- test -f "$STATE/data/fleet-secret" && ! runuser -u flock -- test -L "$STATE/data/fleet-secret"; then
@@ -596,8 +654,8 @@ for svc_user in flock flock-gateway flock-recording flock-speech flock-turn; do
   usermod -aG flock-services "$svc_user"
 done
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
-install -d -o root -g flock-services -m 750 "$STATE"
-install -d -o root -g flock-tls -m 750 "$ETC/tls"
+[[ -d "$STATE" ]] || install -d -o root -g flock-services -m 750 "$STATE"
+[[ -d "$ETC/tls" ]] || install -d -o root -g flock-tls -m 750 "$ETC/tls"
 install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/run"
 install -d -o flock-gateway -g flock-gateway -m 700 "$STATE/gateway"
 [[ -d "$STATE/turn" ]] || install -d -o flock-turn -g flock-turn -m 750 "$STATE/turn"
@@ -922,9 +980,13 @@ setup_control_site() {
     "$VENDOR/mariadb/scripts/mariadb-install-db" --defaults-file="$ETC/mariadb.cnf" --user=flock \
       --auth-root-authentication-method=normal >"$stage/db-init.log" 2>&1 || { tail -n 40 "$stage/db-init.log" >&2; exit 1; }
   fi
+  local db_was_active=0
+  systemctl is-active --quiet flock-mariadb.service && db_was_active=1
   systemctl enable --now flock-mariadb.service flock-redis.service >/dev/null
-  install -m 644 "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied"
-  install -m 644 /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"
+  if (( db_was_active == 0 )); then
+    install -m 644 "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied"
+    install -m 644 /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"
+  fi
   wait_for_database
   if [[ ! -f "$ETC/mariadb-root-password" ]]; then
     (umask 077; openssl rand -hex 32 >"$ETC/mariadb-root-password.new")

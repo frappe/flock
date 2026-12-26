@@ -155,11 +155,6 @@ def handler(secret_file, health_file):
                 pass
 
         def do_GET(self):
-            if auth_token:
-                header = self.headers.get('Authorization', '')
-                if not hmac.compare_digest(header, 'Bearer ' + auth_token):
-                    self.send_error(403)
-                    return
             url = urlsplit(self.path)
             if url.path == '/metrics' and from_this_host(self.connection, self.client_address):
                 body = metrics(health_file).encode()
@@ -169,6 +164,11 @@ def handler(secret_file, health_file):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if auth_token:
+                header = self.headers.get('Authorization', '')
+                if not hmac.compare_digest(header, 'Bearer ' + auth_token):
+                    self.send_error(403)
+                    return
             nonce = parse_qs(url.query).get('nonce', [''])[0]
             if url.path != '/turn-health' or not NONCE.fullmatch(nonce):
                 self.send_error(404)

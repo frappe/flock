@@ -171,8 +171,11 @@ def set_status(node, status):
 
 def configure(node, *, signaling_url=None, recording_url=None, max_workers=None):
     name = node_name(node)
-    if not frappe.db.exists('Media Node', name):
+    current = frappe.db.get_value('Media Node', name, 'status')
+    if not current:
         raise ControlError('not_found')
+    if current == 'Retired':
+        raise ControlError('node_retired')
     values = {}
     if signaling_url is not None:
         values['signaling_url'] = '' if signaling_url == '' else _signaling_url(signaling_url)

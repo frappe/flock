@@ -131,7 +131,10 @@ def admit(row, source, body, now):
             raise ValueError()
         if url.scheme == 'wss':
             host = url.hostname.rstrip('.').lower()
-            allow_private = os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
+            allow_private = (
+                os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
+                or (frappe.conf.get('flock') or {}).get('FLOCK_RECORDING_ALLOW_PRIVATE') in (1, '1', True)
+            )
             ip = webhooks._parse_ip_literal(host)
             if ip is not None:
                 if webhooks._is_always_blocked(ip) or (not allow_private and not ip.is_global):

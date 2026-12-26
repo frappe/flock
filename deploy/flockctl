@@ -200,7 +200,7 @@ PY
 encrypt_file() { backup_crypto encrypt "$@"; }
 decrypt_file() { backup_crypto decrypt "$@"; }
 flock_read_rel() {
-  timeout 30 runuser -u flock -- python3 -I - "$STATE" "$1" <<'PY'
+  timeout "${2:-30}" runuser -u flock -- python3 -I - "$STATE" "$1" <<'PY'
 import os, stat, sys
 parts = [p for p in sys.argv[2].split('/') if p]
 if not parts or any(p in ('.', '..') for p in parts): sys.exit('flockctl: invalid relative path')
@@ -217,7 +217,7 @@ try:
 finally: os.close(cur)
 PY
 }
-safe_copy_flock_rel() { flock_read_rel "$1" >"$2" && chmod 600 "$2"; }
+safe_copy_flock_rel() { flock_read_rel "$1" "${3:-30}" >"$2" && chmod 600 "$2"; }
 safe_write_flock_rel() {
   local src=$1 rel=$2
   runuser -u flock -- python3 -I -c '
@@ -274,11 +274,11 @@ provision() {
   printf '%s\n' "$out"
 }
 call_control() {
-  local endpoint=$1 timeout_s=30 url=http://127.0.0.1:8020 body='{}' root=$STATE rel=data/fleet-secret arg runner=(timeout 35 runuser -u flock --)
+  local endpoint=$1 timeout_s=30 fail_on_http=0 url=http://127.0.0.1:8020 body='{}' root=$STATE rel=data/fleet-secret arg runner=(timeout 35 runuser -u flock --)
   shift
   while (($#)); do
     arg=$1; shift
-    case "$arg" in --max-time) timeout_s=${1:-30}; shift ;; --fail) ;; esac
+    case "$arg" in --max-time) timeout_s=${1:-30}; shift ;; --fail) fail_on_http=1 ;; esac
   done
   if [[ "$ROLE" == media ]]; then
     url=${CONTROL_URL:-} body="{\"node\":\"${FLOCK_NODE_ID:-}\"}" root=$ETC rel=node-secret runner=()
@@ -291,8 +291,9 @@ call_control() {
     [[ "$endpoint" == health ]] || echo "flockctl: $root/$rel is missing" >&2
     return 1
   fi
-  "${runner[@]}" python3 -I - "$root" "$rel" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
+  "${runner[@]}" python3 -I - "$root" "$rel" "$url/internal/v1/$endpoint" "$body" "$timeout_s" "$fail_on_http" <<'PY'
 import os, re, stat, sys
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
 class NoRedirect(HTTPRedirectHandler):
@@ -313,9 +314,14 @@ if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.usern
 opener = OpenerDirector()
 for h in (HTTPHandler(), HTTPSHandler(), NoRedirect(), HTTPErrorProcessor(), HTTPDefaultErrorHandler()): opener.add_handler(h)
 req = Request(sys.argv[3], data=sys.argv[4].encode(), headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'}, method='POST')
-with opener.open(req, timeout=float(sys.argv[5])) as res:
-    sys.stdout.buffer.write(res.read(1048576))
-    sys.exit(0 if 200 <= res.status < 300 else 1)
+fail_on_http = sys.argv[6] == '1'
+try:
+    with opener.open(req, timeout=float(sys.argv[5])) as res:
+        sys.stdout.buffer.write(res.read(1048576))
+        sys.exit(0 if 200 <= res.status < 300 else 1)
+except HTTPError as err:
+    sys.stdout.buffer.write(err.read(1048576))
+    sys.exit(1 if fail_on_http else 0)
 PY
 }
 control_healthy() { call_control health --fail --max-time 5 >/dev/null 2>&1; }
@@ -605,7 +611,7 @@ PY
       out=$BACKUP_DIR/binlogs/$name.gz.enc
       [[ ! -f "$out" ]] || continue
       out_tmp=$out.$$.tmp
-      safe_copy_flock_rel "mariadb-binlog/$name" "$stage/$name"
+      safe_copy_flock_rel "mariadb-binlog/$name" "$stage/$name" 300
       (umask 077; gzip -c "$stage/$name" >"$stage/$name.gz" && encrypt_file "$stage/$name.gz" "$out_tmp" "binlog:$name")
       rm -f -- "$stage/$name" "$stage/$name.gz"
       mv -f "$out_tmp" "$out"
@@ -880,7 +886,53 @@ PY
         echo 'Warning: the Datum agent did not stop; check systemctl status flock-datum-agent.timer vector' >&2
     fi
     if ! grep -q '^User=flock-turn$' "$previous/deploy/systemd/flock-turn.service" 2>/dev/null; then
-      systemctl stop flock-recording.service 2>/dev/null || true
+      systemctl stop flock-recording.service flock-gateway.service 2>/dev/null || true
+      if has media && [[ -d "$STATE/gateway" ]]; then
+        python3 -I - "$STATE" <<'PY'
+import os, re, stat, subprocess, sys
+state = sys.argv[1]
+listing = subprocess.run(
+    ['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c',
+     'import os,re,stat,sys\n'
+     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+     'g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+     'for fn in sorted(os.listdir(g)):\n'
+     ' if re.fullmatch(r"metering-[0-9]+\\.sqlite(?:-(?:wal|shm))?",fn) and stat.S_ISREG(os.lstat(fn,dir_fd=g).st_mode): print(fn)\n',
+     state],
+    capture_output=True, text=True, check=False,
+)
+for fn in (listing.stdout or '').splitlines():
+    reader = subprocess.Popen(
+        ['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c',
+         'import os,stat,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'f=os.open(sys.argv[2],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=g)\n'
+         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
+         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
+         state, fn],
+        stdout=subprocess.PIPE,
+    )
+    writer = subprocess.Popen(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'tmp=f".{sys.argv[2]}.rb.{os.getpid()}"\n'
+         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=d)\n'
+         'with os.fdopen(fd,"wb") as out:\n'
+         ' while b:=sys.stdin.buffer.read(65536): out.write(b)\n'
+         ' out.flush(); os.fsync(out.fileno())\n'
+         'os.replace(tmp,sys.argv[2],src_dir_fd=d,dst_dir_fd=d)\n',
+         state, fn],
+        stdin=reader.stdout,
+    )
+    assert reader.stdout is not None
+    reader.stdout.close()
+    if writer.wait() != 0 or reader.wait() != 0:
+        sys.exit(f'flockctl: failed restoring metering spool {fn}')
+PY
+      fi
       if has control && [[ -d "$STATE/recordings" ]]; then
         python3 -I - "$STATE" <<'PY'
 import os, re, stat, subprocess, sys

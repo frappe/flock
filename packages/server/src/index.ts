@@ -350,7 +350,7 @@ export async function start(
   };
   const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData;lastActiveAt:number}>();
   const MAX_ROOM_DATA_SESSIONS=64;
-  const maxRoomDataPerProject=clampEnv(process.env.FLOCK_ROOM_DATA_PER_PROJECT,1,64,8);
+  const maxRoomDataPerProject=clampEnv(process.env.FLOCK_ROOM_DATA_PER_PROJECT,1,64,32);
   const findIdleRoomData=(project?:string):string|undefined=>{
     let oldestKey:string|undefined, oldestAt=Infinity;
     for(const [sid,entry] of roomDataSessions){
@@ -1833,11 +1833,16 @@ export async function start(
                   let dataResult: unknown;
                   if(m.method==='roomDataConfigure'){
                     let evictKey:string|undefined;
-                    if(!roomDataSessions.has(room.session)&&roomDataSessions.size>=MAX_ROOM_DATA_SESSIONS){
+                    if(!roomDataSessions.has(room.session)){
                       let projectCount=0;
                       for(const entry of roomDataSessions.values())if(entry.project===peer.grant.project)projectCount++;
-                      evictKey=projectCount>=maxRoomDataPerProject?findIdleRoomData(peer.grant.project):findIdleRoomData();
-                      if(evictKey===undefined)throw new AuthError('capacity_exceeded','Room data session capacity reached');
+                      if(projectCount>=maxRoomDataPerProject){
+                        evictKey=findIdleRoomData(peer.grant.project);
+                        if(evictKey===undefined)throw new AuthError('capacity_exceeded','Room data session capacity reached');
+                      }else if(roomDataSessions.size>=MAX_ROOM_DATA_SESSIONS){
+                        evictKey=findIdleRoomData();
+                        if(evictKey===undefined)throw new AuthError('capacity_exceeded','Room data session capacity reached');
+                      }
                     }
                     dataResult=room.data.configure(peer.grant,b.channel,b.policy);
                     if(evictKey!==undefined)roomDataSessions.delete(evictKey);
@@ -2215,7 +2220,7 @@ export async function start(
                 }
                 case "mediaEvidence": {
                   const healthOnly=b.detail==='health';
-                  checkRpcRate(peer, healthOnly ? "mediaEvidence:health" : "mediaEvidence:full", healthOnly ? 15 : 5);
+                  checkRpcRate(peer, healthOnly ? "mediaEvidence:health" : "mediaEvidence:full", healthOnly ? 60 : 5);
                   const fullEvidence = options.testFaults || process.env.FLOCK_MEDIA_EVIDENCE_FULL === '1';
                   const producerTasks:Promise<MediaEvidenceReply['producers'][number]>[]=[];
                   const pushProducer=(p:Peer,producer:mediasoup.types.Producer)=>{

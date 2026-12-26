@@ -58,7 +58,7 @@ async function sendRecording(res: ServerResponse, capture: string, artifact: Art
   if (!rel || rel.startsWith('..') || rel.includes('..')) {
     throw new AuthError('invalid_request', 'Invalid recording path');
   }
-  const handle = await open(expectedPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const handle = await open(expectedPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const fileStat = await handle.stat();
     if (!fileStat.isFile()) {

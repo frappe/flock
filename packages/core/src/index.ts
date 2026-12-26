@@ -2730,7 +2730,7 @@ export class Call {
           check();
           this.validateRecoveryGrant(grant);
           const nextUrl = grant.signaling_url ?? this.signalingUrl!;
-          if (this.signalingUrl?.startsWith("wss:") && !nextUrl.startsWith("wss:")) {
+          if (this.signalingUrl && new URL(this.signalingUrl).protocol === "wss:" && new URL(nextUrl).protocol !== "wss:") {
             throw new AuthorizationError("scope_mismatch", "Signaling URL cannot downgrade from wss://");
           }
           await this.connect(nextUrl);
