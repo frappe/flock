@@ -9,7 +9,7 @@ export FLOCK_PROFILE=public
 export FLOCK_DATA_DIR="${FLOCK_DATA_DIR:-$ROOT/.dev/data}"
 export TURN_INSTALL_PREFIX="${TURN_INSTALL_PREFIX:-$ROOT/.dev/turn}"
 export TURN_PORT="${TURN_PORT:-3478}" TURN_TLS_PORT="${TURN_TLS_PORT:-443}" TURN_CLI_PORT="${TURN_CLI_PORT:-5766}"
-health_port="${TURN_HEALTH_PORT:-3480}" health_ip="${TURN_HEALTH_LISTEN_IP:-${TURN_LISTEN_IP:-0.0.0.0}}"
+health_port="${TURN_HEALTH_PORT:-3480}" health_ip="${TURN_HEALTH_LISTEN_IP:-${TURN_LISTEN_IP:-127.0.0.1}}"
 probe() { curl -fsS "http://${health_ip/#0.0.0.0/127.0.0.1}:$health_port/turn-health?nonce=$(head -c16 /dev/urandom | od -An -tx1 | tr -d ' \n')"; }
 case "${1:-status}" in
   start)
@@ -24,7 +24,7 @@ case "${1:-status}" in
       python3 "$ROOT/scripts/turn-health-server.py" "$health_ip" "$health_port" \
       "$FLOCK_DATA_DIR/turn-secret" "$ROOT/.dev/turn-health.json"
     for _ in {1..50}; do
-      probe 2>/dev/null | grep -q '"ready"' && break
+      grep -q '"ready"' <<<"$(probe 2>/dev/null || true)" && break
       sleep .2
     done
     exec "$0" status

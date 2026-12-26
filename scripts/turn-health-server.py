@@ -11,8 +11,10 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import re
 import socket
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +22,10 @@ from urllib.parse import parse_qs, urlsplit
 
 NONCE = re.compile(r'[0-9a-f]{32}')
 MARGIN_MS = 10
+REQUEST_TIMEOUT_S = 2.0
+MAX_CONCURRENT_REQUESTS = 32
+HEALTH_KEY_DOMAIN = b'flock-turn-health-v1'
+MIN_SECRET_BYTES = 16
 
 
 def now_ms():
@@ -56,19 +62,36 @@ def assess(health_file):
 
 
 def sign(secret, body):
-    return hmac.new(secret, body, hashlib.sha256).hexdigest()
+    derived = hmac.new(secret, HEALTH_KEY_DOMAIN, hashlib.sha256).digest()
+    return hmac.new(derived, body, hashlib.sha256).hexdigest()
 
 
 def handler(secret_file, health_file):
+    auth_token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
+
     class Health(BaseHTTPRequestHandler):
+        timeout = REQUEST_TIMEOUT_S
+
         def do_GET(self):
+            if auth_token:
+                header = self.headers.get('Authorization', '')
+                if not hmac.compare_digest(header, 'Bearer ' + auth_token):
+                    self.send_error(403)
+                    return
             url = urlsplit(self.path)
             nonce = parse_qs(url.query).get('nonce', [''])[0]
             if url.path != '/turn-health' or not NONCE.fullmatch(nonce):
                 self.send_error(404)
                 return
+            try:
+                secret = secret_file.read_text(encoding='utf8').strip().encode()
+            except OSError:
+                self.send_error(503)
+                return
+            if len(secret) < MIN_SECRET_BYTES:
+                self.send_error(503)
+                return
             body = json.dumps(dict(assess(health_file), nonce=nonce), separators=(',', ':')).encode()
-            secret = secret_file.read_text(encoding='utf8').strip().encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
@@ -85,11 +108,29 @@ def handler(secret_file, health_file):
 
 class HealthServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = MAX_CONCURRENT_REQUESTS
 
     def __init__(self, address, handler_class):
         if ':' in address[0]:
             self.address_family = socket.AF_INET6
+        self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
         super().__init__(address, handler_class)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 def main():

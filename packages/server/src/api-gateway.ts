@@ -7,6 +7,10 @@ import { openStore } from './store.js';
 import { deliverWebhooks } from './webhooks.js';
 
 const isLoopback = (address = '') => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address);
+const hasProxyHeaders = (headers: Record<string, string | string[] | undefined>) =>
+  Boolean(headers['x-forwarded-for'] || headers['x-real-ip'] || headers.forwarded);
+const isDirectLoopback = (address: string | undefined, headers: Record<string, string | string[] | undefined>) =>
+  isLoopback(address) && !hasProxyHeaders(headers);
 
 export async function startApiGateway(options: { port?: number } = {}) {
   const port = options.port ?? Number(process.env.SERVER_PORT ?? 7880);
@@ -23,16 +27,23 @@ export async function startApiGateway(options: { port?: number } = {}) {
 
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
-    try {
+    server.requestTimeout = 15_000;
+  server.headersTimeout = 10_000;
+  try {
       if (req.url === '/health' || req.url === '/health/ready') {
         const health = meter.health();
         const ready = health.spoolAlive;
         if (!ready) res.statusCode = 503;
-        res.end(JSON.stringify({ status: ready ? 'ok' : 'degraded', ready, mode: 'api', protocol: 1, spoolAlive: ready, metering: health, ...maintenance.metrics() }));
+        const status = ready ? 'ok' : 'degraded';
+        if (!isDirectLoopback(req.socket.remoteAddress, req.headers) || process.env.FLOCK_HEALTH_DETAIL === '0') {
+          res.end(JSON.stringify({ status, ready, mode: 'api', protocol: 1 }));
+          return;
+        }
+        res.end(JSON.stringify({ status, ready, mode: 'api', protocol: 1, spoolAlive: ready, metering: health, ...maintenance.metrics() }));
         return;
       }
       if (req.method === 'GET' && req.url === '/metrics') {
-        if (!isLoopback(req.socket.remoteAddress) && process.env.FLOCK_METRICS_ALLOW_REMOTE !== '1') {
+        if (!isDirectLoopback(req.socket.remoteAddress, req.headers) && process.env.FLOCK_METRICS_ALLOW_REMOTE !== '1') {
           res.statusCode = 403;
           res.end(JSON.stringify({ code: 'forbidden' }));
           return;
@@ -54,6 +65,8 @@ export async function startApiGateway(options: { port?: number } = {}) {
       sendError(res, error);
     }
   });
+  server.requestTimeout = 15_000;
+  server.headersTimeout = 10_000;
   try {
     await new Promise<void>((ready, reject) => {
       server.once('error', reject);

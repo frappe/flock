@@ -60,9 +60,24 @@ export class RoomData {
   const index=key===undefined?-1:channel.entries.findIndex(e=>e.key===key);
   if(p.once&&index>=0)throw new AuthError('data_conflict','Subject has already written');
   if(p.mode==='state'&&index<0&&channel.entries.length>=(p.history??200)&&!b.remove)throw new AuthError('data_limit','State capacity reached');
-  const projected=[...this.channels.values()].flatMap(c=>c.entries).filter(e=>!(e.channel===b.channel&&e.key===key&&key!==undefined));
-  if(!b.remove&&Buffer.byteLength(JSON.stringify(projected))+Buffer.byteLength(JSON.stringify(b.value))+1024>98304)throw new AuthError('data_limit','Room state capacity reached');
-  this.limit(g);
+  const maxBytes=p.write==='host'?98304:98304-16384;
+  const projectedBytes=(entries:DataEntry[])=>Buffer.byteLength(JSON.stringify(entries))+Buffer.byteLength(JSON.stringify(b.value))+1024;
+  if(!b.remove){
+   const otherEntries=[...this.channels.entries()].flatMap(([name,c])=>name===b.channel?c.entries.filter(e=>!(key!==undefined&&e.key===key)):c.entries);
+   let evictCount=0;
+   if(p.mode==='append'&&projectedBytes(otherEntries)>maxBytes){
+    const keep=channel.entries.slice();
+    const rest=[...this.channels.entries()].flatMap(([name,c])=>name===b.channel?[]:c.entries);
+    while(keep.length>0&&projectedBytes([...rest,...keep])>maxBytes){keep.shift();evictCount++;}
+    if(projectedBytes([...rest,...keep])>maxBytes)throw new AuthError('data_limit','Room state capacity reached');
+   }else if(projectedBytes(otherEntries)>maxBytes){
+    throw new AuthError('data_limit','Room state capacity reached');
+   }
+   this.limit(g);
+   if(evictCount>0)channel.entries.splice(0,evictCount);
+  }else{
+   this.limit(g);
+  }
   const entry:DataEntry={sequence:this.sequence+1,id:randomUUID(),time:Date.now(),subject:g.subject,connection:g.connection,channel:b.channel,value:structuredClone(b.value??null)};
   if(key!==undefined)entry.key=key;
   if(b.clientId)entry.clientId=b.clientId;
@@ -72,6 +87,13 @@ export class RoomData {
   return structuredClone(entry);
  }
  depart(g:Grant){let changed=false;for(const [channel,c] of this.channels)if(c.policy.presence&&c.policy.write==='self'){const before=c.entries.length;c.entries=c.entries.filter(e=>e.key!==g.subject);if(c.entries.length!==before){this.record({deleted:{channel,key:g.subject}});changed=true;}}return changed;}
+ requiresHostWrite(g:Grant,b:DataWrite):boolean{
+  if(!b||typeof b.channel!=='string')return false;
+  const channel=this.channels.get(b.channel);
+  if(!channel)return false;
+  if(channel.policy.write==='host')return true;
+  return channel.policy.mode==='state'&&channel.policy.write==='self'&&b.remove===true&&b.key!==undefined&&b.key!==g.subject;
+ }
  private visible(g:Grant,e:DataEntry){return !e.target||e.target===g.subject||e.subject===g.subject;}
  snapshot(g:Grant){this.authorize(g,'read_data');return structuredClone({sequence:this.sequence,channels:[...this.channels].map(([channel,c])=>({channel,policy:c.policy,entries:c.entries.filter(e=>this.visible(g,e))}))});}
  replay(g:Grant,sequence:number){

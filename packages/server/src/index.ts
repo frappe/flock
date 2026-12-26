@@ -112,6 +112,7 @@ type Peer = {
   announced?:boolean;
   defaultVideos?:Set<string>;
   receiveVideoCodecs?:Set<string>; codecNegotiation?:boolean;
+  rpcRates: Map<string, { at: number; count: number }>;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
 type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}> };
@@ -148,6 +149,7 @@ type PendingAuthorityRow = {
   };
 };
 type LobbyGrant = { token: unknown; project: unknown; room: unknown; session?: unknown; incarnation?: unknown };
+type GrantRequestPayload = { token: string; project: string; room: string; session?: unknown; incarnation?: unknown };
 type LobbyEnterReply = { status: string; session: string; expires_at?: unknown };
 type ScaleTiming = { queueMs: number; admit?: unknown };
 type RosterMemberInput = Parameters<Roster['change']>[0];
@@ -333,7 +335,47 @@ export async function start(
     room.audio.remove(id);
     room.publisherDemand.remove(id);
   };
-  const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData}>();
+  const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData;lastActiveAt:number}>();
+  const MAX_ROOM_DATA_SESSIONS=64;
+  const MAX_ROOM_DATA_PER_PROJECT=8;
+  const evictIdleRoomData=(project?:string):boolean=>{
+    let oldestKey:string|undefined, oldestAt=Infinity;
+    for(const [sid,entry] of roomDataSessions){
+      if(project!==undefined&&entry.project!==project)continue;
+      const active=rooms.get(roomKey(entry.project,entry.room))?.session===sid;
+      if(!active&&entry.lastActiveAt<oldestAt){oldestAt=entry.lastActiveAt;oldestKey=sid;}
+    }
+    if(oldestKey!==undefined){roomDataSessions.delete(oldestKey);return true;}
+    return false;
+  };
+  const isLoopbackAddress=(address='')=>address==='127.0.0.1'||address==='::1'||address==='::ffff:127.0.0.1';
+  const hasProxyHeaders=(headers:Record<string,string|string[]|undefined>)=>Boolean(headers['x-forwarded-for']||headers['x-real-ip']||headers.forwarded);
+  const isDirectLoopback=(address:string|undefined,headers:Record<string,string|string[]|undefined>)=>isLoopbackAddress(address)&&!hasProxyHeaders(headers);
+  const clientIp=(req:{socket:{remoteAddress?:string};headers:Record<string,string|string[]|undefined>})=>{
+    const remote=req.socket.remoteAddress??'';
+    if(process.env.FLOCK_TRUST_PROXY==='1'&&isLoopbackAddress(remote)){
+      const xff=req.headers['x-forwarded-for'];
+      const raw=Array.isArray(xff)?xff[0]:xff;
+      const first=raw?.split(',')[0]?.trim();
+      if(first)return first;
+    }
+    return remote;
+  };
+  const checkRpcRate=(target:Peer,bucket:string,limit:number,windowMs=10_000)=>{
+    const now=performance.now();
+    const entry=target.rpcRates.get(bucket);
+    if(!entry||now-entry.at>=windowMs){target.rpcRates.set(bucket,{at:now,count:1});return;}
+    if(entry.count>=limit)throw new AuthError('rate_limited','Too many requests');
+    entry.count++;
+  };
+  const pickGrantRequest=(b:LobbyGrant):GrantRequestPayload=>{
+    if(typeof b.token!=='string'||b.token.length<1||b.token.length>4096)throw new AuthError('invalid_grant','Invalid grant token');
+    assertName(b.project);assertName(b.room);
+    const out:GrantRequestPayload={token:b.token,project:b.project,room:b.room};
+    if(b.session!==undefined)out.session=b.session;
+    if(b.incarnation!==undefined)out.incarnation=b.incarnation;
+    return out;
+  };
   const nativeClosures = new Map<string,{createdAt:number;finalize:()=>Promise<void>}>();
   const attachments = new Set<{connection:string;subject:string;project:string;room:string;session:string;shard:ExecutionShard;revoked:boolean}>();
   const cleanupTasks = new Set<Promise<unknown>>();
@@ -391,6 +433,12 @@ export async function start(
       if(target.grant.subject!==subject||target.grant.role===role)continue;
       if(target.grant.role==='cohost'&&role==='member')room.captions.remove(target.grant.connection);
       target.grant.role=role;
+      if(role==='member'||role==='guest'){
+        const stripped=role==='guest'
+          ? new Set(['manage_data','capture_video','capture_transcription','moderate_hands'])
+          : new Set(['manage_data','capture_video','capture_transcription']);
+        target.grant.actions=target.grant.actions.filter(a=>!stripped.has(a));
+      }
       send(target.ws,{event:'roleChanged',data:{role}});
       notifyParticipants(room,target);
     }
@@ -638,6 +686,7 @@ export async function start(
       clearTimeout(peer.signaling.timer);
       resumable.delete(peer.signaling.key);
       socketSignaling.delete(peer.ws);
+      peer.signaling = undefined;
     }
     room.captions.remove(peer.grant.connection,false);
     room.captions.reconcile();
@@ -864,19 +913,25 @@ export async function start(
         const ready=pool.authorityAvailable&&liveWorkers>0&&mh.spoolAlive;
         if (req.url === "/health/ready") {
           if (!ready) res.statusCode = 503;
+          if (!isDirectLoopback(req.socket.remoteAddress, req.headers) || process.env.FLOCK_HEALTH_DETAIL === '0') {
+            res.end(JSON.stringify({ status, ready, protocol: 1 }));
+            return;
+          }
           res.end(JSON.stringify({ status, ready, liveWorkers, stuckNativeClosures, spoolAlive:mh.spoolAlive }));
           return;
         }
         if(!pool.authorityAvailable)res.statusCode=503;
+        if (!isDirectLoopback(req.socket.remoteAddress, req.headers) || process.env.FLOCK_HEALTH_DETAIL === '0') {
+          res.end(JSON.stringify({ status, ready, turnAvailable, protocol: 1 }));
+          return;
+        }
         const {p50, p99, max, lifetimeMax, alarm} = readEventLoopLag();
         const eventLoopLagMs={p50, p99, max, lifetimeMax};
         res.end(JSON.stringify({ status, ready, spoolAlive:mh.spoolAlive, turnAvailable, turn:turnHealth, eventLoopLagMs, eventLoopLagAlarm:alarm, admission:{delayed:pacer.delayed,expired:pacer.expired}, stuckNativeClosures, ...maintenance?.metrics(), metering:mh, protocol: 1, udp, workers, pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
       if (req.method === "GET" && req.url === "/metrics") {
-        const remote = req.socket.remoteAddress ?? '';
-        const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
-        if (!isLoopback && process.env.FLOCK_METRICS_ALLOW_REMOTE !== '1') {
+        if (!isDirectLoopback(req.socket.remoteAddress, req.headers) && process.env.FLOCK_METRICS_ALLOW_REMOTE !== '1') {
           res.statusCode = 403;
           res.end(JSON.stringify({ code: 'forbidden' }));
           return;
@@ -960,6 +1015,8 @@ export async function start(
       sendError(res, e);
     }
   });
+  server.requestTimeout = 15_000;
+  server.headersTimeout = 10_000;
   const wssOptions: ConstructorParameters<typeof WebSocketServer>[0] = {
     noServer: true,
     maxPayload: 65536,
@@ -982,12 +1039,42 @@ export async function start(
       client.ping();
     }
   }, wsPingMs).unref() : undefined;
+  const maxUnauthWs = Math.max(256, participantLimit);
+  const unauthSockets = new Set<WebSocket>();
+  const unauthByIp = new Map<string, number>();
+  const socketIp = new WeakMap<WebSocket, string>();
+  const releaseUnauth = (ws: WebSocket) => {
+    if (!unauthSockets.delete(ws)) return;
+    const ip = socketIp.get(ws);
+    if (!ip) return;
+    const next = (unauthByIp.get(ip) ?? 1) - 1;
+    if (next > 0) unauthByIp.set(ip, next); else unauthByIp.delete(ip);
+  };
+  let activeRecorders = 0;
+  const MAX_ACTIVE_RECORDERS = 16;
+  const SAFE_RECORDER_RUN = /^[a-f0-9]{32}$/;
+  const SAFE_RECORDER_CRED = /^[a-f0-9]{64}$/;
+  let preAuthInflight = 0;
+  const maxPreAuthInflight = Math.max(64, admissionConcurrency * 4);
+  const resumeFailures = new Map<string, { at: number; count: number }>();
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
+    const ip = clientIp(req);
+    const perIpLimit = isLoopbackAddress(ip) ? maxUnauthWs : 32;
+    if (unauthSockets.size >= maxUnauthWs || (unauthByIp.get(ip) ?? 0) >= perIpLimit) {
+      socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, ws => {
+      socketIp.set(ws, ip);
+      unauthSockets.add(ws);
+      unauthByIp.set(ip, (unauthByIp.get(ip) ?? 0) + 1);
+      ws.once("close", () => releaseUnauth(ws));
+      wss.emit("connection", ws, req);
+    });
   });
   const admissionLanes = new Map<string,{active:number;waiting:Array<()=>void>}>();
   const laneEnter=(laneKey:string)=>new Promise<void>((resolve,reject)=>{
@@ -1122,7 +1209,8 @@ export async function start(
       },
     });
     let cached=roomDataSessions.get(session);
-    if(!cached)cached={project,room:roomId,session,data:new RoomData()};
+    if(!cached)cached={project,room:roomId,session,data:new RoomData(),lastActiveAt:Date.now()};
+    else cached.lastActiveAt=Date.now();
     const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map()};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh,'tick');},200);fresh.audioTimer.unref();
     return fresh;
@@ -1142,9 +1230,18 @@ export async function start(
     ws.on("message", () => { socketAlive.set(ws, true); });
     const recorder=req.headers['x-flock-recorder-run'];
     if(recorder!==undefined){
+      const attemptHeader=req.headers['x-flock-recorder-attempt'];
+      const credHeader=req.headers['x-flock-recorder-credential'];
+      if(typeof recorder!=='string'||typeof attemptHeader!=='string'||typeof credHeader!=='string'
+         ||!SAFE_RECORDER_RUN.test(recorder)||!SAFE_RECORDER_RUN.test(attemptHeader)||!SAFE_RECORDER_CRED.test(credHeader)
+         ||activeRecorders>=MAX_ACTIVE_RECORDERS){
+        ws.close(4003,'invalid_recorder');
+        return;
+      }
+      activeRecorders++;
+      ws.once('close',()=>{activeRecorders=Math.max(0,activeRecorders-1);});
       const recorderId=Symbol('recorder');
-      const fields={run:recorder,attempt:req.headers['x-flock-recorder-attempt'],
-        credential:req.headers['x-flock-recorder-credential'],gateway:captureGateway};
+      const fields={run:recorder,attempt:attemptHeader,credential:credHeader,gateway:captureGateway};
       const activeRoom=(g:{project:string;room:string;session:string})=>{const r=rooms.get(roomKey(g.project,g.room));return r?.session===g.session?r:undefined;};
       const handle=acceptRecorder(ws,action=>store.call('recording-'+action,fields),grant=>{
         const room=activeRoom(grant);
@@ -1171,7 +1268,7 @@ export async function start(
         };
       },{
         signalUrl:remoteRecorderUrl,
-        onAttach:grant=>{const room=activeRoom(grant);if(room){room.recorders.set(recorderId,{handle});reconcileVideo(room);reconcileRoomCodecs(room);}},
+        onAttach:grant=>{releaseUnauth(ws);const room=activeRoom(grant);if(room){room.recorders.set(recorderId,{handle});reconcileVideo(room);reconcileRoomCodecs(room);}},
         onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);const entry=room?.recorders.get(recorderId);if(room&&entry){entry.codecs=supportedVideoCodecs(room.routerCaps,rtpCapabilities);reconcileRoomCodecs(room);}},
         onLayersChanged:grant=>{const room=activeRoom(grant);if(room)reconcileVideo(room);},
         onClose:grant=>{const room=activeRoom(grant);if(room&&room.recorders.delete(recorderId)){reconcileVideo(room);reconcileRoomCodecs(room);}},
@@ -1223,7 +1320,8 @@ export async function start(
     };
     ws.on("message", (raw) => {
       if ((peer && (peer.ws !== ws || peer.signaling?.rebinding)) || ws.readyState !== WebSocket.OPEN) return;
-      if(++queued>64){closeCauses.record(ws,"slow_consumer_queue");ws.close(4008,"slow_consumer");return;}
+      const maxQueued = peer ? 64 : 8;
+      if(++queued>maxQueued){closeCauses.record(ws,"slow_consumer_queue");ws.close(4008,"slow_consumer");return;}
       queue = queue
         .then(async () => {
           let id: unknown;
@@ -1243,12 +1341,29 @@ export async function start(
             const b = m.data ?? {};
             if (m.method === "resumeSignal") {
               pool.assertAuthority();
-              if (peer || lobbyGrant || typeof b.key !== 'string') throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+              const ip = socketIp.get(ws) ?? '';
+              const now = performance.now();
+              const failEntry = resumeFailures.get(ip);
+              if (failEntry && now - failEntry.at < 60_000 && failEntry.count >= 5) {
+                ws.close(4003, 'rate_limited');
+                throw new AuthError('rate_limited', 'Too many resume attempts');
+              }
+              const recordResumeFailure = () => {
+                const current = resumeFailures.get(ip);
+                if (!current || now - current.at >= 60_000) resumeFailures.set(ip, { at: now, count: 1 });
+                else current.count++;
+                if (resumeFailures.size > 4096) {
+                  for (const [k, v] of resumeFailures) if (now - v.at >= 60_000) resumeFailures.delete(k);
+                }
+              };
+              if (peer || lobbyGrant || typeof b.key !== 'string') { recordResumeFailure(); throw new AuthError('resume_unavailable', 'Signaling cannot resume'); }
               const previous = resumable.get(b.key);
               const target = previous?.peer;
               const signaling = target?.signaling;
-              if (!previous || !target || !signaling || bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed)
+              if (!previous || !target || !signaling || bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed) {
+                recordResumeFailure();
                 throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+              }
               if (signaling.rebinding) throw new AuthError('resume_pending', 'Signaling reattachment in progress');
               const previousSocket = target.ws;
               signaling.rebinding = true;
@@ -1265,6 +1380,7 @@ export async function start(
                   throw new AuthError('resume_unavailable', 'Signaling cannot resume');
                 }
                 clearTimeout(authDeadline);
+                releaseUnauth(ws);
                 if (!signaling.timer) connectionLog("signaling_recovery_start", target, "stale_socket");
                 clearTimeout(signaling.timer);
                 signaling.timer = undefined;
@@ -1285,47 +1401,25 @@ export async function start(
                 signaling.rebinding = false;
               }
             }
-            if (opId && peer?.signaling && IDEMPOTENT_METHODS.has(String(m.method))) {
-              opSignaling = peer.signaling;
-              opKey = opFingerprint(String(m.method), b);
-              const cached = opSignaling.getReply(opId, opKey);
-              if (cached) {
-                if ('conflict' in cached) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
-                send(ws, { id, result: cached.result });
-                return;
-              }
-              const active = opSignaling.getInflight(opId, opKey);
-              if (active) {
-                if ('conflict' in active) throw new AuthError('opid_conflict', 'Operation ID already in flight with different parameters');
-                const result = await active.promise;
-                send(ws, { id, result });
-                return;
-              }
-              opPromise = new Promise<unknown>((resolve, reject) => {
-                opResolve = resolve;
-                opReject = reject;
-              });
-              void opPromise.catch(() => {});
-              opSignaling.setInflight(opId, opKey, opPromise);
-            }
             const result = await (async () => {
             if(m.method==='enterLobby'){
               if(peer)throw new AuthError('invalid_state','Already joined');
-              if(lobbyGrant && lobbyGrant.token!==b.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
+              const lobbyPayload=pickGrantRequest(b);
+              if(lobbyGrant && lobbyGrant.token!==lobbyPayload.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
               const firstEntry=!lobbyGrant;
-              const canPre=typeof b.project==='string'&&b.project.length>0&&typeof b.room==='string'&&b.room.length>0;
-              const addedPre=canPre&&!(lobbyWaiters.get(roomKey(b.project,b.room))?.has(ws)??false);
-              if(addedPre)addLobbyWaiter(b.project,b.room,ws);
+              if(preAuthInflight>=maxPreAuthInflight)throw new AuthError('room_busy','Admission queue full; retry with jitter');
+              preAuthInflight++;
               let lobbyResult:LobbyEnterReply;
-              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',b);}catch(error){if(addedPre)removeLobbyWaiter(b.project,b.room,ws);throw error;}
-              if(ws.readyState!==WebSocket.OPEN){removeLobbyWaiter(b.project,b.room,ws);return lobbyResult;}
-              if(firstEntry && lobbyResult.status==='waiting')notifyLobby(b.project,b.room);
+              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);}finally{preAuthInflight--;}
+              if(ws.readyState!==WebSocket.OPEN){removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);return lobbyResult;}
+              releaseUnauth(ws);
+              if(firstEntry && lobbyResult.status==='waiting')notifyLobby(lobbyPayload.project,lobbyPayload.room);
               if(lobbyResult.status==='waiting'){
-                addLobbyWaiter(b.project,b.room,ws);
-                lobbySessions.set(roomKey(b.project,b.room),{project:b.project,room:b.room,session:lobbyResult.session,seen:lobbySessions.get(roomKey(b.project,b.room))?.seen??new Set()});
+                addLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
+                lobbySessions.set(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)),{project:String(lobbyPayload.project),room:String(lobbyPayload.room),session:lobbyResult.session,seen:lobbySessions.get(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)))?.seen??new Set()});
               }
-              else removeLobbyWaiter(b.project,b.room,ws);
-              lobbyGrant={token:b.token,project:b.project,room:b.room,session:b.session,incarnation:b.incarnation};
+              else removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
+              lobbyGrant={token:lobbyPayload.token,project:lobbyPayload.project,room:lobbyPayload.room,session:lobbyPayload.session,incarnation:lobbyPayload.incarnation};
               clearTimeout(authDeadline);clearTimeout(lobbyTimer);
               lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number(lobbyResult.expires_at)*1000)-Date.now()));
               return lobbyResult;
@@ -1346,8 +1440,23 @@ export async function start(
               const admissionStarted=performance.now();
               const scaleTiming:ScaleTiming={queueMs:0};
               if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
-              assertName(b.project);assertName(b.room);
-              const admissionKey=roomKey(b.project,b.room);
+              const inspectPayload=pickGrantRequest(b);
+              const admissionKey=roomKey(String(inspectPayload.project),String(inspectPayload.room));
+              if (preAuthInflight >= maxPreAuthInflight) throw new AuthError("room_busy", "Admission queue full; retry with jitter");
+              preAuthInflight++;
+              let selected:{session:string;connection:string;subject:string};
+              try {
+                selected = await store.call<{session:string;connection:string;subject:string}>('inspect-grant', inspectPayload);
+              } catch (error) {
+                if (error instanceof AuthError && ['replacement_unavailable', 'fence_required'].includes(error.code)) {
+                  clearTimeout(authDeadline);
+                  ws.close(4003, 'replacement_unavailable');
+                }
+                throw error;
+              } finally {
+                preAuthInflight--;
+              }
+              if (ws.readyState !== WebSocket.OPEN) throw new AuthError("room_busy", "Queued admission expired; retry with jitter");
               const reserved=reservations.get(admissionKey)??0;
               const available=participantLimit-(rooms.get(admissionKey)?.peers.size??0);
               if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
@@ -1366,12 +1475,11 @@ export async function start(
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
                 try{
-                  const selected=await store.call<{session:string;connection:string;subject:string}>('inspect-grant',b);
                   const mapped=rooms.get(admissionKey);
                   if(mapped && mapped.session!==selected.session)throw new AuthError('room_busy','Prior call cleanup is still in progress');
-                  home=await pool.reserve(b.project,selected.session);
+                  home=await pool.reserve(String(inspectPayload.project),selected.session);
                   if(!selected.connection)throw new AuthError('unsupported_protocol','Control must identify pending attachments');
-                  attachment={connection:selected.connection,subject:selected.subject,project:b.project,room:b.room,session:selected.session,shard:home.shard,revoked:false};
+                  attachment={connection:selected.connection,subject:selected.subject,project:String(inspectPayload.project),room:String(inspectPayload.room),session:selected.session,shard:home.shard,revoked:false};
                   attachments.add(attachment);
                 }catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID(), turn_requested: turn.health().status === "ready" }, timing=>{scaleTiming.admit=timing;});
@@ -1432,7 +1540,9 @@ export async function start(
                   producers: new Map(),
                   consumers: new Map(),
                   codecNegotiation, receiveVideoCodecs,
+                  rpcRates: new Map(),
                 };
+                releaseUnauth(ws);
                 room.daily.attach(g);
                 const raisedHands = room.daily.snapshot().hands;
                 if (raisedHands.length > 0) dailyBroadcast(room,'hands',raisedHands);
@@ -1545,6 +1655,28 @@ export async function start(
                   b.project ?? peer.grant.project,
                   b.room ?? peer.grant.room,
                 );
+              if (opId && peer.signaling && IDEMPOTENT_METHODS.has(String(m.method))) {
+                opSignaling = peer.signaling;
+                opKey = opFingerprint(String(m.method), b);
+                const cached = opSignaling.getReply(opId, opKey);
+                if (cached) {
+                  if ('conflict' in cached) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
+                  opSignaling = undefined;
+                  return cached.result;
+                }
+                const active = opSignaling.getInflight(opId, opKey);
+                if (active) {
+                  if ('conflict' in active) throw new AuthError('opid_conflict', 'Operation ID already in flight with different parameters');
+                  opSignaling = undefined;
+                  return await active.promise;
+                }
+                opPromise = new Promise<unknown>((resolve, reject) => {
+                  opResolve = resolve;
+                  opReject = reject;
+                });
+                void opPromise.catch(() => {});
+                opSignaling.setInflight(opId, opKey, opPromise);
+              }
               const ownTransport = () => {
                 const t = peer!.transports.get(b.transportId);
                 if (!t)
@@ -1562,10 +1694,11 @@ export async function start(
                   if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
                   if(m.method==='toggleCapture'&&b.enabled&&b.outputs===undefined)throw new AuthError('invalid_capture_request','Select capture outputs');
                   const actor=peer, activeRoom=room, outputs=m.method==='toggleCapture'?b.outputs:undefined;
+                  if(actor.grant.role_policy)await store.call('lobby-snapshot',{connection:actor.grant.connection});
                   const captureAuthorized=()=>{
                     if(!activeRoom.peers.has(actor)||!dailyEligible(actor)||!['host','cohost'].includes(actor.grant.role??''))return false;
-                    if(!b.enabled)return true;
                     const actions=actor.grant.actions;
+                    if(!b.enabled)return actions.includes('capture_video')||actions.includes('capture_transcription');
                     if(m.method==='toggleTranscription')return actions.includes('capture_transcription');
                     return !!outputs&&typeof outputs==='object'&&(!outputs.video||actions.includes('capture_video'))&&(!outputs.transcription||actions.includes('capture_transcription'));
                   };
@@ -1584,13 +1717,27 @@ export async function start(
                 }
                 case 'roomDataConfigure': case 'roomDataWrite': case 'roomDataSnapshot': case 'roomDataReplay': {
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Room data authority expired');
+                  if(peer.grant.role_policy&&(m.method==='roomDataConfigure'||(m.method==='roomDataWrite'&&room.data.requiresHostWrite(peer.grant,b)))){
+                    await store.call('lobby-snapshot',{connection:peer.grant.connection});
+                  }
                   let dataResult: unknown;
                   if(m.method==='roomDataConfigure'){
-                    if(!roomDataSessions.has(room.session)&&roomDataSessions.size>=64)throw new AuthError('capacity_exceeded','Room data session capacity reached');
+                    if(!roomDataSessions.has(room.session)){
+                      let projectCount=0;
+                      for(const entry of roomDataSessions.values())if(entry.project===peer.grant.project)projectCount++;
+                      if(projectCount>=MAX_ROOM_DATA_PER_PROJECT&&!evictIdleRoomData(peer.grant.project))
+                        throw new AuthError('capacity_exceeded','Project room data session capacity reached');
+                      if(roomDataSessions.size>=MAX_ROOM_DATA_SESSIONS&&!evictIdleRoomData())
+                        throw new AuthError('capacity_exceeded','Room data session capacity reached');
+                    }
                     dataResult=room.data.configure(peer.grant,b.channel,b.policy);
-                    roomDataSessions.set(room.session,{project:peer.grant.project,room:peer.grant.room,session:room.session,data:room.data});
+                    roomDataSessions.set(room.session,{project:peer.grant.project,room:peer.grant.room,session:room.session,data:room.data,lastActiveAt:Date.now()});
                   }
-                  else if(m.method==='roomDataWrite')dataResult=room.data.write(peer.grant,b);
+                  else if(m.method==='roomDataWrite'){
+                    dataResult=room.data.write(peer.grant,b);
+                    const tracked=roomDataSessions.get(room.session);
+                    if(tracked)tracked.lastActiveAt=Date.now();
+                  }
                   else if(m.method==='roomDataSnapshot')dataResult=room.data.snapshot(peer.grant);
                   else dataResult=room.data.replay(peer.grant,b.sequence);
                   if(m.method==='roomDataConfigure'||m.method==='roomDataWrite')for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))sendBroadcast(target.ws,ROOM_DATA_CHANGED_BROADCAST);
@@ -1678,6 +1825,7 @@ export async function start(
                     expire:()=>expire(peer!,room!,"grant_expired"),
                   });
                   connectionLog("authority_renewed", peer);
+                  peer.signaling?.clearReplies();
                   peer.defaultVideos=defaultRecord(room,peer);
                   const renewResult:RenewReply = {renewed:true,expires_in:grantExpiresIn(g.exp),actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,roomVideoCodecs:[...room.videoCodecs],
@@ -1727,6 +1875,7 @@ export async function start(
                   return {};
                 }
                 case "restartIce":
+                  checkRpcRate(peer, "restartIce", 10);
                   await meter.checkpoint(peer.grant.connection);
                   return await ownTransport().transport.restartIce();
                 case "connectTransport":
@@ -1787,11 +1936,13 @@ export async function start(
                   return { id: p.id };
                 }
                 case "setReceiveCapabilities": {
+                  checkRpcRate(peer, "setReceiveCapabilities", 10);
                   if (!hasRtpCodecs(b.rtpCapabilities)) throw new AuthError("invalid_request", "Missing rtpCapabilities");
                   peer.codecNegotiation = true; peer.receiveVideoCodecs = supportedVideoCodecs(peer.shard.router.rtpCapabilities, b.rtpCapabilities);
                   reconcileRoomCodecs(room); return { roomVideoCodecs: [...room.videoCodecs] };
                 }
                 case "setReceiverDemand": {
+                  checkRpcRate(peer, "setReceiverDemand", 30);
                   requireAction("subscribe");
                   type RequestedLayer=ReturnType<ReceiverDemand['requests']> extends Iterable<infer T>?T:never;
                   const previousVideo=new Map<string,RequestedLayer>();
@@ -1919,6 +2070,7 @@ export async function start(
                   return {};
                 }
                 case "requestKeyFrame": {
+                  checkRpcRate(peer, "requestKeyFrame", 20);
                   requireAction("subscribe");
                   const c=peer.consumers.get(b.consumerId);
                   if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
@@ -1928,6 +2080,8 @@ export async function start(
                 }
                 case "mediaEvidence": {
                   const healthOnly=b.detail==='health';
+                  checkRpcRate(peer, healthOnly ? "mediaEvidence:health" : "mediaEvidence:full", healthOnly ? 15 : 5);
+                  const fullEvidence = options.testFaults || process.env.FLOCK_MEDIA_EVIDENCE_FULL === '1';
                   const producerTasks:Promise<MediaEvidenceReply['producers'][number]>[]=[];
                   const pushProducer=(p:Peer,producer:mediasoup.types.Producer)=>{
                     const isSelected=selected(room!,peer!,producer.id,producer.kind);
@@ -1940,7 +2094,7 @@ export async function start(
                   const consumerTasks:Promise<MediaEvidenceConsumer>[]=[];
                   for(const c of peer.consumers.values()){
                     if(consumerTasks.length>=128)break;
-                    consumerTasks.push((async()=>{const entry:MediaEvidenceConsumer={id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused};if(!healthOnly)entry.stats=await statsCache.readUncached(c);return entry;})());
+                    consumerTasks.push((async()=>{const entry:MediaEvidenceConsumer={id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused};if(!healthOnly)entry.stats=fullEvidence?await statsCache.readUncached(c):await statsCache.read(c,true);return entry;})());
                   }
                   const evidence:MediaEvidenceReply={
                     observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,
@@ -1949,7 +2103,7 @@ export async function start(
                     consumers:await Promise.all(consumerTasks),
                     transports:Array.from(peer.transports.values(),t=>({id:t.transport.id,direction:t.direction,ice:t.transport.iceState,dtls:t.transport.dtlsState})),
                   };
-                  if(!healthOnly){
+                  if(!healthOnly&&fullEvidence){
                     evidence.workers=await workerObservations();evidence.udp=evidence.workers[0]?.udp??null;
                   }
                   return evidence;
@@ -2006,6 +2160,7 @@ export async function start(
                 }
                 case "pauseProducer":
                 case "resumeProducer": {
+                  checkRpcRate(peer, "toggleProducer", 30);
                   if (typeof b.producerId !== "string" || !b.producerId.length) throw new AuthError("invalid_request", "Missing producerId");
                   const p = peer.producers.get(b.producerId);
                   if (!p || p.closed) throw new AuthError("scope_mismatch", "Unknown producer");
@@ -2053,7 +2208,7 @@ export async function start(
             if (method === "renew" && peer) connectionLog("authority_renewal_failed", peer, e instanceof AuthError ? e.code : "internal_error");
             const errorPayload = {
               code: e instanceof AuthError ? e.code : "invalid_request",
-              message: errorMessage(e),
+              message: e instanceof AuthError ? e.message : "Invalid request",
             };
             send(ws, {
               id,

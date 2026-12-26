@@ -31,12 +31,15 @@ export function etagMatches(header: string | string[] | undefined, etag: string)
 }
 
 async function readJson(req: IncomingMessage, limit: number) {
-  let body = '';
+  const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    body += chunk;
-    if (body.length > limit) throw new AuthError('invalid_request', 'Body too large');
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    total += buf.byteLength;
+    if (total > limit) throw new AuthError('invalid_request', 'Body too large');
+    chunks.push(buf);
   }
-  return JSON.parse(body);
+  return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
 }
 
 const SAFE_RECORDING_HEX = /^[a-f0-9]{16,64}$/;

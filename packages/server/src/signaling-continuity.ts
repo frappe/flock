@@ -152,6 +152,11 @@ export class SignalingContinuity {
     }
   }
 
+  clearReplies(): void {
+    this.replies.clear();
+    this.replyBytes = 0;
+  }
+
   get cachedReplyBytes(): number {
     return this.replyBytes;
   }

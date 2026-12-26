@@ -22,7 +22,7 @@ type Track={
 };
 type Stream={
  track:Track;id:number;abort:AbortController;tap?:RtpTap;usage?:Usage;
- ready:boolean;received:boolean;total:number;hints?:string;
+ ready:boolean;received:boolean;total:number;startedAt:number;hints?:string;
 };
 type Channel={socket:WebSocket;attempt:string;until:number;streams:Map<Track,Stream>;byId:Map<number,Stream>;next:number;eventAt:number;events:number;timer?:NodeJS.Timeout};
 
@@ -200,7 +200,7 @@ class LiveSpeechRun {
  }
  private add(channel:Channel,track:Track){
   if(!this.live(channel)||!track.authorized()||channel.streams.has(track))return;
-  const stream:Stream={track,id:++channel.next,abort:new AbortController(),ready:false,received:false,total:0};
+  const stream:Stream={track,id:++channel.next,abort:new AbortController(),ready:false,received:false,total:0,startedAt:performance.now()};
   channel.streams.set(track,stream);
   channel.byId.set(stream.id,stream);
   track.events.status('connecting');
@@ -255,6 +255,8 @@ class LiveSpeechRun {
    case 'samples': {
     const delta=event.total-stream.total;
     if(!stream.received||!Number.isSafeInteger(event.total)||delta<=0||delta>24000)return;
+    const maxSamples=Math.ceil(((now-stream.startedAt)/1000+12)*24000);
+    if(event.total>maxSamples)return;
     if(!stream.usage?.ready()){this.detach(channel,'overloaded');return;}
     stream.total=event.total;
     stream.usage.samples(delta);
