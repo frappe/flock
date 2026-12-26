@@ -14,8 +14,9 @@ Measured with VP8 in Chromium, sending a 720p clip that resembles a webcam betwe
 | 360p bitrate | 475 kbit/s | 490 kbit/s |
 | Encoding time for each second of 360p and 720p | 359 ms | 574 ms |
 
-- **Bandwidth barely changes**, because both streams were already close to their bitrate caps. The same data covers twice the frames, so each frame is compressed a little more. On a slow uplink that loss would be larger, and we did not measure it.
-- **The cost is about 60% more encoding work for the sender.** We add no fallback of our own for slow laptops, and we did not test one.
+- **Bandwidth barely changes**, because both streams were already close to their bitrate caps. The same data covers twice the frames, so each frame gets about half the bits. We did not measure picture quality, or how this behaves on a slow uplink.
+- **The sender spends about 60% more time encoding 360p and 720p.** That is not total CPU, which we did not measure. We add no fallback of our own for slow devices, and we did not test one.
+- **It applies beyond Chromium.** Firefox sends VP8 and Safari sends H.264 in every room, so they get the same limits. We did not test either, or phones.
 - **30 everywhere** was rejected because it spends that work on thumbnails, where 15 is enough.
 - **30 only at 720p** was rejected because the 360p tiles in a gallery would stay choppy.
 
