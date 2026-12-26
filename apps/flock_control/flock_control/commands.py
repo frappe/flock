@@ -18,10 +18,13 @@ def run_process(name):
 
 
 @flock.command('node')
-@click.argument('action', type=click.Choice(['list', 'secret', 'drain', 'activate', 'retire']))
+@click.argument('action', type=click.Choice(['list', 'secret', 'configure', 'drain', 'activate', 'retire']))
 @click.argument('name', required=False)
-def node(action, name):
-    """List Media Nodes, or give one a secret or a status."""
+@click.option('--signaling-url', default=None)
+@click.option('--recording-url', default=None)
+@click.option('--max-workers', type=int, default=None)
+def node(action, name, signaling_url, recording_url, max_workers):
+    """List Media Nodes, or give one a secret, configuration, or status."""
     import frappe
 
     from flock_control import pilot
@@ -33,7 +36,13 @@ def node(action, name):
         if action == 'list':
             result = nodes.listing()
         elif action == 'secret':
-            result = node_access.issue_secret(name)
+            result = node_access.issue_secret(
+                name, signaling_url=signaling_url, recording_url=recording_url, max_workers=max_workers
+            )
+        elif action == 'configure':
+            result = nodes.configure(
+                name, signaling_url=signaling_url, recording_url=recording_url, max_workers=max_workers
+            )
         else:
             result = nodes.set_status(name, {'drain': 'Draining', 'activate': 'Active', 'retire': 'Retired'}[action])
         frappe.db.commit()

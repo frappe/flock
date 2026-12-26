@@ -1,5 +1,7 @@
 import {randomUUID} from 'node:crypto';
+import {lookup} from 'node:dns/promises';
 import {access,mkdir,readFile,rm} from 'node:fs/promises';
+import {isIP} from 'node:net';
 import {join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
@@ -36,6 +38,49 @@ function captureDirectory(base:string,captureId:string):string{
  const rel=relative(base,target);
  if(!rel||rel.startsWith('..')||rel.includes('/')||rel.includes('\\'))throw Error('recording_invalid_capture');
  return target;
+}
+
+function isBlockedGatewayIp(raw:string):boolean{
+ const ip=raw.toLowerCase().replace(/^\[|\]$/g,'').split('%')[0];
+ const family=isIP(ip);
+ if(!family)return true;
+ if(family===4){
+  const parts=ip.split('.').map(Number);
+  const [a,b]=parts;
+  return a===0||a===10||a===127||(a===100&&b>=64&&b<=127)||(a===169&&b===254)
+   ||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===198&&(b===18||b===19))||a>=224;
+ }
+ if(ip==='::'||ip==='::1'||ip==='fd00:ec2::254')return true;
+ if(ip.startsWith('::ffff:')){
+  const mapped=ip.slice(7);
+  if(isIP(mapped)===4)return isBlockedGatewayIp(mapped);
+  const hex=mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if(hex){
+   const hi=parseInt(hex[1],16),lo=parseInt(hex[2],16);
+   return isBlockedGatewayIp(`${hi>>8}.${hi&255}.${lo>>8}.${lo&255}`);
+  }
+  return true;
+ }
+ const head=parseInt(ip.split(':')[0]||'0',16);
+ return (head&0xfe00)===0xfc00||(head&0xffc0)===0xfe80||(head&0xff00)===0xff00;
+}
+
+async function assertSafeGatewayAddress(url:URL):Promise<void>{
+ if(url.protocol!=='wss:')return;
+ const host=url.hostname.replace(/^\[|\]$/g,'').replace(/\.$/,'');
+ const allowPrivate=process.env.FLOCK_RECORDING_ALLOW_PRIVATE==='1';
+ if(isIP(host)){
+  if((!allowPrivate&&isBlockedGatewayIp(host))||host.toLowerCase()==='fd00:ec2::254'||host==='169.254.169.254')
+   throw Error('recording_gateway');
+  return;
+ }
+ const resolved=await lookup(host,{all:true,verbatim:true});
+ if(!resolved.length)throw Error('recording_gateway');
+ for(const entry of resolved){
+  const addr=entry.address.toLowerCase();
+  if(addr==='169.254.169.254'||addr==='fd00:ec2::254'||(!allowPrivate&&isBlockedGatewayIp(addr)))
+   throw Error('recording_gateway');
+ }
 }
 
 function validateGatewayUrl(raw:string):URL{
@@ -76,8 +121,9 @@ async function call<T>(action:string,payload:ControlPayload={}):Promise<T>{
  return await response.json();
 }
 
-function connect(job:Job){
+async function connect(job:Job){
  const url=validateGatewayUrl(job.url);
+ await assertSafeGatewayAddress(url);
  const ws=new WebSocket(url,{
   headers:{'X-Flock-Recorder-Run':job.run,'X-Flock-Recorder-Attempt':job.attempt,'X-Flock-Recorder-Credential':job.credential},
   handshakeTimeout:2000,maxPayload:256*1024,
@@ -116,8 +162,8 @@ function connect(job:Job){
 
 async function renderer(job:Job,segments:Segments){
  if(!browser.isConnected())browser=await chromium.launch(browserOptions);
+ const connection=await connect(job);
  const context=await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:'block'});
- const connection=connect(job);
  const linked=once(connection.ws,'open');
  void linked.catch(()=>{});
  try{

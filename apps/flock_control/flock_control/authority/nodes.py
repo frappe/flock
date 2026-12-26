@@ -13,6 +13,14 @@ from .operations import ControlError
 HEARTBEAT_TIMEOUT = timedelta(seconds=15)
 STATUSES = ('Active', 'Draining', 'Retired')
 MAX_WORKERS = 256
+DEFAULT_MAX_WORKERS = 32
+
+
+def max_workers_cap():
+    raw = os.environ.get('FLOCK_MAX_NODE_WORKERS', '').strip()
+    if raw.isdigit():
+        return max(1, min(MAX_WORKERS, int(raw)))
+    return DEFAULT_MAX_WORKERS
 
 
 def placement_enabled():
@@ -82,7 +90,14 @@ def _authoritative_participants(node_names):
         where i.status in ('intended', 'active') and i.expires_at > %s
           and a.node_id in %s and a.status != 'retired'
         group by a.node_id""", (now, tuple(node_names)))
-    return {node_id: int(count) for node_id, count in rows}
+    counts = {node_id: int(count) for node_id, count in rows}
+    sessions_rows = frappe.db.sql("""select node, count(*)
+        from `tabSession`
+        where status='active' and node in %s
+        group by node""", (tuple(node_names),))
+    for node_id, count in sessions_rows:
+        counts[node_id] = max(counts.get(node_id, 0), int(count))
+    return counts
 
 
 def place(project, session):
@@ -97,19 +112,23 @@ def place(project, session):
     if running:
         if running[0].node_id != current:
             frappe.db.set_value('Session', session, 'node', running[0].node_id)
-        signaling_url = frappe.db.get_value('Media Node', running[0].node_id, 'signaling_url')
-        if not signaling_url:
+        holder = frappe.db.get_value('Media Node', running[0].node_id, ['signaling_url', 'status'], as_dict=True)
+        if not holder or not holder.signaling_url or holder.status == 'Retired':
             raise ControlError('media_capacity')
-        return signaling_url
+        return holder.signaling_url
     available = frappe.get_all('Media Node',
         filters=dict(status='Active', heartbeat_at=['>', _now() - HEARTBEAT_TIMEOUT], workers=['>', 0]),
-        fields=['name', 'signaling_url', 'participants', 'workers'], limit_page_length=0)
+        fields=['name', 'signaling_url', 'participants', 'workers', 'max_workers'], limit_page_length=0)
     if not available:
         raise ControlError('media_capacity')
     selected = next((n for n in available if n.name == current), None)
     if selected is None:
         actual = _authoritative_participants([n.name for n in available])
-        selected = min(available, key=lambda n: (max(actual.get(n.name, 0), n.participants) / min(n.workers, MAX_WORKERS), random.random()))
+        cap = max_workers_cap()
+        selected = min(available, key=lambda n: (
+            max(actual.get(n.name, 0), n.participants) / max(1, min(n.workers, n.max_workers or cap)),
+            random.random(),
+        ))
         frappe.db.set_value('Session', session, 'node', selected.name)
     return selected.signaling_url
 
@@ -150,9 +169,28 @@ def set_status(node, status):
     return dict(node=node, status=status)
 
 
+def configure(node, *, signaling_url=None, recording_url=None, max_workers=None):
+    name = node_name(node)
+    if not frappe.db.exists('Media Node', name):
+        raise ControlError('not_found')
+    values = {}
+    if signaling_url is not None:
+        values['signaling_url'] = '' if signaling_url == '' else _signaling_url(signaling_url)
+    if recording_url is not None:
+        values['recording_url'] = '' if recording_url == '' else _signaling_url(recording_url)
+    if max_workers is not None:
+        values['max_workers'] = _count(max_workers, MAX_WORKERS)
+    if not values:
+        raise ControlError('invalid_request')
+    frappe.db.set_value('Media Node', name, values)
+    row = frappe.db.get_value('Media Node', name, ['signaling_url', 'recording_url', 'max_workers', 'status'], as_dict=True)
+    return dict(node=name, status=row.status, signaling_url=row.signaling_url or '',
+                recording_url=row.recording_url or '', max_workers=int(row.max_workers or 0))
+
+
 def listing():
     rows = frappe.get_all('Media Node', order_by='name', limit_page_length=0,
-        fields=['name', 'status', 'signaling_url', 'participants', 'workers', 'release', 'heartbeat_at', 'secret_hash'])
+        fields=['name', 'status', 'signaling_url', 'recording_url', 'participants', 'workers', 'max_workers', 'release', 'heartbeat_at', 'secret_hash'])
     live = dict(frappe.db.sql("""select a.node_id, count(distinct a.session) from `tabExecution Assignment` a
         where a.status != 'retired' and a.lease_expires_at > %s group by a.node_id""", _now()))
     return [dict(row, own_secret=bool(row.pop('secret_hash')), heartbeat_at=str(row.heartbeat_at or ''),

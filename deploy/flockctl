@@ -21,7 +21,10 @@ Usage: flockctl <command>
   project describe <label>     show a project
   project rotate <label>       replace a project's secret
   node list                    show media nodes and the sessions running on each
-  node secret <name>           give a media node its own secret, replacing any earlier one
+  node secret <name> [--signaling-url URL] [--recording-url URL] [--max-workers N]
+                               give a media node its own secret, replacing any earlier one
+  node configure <name> [--signaling-url URL] [--recording-url URL] [--max-workers N]
+                               update or clear a media node's pinned URLs or worker cap
   node drain|activate|retire <name>
                                stop or resume giving a media node new sessions
   migrate                      apply control database migrations
@@ -506,9 +509,38 @@ case "${1:-}" in
   node)
     case "${2:-}" in
       list) cli_args=(execute flock_control.authority.nodes.listing) ;;
-      secret)
-        [[ "${3:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
-        cli_args=(execute flock_control.authority.node_access.issue_secret --kwargs "{\"node\":\"$3\"}")
+      secret|configure)
+        node_action=$2
+        node_target=${3:-}
+        [[ "$node_target" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
+        shift 3
+        node_kwargs=$(python3 -I - "$node_target" "$@" <<'PY'
+import json, sys
+kwargs = {'node': sys.argv[1]}
+args = sys.argv[2:]
+i = 0
+while i < len(args):
+    flag = args[i]
+    if i + 1 >= len(args):
+        raise SystemExit(2)
+    val = args[i + 1]
+    if flag == '--signaling-url':
+        kwargs['signaling_url'] = val
+    elif flag == '--recording-url':
+        kwargs['recording_url'] = val
+    elif flag == '--max-workers':
+        kwargs['max_workers'] = int(val)
+    else:
+        raise SystemExit(2)
+    i += 2
+print(json.dumps(kwargs))
+PY
+        ) || usage
+        if [[ "$node_action" == secret ]]; then
+          cli_args=(execute flock_control.authority.node_access.issue_secret --kwargs "$node_kwargs")
+        else
+          cli_args=(execute flock_control.authority.nodes.configure --kwargs "$node_kwargs")
+        fi
         ;;
       drain|activate|retire)
         [[ "${3:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage

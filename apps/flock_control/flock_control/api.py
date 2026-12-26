@@ -195,7 +195,7 @@ def _fleet_secret(force=False):
     else:
         secret = Path(path).read_text().strip()
         _FLEET_SECRET_CACHE.update(key=key, value=secret)
-    if len(secret) < 8:
+    if len(secret) < 32:
         raise ControlError('invalid_fleet_credentials')
     return secret
 

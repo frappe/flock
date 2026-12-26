@@ -36,7 +36,7 @@ def test_operator_endpoint_refuses_fleet_and_records_authenticated_identity(tmp_
     import hashlib
     from flock_control.api import application
     token='jbop_test-only-operator-credential'
-    (tmp_path/'fleet-secret').write_text('test-only-fleet')
+    (tmp_path/'fleet-secret').write_text('test-only-fleet-' + '0' * 20)
     (tmp_path/'metering-operators.json').write_text(json.dumps({'reviewer':hashlib.sha256(token.encode()).hexdigest()}))
     monkeypatch.setenv('FLOCK_DATA_DIR',str(tmp_path))
     b=invalid(); frappe.db.commit()
@@ -102,7 +102,7 @@ def test_full_spool_recovery_uses_real_committed_control_receipt(tmp_path,monkey
     from wsgiref.simple_server import make_server
     from flock_control.api import application
     token='jbop_full-spool-test'
-    (tmp_path/'fleet-secret').write_text('test-fleet')
+    (tmp_path/'fleet-secret').write_text('test-fleet-' + '0' * 24)
     (tmp_path/'metering-operators.json').write_text(json.dumps({'test-operator':hashlib.sha256(token.encode()).hexdigest()}))
     monkeypatch.setenv('FLOCK_DATA_DIR',str(tmp_path))
     b=invalid();frappe.db.commit()
@@ -117,7 +117,7 @@ const b=JSON.parse(process.env.CHECKPOINT),url=process.env.TEST_CONTROL;
 let spool=new Spool(process.env.TEST_SPOOL,1);spool.append(b);spool.close();
 spool=new Spool(process.env.TEST_SPOOL,1);spool.recover();
 const call=async(path,body,token)=>{const r=await fetch(url+path,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Flock-Protocol':'1'},body:JSON.stringify(body)});const v=await r.json();if(!r.ok)throw Error(v.code);return v;};
-const send=b=>call('/internal/v1/usage-checkpoint',b,'test-fleet');
+const send=b=>call('/internal/v1/usage-checkpoint',b,'test-fleet-000000000000000000000000');
 await assert.rejects(spool.flush(send),/ambiguous_window/);
 const pending=[];await assert.rejects(spool.flush(async b=>{pending.push(b);return send(b);}),/ambiguous_window/);
 const receipt=await call('/operator/v1/usage-quarantine',{checkpoint:JSON.stringify(pending[0]),reason:'Reviewed invalid historic window'},'jbop_full-spool-test');

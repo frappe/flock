@@ -1,6 +1,7 @@
 """What a Media Node may ask for with its own secret: only what its own Sessions need."""
 import hashlib
 import json
+import os
 import re
 import secrets
 
@@ -17,15 +18,30 @@ def _hash(secret):
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def issue_secret(node):
+def issue_secret(node, *, signaling_url=None, recording_url=None, max_workers=None):
     """Register the node if it is new, and replace its secret. The secret is shown once."""
+    name = nodes.node_name(node)
+    if frappe.db.get_value('Media Node', name, 'status') == 'Retired':
+        raise ControlError('node_retired')
+    validated_url = nodes._signaling_url(signaling_url) if signaling_url is not None else None
+    validated_rec = nodes._signaling_url(recording_url) if recording_url is not None else None
+    validated_workers = nodes._count(max_workers, nodes.MAX_WORKERS) if max_workers is not None else None
     secret = PREFIX + secrets.token_hex(32)
     frappe.db.sql("""insert into `tabMedia Node`
-        (name, creation, modified, owner, modified_by, docstatus, idx, status, signaling_url, secret_hash)
-        values (%s, NOW(6), NOW(6), 'Administrator', 'Administrator', 0, 0, 'Pending', '', %s)
+        (name, creation, modified, owner, modified_by, docstatus, idx, status, signaling_url, recording_url, max_workers, secret_hash)
+        values (%s, NOW(6), NOW(6), 'Administrator', 'Administrator', 0, 0, 'Pending', %s, %s, %s, %s)
         on duplicate key update modified=NOW(6), secret_hash=values(secret_hash)""",
-        (nodes.node_name(node), _hash(secret)))
-    return dict(node=node, secret=secret)
+        (name, validated_url or '', validated_rec or '', validated_workers or 0, _hash(secret)))
+    updates = {}
+    if validated_url is not None:
+        updates['signaling_url'] = validated_url
+    if validated_rec is not None:
+        updates['recording_url'] = validated_rec
+    if validated_workers is not None:
+        updates['max_workers'] = validated_workers
+    if updates:
+        frappe.db.set_value('Media Node', name, updates)
+    return dict(node=name, secret=secret)
 
 
 def authenticate(secret):
@@ -176,8 +192,11 @@ def _transcription_start(node, b):
     _scoped_session(node, b)
     outputs = b.get('outputs')
     if isinstance(outputs, dict) and outputs.get('video') is True:
-        registered = frappe.db.get_value('Media Node', node, 'signaling_url')
-        if not registered or b.get('recording_url') != registered:
+        row = frappe.db.get_value('Media Node', node, ['signaling_url', 'recording_url'], as_dict=True)
+        allowed = {url for url in (row.signaling_url if row else '', row.recording_url if row else '') if url}
+        extra = os.environ.get('FLOCK_ALLOWED_RECORDING_URLS', '')
+        allowed.update(item.strip() for item in extra.split(',') if item.strip())
+        if not allowed or b.get('recording_url') not in allowed:
             raise ControlError('invalid_recording_gateway')
         if not isinstance(b.get('connection'), str) or not isinstance(b.get('generation'), str):
             raise ControlError('scope_mismatch')
@@ -260,6 +279,8 @@ def confirm(node, action, b):
     """Repeat the check on the state the handler used, before its work is committed.
 
     A Session can move between the first check and the handler taking the Room lock."""
+    if frappe.db.get_value('Media Node', node, 'status') == 'Retired':
+        raise ControlError('invalid_node_credentials')
     check = _CHECKS[action]
     if check is _polled:
         pairs = {(row['project'], row['session']) for row in b['sessions']}

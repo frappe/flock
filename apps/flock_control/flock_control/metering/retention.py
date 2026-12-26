@@ -93,11 +93,31 @@ def expire_outbox(project, topic, *, limit):
     return _expire_outbox(topic, limit, None, project=project)[0]
 
 
-def _expire_grant_operations(limit, cutoff):
+def _is_legacy_grant_result(raw):
+    try:
+        parsed = json.loads(raw or '')
+    except ValueError:
+        return False
+    return (isinstance(parsed, dict)
+            and ('encrypted_token' in parsed or 'token' in parsed)
+            and isinstance(parsed.get('session'), str)
+            and parsed.get('protocol') == 1)
+
+
+def _expire_grant_operations(limit, cutoff, legacy_after=''):
     rows = frappe.db.sql("""SELECT name FROM `tabOperation`
-        WHERE creation <= %s AND (result LIKE '%%"encrypted_token"%%' OR result LIKE '%%"token"%%')
+        WHERE operation_kind='issue_grant' AND creation <= %s
         ORDER BY creation, name LIMIT %s""", (cutoff, limit), as_dict=True)
-    return _delete_names('Operation', [row.name for row in rows])
+    deleted = _delete_names('Operation', [row.name for row in rows])
+    if len(rows) == limit:
+        return deleted, legacy_after, True
+    legacy = frappe.db.sql("""SELECT name, result FROM `tabOperation`
+        WHERE (operation_kind IS NULL OR operation_kind='') AND creation <= %s AND name > %s
+        ORDER BY name LIMIT %s""", (cutoff, legacy_after, min(limit, 500)), as_dict=True)
+    to_delete = [row.name for row in legacy if _is_legacy_grant_result(row.result)]
+    deleted += _delete_names('Operation', to_delete)
+    next_after = legacy[-1].name if legacy else legacy_after
+    return deleted, next_after, len(legacy) == min(limit, 500)
 
 
 def run(*, batch_size=2000, seconds=30, created_before=None):
@@ -134,13 +154,17 @@ def run(*, batch_size=2000, seconds=30, created_before=None):
                 else:
                     return counts
         grant_cutoff = min(filter(None, (cutoff, notice_cutoff)))
-        while monotonic() < deadline:
-            deleted_grants = _expire_grant_operations(batch_size, grant_cutoff)
-            frappe.db.commit()
-            counts['grant_operations'] += deleted_grants
-            if deleted_grants < batch_size:
-                break
-        else:
+        legacy_after = ''
+        try:
+            while monotonic() < deadline:
+                deleted_grants, legacy_after, more = _expire_grant_operations(batch_size, grant_cutoff, legacy_after)
+                frappe.db.commit()
+                counts['grant_operations'] += deleted_grants
+                if not more:
+                    break
+        except Exception:
+            frappe.db.rollback()
+        if monotonic() >= deadline:
             return counts
         counts['archived_evidence'] = finalized_retention.sweep(deadline=deadline, limit=min(batch_size, 250))
         return counts

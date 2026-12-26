@@ -19,6 +19,11 @@
       "reqd": 1
     },
     {
+      "fieldname": "operation_kind",
+      "label": "Operation Kind",
+      "fieldtype": "Data"
+    },
+    {
       "fieldname": "request_digest",
       "label": "Request Digest",
       "fieldtype": "Data",

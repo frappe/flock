@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 from contextlib import suppress
 from datetime import datetime, UTC
@@ -129,9 +130,22 @@ def admit(row, source, body, now):
                 or '@' in url.netloc or url.username or url.password or url.query or url.fragment):
             raise ValueError()
         if url.scheme == 'wss':
-            ip = webhooks._parse_ip_literal(url.hostname.rstrip('.').lower())
-            if ip is not None and (webhooks._is_always_blocked(ip) or not ip.is_global):
-                raise ValueError()
+            host = url.hostname.rstrip('.').lower()
+            ip = webhooks._parse_ip_literal(host)
+            if ip is not None:
+                if webhooks._is_always_blocked(ip) or not ip.is_global:
+                    raise ValueError()
+            else:
+                try:
+                    resolved = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+                except OSError:
+                    if os.environ.get('FLOCK_RECORDING_BLOCK_PRIVATE') == '1':
+                        raise ValueError() from None
+                    resolved = []
+                for entry in resolved:
+                    addr = webhooks._parse_ip_literal(entry[4][0])
+                    if addr is not None and (webhooks._is_always_blocked(addr) or not addr.is_global):
+                        raise ValueError()
     except (TypeError, ValueError, AttributeError) as exc:
         raise ControlError('invalid_recording_gateway') from exc
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]

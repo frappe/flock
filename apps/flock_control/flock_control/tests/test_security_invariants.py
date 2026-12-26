@@ -14,7 +14,7 @@ from flock_control.benchmark_cleanup import delete_project_rows
 from flock_control.processing import recording, transcription as capture
 from .test_join_concurrency import connect
 
-FLEET, PROVISIONER = 'security-invariants-fleet', 'flpv_security-invariants'
+FLEET, PROVISIONER = 'security-invariants-fleet-' + '0' * 16, 'flpv_security-invariants'
 
 
 def run(fn):
@@ -282,24 +282,59 @@ def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
             project=a['project'], connection=adm['connection'], execution_generation='g1', source_id='s-rec', boot_id='b1',
             leg_type='recording', sequence='1', cumulative='100', window_start='2026-12-26 00:00:00', window_end='2026-12-26 00:00:01')]), fleet=owner_s)[1]['code'] == 'scope_mismatch'
 
+        from datetime import UTC, datetime, timedelta
+        now_utc = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+        ts = str(now_utc)
+        caption_batch = [dict(
+            project=a['project'], connection=adm['connection'], execution_generation='g1',
+            source_id=f'cap-{i}', boot_id='b1', leg_type='caption', sequence='1',
+            cumulative='48000', window_start=ts, window_end=ts) for i in range(12)]
+        cap_res = call('usage-checkpoints', dict(checkpoints=caption_batch), fleet=owner_s)[1]
+        assert cap_res.get('error', {}).get('code') == 'invalid_counter'
+        assert len(cap_res['results']) < len(caption_batch)
+        octet_res = call('usage-checkpoints', dict(checkpoints=[dict(
+            project=a['project'], connection=adm['connection'], execution_generation='g1',
+            source_id='oct-bomb', boot_id='b1', leg_type='direct', sequence='1',
+            cumulative=str(2**60), window_start=ts, window_end=ts)]), fleet=owner_s)[1]
+        assert octet_res.get('error', {}).get('code') == 'invalid_counter'
+
+        run(lambda: nodes.configure(owner, recording_url='wss://rec.example.invalid/signal'))
+        assert call('transcription-start', dict(
+            run=uuid.uuid4().hex, gateway=uuid.uuid4().hex, project=a['project'], room=room, session=issued['session'],
+            outputs=dict(video=True, transcription=False), recording_url='wss://rec.example.invalid/signal',
+            connection=adm['connection'], generation='g1', title='t'), fleet=owner_s)[0] == 200
+
         run(lambda: frappe.db.set_value('Project', b['project'], dict(max_room_participants=1, max_concurrent_connections=1, max_turn_allocations=1)))
         rb = 'w2b-' + uuid.uuid4().hex[:8]
-        gb1 = grant(call, b, rb, 'u1')[1]
+        gb1 = grant(call, b, rb, 'u1', endpoint='ep1')[1]
         b_owner, b_s = (n1, s1) if 'n1.invalid' in gb1['signaling_url'] else (n2, s2)
         assert call('lease', dict(project=b['project'], session=gb1['session'], generation='gb1', node_id=b_owner, worker_id='1', shard_id='0', cohort_id='gb1', execution_protocol=2), fleet=b_s)[0] == 200
         assert call('admit', dict(token=gb1['token'], project=b['project'], room=rb, protocol=1, generation='gb1', operation_id='ob1'), fleet=b_s)[0] == 200
-        gb2 = grant(call, b, rb, 'u1')[1]
-        assert call('admit', dict(token=gb2['token'], project=b['project'], room=rb, protocol=1, generation='gb1', operation_id='ob2'), fleet=b_s)[0] == 429
+        gb_takeover = grant(call, b, rb, 'u1', endpoint='ep1')[1]
+        assert call('admit', dict(token=gb_takeover['token'], project=b['project'], room=rb, protocol=1, generation='gb1', operation_id='ob-take'), fleet=b_s)[0] == 200
+        assert run(lambda: frappe.db.count('Connection Intent', {'project': b['project'], 'status': 'active'})) == 1
+        gb_other_ep = grant(call, b, rb, 'u1', endpoint='ep2')[1]
+        assert call('admit', dict(token=gb_other_ep['token'], project=b['project'], room=rb, protocol=1, generation='gb1', operation_id='ob2'), fleet=b_s)[0] == 429
+
+        from flock_control.metering import retention
+        token_room = 'token'
+        assert session(call, b, token_room, 'op-token-room')[0] == 200
+        old_time = datetime.now() - timedelta(days=2)
+        run(lambda: frappe.db.sql('update `tabOperation` set creation=%s where project=%s', (old_time, b['project'])))
+        run(lambda: retention._expire_grant_operations(100, datetime.now() - timedelta(days=1)))
+        assert run(lambda: frappe.db.exists('Operation', frappe.db.get_value('Operation', {'project': b['project'], 'operation_id': 'op-token-room'}, 'name')))
 
         run(lambda: nodes.set_status(owner, 'Retired'))
+        with pytest.raises(Exception, match='node_retired'):
+            run(lambda: node_access.issue_secret(owner))
         owner_url = 'wss://n1.invalid/signal' if owner == n1 else 'wss://n2.invalid/signal'
         other_url = 'wss://n2.invalid/signal' if owner == n1 else 'wss://n1.invalid/signal'
         assert call('node-heartbeat', dict(node=owner, signaling_url=owner_url, participants=0, workers=1, release='r'), fleet=owner_s)[1]['code'] == 'invalid_node_credentials'
         assert call('lease', dict(project=a['project'], session=issued['session'], generation='g1', node_id=owner, worker_id='1', shard_id='0', cohort_id='g1', execution_protocol=2), fleet=owner_s)[1]['code'] == 'invalid_node_credentials'
         assert call('node-heartbeat', dict(node=other, signaling_url=other_url, participants=0, workers=1, release='r'), fleet=other_s)[0] == 200
 
-        (tmp_path / 'fleet-secret').write_text('')
-        assert call('health', {}, fleet='')[1]['code'] == 'invalid_fleet_credentials'
+        (tmp_path / 'fleet-secret').write_text('short-secret')
+        assert call('health', {}, fleet='short-secret')[1]['code'] == 'invalid_fleet_credentials'
     finally:
         run(lambda: (
             frappe.db.sql('delete from `tabMedia Node` where name in %s', ((n1, n2),)),
