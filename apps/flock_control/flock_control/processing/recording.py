@@ -1,6 +1,5 @@
 """Recording admission, attempt fencing, and durable application handoff."""
 
-import hmac
 import json
 import os
 import re
@@ -8,7 +7,6 @@ import shutil
 import socket
 import stat
 from contextlib import suppress
-from datetime import datetime, UTC
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -208,10 +206,8 @@ def _outcome(run, output, row, now, state, artifact=None):
         gaps=artifact['gaps'] if artifact else []), event_id=digest([row.id, 'recording_completed']),
                   stream_key='recording')
     if artifact and output.connection:
-        at = datetime.fromtimestamp(row.started / 1000, UTC).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-        payload = dict(project=row.project, connection=output.connection, execution_generation=output.generation,
-                       source_id='recording-' + run.id, boot_id=row.id, leg_type='recording',
-                       cumulative=str(artifact['duration_ms']), window_start=at, window_end=at)
+        payload = runs._usage_payload(row.project, output.connection, output.generation,
+                                      'recording-' + run.id, row.id, 'recording', artifact['duration_ms'], row.started)
         frappe.db.sql('insert into jb_recording_usage values (%s,%s,%s)', (run.id, json.dumps(payload), _realm()))
 
 
@@ -256,8 +252,7 @@ def _worker(action, body, now):
         raise ControlError('processing_fenced')
     row = capture._capture(output.capture)
     if action == 'finish' and output.outcome and run.attempt == body.get('attempt'):
-        credential = runs._value(body, 'credential', r'[a-f0-9]{64}')
-        if hmac.compare_digest(runs._attempt(run).credential_hash, runs._hash(credential)):
+        if runs._verify_credential(runs._attempt(run), body):
             return dict(state=output.outcome)
     runs._authorize(run, body, now, detached=True)
     if action == 'heartbeat':
@@ -448,10 +443,7 @@ def _maintain(now):
 
 
 def dispatch(action, body):
-    if action not in WORKER_ACTIONS | GATEWAY_ACTIONS or not isinstance(body, dict):
-        raise ControlError('invalid_processing_request')
-    if action in WORKER_ACTIONS and body.get('pool') != POOL:
-        raise ControlError('invalid_processor_credentials')
+    runs._validate_dispatch(action, body, POOL, WORKER_ACTIONS, GATEWAY_ACTIONS)
     now = runs.milliseconds()
     if action == 'status':
         row = capture._row('''select o.began,o.outcome from jb_recording o join jb_processing_run r on r.id=o.run
@@ -467,12 +459,8 @@ def dispatch(action, body):
     if action == 'usage':
         return [json.loads(value) for value, in frappe.db.sql('select payload from jb_recording_usage where realm=%s order by source limit 32', _realm())]
     if action == 'usage-ack':
-        sources = body.get('sources')
-        if not isinstance(sources, list) or len(sources) > 32:
-            raise ControlError('invalid_processing_request')
-        for source in sources:
-            key = runs._value({'source': source}, 'source', r'recording-[a-f0-9]{32}')
-            frappe.db.sql('delete from jb_recording_usage where source=%s and realm=%s', (key.removeprefix('recording-'), _realm()))
+        for key in runs._ack_usage_sources(body, 'recording'):
+            frappe.db.sql('delete from jb_recording_usage where source=%s and realm=%s', (key, _realm()))
         return dict(ok=True)
     if action in ('attach', 'verify'):
         run = runs._gateway_row({**body, 'pool': POOL})

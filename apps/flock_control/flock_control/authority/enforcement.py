@@ -9,7 +9,8 @@ from frappe.utils import get_datetime
 from .delivery import ENFORCEMENT_TOPICS, NOTICE_TOPICS
 from .operations import ControlError, default_session_id, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
-from . import sessions, endpoints, nodes
+from .webhooks import participant
+from . import sessions, endpoints, nodes, lobby
 
 def moderate(project, b):
     kind = b.get('kind')
@@ -49,7 +50,6 @@ def moderate(project, b):
             targets = [endpoint] if endpoint else frappe.get_all('Grant', filters=dict(project=project, session=session, subject=subject), pluck='endpoint', limit_page_length=0)
             for target in set(targets): endpoints.close(project, session, subject, target)
         if kind == 'remove_participant':
-            from . import lobby
             admission = lobby.load(project, room)
             admission['approved'] = [s for s in admission['approved'] if s != subject]
             lobby.save(project, room, admission)
@@ -58,19 +58,15 @@ def moderate(project, b):
         if endpoint: filters['endpoint'] = endpoint
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
-        from .webhooks import participant
-        from .lobby import finish_waiters
+        assignments = {}
+        unassigned = []
         for cid in connections:
             intent=frappe.get_doc('Connection Intent',cid,for_update=True)
             if intent.status=='active': participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')
             frappe.db.set_value('Connection Intent',cid,'status','revoked')
-        finish_waiters(project,room,subject=subject,session=session,endpoint=endpoint)
-        assignments = {}
-        unassigned = []
-        for cid in connections:
-            generation = frappe.db.get_value('Connection Intent',cid,'generation')
-            if generation: assignments.setdefault(generation,[]).append(cid)
+            if intent.generation: assignments.setdefault(intent.generation,[]).append(cid)
             elif kind not in ('close_endpoint','remove_participant'): unassigned.append(cid)
+        lobby.finish_waiters(project,room,subject=subject,session=session,endpoint=endpoint)
         return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=connections,assignments=assignments,unassigned=unassigned,**({'endpoint':endpoint} if endpoint else {}))
     if b.get('expected_resource_version') is None:
         return execute_fast(project,b['operation_id'],dict(kind=kind,payload=b),apply)
@@ -133,7 +129,6 @@ def activate(b):
     endpoints.require_open(row.project, row.session, row.subject, row.endpoint)
     allowed(row.project,grant['room'],row.subject)
     frappe.db.set_value('Connection Intent',row.name,dict(status='active',generation=b['generation']))
-    from .webhooks import participant
     participant(grant,'participant_joined')
     return dict(active=True)
 
@@ -224,37 +219,25 @@ def reconcile_candidates(b):
     now = datetime.now(UTC).replace(tzinfo=None)
     selected = b.get('sessions')
     if selected is not None and (not isinstance(selected,list) or len(selected)>1024): raise ControlError('invalid_request')
-    scopes=[dict(project=name(r.get('project')),session=name(r.get('session'))) for r in selected] if selected is not None else [{}]
-    rows=[]
-    if b.get('webhooks'):
+    if b.get('webhooks') or selected is None:
         Intent = frappe.qb.DocType('Connection Intent')
-        Webhook = frappe.qb.DocType('Webhook Subscription')
-        rows=(
-            frappe.qb.from_(Webhook)
-            .join(Intent)
-            .on(Intent.project == Webhook.project)
-            .select(Intent.name, Intent.project, Intent.session, Intent.grant)
-            .where((Webhook.url != '') & (Intent.status.isin(['intended', 'active'])) & (Intent.expires_at <= now))
+        cond = (Intent.status.isin(['intended', 'active'])) & (Intent.expires_at <= now)
+        if b.get('webhooks'):
+            Webhook = frappe.qb.DocType('Webhook Subscription')
+            query = frappe.qb.from_(Webhook).join(Intent).on(Intent.project == Webhook.project)
+            cond = (Webhook.url != '') & cond
+        else:
+            query = frappe.qb.from_(Intent)
+        rows = (
+            query.select(Intent.name, Intent.project, Intent.session, Intent.grant)
+            .where(cond)
             .orderby(Intent.expires_at, Intent.name)
             .limit(RECONCILE_BATCH_LIMIT)
             .run(as_dict=True)
         )
-        scopes=[]
-    if scopes:
-        if selected is None:
-            Intent = frappe.qb.DocType('Connection Intent')
-            rows = (
-                frappe.qb.from_(Intent)
-                .select(Intent.name, Intent.project, Intent.session, Intent.grant)
-                .where((Intent.status.isin(['intended', 'active'])) & (Intent.expires_at <= now))
-                .orderby(Intent.expires_at, Intent.name)
-                .limit(RECONCILE_BATCH_LIMIT)
-                .run(as_dict=True)
-            )
-        else:
-            unique_scopes = list(dict.fromkeys((s['project'], s['session']) for s in scopes))
-            sql, params = _scoped_reconcile_sql(now, unique_scopes, RECONCILE_BATCH_LIMIT)
-            rows = frappe.db.sql(sql, params, as_dict=True)
+    else:
+        unique_scopes = list(dict.fromkeys((name(r.get('project')), name(r.get('session'))) for r in selected))
+        rows = frappe.db.sql(*_scoped_reconcile_sql(now, unique_scopes, RECONCILE_BATCH_LIMIT), as_dict=True) if unique_scopes else []
     candidates = []
     for item in rows[:RECONCILE_BATCH_LIMIT]:
         raw = frappe.db.get_value('Grant', item.grant, 'claims')
@@ -269,7 +252,6 @@ def apply_reconcile_item(item, claims, now):
     sessions.room_lock(item.project, claims['room'])
     intent = frappe.get_doc('Connection Intent', item.name, for_update=True)
     if intent.status not in ('intended', 'active') or get_datetime(intent.expires_at) > now: return
-    from .webhooks import participant
     if intent.status == 'active': participant(claims, 'participant_left')
     frappe.db.set_value('Connection Intent', item.name, 'status', 'expired')
 

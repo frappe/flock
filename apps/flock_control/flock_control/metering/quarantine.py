@@ -1,28 +1,15 @@
 """Operator-only custody receipts. They are never ledger quantities or baselines."""
 import hashlib
-import hmac
 import json
-import os
-from pathlib import Path
 import frappe
 from frappe.utils import get_datetime
 from flock_control.authority.operations import ControlError, digest, insert, lock
 from flock_control.metering import receipts
+from flock_control.token_auth import authenticate_bearer
 
 
 def authenticate(authorization):
-    try:
-        credentials=json.loads(Path(os.environ['FLOCK_DATA_DIR'],'metering-operators.json').read_text())
-    except FileNotFoundError as exc:
-        raise ControlError('invalid_operator_credentials') from exc
-    scheme, _, token=authorization.partition(' ')
-    if scheme!='Bearer' or not token.startswith('jbop_'): raise ControlError('invalid_operator_credentials')
-    hashed=hashlib.sha256(token.encode()).hexdigest()
-    fleet=Path(os.environ['FLOCK_DATA_DIR'],'fleet-secret').read_text().strip()
-    if hmac.compare_digest(token,fleet): raise ControlError('invalid_operator_credentials')
-    for identity, saved in credentials.items():
-        if identity and hmac.compare_digest(hashed,saved): return identity
-    raise ControlError('invalid_operator_credentials')
+    return authenticate_bearer(authorization, 'metering-operators.json', 'jbop_', 'invalid_operator_credentials')
 
 
 def quarantine(request,operator):
