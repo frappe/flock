@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs';
 import {Worker,type WorkerOptions} from 'node:worker_threads';
 import {embedded} from '../paths.js';
 import type {Spool} from './spool.js';
-import type {FlushBatchSender, MeteringSample, NextBatch, RetirementCursor} from './types.js';
+import {runFlushBatch, runRetire, type FlushBatchSender, type MeteringSample, type NextBatch, type RetirementCursor} from './types.js';
 
 type BaseSpoolHealth = ReturnType<Spool['health']>;
 type TimeoutEvent =
@@ -218,8 +218,9 @@ export class AsyncSpool {
     }
   }
 
-  private callDirect<T = void>(op: string, ...args: unknown[]): Promise<T> {
+  private call<T = void>(op: string, ...args: unknown[]): Promise<T> {
     if (this.closed) return Promise.reject(new Error('metering_spool_closed'));
+    if (!this.alive) return Promise.reject(new Error('metering_spool_unavailable'));
     const id = ++this.sequence;
     const promise = this.awaitReply<T>(
       id, this.workerEpoch, this.worker, this.callTimeoutMs, `metering_spool_timeout:${op}`,
@@ -227,12 +228,6 @@ export class AsyncSpool {
     );
     this.worker.postMessage({id, op, args});
     return promise;
-  }
-
-  private call<T = void>(op: string, ...args: unknown[]): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('metering_spool_closed'));
-    if (!this.alive) return Promise.reject(new Error('metering_spool_unavailable'));
-    return this.callDirect<T>(op, ...args);
   }
 
   observeMany(samples: MeteringSample[], force = false, promptConnections: ReadonlySet<string> = new Set(), changedConnections: string[] = []) {
@@ -245,34 +240,22 @@ export class AsyncSpool {
 
   complete(sample: MeteringSample) { return this.call('complete', sample); }
 
-  async flushBatch(
-    send: FlushBatchSender,
-    maxBatch = 128,
-    keepGoing = () => true,
-  ) {
-    while (keepGoing() && this.alive && !this.closed) {
-      const next = await this.call<NextBatch | null>('nextBatch', maxBatch);
-      if (!next) break;
-      const started = performance.now();
-      const result = await send(next.checkpoints);
-      const requestMs = performance.now() - started;
-      if (!Array.isArray(result.results) || result.results.length > next.ids.length ||
-          result.results.some(r => r.accepted !== true)) {
-        throw Error('usage_not_accepted');
-      }
-      await this.call('ackBatch', next.ids, result.results.length, requestMs, result.error?.code);
-      if (result.error) throw Error(result.error.code);
-      if (result.results.length !== next.ids.length) throw Error('usage_not_accepted');
-    }
+  flushBatch(send: FlushBatchSender, maxBatch = 128, keepGoing = () => true) {
+    return runFlushBatch(
+      () => this.call<NextBatch | null>('nextBatch', maxBatch),
+      (ids, accepted, requestMs, errorCode) => this.call('ackBatch', ids, accepted, requestMs, errorCode),
+      send,
+      () => keepGoing() && this.alive && !this.closed,
+    );
   }
 
-  async retire(confirm: (sources: RetirementCursor[]) => Promise<{retired: RetirementCursor[]}>) {
-    if (!this.alive || this.closed) return;
-    const candidates = await this.call<RetirementCursor[]>('retirementCandidates');
-    if (!candidates.length) return;
-    const result = await confirm(candidates);
-    if (!Array.isArray(result.retired)) throw Error('invalid_retirement_receipt');
-    await this.call('commitRetirement', candidates, result.retired);
+  retire(confirm: (sources: RetirementCursor[]) => Promise<{retired: RetirementCursor[]}>) {
+    if (!this.alive || this.closed) return Promise.resolve();
+    return runRetire(
+      () => this.call<RetirementCursor[]>('retirementCandidates'),
+      (candidates, retired) => this.call('commitRetirement', candidates, retired),
+      confirm,
+    );
   }
 
   health(): AsyncSpoolHealth {

@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { backendRoutes, serveCapabilities } from './backend-routes.js';
 import { sendError } from './http-errors.js';
 import { startMaintenance } from './maintenance.js';
@@ -11,6 +11,13 @@ const hasProxyHeaders = (headers: Record<string, string | string[] | undefined>)
   Boolean(headers['x-forwarded-for'] || headers['x-real-ip'] || headers.forwarded);
 const isDirectLoopback = (address: string | undefined, headers: Record<string, string | string[] | undefined>) =>
   isLoopback(address) && !hasProxyHeaders(headers);
+
+export function allowMetrics(req: IncomingMessage, res: ServerResponse): boolean {
+  if (isDirectLoopback(req.socket.remoteAddress, req.headers) || process.env.FLOCK_METRICS_ALLOW_REMOTE === '1') return true;
+  res.statusCode = 403;
+  res.end(JSON.stringify({ code: 'forbidden' }));
+  return false;
+}
 
 export async function startApiGateway(options: { port?: number } = {}) {
   const port = options.port ?? Number(process.env.SERVER_PORT ?? 7880);
@@ -41,11 +48,7 @@ export async function startApiGateway(options: { port?: number } = {}) {
         return;
       }
       if (req.method === 'GET' && req.url === '/metrics') {
-        if (!isDirectLoopback(req.socket.remoteAddress, req.headers) && process.env.FLOCK_METRICS_ALLOW_REMOTE !== '1') {
-          res.statusCode = 403;
-          res.end(JSON.stringify({ code: 'forbidden' }));
-          return;
-        }
+        if (!allowMetrics(req, res)) return;
         const { pending, deferred, spoolAlive } = meter.health();
         res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
         res.end([

@@ -37,3 +37,40 @@ export type RetirementCursor = {
   identity: string;
   sequence: string;
 };
+
+export async function runFlushBatch(
+  nextBatch: () => NextBatch | null | Promise<NextBatch | null>,
+  ackBatch: (ids: number[], accepted: number, requestMs: number, errorCode?: string) => void | Promise<void>,
+  send: FlushBatchSender,
+  keepGoing: () => boolean,
+  onDone?: () => void,
+) {
+  let keep = false;
+  while ((keep = keepGoing())) {
+    const next = await nextBatch();
+    if (!next) break;
+    const { ids, checkpoints } = next;
+    const started = performance.now();
+    const result = await send(checkpoints);
+    const requestMs = performance.now() - started;
+    if (!Array.isArray(result.results) || result.results.length > ids.length || result.results.some(r => r.accepted !== true)) {
+      throw Error('usage_not_accepted');
+    }
+    await ackBatch(ids, result.results.length, requestMs, result.error?.code);
+    if (result.error) throw Error(result.error.code);
+    if (result.results.length !== ids.length) throw Error('usage_not_accepted');
+  }
+  if (keep) onDone?.();
+}
+
+export async function runRetire(
+  getCandidates: () => RetirementCursor[] | Promise<RetirementCursor[]>,
+  commit: (candidates: RetirementCursor[], retired: RetirementCursor[]) => void | Promise<void>,
+  confirm: (sources: RetirementCursor[]) => Promise<{ retired: RetirementCursor[] }>,
+) {
+  const candidates = await getCandidates();
+  if (!candidates.length) return;
+  const result = await confirm(candidates);
+  if (!Array.isArray(result.retired)) throw Error('invalid_retirement_receipt');
+  await commit(candidates, result.retired);
+}

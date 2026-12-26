@@ -1,5 +1,6 @@
 import {type WebSocket,type RawData} from 'ws';
 import {version,type types} from 'mediasoup';
+import type {ContentShare} from '@flock/processing-protocol';
 import {decodeRawData} from '../ws-data.js';
 import {AuthError} from '../auth.js';
 import {bootMs, deadlines, streamDeadlines} from '../authority/native.js';
@@ -19,7 +20,6 @@ export type Projection={
  stage:string[];
  publications:Publication[];
 };
-type ContentShare={title:string;sharer_name:string;kind:string};
 type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number;content_share?:ContentShare|null};
 type LayerPreference={producerId:string;spatialLayer:number;temporalLayer:number};
 type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities;layers?:unknown;since?:unknown};
@@ -99,6 +99,7 @@ export function acceptRecorder(
   if(!view)throw reject();
   return view;
  };
+ const dropPreferredLayer=(producerId:string)=>{if(!closed&&preferredLayers.delete(producerId)&&grant)hooks?.onLayersChanged?.(grant);};
  const refresh=async(action:'attach'|'verify')=>{
   const began=bootMs();
   const result=await authorize(action);
@@ -114,7 +115,7 @@ export function acceptRecorder(
    if(!source){
     consumer.close();
     consumers.delete(consumer.id);
-    if(preferredLayers.delete(consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+    dropPreferredLayer(consumer.producerId);
     return;
    }
    await streamDeadlines(transport,consumer.id,Math.min(expires,source.authority),source.shard.lease,source.shard.lease);
@@ -190,7 +191,7 @@ export function acceptRecorder(
     consumers.set(consumer.id,{consumer,transport:owned.transport,allocation:owned.allocation});
     consumer.observer.on('close',()=>{
      consumers.delete(consumer.id);
-     if(!closed&&preferredLayers.delete(consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+     dropPreferredLayer(consumer.producerId);
     });
     const pref=source.producer.kind==='video'?preferredLayers.get(source.producer.id):undefined;
     if(pref)await consumer.setPreferredLayers(pref).catch(()=>{});
@@ -203,7 +204,7 @@ export function acceptRecorder(
      if(owned){
       consumers.delete(owned.consumer.id);
       owned.consumer.close();
-      if(preferredLayers.delete(owned.consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+      dropPreferredLayer(owned.consumer.producerId);
      }
      return {};
     }

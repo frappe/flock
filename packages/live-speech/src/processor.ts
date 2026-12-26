@@ -1,5 +1,5 @@
 import {WebSocket,type RawData} from 'ws';
-import type {CaptionText, CaptionStatus, SpeechHints} from '@flock/processing-protocol';
+import {decodeRawData, type CaptionText, type CaptionStatus, type SpeechHints} from '@flock/processing-protocol';
 import type {CaptionServer} from './config.js';
 type RealtimeEvent={
  type?:unknown;
@@ -9,13 +9,8 @@ type RealtimeEvent={
  transcript?:unknown;
  delta?:unknown;
 };
-function rawText(raw:RawData){
- if(Buffer.isBuffer(raw))return raw.toString('utf8');
- if(Array.isArray(raw))return Buffer.concat(raw).toString('utf8');
- return Buffer.from(raw).toString('utf8');
-}
 function parseRealtimeEvent(raw:RawData):RealtimeEvent|undefined{
- const value:unknown=JSON.parse(rawText(raw));
+ const value:unknown=JSON.parse(decodeRawData(raw));
  if(!value||typeof value!=='object'||Array.isArray(value))return undefined;
  return value;
 }

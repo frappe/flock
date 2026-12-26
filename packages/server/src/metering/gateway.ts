@@ -1,3 +1,4 @@
+import { errorMessage } from '../http-errors.js';
 import { repoRoot } from '../paths.js';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -17,8 +18,8 @@ type MeteringStore={
 };
 const REJECTED_RETRY_MAX_MS=30000;
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
-const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
-const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
+const utc=(ms=Date.now())=>new Date(ms).toISOString().replace('T',' ').slice(0,-1);
+const errorText=errorMessage;
 export async function metering(store:MeteringStore,instance:string) {
  const dir=process.env.FLOCK_DATA_DIR??resolve(repoRoot,'.dev/data');
  const maxCursors=Number(process.env.FLOCK_METERING_MAX_CURSORS??100000);
@@ -124,7 +125,7 @@ export async function metering(store:MeteringStore,instance:string) {
      if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
       const stop=Math.min(now,r.b.exp*1000);
       r.milliseconds+=BigInt(stop-previous);
-      samples.push({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:new Date(previous).toISOString().replace('T',' ').slice(0,-1),window_end:new Date(stop).toISOString().replace('T',' ').slice(0,-1)});
+      samples.push({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:utc(previous),window_end:utc(stop)});
      }
      r.c.observe(now<r.b.exp*1000 && epoch===r.epoch,String(stats.bytesSent),epoch);
      samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'sfu_egress',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});

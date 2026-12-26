@@ -28,7 +28,7 @@ const confirmRetryDelayMs = 50;
 const confirmRetryMaxDelayMs = 1000;
 const expired = () => new Error('flock_deadline_expired');
 
-function configuredMs(name: string, fallback: number, min: number, max: number) {
+export function configuredMs(name: string, fallback: number, min: number, max: number) {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return fallback;
   const value = Number(raw);
@@ -38,7 +38,7 @@ function configuredMs(name: string, fallback: number, min: number, max: number) 
   return value;
 }
 
-function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+export function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   return Promise.race([
     work,
