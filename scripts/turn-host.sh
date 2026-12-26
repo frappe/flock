@@ -31,7 +31,8 @@ case "${1:-status}" in
       "$FLOCK_DATA_DIR/turn-cli-password" "$ROOT/.dev/turn-health.json" "$TURN_INSTALL_PREFIX/bin/turnserver" "$ROOT/.dev/turnserver.conf"
     health_env_args=()
     if [[ -n "${TURN_HEALTH_AUTH_TOKEN:-}" ]]; then
-      health_env_args+=(--setenv="TURN_HEALTH_AUTH_TOKEN=${TURN_HEALTH_AUTH_TOKEN}")
+      export TURN_HEALTH_AUTH_TOKEN
+      health_env_args+=(--setenv=TURN_HEALTH_AUTH_TOKEN)
     fi
     systemd-run --user --quiet --collect --unit="$unit-health" --property=Restart=always --working-directory="$ROOT" \
       "${health_env_args[@]}" \

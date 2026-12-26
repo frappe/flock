@@ -129,7 +129,7 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
     }) as typeof app.store.call;
 
     assert.ok((await alice.req('toggleCapture', { enabled: true, outputs: { video: true, transcription: false } })).result);
-    const recWs = new WebSocket(`ws://127.0.0.1:${port}/signal`, { headers: { 'x-flock-recorder-run': captureId, 'x-flock-recorder-attempt': 'att-1', 'x-flock-recorder-credential': 'cred-1' } });
+    const recWs = new WebSocket(`ws://127.0.0.1:${port}/signal`, { headers: { 'x-flock-recorder-run': captureId, 'x-flock-recorder-attempt': 'a'.repeat(32), 'x-flock-recorder-credential': 'b'.repeat(64) } });
     sockets.push(recWs); await once(recWs, 'open'); const recAsk = wsAsk(recWs);
     assert.equal((await recAsk('snapshot', { rtpCapabilities: routerCaps })).result?.version, 1);
     await tick(); assert.equal(alice.events.filter(e => e.event === 'producerDemand' && e.data?.producerId === videoProd.id).at(-1)?.data?.spatialLayer, 2);

@@ -248,6 +248,21 @@ test('TURN health server drops slowloris trickle connections at the absolute dea
         throw new Error('health server did not start');
       };
       await waitReady();
+      const holders = Array.from({length: 4}, () => {
+        const s = createConnection({host: '127.0.0.1', port});
+        s.write('G');
+        return s;
+      });
+      await setTimeout(100);
+      const fifth = createConnection({host: '127.0.0.1', port});
+      const fifthClosed = new Promise<number>(done => {
+        const t0 = performance.now();
+        fifth.once('close', () => done(performance.now() - t0));
+      });
+      const fifthElapsed = await fifthClosed;
+      assert.ok(fifthElapsed < 500, `expected 5th same-IP connection dropped immediately, got ${fifthElapsed}ms`);
+      for (const s of holders) s.destroy();
+      await setTimeout(100);
       const slow = createConnection({host: '127.0.0.1', port});
       const started = performance.now();
       const closed = new Promise<number>(done => slow.once('close', () => done(performance.now() - started)));

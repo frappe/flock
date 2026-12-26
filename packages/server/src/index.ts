@@ -1061,8 +1061,10 @@ export async function start(
     if (next > 0) unauthByIp.set(ip, next); else unauthByIp.delete(ip);
   };
   let pendingRecorders = 0;
+  const pendingRecordersByIp = new Map<string, number>();
   let activeRecorders = 0;
   const MAX_PENDING_RECORDERS = 8;
+  const MAX_PENDING_RECORDERS_PER_IP = 2;
   const maxActiveRecorders = clampEnv(process.env.FLOCK_MAX_ACTIVE_RECORDERS, 1, 256, 64);
   const SAFE_RECORDER_RUN = /^[a-f0-9]{32}$/;
   const SAFE_RECORDER_CRED = /^[a-f0-9]{64}$/;
@@ -1245,20 +1247,30 @@ export async function start(
     if(recorder!==undefined){
       const attemptHeader=req.headers['x-flock-recorder-attempt'];
       const credHeader=req.headers['x-flock-recorder-credential'];
+      const directRecorder = isDirectLoopback(req.socket.remoteAddress, req.headers);
+      const recIp = socketIp.get(ws) ?? '';
+      const ipPending = pendingRecordersByIp.get(recIp) ?? 0;
+      const pendingLimit = directRecorder ? MAX_PENDING_RECORDERS * 2 : MAX_PENDING_RECORDERS;
       if(typeof recorder!=='string'||typeof attemptHeader!=='string'||typeof credHeader!=='string'
          ||!SAFE_RECORDER_RUN.test(recorder)||!SAFE_RECORDER_RUN.test(attemptHeader)||!SAFE_RECORDER_CRED.test(credHeader)
-         ||pendingRecorders>=MAX_PENDING_RECORDERS||activeRecorders>=maxActiveRecorders){
+         ||pendingRecorders>=pendingLimit||(!directRecorder&&ipPending>=MAX_PENDING_RECORDERS_PER_IP)
+         ||activeRecorders>=maxActiveRecorders){
         ws.close(4003,'invalid_recorder');
         setTimeout(()=>ws.terminate(),250).unref();
         return;
       }
       pendingRecorders++;
+      if(!directRecorder)pendingRecordersByIp.set(recIp,ipPending+1);
       let recorderAttached=false, recorderReleased=false;
       const releasePending=()=>{
         if(recorderReleased)return;
         recorderReleased=true;
         clearTimeout(attachDeadline);
         pendingRecorders=Math.max(0,pendingRecorders-1);
+        if(!directRecorder){
+          const left=(pendingRecordersByIp.get(recIp)??1)-1;
+          if(left>0)pendingRecordersByIp.set(recIp,left); else pendingRecordersByIp.delete(recIp);
+        }
       };
       const attachDeadline=setTimeout(()=>{releasePending();ws.terminate();},5000).unref();
       ws.once('close',()=>{
@@ -1268,7 +1280,14 @@ export async function start(
       const recorderId=Symbol('recorder');
       const fields={run:recorder,attempt:attemptHeader,credential:credHeader,gateway:captureGateway};
       const activeRoom=(g:{project:string;room:string;session:string})=>{const r=rooms.get(roomKey(g.project,g.room));return r?.session===g.session?r:undefined;};
-      const handle=acceptRecorder(ws,action=>store.call('recording-'+action,fields),grant=>{
+      const handle=acceptRecorder(ws,async action=>{
+        try{
+          return await store.call('recording-'+action,fields);
+        }catch(error){
+          if(action==='attach')releasePending();
+          throw error;
+        }
+      },grant=>{
         const room=activeRoom(grant);
         if(!room||!room.transcription.acceptsRecorder(grant.capture))return;
         const peers=[...room.peers].filter(dailyEligible);
@@ -1293,7 +1312,21 @@ export async function start(
         };
       },{
         signalUrl:remoteRecorderUrl,
-        onAttach:grant=>{releasePending();if(!recorderAttached){recorderAttached=true;activeRecorders++;}releaseUnauth(ws);const room=activeRoom(grant);if(room){room.recorders.set(recorderId,{handle});reconcileVideo(room);reconcileRoomCodecs(room);}},
+        onAttach:grant=>{
+          releasePending();
+          if(!recorderAttached){
+            if(activeRecorders>=maxActiveRecorders){
+              ws.close(4003,'recording_capacity');
+              setTimeout(()=>ws.terminate(),250).unref();
+              return;
+            }
+            recorderAttached=true;
+            activeRecorders++;
+          }
+          releaseUnauth(ws);
+          const room=activeRoom(grant);
+          if(room){room.recorders.set(recorderId,{handle});reconcileVideo(room);reconcileRoomCodecs(room);}
+        },
         onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);const entry=room?.recorders.get(recorderId);if(room&&entry){entry.codecs=supportedVideoCodecs(room.routerCaps,rtpCapabilities);reconcileRoomCodecs(room);}},
         onLayersChanged:grant=>{const room=activeRoom(grant);if(room)reconcileVideo(room);},
         onClose:grant=>{const room=activeRoom(grant);if(room&&room.recorders.delete(recorderId)){reconcileVideo(room);reconcileRoomCodecs(room);}},
