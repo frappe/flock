@@ -17,6 +17,9 @@ serve_speech() {
   on "$1" 'systemd-run --quiet --unit=speech-stand-in --working-directory="$1" \
     "$2/node" node_modules/tsx/dist/cli.mjs tests/scripts/speech-stand-in.ts 9100' "$2" "$3"
 }
+serve_datum() {
+  on "$1" 'systemd-run --quiet --unit=datum-stand-in python3 /root/flock/tests/scripts/datum-stand-in.py 9200 /root'
+}
 create() {
   lxc launch "ubuntu:$2" "$1" -c limits.kernel.nofile=1048576
   for _ in {1..60}; do
@@ -60,7 +63,7 @@ install_control_with_pilot() {
     pilot -b flock get-app file:///srv/flock.git --branch under-test
     pilot -b flock setup production --admin-domain admin.flock.test
     pilot -b flock new-site control.flock.test --admin-password "Aa1!$(openssl rand -hex 16)"'
-  as_frappe "pilot -b flock frappe --site control.flock.test set-config -p flock '{\"PRIVATE_IP\":\"$control\",\"FLOCK_RECORDING\":1,\"STT_URL\":\"http://127.0.0.1:9100\",\"STT_API_KEY\":\"local-caption-fixture\",\"FLOCK_RECORDING_MIN_FREE_BYTES\":1,\"FLOCK_TRANSCRIPTION_MIN_FREE_BYTES\":1}'"
+  as_frappe "pilot -b flock frappe --site control.flock.test set-config -p flock '{\"PRIVATE_IP\":\"$control\",\"FLOCK_RECORDING\":1,\"STT_URL\":\"http://127.0.0.1:9100\",\"STT_API_KEY\":\"local-caption-fixture\",\"FLOCK_DATUM_URL\":\"http://127.0.0.1:9200\",\"FLOCK_DATUM_REGION\":\"test\",\"FLOCK_CENTRAL_URL\":\"http://127.0.0.1:9200\",\"FLOCK_CENTRAL_TOKEN\":\"stand-in\",\"FLOCK_RECORDING_MIN_FREE_BYTES\":1,\"FLOCK_TRANSCRIPTION_MIN_FREE_BYTES\":1}'"
   as_frappe 'pilot -b flock install-app control.flock.test flock_control
     unit=$(systemctl --user list-unit-files --no-legend "*flock_control-recorder*" | awk "{print \$1; exit}")
     mkdir -p ~/.config/systemd/user/"$unit".d
@@ -81,8 +84,14 @@ if [[ "$control_from" == installer ]]; then
   setting control NODE_EXTRA_CA_CERTS /etc/ssl/media-1.pem
   setting control FLOCK_RECORDING_MIN_FREE_BYTES 1
   setting control FLOCK_TRANSCRIPTION_MIN_FREE_BYTES 1
-  on control 'umask 077; printf local-caption-fixture >/etc/flock/stt-key'
+  setting control FLOCK_DATUM_URL http://127.0.0.1:9200
+  setting control FLOCK_DATUM_REGION test
+  setting control FLOCK_CENTRAL_URL http://127.0.0.1:9200
+  on control 'umask 077; printf local-caption-fixture >/etc/flock/stt-key; echo stand-in >/etc/flock/central-token'
 fi
+serve_datum control
+setting media FLOCK_DATUM_AGENT 1
+serve_datum media
 setting tern PUBLIC_IP "$(address tern inet)"
 setting tern PRIVATE_IP "$tern"
 setting tern TURN_ALLOWED_PEER_IPS "$(address media inet)"
@@ -178,6 +187,15 @@ else
   lxc config device add control api proxy listen=tcp:127.0.0.1:18880 connect=tcp:127.0.0.1:7880
   api=http://127.0.0.1:18880
 fi
+on media 'timeout 120 bash -c "until grep -q flock_workers_available /root/seen.jsonl; do sleep 2; done"'
+test "$(on media 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:media-1
+if [[ "$control_from" == pilot ]]; then beacon=$(flock_on_pilot beacon-token | jq -r .token); else beacon=$(on control 'flockctl beacon-token' | jq -r .token); fi
+beacon=(curl -fsS -H "Authorization: token $beacon" "$api/v1/beacon/resources")
+"${beacon[@]}" -D "$archive.headers" | jq -e '[.resources[] | [.resource_id, .status]] == [["flock:control", "Active"], ["flock:media-1", "Active"]]'
+etag=$(sed -n 's/^etag: *//Ip' "$archive.headers" | tr -d '\r')
+test "$("${beacon[@]}" -H "If-None-Match: $etag" -o /dev/null -w '%{http_code}')" = 304
+if [[ "$control_from" == installer ]] && on control 'flockctl beacon-token show'; then echo 'flockctl replaced a token it was asked to show' >&2; exit 1; fi
+"${beacon[@]}" -o /dev/null
 node node_modules/tsx/dist/cli.mjs tests/scripts/split-call.ts "$api" "$archive.credential" "MAP media-1.example.com $(address media inet)"
 
 for role in "${roles[@]}"; do

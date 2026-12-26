@@ -18,6 +18,17 @@ The renderer drew every tile 30 times a second, and Chromium encoded each result
 - **Still meetings:** the whole picture is repainted every second, so a still recording has about one frame a second and seeking keeps working.
 - **Rejected:** `requestVideoFrameCallback` alone paints on time but lost about one frame a second on moving tiles. `willReadFrequently`, muting the audio elements and running Chromium's GPU process in the browser made no measurable difference.
 
+## Ask for the size each tile shows
+
+The renderer chose a camera's size from its tile, not from the picture inside it. In a two-person call the tiles are 620 by 688, so it decoded 720p to draw 616 by 346. It now fits the camera's own shape into the tile and asks for the smallest size that fills it.
+
+| Recording | CPU before | CPU after |
+|---|---|---|
+| Two cameras | 28.6% of an M4 core | 20.6% |
+| A screen share and one camera | 19.6% | 14.3% |
+
+On a real camera clip the encoded recording lost 0.3 dB. Upright phones and 4:3 webcams fill more of the tile and keep the size they need. A camera that sends fewer pixels than its size promises for ten updates, about three seconds, is asked for one size larger from then on.
+
 We rejected VP9 and AV1, which look better at the same size, because Safari and iOS do not play them reliably.
 
 This replaces the default ffmpeg encode in [ADR 0053](0053-media-processing-efficiency-and-decoupling.md).

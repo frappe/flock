@@ -101,10 +101,24 @@ export function watchTransport(transport: ObservedTransport, log: Log, now = () 
   });
 }
 
+type ScoredProducer = Pick<ObservedProducer, 'paused' | 'closed'> & {score: ProducerScore[]};
+
+const bestScore = (scores: ProducerScore[]) => Math.max(0, ...scores.map(entry => entry.score));
+
+export function publicationQuality(producers: ScoredProducer[]) {
+  let active = 0, degraded = 0;
+  for (const producer of producers) {
+    const score = producer.closed || producer.paused ? 0 : bestScore(producer.score);
+    if (score > 0) active++;
+    if (score > 0 && score < poorScore) degraded++;
+  }
+  return {active, degraded};
+}
+
 export function watchLoss(producer: ObservedProducer, source: string, log: Log, now = () => performance.now()) {
   let loggedAt = -Infinity;
   producer.on('score', scores => {
-    const best = Math.max(0, ...scores.map(entry => entry.score));
+    const best = bestScore(scores);
     if (best === 0 || best >= poorScore || producer.paused || now() - loggedAt < lossLogIntervalMs) return;
     loggedAt = now();
     void producer.getStats().then(stats => {

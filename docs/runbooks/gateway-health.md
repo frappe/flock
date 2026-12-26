@@ -39,6 +39,40 @@ With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degrad
   - A recording row failed attempt/artifact cleanup 5 consecutive ticks (`MAX_GC_FAILURES`) due to a non-contention error (corrupt JSON metadata, filesystem permission error, or unremovable artifact directory) and was moved to `attempt_gc = 2` or `cleaned = 2` so it cannot starve other recordings.
   - Inspect quarantined rows (`SELECT capture, run, outcome, cleaned, attempt_gc, gc_failures, retained, source_bytes FROM jb_recording WHERE attempt_gc = 2 OR cleaned = 2`), check the corresponding directory under `$FLOCK_DATA_DIR/recordings/<capture>` and Control stderr logs (`Recording attempt GC error` / `Recording cleanup error`), fix or remove the bad files/metadata, then release quarantine (`UPDATE jb_recording SET attempt_gc = IF(attempt_gc = 2, 0, attempt_gc), cleaned = IF(cleaned = 2, 0, cleaned), gc_failures = 0 WHERE run = '<run>'`) so the next `recording-maintain` tick completes cleanup and reclaims quota.
 
+## Joins and Media Quality
+
+- **`flock_joins_total{result}`** counts join requests since the gateway started. Alert on `failed`. Each one also logs `join_failed` with its `code`:
+  - `control_unavailable`: Control did not answer. Check `flockctl logs control`.
+  - `metering_unavailable`: the metering spool is down. Check `flock_metering_spool_alive`.
+  - `replacement_unavailable`, `fence_required`, `lease_expired`, `media_capacity`: no media Worker could take the call. Check `flock_workers_available`.
+  - `internal_error`: a bug. Read `message`.
+  - `refused` (expired grant, full room, ban), `retry` (busy room) and `abandoned` (the client left first) are not gateway faults. A sudden rise in `retry` or `abandoned` means joins are slow.
+- **`flock_publications_degraded` / `flock_publications_active`** is the share of sending streams that lose packets on the way to the gateway. One is a person's network. Many at once is the host's network or CPU.
+- **`flock_turn_available == 0`**: TURN is configured but not answering. It is `1` when TURN is not configured.
+
+## Metrics from Control
+
+Control posts these to Datum itself every minute, so they are not on `/metrics`.
+
+- **`flock_node_up{node,status} == 0`** with `status="active"`: the Media Node sent no heartbeat for 15 seconds, or was stopped without being drained. Calls move to other nodes. Check the gateway on that node.
+- **`flock_recordings_finished_last_hour{outcome="failed"}`**: a recording gave up after its retries. Check `flockctl logs recording`.
+- **`flock_transcripts_finished_last_hour{outcome="failed"}`**: the speech gateway recognised nothing. Check `flockctl logs transcription` and the gateway's key and credit. `no_audio` means nobody spoke.
+- **`flock_scheduled_jobs_failed_last_hour{job}`**: read the job's Scheduled Job Log on the Control site.
+- **`flock_backup_age_seconds`** over a day and a half: the nightly backup failed. Check `journalctl -u flock-backup`. Before the first backup, it is the time since installation. Pilot reports its own backups.
+- **No metrics from `flock:control`**: Control is down, or its telemetry is. Look for `telemetry_push_failed` in `journalctl -u flock-telemetry`, or in the scheduler's log on a Pilot bench.
+
+## The Datum Agent
+
+With `FLOCK_DATUM_AGENT=1`, Vector sends the host's metrics, journal warnings and the gateway metrics listed in `deploy/datum-role.yaml`.
+
+- **A host sends nothing**: run `sudo flockctl datum-agent`. It says why Control gave no token. `telemetry_disabled` means that Control has no `FLOCK_DATUM_URL`, and `telemetry_unavailable` that Central refused or did not answer. Otherwise read `journalctl -u vector`.
+- **Only `flock_*` is missing**: the gateway does not answer on `/metrics`. Check `flockctl status`.
+- **`datum_agent_dropped_events_total`** grows: Vector lost data. `reason` is `cap` for more than 1,000 log lines a minute from one service.
+
+## Log Severity
+
+Under systemd, errors, warnings and other lines have journal priorities 3, 4 and 6. Read only problems with `journalctl -u flock-gateway -p warning`.
+
 ## Connection Log Events
 
 One JSON line per event, keyed by `connection`. `transport` is `send`, `recv`, `recv-audio` or `recv-video`. See [ADR 0060](../adr/0060-connection-diagnostics.md).

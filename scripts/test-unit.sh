@@ -18,11 +18,15 @@ exec tsx --test --test-reporter=tap \
   tests/caption-speech-limit.test.ts \
   tests/caption-vad.test.ts \
   tests/connection-diagnostics.test.ts \
+  tests/datum-agent.test.ts \
+  tests/datum-role.test.ts \
   tests/execution-pool-sim.test.ts \
   tests/framework-ssr.test.ts \
   tests/framework.test.ts \
   tests/initial-sdk-demand.test.ts \
   tests/join-budget-joined.test.ts \
+  tests/joins.test.ts \
+  tests/journal.test.ts \
   tests/known-intermittent.test.ts \
   tests/input-ownership.test.ts \
   tests/media-codecs-transport.test.ts \
@@ -38,6 +42,7 @@ exec tsx --test --test-reporter=tap \
   tests/problem-report.test.ts \
   tests/recording-capture.test.ts \
   tests/recording-finalize.test.ts \
+  tests/recording-layers.test.ts \
   tests/recording-receiver.test.ts \
   tests/relay-outage-sdk.test.ts \
   tests/renewal-continuity.test.ts \
@@ -64,4 +69,5 @@ exec tsx --test --test-reporter=tap \
   tests/turn.test.ts \
   tests/uplink-probe.test.ts \
   tests/video-layer-recovery.test.ts \
+  tests/video-start-floor.test.ts \
   tests/webhooks.test.ts

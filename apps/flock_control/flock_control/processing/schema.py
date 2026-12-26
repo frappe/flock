@@ -16,6 +16,7 @@ def migrate():
             index pool_state (pool,state,owner_until)
         ) engine=InnoDB""",
         """create index if not exists processing_project on jb_processing_run (project)""",
+        """create index if not exists processing_finished on jb_processing_run (kind,state,retry_at)""",
         """create table if not exists jb_processing_attempt (
             id char(32) primary key, run char(32) not null, ordinal int not null,
             state varchar(16) not null, credential_hash char(64) not null,

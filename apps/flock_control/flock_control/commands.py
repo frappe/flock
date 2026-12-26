@@ -42,6 +42,21 @@ def node(action, name):
         frappe.destroy()
 
 
+@flock.command('beacon-token')
+def beacon_token():
+    """Replace the token that Beacon reads the list of machines with."""
+    import frappe
+
+    from flock_control import beacon, pilot
+    pilot.prepare(pilot.find_site())
+    try:
+        result = beacon.issue_token()
+        frappe.db.commit()
+        click.echo(json.dumps(result))
+    finally:
+        frappe.destroy()
+
+
 @flock.command('provision', context_settings={'ignore_unknown_options': True, 'help_option_names': []})
 @click.argument('arguments', nargs=-1, type=click.UNPROCESSED)
 def provision(arguments):

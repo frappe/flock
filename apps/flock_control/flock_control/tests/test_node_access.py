@@ -142,7 +142,7 @@ def test_a_node_cannot_act_as_another_node(running):
 
 @pytest.mark.parametrize('action', ['issue-grant', 'end-session', 'moderate', 'room-manage', 'webhook-claim', 'usage-evidence', 'usage-seal',
                                     'usage-checkpoint', 'recording-usage', 'transcription-usage-ack', 'transcription-maintain',
-                                    'provisioning-create', 'operation', 'room', 'activate', 'transcription-claim', 'recording-claim'])
+                                    'provisioning-create', 'operation', 'room', 'activate', 'beacon-resources', 'transcription-claim', 'recording-claim'])
 def test_fleet_work_is_closed_to_nodes(fleet, action):
     assert fleet.call(fleet.secrets[fleet.one], action, {}) == 'node_action_denied'
 

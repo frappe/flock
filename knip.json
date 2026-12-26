@@ -19,6 +19,7 @@
         "scripts/reliability-soak.ts",
         "scripts/verify-mediasoup-bindings.cjs",
         "tests/*.test.ts",
+        "tests/beacon/*.test.ts",
         "tests/browser/sharded-host.mjs",
         "tests/fixtures/authority-wire-browser.ts",
         "tests/fixtures/authority-wire-host.ts",

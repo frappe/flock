@@ -1,0 +1,69 @@
+# The gateway's metrics that an alert, an SLO or an investigation reads. The rest stay on /metrics.
+sources:
+  flock_gateway:
+    type: prometheus_scrape
+    endpoints: ["${FLOCK_METRICS_URL}"]
+    scrape_interval_secs: 15
+    scrape_timeout_secs: 5
+
+transforms:
+  metrics_flock:
+    type: filter
+    inputs: [flock_gateway]
+    condition:
+      type: vrl
+      source: |
+        kept = [
+          "flock_authority_available",
+          "flock_degraded",
+          "flock_event_loop_lag_seconds",
+          "flock_joins_total",
+          "flock_metering_pending",
+          "flock_metering_spool_alive",
+          "flock_peers_active",
+          "flock_process_resident_memory_bytes",
+          "flock_publications_active",
+          "flock_publications_degraded",
+          "flock_recording_active",
+          "flock_recording_failed_total",
+          "flock_recording_gc_quarantined",
+          "flock_recording_healthy_workers",
+          "flock_rooms_active",
+          "flock_stuck_native_closures",
+          "flock_transcription_failures_total",
+          "flock_transcription_healthy_workers",
+          "flock_transcription_queued_jobs",
+          "flock_turn_available",
+          "flock_worker_cpu_percent",
+          "flock_workers_available",
+          "flock_workers_total",
+        ]
+        includes(kept, .name)
+
+tests:
+  - name: a metric that an alert reads is sent with its labels
+    inputs:
+      - insert_at: metrics_flock
+        type: metric
+        metric:
+          name: flock_joins_total
+          kind: absolute
+          tags: {result: failed}
+          counter: {value: 3}
+    outputs:
+      - extract_from: metrics_flock
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.name, "flock_joins_total")
+              assert_eq!(.tags.result, "failed")
+  - name: a metric that nothing reads stays on the host
+    inputs:
+      - insert_at: metrics_flock
+        type: metric
+        metric:
+          name: flock_worker_transports
+          kind: absolute
+          tags: {worker: "0"}
+          gauge: {value: 3}
+    no_outputs_from: [metrics_flock]

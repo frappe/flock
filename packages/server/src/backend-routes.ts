@@ -53,18 +53,25 @@ async function sendRecording(res: ServerResponse, capture: string, artifact: Art
   await pipeline(stream, res).catch(() => {});
 }
 
+function sendTagged(req: IncomingMessage, res: ServerResponse, body: string, etag: string) {
+  res.setHeader('ETag', etag);
+  if (etagMatches(req.headers['if-none-match'], etag)) {
+    res.statusCode = 304;
+    res.end();
+  } else res.end(body);
+}
+
+const etagOf = (body: string) => `"${createHash('sha256').update(body).digest('base64url')}"`;
+
 let capabilities: { body: string; etag: string } | undefined;
 export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET' || req.url !== '/v1/rtp-capabilities') return false;
   if (!capabilities) {
     const body = JSON.stringify(generateRouterRtpCapabilities(routerCodecs));
-    capabilities = { body, etag: `"${createHash('sha256').update(body).digest('base64url')}"` };
+    capabilities = { body, etag: etagOf(body) };
   }
-  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('ETag', capabilities.etag);
-  if (etagMatches(req.headers['if-none-match'], capabilities.etag)) {
-    res.statusCode = 304;
-    res.end();
-  } else res.end(capabilities.body);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  sendTagged(req, res, capabilities.body, capabilities.etag);
   return true;
 }
 
@@ -109,6 +116,12 @@ export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
     if (req.method === 'POST') return post(req, res, path);
     if (req.method !== 'GET') return false;
+    if (path === '/v1/beacon/resources') {
+      const body = JSON.stringify(await store.call('beacon-resources', { beacon_authorization: req.headers.authorization }));
+      res.setHeader('Cache-Control', 'no-store');
+      sendTagged(req, res, body, etagOf(body));
+      return true;
+    }
     const authorization = { backend_authorization: req.headers.authorization };
     const operation = path.match(/^\/v1\/operations\/([^/]+)$/);
     const room = path.match(/^\/v1\/projects\/([^/]+)\/rooms\/([^/]+)$/);
