@@ -44,7 +44,17 @@ def sessions(health_file):
         count = json.loads(health_file.read_text(encoding='ascii')).get('sessions')
     except (OSError, ValueError, AttributeError):
         return None
-    return count if isinstance(count, int) else None
+    return count if type(count) is int else None
+
+
+def from_this_host(connection, client):
+    """A host reaches only its own addresses from that same address."""
+    try:
+        with socket.socket(connection.family, socket.SOCK_DGRAM) as probe:
+            probe.connect(client)
+            return probe.getsockname()[0] == client[0]
+    except OSError:
+        return False
 
 
 def metrics(health_file):
@@ -81,7 +91,7 @@ def handler(secret_file, health_file):
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urlsplit(self.path)
-            if url.path == '/metrics' and self.client_address[0] == self.connection.getsockname()[0]:
+            if url.path == '/metrics' and from_this_host(self.connection, self.client_address):
                 body = metrics(health_file).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/plain; version=0.0.4')

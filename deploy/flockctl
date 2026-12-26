@@ -482,6 +482,10 @@ PY
     previous=$(readlink "$PREFIX/previous" 2>/dev/null) || { echo 'No previous release' >&2; exit 1; }
     [[ -f "$previous/.complete" ]] || { echo "$previous is not a complete release" >&2; exit 1; }
     release_has_role "$previous"
+    if [[ "$ROLE" == tern && "${FLOCK_DATUM_AGENT:-0}" == 1 ]] && ! release_has_datum_agent "$previous"; then
+      echo "The previous release cannot run the Datum agent on a Tern Node. Remove FLOCK_DATUM_AGENT from $ETC/flock.env, then roll back" >&2
+      exit 1
+    fi
     for kind in captions transcription; do
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done

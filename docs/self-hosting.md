@@ -162,6 +162,8 @@ A Tern Node also sends whether the relay is ready and how many sessions use it. 
 2. Let the Tern host reach TCP 8020 on Control.
 3. In `/etc/flock/flock.env` on the Tern host, set `CONTROL_URL` as on a Media Node, and `FLOCK_DATUM_AGENT=1`. Run the installer again. This restarts the relay, which cuts off the people who use it.
 
+To roll back to a release from before this, remove `FLOCK_DATUM_AGENT` first.
+
 When a Tern host is gone for good, run `flockctl tern retire <name>` on Control.
 
 Beacon alerts only about machines it knows. Run `sudo flockctl beacon-token` on Control, or `pilot frappe flock beacon-token` on a Pilot bench, and add a Resource Source in Beacon for the same region, with `https://<your Flock address>/v1` as its Base URL. The command prints JSON; put only the value of `token`, starting with `flbc_`, in the source's Token field. Beacon then reads Control, each Media Node and each Tern Node with a secret from `/v1/beacon/resources` every minute. Running the command again replaces the token. Then add `frappe/flock` as a Definition Source in Beacon Settings, with the branch `main` and the folder `beacon`, and select Sync Definitions. [ADR 0075](adr/0075-alert-through-beacon.md) explains the alerts.
@@ -271,5 +273,5 @@ For what each `/health` field means, see the [gateway health runbook](runbooks/g
 
 - On a single host with `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN without passing on client addresses, so nginx's logs and `X-Forwarded-For`, and coturn for TLS clients on 443, see every client as `127.0.0.1`.
 - Setting `TURN_LISTEN_IP` or `RTC_LISTEN_IP` to one address instead of `0.0.0.0` breaks TURN over TLS on 443 on a single host.
-- Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
+- Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. The same goes for a proxy in front of a Tern Node's port 3480. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
 - There is no failover for Control or Tern. If a Media Node fails, its calls move to another node after up to about a minute; see [ADR 0063](adr/0063-control-and-media-nodes.md).

@@ -261,6 +261,10 @@ prepare_speech() {
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
 }
 prepare_telemetry() {
+  if [[ "$role" == tern && "${FLOCK_DATUM_AGENT:-0}" == 1 ]]; then
+    chown root:root "$ETC/tern-secret"
+    chmod 600 "$ETC/tern-secret"
+  fi
   has control && [[ -n "${FLOCK_DATUM_URL:-}" ]] || return 0
   share_secret "$FLOCK_CENTRAL_TOKEN_FILE"
   as_flock test -r "$FLOCK_CENTRAL_TOKEN_FILE" || die "the flock user cannot read $FLOCK_CENTRAL_TOKEN_FILE"

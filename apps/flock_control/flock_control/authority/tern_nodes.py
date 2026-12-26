@@ -41,7 +41,7 @@ def listing():
 
 
 def authenticate(secret):
-    node = frappe.db.get_value('Tern Node', {'secret_hash': _hash(secret)}) if _SECRET.fullmatch(secret) else None
+    node = frappe.db.get_value('Tern Node', {'secret_hash': _hash(secret), 'status': 'Active'}) if _SECRET.fullmatch(secret) else None
     if not node:
         raise ControlError('invalid_node_credentials')
     return node

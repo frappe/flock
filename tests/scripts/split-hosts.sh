@@ -125,9 +125,17 @@ installer media
 setting tern FLOCK_DATUM_AGENT 1
 setting tern CONTROL_URL "http://[$control]:8020"
 if installer tern; then echo 'The Tern Node turned on its agent without a secret' >&2; exit 1; fi
-if [[ "$control_from" == pilot ]]; then flock_on_pilot tern secret tern-1; else on control 'flockctl tern secret tern-1'; fi | jq -r .secret | on tern 'umask 077; cat >/etc/flock/tern-secret'
+if [[ "$control_from" == pilot ]]; then flock_on_pilot tern secret tern-1; else on control 'flockctl tern secret tern-1'; fi | jq -r .secret | on tern 'umask 022; cat >/etc/flock/tern-secret'
 serve_datum tern
 installer tern
+test "$(on tern 'stat -c "%a %U" /etc/flock/tern-secret')" = '600 root'
+on tern 'old=/opt/flock/releases/before-datum
+  mkdir -p "$old/deploy/systemd"; touch "$old/.complete" "$old/deploy/tern.env.example" "$old/deploy/systemd/flock-datum-agent.timer"
+  before=$(readlink /opt/flock/previous || true); ln -sfn "$old" /opt/flock/previous
+  if flockctl rollback 2>/tmp/rollback; then exit 1; fi
+  grep "Remove FLOCK_DATUM_AGENT" /tmp/rollback
+  systemctl is-active flock-datum-agent.timer
+  rm -r "$old" /opt/flock/previous; [[ -z "$before" ]] || ln -s "$before" /opt/flock/previous'
 
 for role in "${roles[@]}"; do
   on "$role" 'flockctl status; flockctl wait; test -z "$(systemctl list-units --plain --no-legend --state=failed "flock*")"'

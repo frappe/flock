@@ -131,6 +131,8 @@ def test_a_tern_node_gets_its_own_datum_token_and_nothing_else(fleet, monkeypatc
         again = database(lambda: tern_nodes.issue_secret(name))['secret']
         assert fleet.call(again, 'tern-datum-token', {}) == dict(token='jwt')
         assert len(asked) == 3
+        database(lambda: frappe.db.set_value('Tern Node', name, 'status', 'Retired'))
+        assert fleet.call(again, 'tern-datum-token', {}) == 'invalid_node_credentials'
     finally:
         database(lambda: frappe.db.delete('Tern Node', dict(name=name)))
 
