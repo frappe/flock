@@ -164,7 +164,13 @@ test('the HTTP check asks the public health route', () => {
     return [name, value] as const;
   }));
   assert.deepEqual([...header.keys()], ['title', 'description', 'severity', 'url', 'expected_status', 'expected_text', 'timeout', 'pending_for', 'resolve_after', 'runbook_url']);
-  assert.equal(new URL(header.get('url') ?? '').pathname, '/v1/health');
+  const url = new URL(header.get('url') ?? '');
+  assert.deepEqual([url.protocol, url.pathname], ['https:', '/v1/health']);
+  assert.equal(header.get('severity'), 'Critical');
+  assert.equal(header.get('expected_status'), '200');
+  for (const name of ['timeout', 'pending_for', 'resolve_after']) assert.match(header.get(name) ?? '', /^[1-9]\d*$/, name);
+  const expected = header.get('expected_text') ?? '';
+  assert.ok('{"status":"ok"}'.includes(expected) && !'{"status":"unavailable"}'.includes(expected));
   assert.ok(readFileSync('packages/server/src/backend-routes.ts', 'utf8').includes("path === '/v1/health'"));
   assert.equal(header.get('runbook_url'), `${REPOSITORY}beacon/runbooks/flock-control-unreachable.md`);
   assert.ok(existsSync('beacon/runbooks/flock-control-unreachable.md'));

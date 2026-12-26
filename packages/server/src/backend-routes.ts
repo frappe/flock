@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { generateRouterRtpCapabilities } from 'mediasoup/ortc';
 import { AuthError } from './auth.js';
 import { routerCodecs } from './execution.js';
@@ -76,12 +77,22 @@ export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
 }
 
 const CONTROL_HEALTH_TTL_MS = 5000;
+const CONTROL_HEALTH_TIMEOUT_MS = 8000;
 
 function controlHealth(store: Store) {
   let checked: { result: Promise<boolean>; until: number } | undefined;
+  async function check() {
+    const stop = new AbortController();
+    try {
+      const answer = store.call<{ status?: string }>('health', {}).then(({ status }) => status === 'ok', () => false);
+      return await Promise.race([answer, delay(CONTROL_HEALTH_TIMEOUT_MS, false, { signal: stop.signal })]);
+    } finally {
+      stop.abort();
+    }
+  }
   return () => {
     if (!checked || performance.now() >= checked.until) {
-      const current = { result: store.call('health', {}).then(() => true, () => false), until: Infinity };
+      const current = { result: check(), until: Infinity };
       checked = current;
       void current.result.then(() => { current.until = performance.now() + CONTROL_HEALTH_TTL_MS; });
     }
