@@ -526,3 +526,11 @@ test('a viewer who subscribes just before the scores of a stopped camera run out
     assert.equal(clock.timers.size, 0);
   }
 });
+
+test('a consumer that closed before it was registered leaves nothing behind', () => {
+  const { allocation } = setup();
+  const consumer = new FakeConsumer();
+  consumer.close();
+  allocation.register(consumer.asConsumer(), () => true);
+  assert.equal(consumer.listenerCount('score'), 0);
+});
