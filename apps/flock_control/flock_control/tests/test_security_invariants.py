@@ -285,18 +285,31 @@ def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
         from datetime import UTC, datetime, timedelta
         now_utc = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         ts = str(now_utc)
+        delayed_burst = dict(
+            project=a['project'], connection=adm['connection'], execution_generation='g1',
+            source_id='cap-burst', boot_id='b1', leg_type='caption', sequence='1',
+            cumulative='105600', window_start=ts, window_end=ts)
+        assert call('usage-checkpoints', dict(checkpoints=[delayed_burst]), fleet=owner_s)[1]['results'][0]['accepted'] is True
         caption_batch = [dict(
             project=a['project'], connection=adm['connection'], execution_generation='g1',
             source_id=f'cap-{i}', boot_id='b1', leg_type='caption', sequence='1',
-            cumulative='48000', window_start=ts, window_end=ts) for i in range(12)]
+            cumulative='200000', window_start=ts, window_end=ts) for i in range(6)]
         cap_res = call('usage-checkpoints', dict(checkpoints=caption_batch), fleet=owner_s)[1]
-        assert cap_res.get('error', {}).get('code') == 'invalid_counter'
+        assert cap_res.get('error', {}).get('code') == 'usage_rate_exceeded'
         assert len(cap_res['results']) < len(caption_batch)
-        octet_res = call('usage-checkpoints', dict(checkpoints=[dict(
+        octet_bomb = dict(
             project=a['project'], connection=adm['connection'], execution_generation='g1',
             source_id='oct-bomb', boot_id='b1', leg_type='direct', sequence='1',
-            cumulative=str(2**60), window_start=ts, window_end=ts)]), fleet=owner_s)[1]
-        assert octet_res.get('error', {}).get('code') == 'invalid_counter'
+            cumulative=str(2**60), window_start=ts, window_end=ts)
+        octet_res = call('usage-checkpoints', dict(checkpoints=[octet_bomb]), fleet=owner_s)[1]
+        assert octet_res.get('error', {}).get('code') == 'usage_rate_exceeded'
+        from flock_control.metering.quarantine import quarantine
+        assert run(lambda: quarantine(dict(checkpoint=json.dumps(octet_bomb), reason='rate cap test'), 'sec-op'))['disposition'] == 'quarantined'
+        follow_up = dict(
+            project=a['project'], connection=adm['connection'], execution_generation='g1',
+            source_id='oct-ok', boot_id='b1', leg_type='direct', sequence='1',
+            cumulative='100', window_start=ts, window_end=ts)
+        assert call('usage-checkpoints', dict(checkpoints=[octet_bomb, follow_up]), fleet=owner_s)[1]['results'][1]['accepted'] is True
 
         run(lambda: nodes.configure(owner, recording_url='wss://rec.example.invalid/signal'))
         assert call('transcription-start', dict(

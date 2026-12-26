@@ -24,7 +24,7 @@ CapabilityBoundingSet=
 ReadWritePaths=@STATE@/control/sites @STATE@/control/logs @STATE@/data @STATE@/recordings @STATE@/run
 InaccessiblePaths=-@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/turn -@ETC@/tls -@ETC@/stt-key
 WorkingDirectory=@STATE@/control/sites
-Environment=FLOCK_DATA_DIR=@STATE@/data FLOCK_RECORDINGS_DIR=@STATE@/recordings FLOCK_PROCESSING_KEYS_DIR=@ETC@/worker-keys FLOCK_RECORDING_REALM=default CONTROL_WORKERS=4 FLOCK_CONTROL_REUSE_SESSION=1 FLOCK_WEBHOOK_BLOCK_PRIVATE=1 FLOCK_PRIVATE_BIND=
+Environment=FLOCK_DATA_DIR=@STATE@/data FLOCK_RECORDINGS_DIR=@STATE@/recordings FLOCK_PROCESSING_KEYS_DIR=@ETC@/worker-keys FLOCK_RECORDING_REALM=default CONTROL_WORKERS=4 FLOCK_CONTROL_REUSE_SESSION=1 FLOCK_WEBHOOK_BLOCK_PRIVATE=1 FLOCK_RECORDING_BLOCK_PRIVATE=1 FLOCK_PRIVATE_BIND=
 EnvironmentFile=@ETC@/flock.env
 ExecStart=@STATE@/control/env/bin/gunicorn --chdir @STATE@/control/sites --config @PREFIX@/current/apps/flock_control/flock_control/gunicorn_conf.py --workers ${CONTROL_WORKERS} --max-requests 10000 --max-requests-jitter 1000 --timeout 30 --graceful-timeout 15 --keep-alive 5 --bind 127.0.0.1:8020 $FLOCK_PRIVATE_BIND flock_control.api:application
 ExecStartPost=/bin/bash -c 'for _ in {1..120}; do curl -s -o /dev/null http://127.0.0.1:8020/ && exit 0; sleep 1; done; exit 1'

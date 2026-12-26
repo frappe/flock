@@ -2,7 +2,7 @@
 import os
 import re
 from contextlib import suppress
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, UTC
 import frappe
 from redis.exceptions import RedisError
 from .operations import ControlError, digest
@@ -158,9 +158,10 @@ def check_join(project, session, subject, endpoint, *, turn_requested=True, poli
     ) >= limits['max_turn_allocations']:
         raise ControlError('project_turn_limit')
     if limits['monthly_budget_minutes'] > 0:
+        recent_cutoff = now - timedelta(minutes=10)
         reconnecting = bool(frappe.db.sql(
-            "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status='released' LIMIT 1",
-            (project, session, subject, endpoint),
+            "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status='released' AND expires_at > %s LIMIT 1",
+            (project, session, subject, endpoint, recent_cutoff),
         )) and not bool(frappe.db.sql(
             "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status IN ('intended','active') AND expires_at > %s LIMIT 1",
             (project, session, subject, endpoint, now),

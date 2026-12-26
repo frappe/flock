@@ -154,18 +154,18 @@ def run(*, batch_size=2000, seconds=30, created_before=None):
                 else:
                     return counts
         grant_cutoff = min(filter(None, (cutoff, notice_cutoff)))
+        grant_deadline = min(deadline, monotonic() + max(1.0, seconds / 3))
         legacy_after = ''
         try:
-            while monotonic() < deadline:
+            while monotonic() < grant_deadline:
                 deleted_grants, legacy_after, more = _expire_grant_operations(batch_size, grant_cutoff, legacy_after)
                 frappe.db.commit()
                 counts['grant_operations'] += deleted_grants
                 if not more:
                     break
-        except Exception:
+        except Exception as exc:
             frappe.db.rollback()
-        if monotonic() >= deadline:
-            return counts
+            print(f'Grant operation retention error: {type(exc).__name__}', flush=True)
         counts['archived_evidence'] = finalized_retention.sweep(deadline=deadline, limit=min(batch_size, 250))
         return counts
     finally:

@@ -215,14 +215,14 @@ def _accept(b, values, cache, write):
     if not waived:
         elapsed=max(0.0,(min(end,now_utc+timedelta(seconds=60))-created_utc).total_seconds())
         if b['leg_type']=='caption':
-            max_delta=int(24_000*((end-start).total_seconds()+2.0))
-            max_conn_samples=int(24_000*(elapsed+5.0)*2)
+            max_delta=int(24_000*((end-start).total_seconds()+12.0))
+            max_conn_samples=int(24_000*(elapsed+12.0)*2)
             existing_caption=cached(('caption_sum',connection.name),lambda:int(frappe.db.sql(
                 """SELECT COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0) FROM `tabUsage Ledger Entry`
                    WHERE project=%s AND connection=%s AND leg_type='caption' AND disposition='measured'""",
                 (project,connection.name))[0][0] or 0))
             if quantity>max_delta or (not floors and total>max_conn_samples) or existing_caption+quantity>max_conn_samples:
-                raise ControlError('invalid_counter')
+                raise ControlError('usage_rate_exceeded')
         elif b['leg_type'] in ('direct','turn','sfu_egress'):
             max_conn_octets=int(50_000_000*(elapsed+60.0))
             existing_octets=cached(('octet_sum',connection.name,b['leg_type']),lambda:int(frappe.db.sql(
@@ -230,7 +230,7 @@ def _accept(b, values, cache, write):
                    WHERE project=%s AND connection=%s AND leg_type=%s AND disposition='measured'""",
                 (project,connection.name,b['leg_type']))[0][0] or 0))
             if (not floors and total>max_conn_octets) or existing_octets+quantity>max_conn_octets:
-                raise ControlError('invalid_counter')
+                raise ControlError('usage_rate_exceeded')
     if waived: quantity=0
     request_digest = digest(b)
     disposition = 'waived' if waived else 'measured'

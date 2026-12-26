@@ -131,9 +131,10 @@ def admit(row, source, body, now):
             raise ValueError()
         if url.scheme == 'wss':
             host = url.hostname.rstrip('.').lower()
+            allow_private = os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
             ip = webhooks._parse_ip_literal(host)
             if ip is not None:
-                if webhooks._is_always_blocked(ip) or not ip.is_global:
+                if webhooks._is_always_blocked(ip) or (not allow_private and not ip.is_global):
                     raise ValueError()
             else:
                 try:
@@ -144,7 +145,7 @@ def admit(row, source, body, now):
                     resolved = []
                 for entry in resolved:
                     addr = webhooks._parse_ip_literal(entry[4][0])
-                    if addr is not None and (webhooks._is_always_blocked(addr) or not addr.is_global):
+                    if addr is not None and (webhooks._is_always_blocked(addr) or (not allow_private and not addr.is_global)):
                         raise ValueError()
     except (TypeError, ValueError, AttributeError) as exc:
         raise ControlError('invalid_recording_gateway') from exc
