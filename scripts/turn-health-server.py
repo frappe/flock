@@ -13,8 +13,10 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import re
 import socket
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +24,50 @@ from urllib.parse import parse_qs, urlsplit
 
 NONCE = re.compile(r'[0-9a-f]{32}')
 MARGIN_MS = 10
+REQUEST_TIMEOUT_S = 2.0
+MAX_HEADER_BYTES = 4096
+MAX_CONCURRENT_REQUESTS = 32
+MAX_PER_IP_REQUESTS = 4
+HEALTH_KEY_DOMAIN = b'flock-turn-health-v1'
+MIN_SECRET_BYTES = 16
+
+
+class _DeadlineFile:
+    def __init__(self, sock, deadline):
+        self._sock = sock
+        self._deadline = deadline
+        self._buf = bytearray()
+        self._total = 0
+
+    def readline(self, size=-1):
+        limit = MAX_HEADER_BYTES if size is None or size < 0 else min(size, MAX_HEADER_BYTES)
+        while True:
+            idx = self._buf.find(b'\n')
+            if idx != -1:
+                take = min(idx + 1, limit)
+                out = bytes(self._buf[:take])
+                del self._buf[:take]
+                return out
+            if len(self._buf) >= limit:
+                out = bytes(self._buf[:limit])
+                del self._buf[:limit]
+                return out
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('request deadline exceeded')
+            self._sock.settimeout(remaining)
+            chunk = self._sock.recv(min(4096, MAX_HEADER_BYTES - self._total + 1))
+            if not chunk:
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            self._total += len(chunk)
+            if self._total > MAX_HEADER_BYTES:
+                raise ValueError('headers too large')
+            self._buf.extend(chunk)
+
+    def close(self):
+        self._buf.clear()
 
 
 def now_ms():
@@ -84,11 +130,30 @@ def assess(health_file):
 
 
 def sign(secret, body):
-    return hmac.new(secret, body, hashlib.sha256).hexdigest()
+    derived = hmac.new(secret, HEALTH_KEY_DOMAIN, hashlib.sha256).digest()
+    return hmac.new(derived, body, hashlib.sha256).hexdigest()
 
 
 def handler(secret_file, health_file):
+    auth_token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
+
     class Health(BaseHTTPRequestHandler):
+        timeout = REQUEST_TIMEOUT_S
+
+        def setup(self):
+            self.connection = self.request
+            self._deadline = time.monotonic() + REQUEST_TIMEOUT_S
+            self.connection.settimeout(REQUEST_TIMEOUT_S)
+            self.rfile = _DeadlineFile(self.connection, self._deadline)
+            self.wfile = self.connection.makefile('wb', 0)
+
+        def handle(self):
+            self.close_connection = True
+            try:
+                self.handle_one_request()
+            except (TimeoutError, ValueError, OSError):
+                pass
+
         def do_GET(self):
             url = urlsplit(self.path)
             if url.path == '/metrics' and from_this_host(self.connection, self.client_address):
@@ -99,12 +164,24 @@ def handler(secret_file, health_file):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if auth_token:
+                header = self.headers.get('Authorization', '')
+                if not hmac.compare_digest(header, 'Bearer ' + auth_token):
+                    self.send_error(403)
+                    return
             nonce = parse_qs(url.query).get('nonce', [''])[0]
             if url.path != '/turn-health' or not NONCE.fullmatch(nonce):
                 self.send_error(404)
                 return
+            try:
+                secret = secret_file.read_text(encoding='utf8').strip().encode()
+            except OSError:
+                self.send_error(503)
+                return
+            if len(secret) < MIN_SECRET_BYTES:
+                self.send_error(503)
+                return
             body = json.dumps(dict(assess(health_file), nonce=nonce), separators=(',', ':')).encode()
-            secret = secret_file.read_text(encoding='utf8').strip().encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
@@ -121,11 +198,50 @@ def handler(secret_file, health_file):
 
 class HealthServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = MAX_CONCURRENT_REQUESTS
 
     def __init__(self, address, handler_class):
         if ':' in address[0]:
             self.address_family = socket.AF_INET6
+        self._lock = threading.Lock()
+        self._active = 0
+        self._by_ip = {}
         super().__init__(address, handler_class)
+
+    def _acquire(self, ip):
+        with self._lock:
+            if self._active >= MAX_CONCURRENT_REQUESTS or self._by_ip.get(ip, 0) >= MAX_PER_IP_REQUESTS:
+                return False
+            self._active += 1
+            self._by_ip[ip] = self._by_ip.get(ip, 0) + 1
+            return True
+
+    def _release(self, ip):
+        with self._lock:
+            self._active = max(0, self._active - 1)
+            remaining = self._by_ip.get(ip, 1) - 1
+            if remaining > 0:
+                self._by_ip[ip] = remaining
+            else:
+                self._by_ip.pop(ip, None)
+
+    def process_request(self, request, client_address):
+        ip = client_address[0] if client_address else ''
+        if not self._acquire(ip):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._release(ip)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        ip = client_address[0] if client_address else ''
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._release(ip)
 
 
 def main():

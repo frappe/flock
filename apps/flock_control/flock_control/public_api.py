@@ -20,10 +20,27 @@ def forward():
 
     port = (frappe.conf.get('flock') or {}).get('SERVER_PORT') or 7880
     query = request.query_string.decode()
+    max_body = 256 * 1024
+    if request.content_length is not None and request.content_length > max_body:
+        raise HTTPException(response=Response('{"code":"invalid_request"}', 413, content_type='application/json'))
+    cached = getattr(request, '_cached_data', None)
+    if cached is not None:
+        body = cached
+    else:
+        chunks, total = [], 0
+        while total <= max_body:
+            chunk = request.stream.read(max_body + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        body = b''.join(chunks)
+    if len(body) > max_body:
+        raise HTTPException(response=Response('{"code":"invalid_request"}', 413, content_type='application/json'))
     try:
         upstream = requests.request(
             request.method, f'http://127.0.0.1:{port}{path}' + (f'?{query}' if query else ''),
-            data=request.get_data(), headers={'Accept-Encoding': request.headers.get('Accept-Encoding', 'identity'),
+            data=body, headers={'Accept-Encoding': request.headers.get('Accept-Encoding', 'identity'),
                      **{name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers}},
             stream=True, allow_redirects=False, timeout=(2, 30))
     except requests.RequestException:

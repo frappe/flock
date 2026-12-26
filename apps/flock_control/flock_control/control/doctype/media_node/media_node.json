@@ -30,6 +30,17 @@
       "default": "0"
     },
     {
+      "fieldname": "max_workers",
+      "label": "Max Workers",
+      "fieldtype": "Int",
+      "default": "0"
+    },
+    {
+      "fieldname": "recording_url",
+      "label": "Recording URL",
+      "fieldtype": "Data"
+    },
+    {
       "fieldname": "release",
       "label": "Release",
       "fieldtype": "Data"

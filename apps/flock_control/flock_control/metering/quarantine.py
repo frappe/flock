@@ -58,7 +58,7 @@ def quarantine(request,operator):
                 raise ControlError('invalid_reset_recovery_evidence')
         elif recovery is not None:
             raise ControlError('unexpected_recovery_evidence')
-        elif rejected not in ('ambiguous_window','reversed_window','outside_authority','unbounded_liveness'):
+        elif rejected not in ('ambiguous_window','reversed_window','outside_authority','unbounded_liveness','usage_rate_exceeded'):
             raise ControlError('checkpoint_not_quarantinable')
         connection=frappe.get_doc('Connection Intent',b['connection'])
         if connection.project!=b['project'] or connection.generation!=b['execution_generation']:

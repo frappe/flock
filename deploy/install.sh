@@ -121,7 +121,7 @@ case "$role" in
     is_node_url "${TURN_HEALTH_URL:-}" /turn-health ||
       die 'TURN_HEALTH_URL must be https, or http with a private address and a port, for example http://[fd00::2]:3480/turn-health'
     grep -Eqxs 'flnd_[a-f0-9]{64}' "$ETC/node-secret" || die "put the secret from 'flockctl node secret <name>' on the Control host in $ETC/node-secret"
-    grep -qs '[^[:space:]]' "$ETC/turn-secret" || die "copy the Tern Node's $STATE/data/turn-secret to $ETC/turn-secret"
+    grep -qs '[^[:space:]]' "$ETC/turn-secret" || die "copy the Tern Node's $ETC/turn-secret to $ETC/turn-secret"
     [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN")
     FLOCK_RECORDING=0
     ;;
@@ -218,6 +218,15 @@ EOF
 [Service]
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 EOF
+  elif [[ "$role" == media ]]; then
+    override flock-gateway <<EOF
+[Service]
+SupplementaryGroups=flock-services flock-recording flock-turn flock-media
+EOF
+    override flock-captions@ <<EOF
+[Service]
+SupplementaryGroups=flock-services flock-media
+EOF
   fi
   systemctl daemon-reload
 }
@@ -250,15 +259,13 @@ configure_telemetry() {
     echo 'Warning: the Datum agent did not start; if its timer is active, Flock tries again every hour. See journalctl -u flock-datum-agent' >&2
 }
 share_secret() {
-  chown root:flock "$1"
+  chown "root:${2:-flock}" "$1"
   chmod 640 "$1"
 }
 prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
-  share_secret "$STT_API_KEY_FILE"
-  as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
-  as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
+  runuser -u flock-speech -- "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock-speech user cannot run ffmpeg'
 }
 prepare_telemetry() {
   if [[ "$role" == tern && "${FLOCK_DATUM_AGENT:-0}" == 1 ]]; then
@@ -290,7 +297,7 @@ worker_units() {
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || echo flock-recording.service
 }
 configure_workers() {
-  local keys=$STATE/data/processing-workers pool pools=()
+  local keys=$ETC/worker-keys pool pools=() grp
   systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
   if has control; then
     systemctl stop flock-recording.service
@@ -302,11 +309,244 @@ configure_workers() {
   [[ -z "${STT_URL:-}" || "$role" != all ]] || pools+=(captions)
   [[ -z "${STT_URL:-}" ]] || ! has control || pools+=(transcription)
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || pools+=(recording)
-  as_flock install -d -m 700 "$keys"
+  install -d -o root -g root -m 755 "$keys"
   for pool in ${pools[@]+"${pools[@]}"}; do
-    [[ -s "$keys/$pool" ]] || openssl rand -hex 32 | write_as_flock "$keys/$pool"
+    grp=flock-speech
+    [[ "$pool" != recording ]] || grp=flock-recording
+    if [[ ! -s "$keys/$pool" ]]; then
+      if runuser -u flock -- test -f "$STATE/data/processing-workers/$pool" && ! runuser -u flock -- test -L "$STATE/data/processing-workers/$pool"; then
+        (umask 077; runuser -u flock -- cat "$STATE/data/processing-workers/$pool" >"$keys/$pool.tmp")
+        runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool"
+      else
+        (umask 077; openssl rand -hex 32 >"$keys/$pool.tmp")
+      fi
+      chown "root:$grp" "$keys/$pool.tmp"
+      chmod 640 "$keys/$pool.tmp"
+      mv -f "$keys/$pool.tmp" "$keys/$pool"
+    else
+      chown "root:$grp" "$keys/$pool"
+      chmod 640 "$keys/$pool"
+      runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool" || true
+    fi
   done
   worker_units | xargs systemctl enable --quiet
+}
+sync_service_secrets() {
+  [[ "$role" == tern ]] || systemctl stop flock-gateway.service 2>/dev/null || true
+  chown root:flock-services "$STATE"
+  chmod 750 "$STATE"
+  [[ ! -d "$ETC/tls" ]] || chown -hR root:flock-tls "$ETC/tls"
+  [[ ! -f "$ETC/renew-hook" ]] || sed -i 's/-g flock /-g flock-tls /g; s/-u flock /-u flock-turn /g' "$ETC/renew-hook"
+  if [[ -n "${STT_URL:-}" && -f "${STT_API_KEY_FILE:-}" ]]; then
+    share_secret "$STT_API_KEY_FILE" flock-speech
+    runuser -u flock-speech -- test -r "$STT_API_KEY_FILE" || die "the flock-speech user cannot read $STT_API_KEY_FILE"
+  fi
+  if [[ "$role" == media ]]; then
+    share_secret "$ETC/node-secret" flock-media
+    share_secret "$ETC/turn-secret" flock-turn
+  fi
+  if has tern; then
+    if [[ ! -s "$ETC/turn-secret" ]]; then
+      if runuser -u flock -- test -f "$STATE/data/turn-secret" && ! runuser -u flock -- test -L "$STATE/data/turn-secret"; then
+        (umask 077; runuser -u flock -- cat "$STATE/data/turn-secret" >"$ETC/turn-secret.tmp")
+      else
+        (umask 077; openssl rand -hex 32 >"$ETC/turn-secret.tmp")
+      fi
+      chown root:flock-turn "$ETC/turn-secret.tmp"
+      chmod 640 "$ETC/turn-secret.tmp"
+      mv -f "$ETC/turn-secret.tmp" "$ETC/turn-secret"
+    else
+      chown root:flock-turn "$ETC/turn-secret"
+      chmod 640 "$ETC/turn-secret"
+    fi
+    runuser -u flock -- rm -f "$STATE/data/turn-secret" || true
+    chown -hR flock-turn:flock-turn "$STATE/turn"
+    chmod 750 "$STATE/turn"
+  fi
+  if [[ "$role" != tern ]]; then
+    python3 -I - "$STATE" <<'PY'
+import os, re, stat, subprocess, sys
+state = sys.argv[1]
+listing = subprocess.run(
+    ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+     'import os,re,stat,sys\n'
+     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+     'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+     'for fn in sorted(os.listdir(d)):\n'
+     ' if re.fullmatch(r"metering-[0-9]+\\.sqlite(?:-(?:wal|shm))?",fn) and stat.S_ISREG(os.lstat(fn,dir_fd=d).st_mode): print(fn)\n',
+     state],
+    capture_output=True, text=True, check=False,
+)
+for fn in (listing.stdout or '').splitlines():
+    reader = subprocess.Popen(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,stat,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'f=os.open(sys.argv[2],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=d)\n'
+         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
+         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
+         state, fn],
+        stdout=subprocess.PIPE,
+    )
+    writer = subprocess.Popen(
+        ['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'tmp=f".{sys.argv[2]}.mig.{os.getpid()}"\n'
+         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=g)\n'
+         'with os.fdopen(fd,"wb") as out:\n'
+         ' while b:=sys.stdin.buffer.read(65536): out.write(b)\n'
+         ' out.flush(); os.fsync(out.fileno())\n'
+         'os.replace(tmp,sys.argv[2],src_dir_fd=g,dst_dir_fd=g)\n',
+         state, fn],
+        stdin=reader.stdout,
+    )
+    assert reader.stdout is not None
+    reader.stdout.close()
+    if writer.wait() != 0 or reader.wait() != 0:
+        sys.exit(f'flock install: failed migrating metering spool {fn}')
+    subprocess.run(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'os.unlink(sys.argv[2],dir_fd=d)\n',
+         state, fn],
+        check=True,
+    )
+PY
+  fi
+  if has control; then
+    if runuser -u flock -- test -f "$STATE/data/fleet-secret" && ! runuser -u flock -- test -L "$STATE/data/fleet-secret"; then
+      (umask 077; runuser -u flock -- cat "$STATE/data/fleet-secret" >"$ETC/fleet-secret.tmp")
+      chown root:flock-fleet "$ETC/fleet-secret.tmp"
+      chmod 640 "$ETC/fleet-secret.tmp"
+      mv -f "$ETC/fleet-secret.tmp" "$ETC/fleet-secret"
+    fi
+    if runuser -u flock -- test -d "$STATE/data/recordings" && ! runuser -u flock -- test -L "$STATE/data/recordings"; then
+      python3 -I - "$STATE" <<'PY'
+import os, re, stat, subprocess, sys
+state = sys.argv[1]
+listing = subprocess.run(
+    ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+     'import os,re,stat,sys\n'
+     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+     'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+     'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+     'for cap in sorted(os.listdir(rec)):\n'
+     ' if not re.fullmatch(r"[0-9a-f]{16,64}",cap): continue\n'
+     ' if not stat.S_ISDIR(os.lstat(cap,dir_fd=rec).st_mode): continue\n'
+     ' cfd=os.open(cap,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+     ' for fn in sorted(os.listdir(cfd)):\n'
+     '  if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}",fn): continue\n'
+     '  if stat.S_ISREG(os.lstat(fn,dir_fd=cfd).st_mode): print(cap+"/"+fn)\n'
+     ' os.close(cfd)\n',
+     state],
+    capture_output=True, text=True, check=True,
+)
+caps = set()
+for rel in (listing.stdout or '').splitlines():
+    cap, fn = rel.split('/', 1)
+    caps.add(cap)
+    reader = subprocess.Popen(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,stat,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'f=os.open(sys.argv[3],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)\n'
+         'st=os.fstat(f)\n'
+         'assert stat.S_ISREG(st.st_mode)\n'
+         'print(st.st_size,file=sys.stderr,flush=True)\n'
+         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
+         state, cap, fn],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    tmp_name = f'.{fn}.migrate.{os.getpid()}'
+    writer = subprocess.Popen(
+        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'os.umask(0o007)\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'try: os.mkdir(sys.argv[2],0o2770,dir_fd=rec)\n'
+         'except FileExistsError: pass\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'os.fchmod(c,0o2770)\n'
+         'fd=os.open(sys.argv[3],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o660,dir_fd=c)\n'
+         'written=0\n'
+         'try:\n'
+         ' with os.fdopen(fd,"wb") as out:\n'
+         '  while b:=sys.stdin.buffer.read(65536):\n'
+         '   out.write(b)\n'
+         '   written+=len(b)\n'
+         '  out.flush()\n'
+         '  os.fchmod(out.fileno(),0o660)\n'
+         '  os.fsync(out.fileno())\n'
+         ' print(written,file=sys.stderr,flush=True)\n'
+         'except BaseException:\n'
+         ' try: os.unlink(sys.argv[3],dir_fd=c)\n'
+         ' except OSError: pass\n'
+         ' raise\n',
+         state, cap, tmp_name],
+        stdin=reader.stdout, stderr=subprocess.PIPE,
+    )
+    assert reader.stdout is not None
+    reader.stdout.close()
+    _, w_err = writer.communicate()
+    _, r_err = reader.communicate()
+    if reader.returncode != 0 or writer.returncode != 0 or r_err.strip() != w_err.strip():
+        subprocess.run(
+            ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+             'import os,sys\n'
+             'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+             'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+             'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+             'try: os.unlink(sys.argv[3],dir_fd=c)\n'
+             'except OSError: pass\n',
+             state, cap, tmp_name],
+            check=False,
+        )
+        sys.exit(f'flock install: failed migrating recording {cap}/{fn}')
+    subprocess.run(
+        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'os.replace(sys.argv[3],sys.argv[4],src_dir_fd=c,dst_dir_fd=c)\n',
+         state, cap, tmp_name, fn],
+        check=True,
+    )
+    subprocess.run(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'os.unlink(sys.argv[3],dir_fd=c)\n',
+         state, cap, fn],
+        check=True,
+    )
+for cap in sorted(caps):
+    subprocess.run(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+         'try: os.rmdir(sys.argv[2],dir_fd=rec)\n'
+         'except OSError: pass\n',
+         state, cap],
+        check=False,
+    )
+PY
+    fi
+  fi
 }
 current_log() { journalctl -u "$1" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$1")"; }
 check_registration() {
@@ -326,13 +566,18 @@ check_workers() {
   done
 }
 restart_changed_database() {
-  ! cmp -s "$ETC/mariadb.cnf" "$STATE/run/mariadb.cnf" || return 0
+  if cmp -s "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied" && cmp -s /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"; then
+    return 0
+  fi
   log 'Restarting MariaDB with its new settings'
   systemctl restart flock-mariadb.service
+  install -m 644 "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied"
+  install -m 644 /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"
   wait_for_database
 }
 restart_app() {
   configure_workers
+  sync_service_secrets
   case "$role" in
     all)
       systemctl restart flock-redis.service flock-control.service
@@ -402,13 +647,23 @@ DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-r
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 ! has control || [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
-id flock >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin flock
+for svc_group in flock-services flock-fleet flock-tls flock-media; do
+  getent group "$svc_group" >/dev/null 2>&1 || groupadd --system "$svc_group"
+done
+for svc_user in flock flock-gateway flock-recording flock-speech flock-turn; do
+  id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
+  usermod -aG flock-services "$svc_user"
+done
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
-install -d -o root -g flock -m 750 "$STATE" "$ETC/tls"
-install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/turn" "$STATE/run"
+[[ -d "$STATE" ]] || install -d -o root -g flock-services -m 750 "$STATE"
+[[ -d "$ETC/tls" ]] || install -d -o root -g flock-tls -m 750 "$ETC/tls"
+install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/run"
+install -d -o flock-gateway -g flock-gateway -m 700 "$STATE/gateway"
+[[ -d "$STATE/turn" ]] || install -d -o flock-turn -g flock-turn -m 750 "$STATE/turn"
 if has control; then
   install -d -o root -g flock -m 750 "$STATE/control"
   install -d -o flock -g flock -m 700 "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs"
+  install -d -o flock-recording -g flock-recording -m 2770 "$STATE/recordings"
   install -d -o root -g root -m 700 "${FLOCK_BACKUP_DIR:-$STATE/backups}" "${FLOCK_BACKUP_DIR:-$STATE/backups}/binlogs"
   backup_key=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
   if [[ ! -f "$backup_key" ]]; then
@@ -417,10 +672,6 @@ if has control; then
   fi
 fi
 prepare_telemetry
-if [[ "$role" == media ]]; then
-  share_secret "$ETC/node-secret"
-  share_secret "$ETC/turn-secret"
-fi
 
 fetch() {
   local url=$1 digest=$2 out=$3
@@ -578,14 +829,18 @@ EOF
 }
 
 request_certificate() {
-  local domain domain_args=()
+  local domain domain_args=() tls_grp=flock-tls turn_user=flock-turn
+  if [[ -d "$ETC/tls" && "$(stat -c %G "$ETC/tls" 2>/dev/null || true)" == flock ]]; then
+    tls_grp=flock
+    turn_user=flock
+  fi
   cat >"$ETC/renew-hook" <<EOF
 #!/bin/sh
 set -e
-install -o root -g flock -m 640 /etc/letsencrypt/live/flock/fullchain.pem $ETC/tls/cert.pem
-install -o root -g flock -m 640 /etc/letsencrypt/live/flock/privkey.pem $ETC/tls/key.pem
+install -o root -g $tls_grp -m 640 /etc/letsencrypt/live/flock/fullchain.pem $ETC/tls/cert.pem
+install -o root -g $tls_grp -m 640 /etc/letsencrypt/live/flock/privkey.pem $ETC/tls/key.pem
 systemctl reload nginx || true
-pkill -USR2 -u flock -x turnserver || true
+pkill -USR2 -u $turn_user -x turnserver || true
 EOF
   chmod 755 "$ETC/renew-hook"
   for domain in "${certificate_domains[@]}"; do domain_args+=(-d "$domain"); done
@@ -730,7 +985,13 @@ setup_control_site() {
     "$VENDOR/mariadb/scripts/mariadb-install-db" --defaults-file="$ETC/mariadb.cnf" --user=flock \
       --auth-root-authentication-method=normal >"$stage/db-init.log" 2>&1 || { tail -n 40 "$stage/db-init.log" >&2; exit 1; }
   fi
+  local db_was_active=0
+  systemctl is-active --quiet flock-mariadb.service && db_was_active=1
   systemctl enable --now flock-mariadb.service flock-redis.service >/dev/null
+  if (( db_was_active == 0 )); then
+    install -m 644 "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied"
+    install -m 644 /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"
+  fi
   wait_for_database
   if [[ ! -f "$ETC/mariadb-root-password" ]]; then
     (umask 077; openssl rand -hex 32 >"$ETC/mariadb-root-password.new")
@@ -787,7 +1048,7 @@ if (( started != 0 )); then
   if [[ -n "$previous" && "$previous" != "$release" ]]; then
     echo 'Starting the new release failed; switching back' >&2
     stop_unsupported "$previous"
-    "$previous/deploy/install.sh" --activate "$previous" || true
+    /usr/local/sbin/flockctl rollback || "$previous/deploy/install.sh" --activate "$previous" || true
   fi
   die 'install failed; see journalctl -u "flock-*"'
 fi
@@ -796,7 +1057,7 @@ systemctl enable flock.target >/dev/null
 configure_telemetry
 echo
 echo "Flock $version is running."
-[[ "$role" != tern ]] || { echo "Copy $STATE/data/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }
+[[ "$role" != tern ]] || { echo "Copy $ETC/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then echo "Gateway: https://$FLOCK_DOMAIN"; else echo "Gateway: http://127.0.0.1:${SERVER_PORT:-7880} (put a TLS proxy in front)"; fi
 case "$role" in
   control) echo 'Add a Media Node with: flockctl node secret <name>' ;;

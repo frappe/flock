@@ -24,12 +24,12 @@ def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quaranti
     later = {**b, 'sequence': '3', 'cumulative': '1000'}
     session = frappe.db.get_value('Connection Intent', b['connection'], 'session')
     frappe.db.commit()
-    (tmp_path/'fleet-secret').write_text('batch-test-fleet')
+    (tmp_path/'fleet-secret').write_text('batch-test-fleet-' + '0' * 20)
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
 
     def request(method, body):
         payload = json.dumps(body).encode(); status = []
-        result = application(dict(HTTP_AUTHORIZATION='Bearer batch-test-fleet',
+        result = application(dict(HTTP_AUTHORIZATION='Bearer batch-test-fleet-' + '0' * 20,
             HTTP_X_FLOCK_PROTOCOL='1', REQUEST_METHOD='POST',
             PATH_INFO='/internal/v1/'+method, CONTENT_LENGTH=str(len(payload)),
             **{'wsgi.input': io.BytesIO(payload)}), lambda value, headers: status.append(value))

@@ -43,9 +43,12 @@ def _embedded_ipv4(ip):
     return None
 
 
+_AWS_IPV6_IMDS = ipaddress.IPv6Address('fd00:ec2::254')
+
+
 def _is_always_blocked(ip):
     if isinstance(ip, ipaddress.IPv4Address): return ip.packed[0] == 0 or ip.is_link_local or ip.is_multicast or ip.packed[0] >= 240
-    if ip.is_unspecified or ip.is_link_local or ip.is_multicast or (int(ip) >> 118) == 0x3FB: return True
+    if ip == _AWS_IPV6_IMDS or ip.is_unspecified or ip.is_link_local or ip.is_multicast or (int(ip) >> 118) == 0x3FB: return True
     embedded = _embedded_ipv4(ip)
     return embedded is not None and _is_always_blocked(embedded)
 

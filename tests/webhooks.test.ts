@@ -6,7 +6,7 @@ import { deliverWebhooks, isBlockedWebhookIp, postWebhook, type WebhookEvent } f
 const makeEvent = (url: string, id = 'evt-1'): WebhookEvent => ({ id, token: 'tok-1', url, headers: { 'content-type': 'application/json', 'x-flock-idempotency-key': id }, body: JSON.stringify({ id, type: 'room_started' }) });
 
 test('isBlockedWebhookIp enforces always-blocked and private ranges', () => {
-  for (const ip of ['0.0.0.0', '0.1.2.3', '010.0.0.1', '169.254.169.254', '224.0.0.1', '255.255.255.255', '::', 'fe80::1', 'fec0::1', 'ff02::1', '::ffff:169.254.169.254', '::ffff:a9fe:a9fe', '::ffff:0:169.254.169.254', '::ffff:0:a9fe:a9fe', '64:ff9b::169.254.169.254', '64:ff9b::a9fe:a9fe', '64:ff9b:1::169.254.169.254', '2002:a9fe:a9fe::', '::a9fe:a9fe', '2001:0:4136:e378:8000:63bf:5601:5601', 'not-an-ip'])
+  for (const ip of ['0.0.0.0', '0.1.2.3', '010.0.0.1', '169.254.169.254', 'fd00:ec2::254', '224.0.0.1', '255.255.255.255', '::', 'fe80::1', 'fec0::1', 'ff02::1', '::ffff:169.254.169.254', '::ffff:a9fe:a9fe', '::ffff:0:169.254.169.254', '::ffff:0:a9fe:a9fe', '64:ff9b::169.254.169.254', '64:ff9b::a9fe:a9fe', '64:ff9b:1::169.254.169.254', '2002:a9fe:a9fe::', '::a9fe:a9fe', '2001:0:4136:e378:8000:63bf:5601:5601', 'not-an-ip'])
     assert.deepEqual([isBlockedWebhookIp(ip, false), isBlockedWebhookIp(ip, true)], [true, true], ip);
   for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.5.4', '192.168.1.10', '100.64.0.1', '192.0.2.1', '198.18.0.1', '198.51.100.1', '203.0.113.1', '::1', 'fc00::1', 'fd12:3456::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '64:ff9b::127.0.0.1', '64:ff9b:1::8.8.8.8', '2002:7f00:1::', '::7f00:1', '100::1', '2001:db8::1', '2001:10::1', '2001:20::1'])
     assert.deepEqual([isBlockedWebhookIp(ip, false), isBlockedWebhookIp(ip, true)], [true, false], ip);
@@ -27,6 +27,13 @@ test('postWebhook blocks SSRF targets, rejects redirects, and delivers when allo
   });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r)); t.after(() => new Promise<void>(r => server.close(() => r())));
   const port = (server.address() as { port: number }).port, base = `http://127.0.0.1:${port}`;
+  const prevAllow = process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE;
+  delete process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE;
+  try {
+    assert.equal(await postWebhook(makeEvent(`${base}/ok`), { timeoutMs: 500 }), false);
+  } finally {
+    if (prevAllow !== undefined) process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE = prevAllow;
+  }
   assert.equal(await postWebhook(makeEvent('http://169.254.169.254/latest/meta-data/'), { allowPrivate: true, timeoutMs: 500 }), false);
   assert.equal(await postWebhook(makeEvent(`${base}/ok`), { allowPrivate: false, timeoutMs: 500 }), false);
   assert.equal(await postWebhook(makeEvent(`http://user:pass@127.0.0.1:${port}/ok`), { allowPrivate: true, timeoutMs: 500 }), false);
@@ -57,8 +64,14 @@ test('deliverWebhooks throttles housekeeping to ~1 Hz and backs off when idle', 
       throw new Error(`unexpected method ${method}`);
     },
   };
+  const prevAllow = process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE;
+  process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE = '1';
   const stop = deliverWebhooks(store, { busyMs: 20, idleMs: 200, housekeepingMs: 250 });
-  try { await new Promise(r => setTimeout(r, 680)); } finally { await stop(); }
+  try { await new Promise(r => setTimeout(r, 680)); } finally {
+    await stop();
+    if (prevAllow === undefined) delete process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE;
+    else process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE = prevAllow;
+  }
   assert.deepEqual(acks, [{ id: 'evt-busy', ok: true }]);
   assert.ok(claims.length >= 3, `expected >= 3 claims, got ${claims.length}`);
   assert.deepEqual([claims[0]?.housekeeping, claims[1]?.housekeeping], [true, false]);

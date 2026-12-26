@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer as createHttpServer, get as httpGet } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { createConnection, createServer as createNetServer, type AddressInfo } from 'node:net';
 import { setTimeout } from 'node:timers/promises';
 import { turnAuthority } from '../packages/server/src/turn.js';
 import { bootMs } from '../packages/server/src/authority/supervisor.js';
@@ -22,7 +22,7 @@ test('TURN REST credentials bind verified grant expiry and identity', ({mock}) =
     const turn=turnAuthority();
     assert.equal(turn.available(),false);
     assert.deepEqual(turn.credentials(grant),{iceServers:[],relayUnavailable:true});
-    writeFileSync(`${dir}/secret`,'test-secret',{mode:0o600});
+    writeFileSync(`${dir}/secret`,'test-secret-012345',{mode:0o600});
     const fields = readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ');
     const processIdentity = {pid:process.pid, started:fields[19]};
     const heartbeat = (generation:string, boot=bootMs(), alive=true) => {
@@ -36,7 +36,7 @@ test('TURN REST credentials bind verified grant expiry and identity', ({mock}) =
     assert.ok(!Object.hasOwn(ready,'relayUnavailable'));
     const [ice]=ready.iceServers;
     assert.equal(ice.username,`${grant.exp}:alpha:alice:${grant.jti}`);
-    assert.equal(ice.credential,createHmac('sha1','test-secret').update(ice.username).digest('base64'));
+    assert.equal(ice.credential,createHmac('sha1','test-secret-012345').update(ice.username).digest('base64'));
     assert.equal(ice.urls.length,2);
     const now=Math.floor(Date.now()/1000);
     const [capped]=turn.credentials({...grant,exp:now+600}).iceServers;
@@ -80,7 +80,7 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
   const until=async(check:()=>boolean,ms=3000)=>{const end=Date.now()+ms;while(!check()&&Date.now()<end)await setTimeout(25);return check();};
   const servers:{close():void}[]=[];
   try {
-    writeFileSync(`${dir}/secret`,'remote-secret',{mode:0o600});
+    writeFileSync(`${dir}/secret`,'remote-secret-0123',{mode:0o600});
     const fields=readFileSync('/proc/self/stat','ascii').split(') ').at(-1)!.split(' ');
     const me={pid:process.pid,started:fields[19]};
     const heartbeat=(generation:string,validMs=1000)=>{const boot=bootMs();writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot,deadline:boot+validMs,processes:[me,me,me],sessions:5}));};
@@ -109,13 +109,16 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
     rmSync(`${dir}/health`);
     assert.ok(await until(()=>!turn.available(),1500),'a TURN host without supervision withdraws readiness');
     relay.kill();
-    for(const forge of ['signature','nonce'] as const) {
+    for(const forge of ['signature','raw-key','nonce','oversized'] as const) {
       const fakePort=await freePort();
       const fake=createHttpServer((req,res)=>{
         const nonce=forge==='nonce'?'0'.repeat(32):new URL(req.url!,'http://x').searchParams.get('nonce');
-        const body=JSON.stringify({status:'ready',generation:'forged',remainingMs:1000,nonce});
-        const key=forge==='signature'?'wrong-secret':'remote-secret';
-        res.setHeader('X-Flock-Signature',createHmac('sha256',key).update(body).digest('hex'));
+        const body=forge==='oversized'
+          ? JSON.stringify({status:'ready',generation:'forged',remainingMs:1000,nonce,pad:'a'.repeat(5000)})
+          : JSON.stringify({status:'ready',generation:'forged',remainingMs:1000,nonce});
+        const secret=forge==='signature'?'wrong-secret-01234':'remote-secret-0123';
+        const signingKey=forge==='raw-key'?secret:createHmac('sha256',secret).update('flock-turn-health-v1').digest();
+        res.setHeader('X-Flock-Signature',createHmac('sha256',signingKey).update(body).digest('hex'));
         res.end(body);
       }).listen(fakePort,'127.0.0.1');
       servers.push(fake);
@@ -175,7 +178,8 @@ test('remote TURN credentials use cached async secret without blocking readFileS
     const server = createHttpServer((req, res) => {
       const nonce = new URL(req.url!, 'http://x').searchParams.get('nonce');
       const body = JSON.stringify({status: 'ready', generation: serveMalformed ? '' : 'remote-cached', remainingMs: 1500, nonce});
-      res.setHeader('X-Flock-Signature', createHmac('sha256', serverSecret).update(body).digest('hex'));
+      const derivedKey = createHmac('sha256', serverSecret).update('flock-turn-health-v1').digest();
+      res.setHeader('X-Flock-Signature', createHmac('sha256', derivedKey).update(body).digest('hex'));
       res.end(body);
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -206,7 +210,7 @@ test('remote TURN credentials use cached async secret without blocking readFileS
         assert.equal(creds.iceServers[0].credential, createHmac('sha1', 'cached-remote-secret').update(creds.iceServers[0].username).digest('base64'));
         assert.equal(secretSyncReads, 0, 'remote credentials() must not call readFileSync on TURN_SECRET_FILE');
 
-        serverSecret = 'rotated-secret';
+        serverSecret = 'rotated-secret-012';
         writeFileSync(secretPath, serverSecret, {mode: 0o600});
         serveMalformed = true;
         assert.ok(await until(() => !turn.available(), 2000), 'malformed probe withdraws readiness atomically without pairing rotated secret');
@@ -243,4 +247,65 @@ test('local TURN caches parsed metadata without caching stale process liveness a
       assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
     } finally { parseSpy.mock.restore(); readSpy.mock.restore(); syncBuiltinESMExports(); }
   });
+});
+
+test('TURN health server drops slowloris trickle connections at the absolute deadline and caps per-IP slots', async () => {
+  const dir = mkdtempSync(`${tmpdir()}/flock-turn-slowloris-`);
+  const freePort = () => new Promise<number>(done => { const s = createNetServer().listen(0, '127.0.0.1', () => { const {port} = s.address() as AddressInfo; s.close(() => done(port)); }); });
+  try {
+    writeFileSync(`${dir}/secret`, 'slowloris-secret-012345', {mode: 0o600});
+    const me = {pid: process.pid, started: readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ')[19]};
+    const boot = bootMs();
+    writeFileSync(`${dir}/health`, JSON.stringify({generation: 'slow-1', heartbeat: boot, deadline: boot + 10_000, processes: [me, me, me]}));
+    const port = await freePort();
+    const relay = spawn('python3', ['scripts/turn-health-server.py', '127.0.0.1', String(port), `${dir}/secret`, `${dir}/health`], {stdio: 'ignore'});
+    try {
+      const nonce = '0'.repeat(32);
+      const waitReady = async () => {
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          try {
+            const res = await fetch(`http://127.0.0.1:${port}/turn-health?nonce=${nonce}`);
+            if (res.status === 200) return;
+          } catch {}
+          await setTimeout(50);
+        }
+        throw new Error('health server did not start');
+      };
+      await waitReady();
+      const holders = Array.from({length: 4}, () => {
+        const s = createConnection({host: '127.0.0.1', port});
+        s.write('G');
+        return s;
+      });
+      await setTimeout(100);
+      const fifth = createConnection({host: '127.0.0.1', port});
+      const fifthClosed = new Promise<number>(done => {
+        const t0 = performance.now();
+        fifth.once('close', () => done(performance.now() - t0));
+      });
+      const fifthElapsed = await fifthClosed;
+      assert.ok(fifthElapsed < 500, `expected 5th same-IP connection dropped immediately, got ${fifthElapsed}ms`);
+      for (const s of holders) s.destroy();
+      await setTimeout(100);
+      const slow = createConnection({host: '127.0.0.1', port});
+      const started = performance.now();
+      const closed = new Promise<number>(done => slow.once('close', () => done(performance.now() - started)));
+      slow.write('G');
+      const trickle = setInterval(() => { if (!slow.destroyed) slow.write('E'); }, 400);
+      try {
+        const elapsed = await closed;
+        assert.ok(elapsed >= 1500 && elapsed < 3500, `expected slowloris close around 2s, got ${elapsed}ms`);
+      } finally {
+        clearInterval(trickle);
+        slow.destroy();
+      }
+      const res = await fetch(`http://127.0.0.1:${port}/turn-health?nonce=${nonce}`);
+      assert.equal(res.status, 200);
+    } finally {
+      relay.kill();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });

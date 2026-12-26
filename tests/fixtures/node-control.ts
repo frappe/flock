@@ -22,6 +22,7 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
  if(!['owned','project','shared'].includes(mode))throw Error('Unknown Node control fixture mode');
  const workers=options.workers??1;
  if(!Number.isSafeInteger(workers)||workers<1||workers>8)throw Error('Node control fixture workers must be an integer from 1 to 8');
+ process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE ??= '1';
  const fixtureEnv={...process.env,...options.env};
  const originalUrl=process.env.CONTROL_URL??'http://127.0.0.1:8020';
  if(mode==='shared'){

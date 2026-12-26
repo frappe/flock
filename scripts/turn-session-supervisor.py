@@ -29,6 +29,8 @@ LOGIN = b'Enter password: \r\n'
 TOTAL = re.compile(rb'  Total sessions: ([0-9]{1,5})')
 ROW = re.compile(rb'    ([0-9]{1,5})\) id=([0-9]{18}), user <([0-9]{1,12}):([^<>\s]+)>:')
 DETAIL = re.compile(rb'      (?:realm: |origin: |started[: ]|expired$|expiring in |client protocol |client addr |relay addr |fingerprints enforced: |mobile: |TLS method: |TLS cipher: |Max throughput: |usage: | rate: |peers:$|    \S)')
+STARTED_DETAIL = re.compile(rb'      started(?: [0-9]+ secs ago|: undefined time)$')
+MAX_ORIGIN_CONTINUATION_BYTES = 4096
 
 
 class Unavailable(Exception):
@@ -95,16 +97,30 @@ def parse_listing(listing):
         raise Unavailable('malformed CLI listing')
     total = TOTAL.fullmatch(lines[-3])
     rows = {}
+    in_origin = False
+    origin_bytes = 0
     for line in lines[:-3]:
+        if in_origin:
+            if STARTED_DETAIL.fullmatch(line):
+                in_origin = False
+                origin_bytes = 0
+                continue
+            origin_bytes += len(line) + 2
+            if origin_bytes > MAX_ORIGIN_CONTINUATION_BYTES:
+                raise Unavailable('oversized CLI origin field')
+            continue
         row = ROW.fullmatch(line)
         if row:
             ordinal, sid, expiry, _ = row.groups()
             if int(ordinal) != len(rows) + 1 or sid in rows:
                 raise Unavailable('duplicate or missing CLI session')
             rows[sid] = int(expiry)
+        elif line.startswith(b'      origin: ') and rows:
+            in_origin = True
+            origin_bytes = len(line)
         elif line and (not rows or not DETAIL.match(line)):
             raise Unavailable('unexpected CLI listing')
-    if not total or int(total[1]) != len(rows):
+    if in_origin or not total or int(total[1]) != len(rows):
         raise Unavailable('incomplete CLI listing')
     return rows
 

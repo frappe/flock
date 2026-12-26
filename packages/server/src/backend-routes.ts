@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants } from 'node:fs';
+import { open, readlink, realpath } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -33,21 +34,45 @@ export function etagMatches(header: string | string[] | undefined, etag: string)
 }
 
 async function readJson(req: IncomingMessage, limit: number) {
-  let body = '';
+  const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    body += chunk;
-    if (body.length > limit) throw new AuthError('invalid_request', 'Body too large');
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    total += buf.byteLength;
+    if (total > limit) throw new AuthError('invalid_request', 'Body too large');
+    chunks.push(buf);
   }
-  return JSON.parse(body);
+  return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
 }
 
+const SAFE_RECORDING_HEX = /^[a-f0-9]{16,64}$/;
+
 async function sendRecording(res: ServerResponse, capture: string, artifact: Artifact) {
-  const path = resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings', capture, artifact.attempt + '.mp4');
-  const stream = createReadStream(path);
-  await new Promise<void>((opened, reject) => {
-    stream.once('open', () => opened());
-    stream.once('error', reject);
-  });
+  if (!SAFE_RECORDING_HEX.test(capture) || !SAFE_RECORDING_HEX.test(artifact.attempt)) {
+    throw new AuthError('invalid_request', 'Invalid recording identifier');
+  }
+  const root = await realpath(resolve(process.env.FLOCK_RECORDINGS_DIR ?? resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings')));
+  const filename = artifact.attempt + '.mp4';
+  const expectedPath = join(root, capture, filename);
+  const rel = relative(root, expectedPath);
+  if (!rel || rel.startsWith('..') || rel.includes('..')) {
+    throw new AuthError('invalid_request', 'Invalid recording path');
+  }
+  const handle = await open(expectedPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const fileStat = await handle.stat();
+    if (!fileStat.isFile()) {
+      throw new AuthError('not_found', 'Recording artifact invalid');
+    }
+    const resolvedFdPath = await readlink(`/proc/self/fd/${handle.fd}`);
+    if (resolvedFdPath !== expectedPath) {
+      throw new AuthError('not_found', 'Recording path invalid');
+    }
+  } catch (error) {
+    await handle.close().catch(() => {});
+    throw error;
+  }
+  const stream = handle.createReadStream();
   res.setHeader('Content-Type', 'video/mp4');
   res.setHeader('Content-Disposition', 'attachment; filename="Recording.mp4"');
   res.setHeader('Content-Length', artifact.bytes);

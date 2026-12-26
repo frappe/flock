@@ -2165,15 +2165,20 @@ export class Call {
           this.offersInFlight.add(offered);
           const {onRtpReceiver} = this.options;
           let refused: Error | undefined;
+          let receiverHookInvoked = false;
           if (onRtpReceiver) {
             const media = {producerId: id, kind: options.kind!, connection: connection ?? this.announced.get(id)?.connection};
-            options.onRtpReceiver = receiver => { try { requireSync("onRtpReceiver", onRtpReceiver(receiver, media)); } catch (error) { refused = toError(error); } };
+            options.onRtpReceiver = receiver => {
+              receiverHookInvoked = true;
+              try { requireSync("onRtpReceiver", onRtpReceiver(receiver, media)); } catch (error) { refused = toError(error); }
+            };
           }
           const batched = this.queueConsumer(recv, options);
           this.endConsumeRequest(recv);
           consumer = await this.measureHealthPhase(options.id,'consume',()=>batched);
           this.receivingConsumers.add(consumer);
           if (refused) throw refused;
+          if (onRtpReceiver && !receiverHookInvoked) throw new FinchError("rtp_hook_not_invoked", "onRtpReceiver hook was not invoked");
           if (!current() || attempt.evicted) return;
           await this.queueResume(consumer.id, generation);
           if (!current() || attempt.evicted) return;
@@ -2191,7 +2196,7 @@ export class Call {
             void this.replaceMediaTransport(this.transports.receiveSlot(kind),generation).catch(error=>this.reportError(error));
             return;
           }
-          const terminal = e instanceof AuthorizationError;
+          const terminal = e instanceof AuthorizationError || (e instanceof FinchError && e.code === "rtp_hook_not_invoked");
           if (terminal || tries === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e); return; }
         } finally {
           evicted=attempt.evicted;paused=this.policyPaused.has(id);
@@ -2377,6 +2382,8 @@ export class Call {
     const tail = new Promise<void>(resolve => { release = resolve; });
     this.sourceTails.set(source, tail);
     await previous;
+    let senderGated = false;
+    const preMuteEnabled = track.enabled;
     try {
       if (!current()) throw new FinchError("obsolete_capture", "Publication superseded");
       const muted = source !== "screen" && this.muted.has(source);
@@ -2391,10 +2398,23 @@ export class Call {
       }
       if (source === "screen" && this.outgoingScreen && !this.outgoingScreen.closed) produceOpts.appData = {source, replaces: this.outgoingScreen.id};
       const {onRtpSender} = this.options;
-      if (onRtpSender) produceOpts.onRtpSender = sender => {
-        requireSync("onRtpSender", onRtpSender(sender, {source}));
-      };
+      let senderHookInvoked = false;
+      if (onRtpSender) {
+        senderGated = true;
+        track.enabled = false;
+        produceOpts.onRtpSender = sender => {
+          requireSync("onRtpSender", onRtpSender(sender, {source}));
+          senderHookInvoked = true;
+          senderGated = false;
+          track.enabled = preMuteEnabled && !(source !== "screen" && this.muted.has(source));
+        };
+      }
       const producer = await send.produce(produceOpts);
+      if (onRtpSender && !senderHookInvoked) {
+        producer.close();
+        if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id}).catch(() => {});
+        throw new FinchError("rtp_hook_not_invoked", "onRtpSender hook was not invoked");
+      }
       if (muted) producer.pause();
       if (source === "screen" && producer.rtpSender) {
         const parameters = producer.rtpSender.getParameters();
@@ -2431,6 +2451,8 @@ export class Call {
       return track;
     } catch (e) {
       if (this.pendingLocalTracks.get(source) === track) { this.pendingLocalTracks.delete(source); this.emitLocalTracks(); }
+      const keptPreview = source !== "screen" && this.previews.get(source) === track;
+      if (senderGated && track.readyState === "live" && (sendReplaced() || keptPreview)) track.enabled = preMuteEnabled;
       if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e, track, stream.getTracks()); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
       if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
@@ -2707,7 +2729,13 @@ export class Call {
           const grant = await config.freshGrant("reconnect", signal);
           check();
           this.validateRecoveryGrant(grant);
-          await this.connect(grant.signaling_url ?? this.signalingUrl!);
+          const nextUrl = grant.signaling_url ?? this.signalingUrl!;
+          const baseUrl = typeof globalThis.location?.href === "string" ? globalThis.location.href : "http://localhost";
+          const secureUrl = (u: string) => { const p = new URL(u, baseUrl).protocol; return p === "wss:" || p === "https:"; };
+          if (this.signalingUrl && secureUrl(this.signalingUrl) && !secureUrl(nextUrl)) {
+            throw new AuthorizationError("scope_mismatch", "Signaling URL cannot downgrade from wss://");
+          }
+          await this.connect(nextUrl);
           check();
           await this.join({...grant,initialReceiverDemand:this.currentDemand()??this.joiningDemand});
           check();

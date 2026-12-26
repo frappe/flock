@@ -10,20 +10,30 @@ export class Segments {
  readonly index:string;
  private bytes=0;
  private count=0;
+ private queue:Promise<void>=Promise.resolve();
 
  constructor(directory:string,private allowance:number,private floor:number){
   this.source=join(directory,'source.webm');
   this.index=join(directory,'segments.jsonl');
  }
 
- async write(encoded:string){
+ write(encoded:string):Promise<void>{
+  const task=this.queue.then(()=>this.writeOne(encoded));
+  this.queue=task.catch(()=>{});
+  return task;
+ }
+
+ private async writeOne(encoded:string){
   const data=Buffer.from(encoded,'base64');
+  if(!data.length||data.length>2*1024**2||this.bytes+data.length>this.allowance)throw Error('recording_budget');
+  if(this.count===0&&(data.length<4||data[0]!==0x1a||data[1]!==0x45||data[2]!==0xdf||data[3]!==0xa3))
+   throw Error('recording_invalid_container');
   const disk=await statfs(dirname(this.source));
-  if(!data.length||data.length>2*1024**2||this.bytes+data.length>this.allowance
-   ||disk.bavail*disk.bsize-data.length<this.floor+this.allowance)throw Error('recording_budget');
+  if(disk.bavail*disk.bsize-data.length<this.floor+this.allowance)throw Error('recording_budget');
+  const nextBytes=this.bytes+data.length;
   const media=await open(this.source,'a',0o600);
   try{await media.writeFile(data);await media.datasync();}finally{await media.close();}
-  this.bytes+=data.length;
+  this.bytes=nextBytes;
   await appendFile(this.index,JSON.stringify({segment:++this.count,bytes:this.bytes,at:Date.now()})+'\n',{mode:0o600,flush:true});
   if(this.count===1){
    for(const path of [dirname(this.source),dirname(dirname(this.source))]){
@@ -91,14 +101,14 @@ export async function finalize(
  const threads=resolveThreads(options?.threads);
  const preset=resolvePreset(options?.preset);
  try{
-  const {stdout:inputProbeOut}=await execute(tools.ffprobe,['-v','error','-show_streams','-of','json',source],{timeout:15000,signal});
+  const {stdout:inputProbeOut}=await execute(tools.ffprobe,['-v','error','-f','matroska','-protocol_whitelist','file','-show_streams','-of','json',source],{timeout:15000,signal});
   const parsedInput:unknown=JSON.parse(inputProbeOut);
   const rawStreams=typeof parsedInput==='object'&&parsedInput!==null&&'streams' in parsedInput?parsedInput.streams:undefined;
   const hasAudio=Array.isArray(rawStreams)&&rawStreams.some(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='audio');
   const videoStream:unknown=Array.isArray(rawStreams)?rawStreams.find(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='video'):undefined;
   const copyVideo=playable(videoStream);
   if(!copyVideo)console.error('Recording video is encoded again: '+describe(videoStream));
-  const args=['-hide_banner','-v','error','-nostdin','-y','-threads',threads,'-i',source];
+  const args=['-hide_banner','-v','error','-nostdin','-y','-threads',threads,'-protocol_whitelist','file','-f','matroska','-i',source];
   if(!hasAudio)args.push('-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=48000');
   args.push(
    '-map','0:v:0',
@@ -113,7 +123,7 @@ export async function finalize(
    '-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,
   );
   await execute(tools.ffmpeg,args,{timeout:3_600_000,signal});
-  const {stdout}=await execute(tools.ffprobe,['-v','error','-show_streams','-show_format','-of','json',temporary],{timeout:15000,signal});
+  const {stdout}=await execute(tools.ffprobe,['-v','error','-protocol_whitelist','file','-show_streams','-show_format','-of','json',temporary],{timeout:15000,signal});
   const probe=JSON.parse(stdout);
   const video=probe.streams.find((s:{codec_name:string})=>s.codec_name==='h264');
   const sound=probe.streams.find((s:{codec_name:string})=>s.codec_name==='aac');

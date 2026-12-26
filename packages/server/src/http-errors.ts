@@ -40,6 +40,7 @@ export function sendError(res: ServerResponse, error: unknown) {
     return;
   }
   const code = error instanceof AuthError ? error.code : 'invalid_request';
+  const message = error instanceof AuthError ? error.message : 'Invalid request';
   res.statusCode = error instanceof AuthError ? httpStatusForErrorCode(code) : 400;
-  res.end(JSON.stringify({ code, message: errorMessage(error) }));
+  res.end(JSON.stringify({ code, message }));
 }

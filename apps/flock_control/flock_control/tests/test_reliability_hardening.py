@@ -4,7 +4,6 @@ import os
 import time
 import uuid
 from datetime import datetime, timedelta, UTC
-from pathlib import Path
 
 import frappe
 import pytest
@@ -459,14 +458,14 @@ def test_recording_maintain_isolates_corrupt_artifact_row_with_bounded_retry_and
         values (%s, %s, 1000, 4, 'complete', null, 1, 0, 1, %s)""",
         (del_cap, del_run, recording._realm()),
     )
-    real_unlink = Path.unlink
+    real_unlink = os.unlink
     fail_once = {'boom': True}
-    def flaky_unlink(self, *args, **kwargs):
-        if fail_once['boom'] and self.parent == del_dir:
+    def flaky_unlink(path, *args, **kwargs):
+        if fail_once['boom'] and path == 'file.mp4':
             fail_once['boom'] = False
             raise OSError('transient EIO')
-        return real_unlink(self, *args, **kwargs)
-    monkeypatch.setattr(Path, 'unlink', flaky_unlink)
+        return real_unlink(path, *args, **kwargs)
+    monkeypatch.setattr(os, 'unlink', flaky_unlink)
     recording._maintain(now)
     assert _recording_values(del_run, 'cleaned', 'retained', 'gc_failures') == (0, 4, 1)
     assert _recording_values(del_run, 'gc_next_at')[0] > now

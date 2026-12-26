@@ -112,12 +112,12 @@ join(wss://flock.example.com/signal, grant)  ───────────�
 
 Live captions and after-call transcripts need a speech gateway. Flock sends the audio of people who are speaking to an OpenAI-compatible transcription service, such as Pathway with `morph/transcribe-live` and `morph/transcribe`. Rooms with end-to-end encryption can use neither.
 
-1. Put the gateway's API key in `/etc/flock/stt-key`, readable only by root. The installer lets the `flock` group read it.
+1. Put the gateway's API key in `/etc/flock/stt-key`, readable only by root. The installer lets the `flock-speech` group read it.
 2. Set `STT_URL` in `/etc/flock/flock.env` to the gateway's base URL, including any path, for example `https://pathway.example.com/openai/v1`.
 3. Run `sudo /opt/flock/current/deploy/install.sh`. Calls in progress end.
 4. Check that `sudo flockctl status` shows the `flock-captions` and `flock-transcription` workers as active.
 
-One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two transcription workers handle after-call transcripts. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
+One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two transcription workers handle after-call transcripts. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock-speech` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
 
 To cap what one project can spend, set `FLOCK_PROJECT_SPEECH_MINUTES` in `/etc/flock/flock.env` and run the installer again. It is the number of minutes of captions and transcripts together that each project gets per calendar month (UTC). A project's own `monthly_speech_minutes` limit replaces it, and `-1` there means unlimited. When the minutes run out, captions stop within about a minute, even during a call, and new transcripts are refused. Calls and video recording carry on, and a transcript already being captured is finished. A host who asks for video and a transcript together is refused, and can start the video alone. Flock counts the audio it sent, which is a little less than the gateway bills for captions, so set the cap somewhat below your real budget.
 
@@ -129,7 +129,7 @@ Recording needs a worker that joins the call with its own browser and encodes th
 2. Run `sudo /opt/flock/current/deploy/install.sh`. It installs ffmpeg and a browser. Calls in progress end.
 3. Check that `sudo flockctl status` shows `flock-recording` as active.
 
-One worker records one call at a time and uses up to 2 CPU cores and 2 GB of memory. Finished files stay in `/var/lib/flock/data/recordings` until your app collects them. Set `FLOCK_RECORDING=0` and run the installer again to turn it off.
+One worker records one call at a time and uses up to 2 CPU cores and 2 GB of memory. Finished files stay in `/var/lib/flock/recordings` until your app collects them. Set `FLOCK_RECORDING=0` and run the installer again to turn it off. If a Media Node's `wss://` signaling hostname resolves to a private RFC1918/ULA address (e.g. split-horizon DNS or VPC), set `FLOCK_RECORDING_ALLOW_PRIVATE=1` on Control and the recording worker (link-local and cloud metadata addresses remain blocked).
 
 ## Run it
 
@@ -214,7 +214,7 @@ The hosts need a private network between them. A host cannot change its role lat
 1. On each host, run `deploy/install.sh --role control`, `--role tern` or `--role media`. The first run writes `/etc/flock/flock.env` with the settings that role needs.
 2. Fill in the settings for Control and Tern, then run `deploy/install.sh` again on both. The role is remembered.
 3. On Control, run `flockctl node secret media-1`. It prints JSON; put only the value of `secret`, starting with `flnd_`, in `/etc/flock/node-secret` on the Media Node. Set `FLOCK_NODE_ID=media-1` there.
-4. Copy `/var/lib/flock/data/turn-secret` from the Tern host to `/etc/flock/turn-secret` on the Media Node.
+4. Copy `/etc/flock/turn-secret` from the Tern host to `/etc/flock/turn-secret` on the Media Node.
 5. Fill in the Media Node's settings and run `deploy/install.sh` on it. `flockctl node list` on Control then shows it as `Active`.
 
 Open these ports in each host's firewall:

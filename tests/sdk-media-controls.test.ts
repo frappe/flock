@@ -281,3 +281,37 @@ test('a camera the browser refuses to pause or restart is retried and never repl
  t.mock.timers.tick(20000);await flush();
  assert.equal(state.writes,writes,'a newer change cancels the older retry');
 });
+
+test('fail-closed RTP hooks gate unencrypted media when hooks are skipped', async t => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {mediaDevices: {getUserMedia: async () => ({getTracks: () => [new FakeTrack('audio')]})}}});
+  t.after(() => { Object.defineProperty(globalThis, 'navigator', prevNav); });
+
+  const senderRpcs: string[] = [];
+  let trackEnabledDuringProduce = true;
+  const senderCall = new Call({onRtpSender: () => {}});
+  t.after(async () => senderCall.leave());
+  Reflect.set(senderCall, 'state', 'joined');
+  t.mock.method(senderCall as never, 'request' as never, (async (m: string) => (senderRpcs.push(m), {id: 'p-1'})) as never);
+  await attachSend(senderCall, opts => { trackEnabledDuringProduce = opts.trackEnabledAtCall; });
+  await assert.rejects(() => senderCall.publish('mic'), {code: 'rtp_hook_not_invoked'});
+  assert.deepEqual([trackEnabledDuringProduce, internals(senderCall).publications.size, senderRpcs.includes('closeProducer')], [false, 0, true]);
+
+  const recvErrors: Error[] = [];
+  let onTrackCalls = 0, consumerClosed = false;
+  const recvCall = new Call({onRtpReceiver: () => {}});
+  t.after(async () => recvCall.leave());
+  recvCall.onError = err => recvErrors.push(err);
+  recvCall.onTrack = () => { onTrackCalls++; };
+  Reflect.set(recvCall, 'state', 'joined');
+  Reflect.set(recvCall, 'actions', new Set(['subscribe']));
+  t.mock.method(recvCall as never, 'request' as never, (async (m: string) => (m === 'consume' ? {id: 'c-1', producerId: 'p-1', kind: 'audio', rtpParameters: {}} : {})) as never);
+  const fakeRecv = {
+    id: 'recv-1',
+    consume: async () => ({id: 'c-1', kind: 'audio', track: new FakeTrack('audio'), observer: new EventEmitter(), close() { consumerClosed = true; }}),
+  };
+  Reflect.set(internals(recvCall).transports, 'receive', () => fakeRecv);
+  internals(recvCall).subscribe('p-1', 'conn-1', 'audio');
+  await internals(recvCall).subscriptions;
+  assert.deepEqual([onTrackCalls, consumerClosed, (recvErrors[0] as {code?: string})?.code], [0, true, 'rtp_hook_not_invoked']);
+});

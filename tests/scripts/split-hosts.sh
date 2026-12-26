@@ -63,11 +63,11 @@ install_control_with_pilot() {
     pilot -b flock get-app file:///srv/flock.git --branch under-test
     pilot -b flock setup production --admin-domain admin.flock.test
     pilot -b flock new-site control.flock.test --admin-password "Aa1!$(openssl rand -hex 16)"'
-  as_frappe "pilot -b flock frappe --site control.flock.test set-config -p flock '{\"PRIVATE_IP\":\"$control\",\"FLOCK_RECORDING\":1,\"STT_URL\":\"http://127.0.0.1:9100\",\"STT_API_KEY\":\"local-caption-fixture\",\"FLOCK_DATUM_URL\":\"http://127.0.0.1:9200\",\"FLOCK_DATUM_REGION\":\"test\",\"FLOCK_CENTRAL_URL\":\"http://127.0.0.1:9200\",\"FLOCK_CENTRAL_TOKEN\":\"stand-in\",\"FLOCK_RECORDING_MIN_FREE_BYTES\":1,\"FLOCK_TRANSCRIPTION_MIN_FREE_BYTES\":1}'"
+  as_frappe "pilot -b flock frappe --site control.flock.test set-config -p flock '{\"PRIVATE_IP\":\"$control\",\"FLOCK_RECORDING\":1,\"FLOCK_RECORDING_ALLOW_PRIVATE\":1,\"STT_URL\":\"http://127.0.0.1:9100\",\"STT_API_KEY\":\"local-caption-fixture\",\"FLOCK_DATUM_URL\":\"http://127.0.0.1:9200\",\"FLOCK_DATUM_REGION\":\"test\",\"FLOCK_CENTRAL_URL\":\"http://127.0.0.1:9200\",\"FLOCK_CENTRAL_TOKEN\":\"stand-in\",\"FLOCK_RECORDING_MIN_FREE_BYTES\":1,\"FLOCK_TRANSCRIPTION_MIN_FREE_BYTES\":1}'"
   as_frappe 'pilot -b flock install-app control.flock.test flock_control
     unit=$(systemctl --user list-unit-files --no-legend "*flock_control-recorder*" | awk "{print \$1; exit}")
     mkdir -p ~/.config/systemd/user/"$unit".d
-    printf "[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/ssl/media-1.pem\n" >~/.config/systemd/user/"$unit".d/test-ca.conf
+    printf "[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/ssl/media-1.pem\nEnvironment=FLOCK_RECORDING_ALLOW_PRIVATE=1\n" >~/.config/systemd/user/"$unit".d/test-ca.conf
     systemctl --user daemon-reload
     pilot -b flock processes restart flock_control
     pilot -b flock processes ls'
@@ -79,6 +79,7 @@ if [[ "$control_from" == installer ]]; then
   done
   setting control PRIVATE_IP "$control"
   setting control FLOCK_RECORDING 1
+  setting control FLOCK_RECORDING_ALLOW_PRIVATE 1
   setting control CONTROL_DB_BUFFER_POOL_SIZE 256M
   setting control STT_URL http://127.0.0.1:9100
   setting control NODE_EXTRA_CA_CERTS /etc/ssl/media-1.pem
@@ -119,7 +120,7 @@ grep 'CONTROL_URL must be https' "$archive.port"
 setting media CONTROL_URL "http://[$control]:8020"
 if installer media; then echo 'The Media Node installed without its secrets' >&2; exit 1; fi
 if [[ "$control_from" == pilot ]]; then flock_on_pilot node secret media-1; else on control 'flockctl node secret media-1'; fi | jq -r .secret | on media 'umask 077; cat >/etc/flock/node-secret'
-on tern 'cat /var/lib/flock/data/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
+on tern 'cat /etc/flock/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
 installer media
 
 setting tern FLOCK_DATUM_AGENT 1

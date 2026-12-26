@@ -4,7 +4,7 @@ This runbook covers encrypted daily backups, off-machine MariaDB binary log arch
 
 ## What is backed up
 
-`flockctl backup` writes an AES-256-CBC (PBKDF2, 200k iterations) encrypted archive (`flock-backup-<timestamp>.tar.gz.enc`) containing:
+`flockctl backup` writes an authenticated AES-256-CBC + Encrypt-then-MAC HMAC-SHA256 (`FLOCKAE1`, PBKDF2 200k iterations, domain-separated encryption and MAC keys bound to artifact type and binlog filename) encrypted archive (`flock-backup-<timestamp>.tar.gz.enc`) containing:
 
 - Consistent MariaDB dump of the control site database (`--single-transaction --master-data=2 --flush-logs`), including all `Project` records and `Backend Credential` SHA-256 hashes.
 - `control.localhost/site_config.json` (`db_name`, `db_password`, `encryption_key`).
@@ -41,7 +41,9 @@ Store `/etc/flock/backup-key` in your secret manager (separate from the backup b
      --binlog-dir /root/restore/binlogs
    ```
 
-   `flockctl restore` stops app services, recreates the site database and DB user using the new host's MariaDB root password, loads the SQL dump, replays all archived binlogs from `manifest.json`'s `binlog_file`/`binlog_pos` onward, restores site config and service state, runs `flockctl migrate`, starts `flock.target`, and waits until both control and gateway are healthy.
+   `flockctl restore` verifies archive and binlog MACs and binlog sequence continuity before stopping services or dropping the database, extracts only allowlisted regular files, replays SQL and binlogs in MariaDB `--sandbox` mode, restores site config and service state as `flock`, runs `flockctl migrate`, starts `flock.target`, and waits until both control and gateway are healthy.
+
+   To restore a pre-MAC legacy archive (`Salted__` header), pass `--allow-unauthenticated-legacy` explicitly and run `sudo flockctl backup` immediately after upgrading so fresh authenticated recovery points exist.
 
 5. Verify:
    - `sudo flockctl status` reports all services active and `control` + `gateway` healthy.

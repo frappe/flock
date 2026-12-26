@@ -87,6 +87,7 @@ export function acceptRecorder(
   consumers.clear();
   if(attached&&grant)hooks?.onClose?.(grant);
   ws.close();
+  setTimeout(()=>ws.terminate(),500).unref();
  };
  ws.once('close',close);
  ws.on('error',close);

@@ -107,21 +107,22 @@ def test_warm_worker_tolerates_db_failure(monkeypatch):
 
 
 def test_fleet_secret_cache_and_rotation(tmp_path, monkeypatch):
-    secret_file = tmp_path / 'fleet-secret'; secret_file.write_text('secret-one\n')
+    s1, s2, s3 = 'secret-one-' + '1' * 24, 'secret-two-' + '2' * 24, 'secret-three-' + '3' * 24
+    secret_file = tmp_path / 'fleet-secret'; secret_file.write_text(s1 + '\n')
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
     monkeypatch.setitem(api._FLEET_SECRET_CACHE, 'key', None); monkeypatch.setitem(api._FLEET_SECRET_CACHE, 'value', None)
     reads, orig = [], Path.read_text
     monkeypatch.setattr(Path, 'read_text', lambda self, *a, **kw: (reads.append(self) if self == secret_file else None, orig(self, *a, **kw))[1])
-    assert api._fleet_secret() == 'secret-one' and api._fleet_secret() == 'secret-one' and len(reads) == 1
-    st = os.stat(secret_file); time.sleep(0.015); secret_file.write_text('secret-two\n'); os.utime(secret_file, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert api._fleet_secret() == s1 and api._fleet_secret() == s1 and len(reads) == 1
+    st = os.stat(secret_file); time.sleep(0.015); secret_file.write_text(s2 + '\n'); os.utime(secret_file, ns=(st.st_atime_ns, st.st_mtime_ns))
     def req(token):
         cap = {}
         env = {'PATH_INFO': '/internal/v1/health', 'REQUEST_METHOD': 'POST', 'HTTP_AUTHORIZATION': f'Bearer {token}', 'HTTP_X_FLOCK_PROTOCOL': '999', 'CONTENT_LENGTH': '0', 'wsgi.input': io.BytesIO(b'')}
         body = b''.join(api.application(env, lambda s, h: cap.setdefault('s', s)))
         return cap['s'], json.loads(body)['code']
-    assert req('secret-one') == ('403 Forbidden', 'invalid_fleet_credentials') and len(reads) == 3
-    assert req('secret-two') == ('403 Forbidden', 'unsupported_protocol') and len(reads) == 3
-    assert api._fleet_secret() == 'secret-two' and len(reads) == 3
+    assert req(s1) == ('403 Forbidden', 'invalid_fleet_credentials') and len(reads) == 3
+    assert req(s2) == ('403 Forbidden', 'unsupported_protocol') and len(reads) == 3
+    assert api._fleet_secret() == s2 and len(reads) == 3
     assert req('wrong-secret') == ('403 Forbidden', 'invalid_fleet_credentials')
-    rotated = tmp_path / 'fleet-secret.new'; rotated.write_text('secret-three\n'); os.replace(rotated, secret_file)
-    assert req('secret-two') == ('403 Forbidden', 'invalid_fleet_credentials')
+    rotated = tmp_path / 'fleet-secret.new'; rotated.write_text(s3 + '\n'); os.replace(rotated, secret_file)
+    assert req(s2) == ('403 Forbidden', 'invalid_fleet_credentials')

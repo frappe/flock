@@ -1,6 +1,9 @@
 import {randomUUID} from 'node:crypto';
+import type {LookupAddress} from 'node:dns';
+import {lookup} from 'node:dns/promises';
 import {access,mkdir,readFile,rm} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {isIP,type LookupFunction} from 'node:net';
+import {join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
 import {chromium,type Page} from '@playwright/test';
@@ -23,6 +26,100 @@ function validateControlUrl(raw:string):URL{
  return url;
 }
 
+const SAFE_HEX=/^[a-f0-9]{16,64}$/;
+
+function assertHexId(value:string,label:string):string{
+ if(typeof value!=='string'||!SAFE_HEX.test(value))throw Error('recording_invalid_'+label);
+ return value;
+}
+
+function captureDirectory(base:string,captureId:string):string{
+ const valid=assertHexId(captureId,'capture');
+ const target=resolve(base,valid);
+ const rel=relative(base,target);
+ if(!rel||rel.startsWith('..')||rel.includes('/')||rel.includes('\\'))throw Error('recording_invalid_capture');
+ return target;
+}
+
+function parseIpv4(ip:string):[number,number,number,number]|null{
+ const parts=ip.split('.');
+ if(parts.length!==4)return null;
+ const out=parts.map(p=>(/^(?:0|[1-9]\d{0,2})$/.test(p)?Number(p):256));
+ return out.every(n=>n<=255)?[out[0]!,out[1]!,out[2]!,out[3]!]:null;
+}
+
+function isBlockedIpv4([a,b,c]:[number,number,number,number],allowPrivate:boolean):boolean{
+ if(a===0||(a===169&&b===254)||a>=224)return true;
+ return !allowPrivate&&(a===10||a===127||(a===100&&b>=64&&b<=127)||(a===172&&b>=16&&b<=31)
+  ||(a===192&&b===168)||(a===192&&b===0&&(c===0||c===2))||(a===198&&(b===18||b===19))
+  ||(a===198&&b===51&&c===100)||(a===203&&b===0&&c===113));
+}
+
+function parseIpv6(ip:string):number[]|null{
+ const halves=ip.split('%')[0]!.toLowerCase().split('::');
+ if(halves.length>2)return null;
+ const parseSide=(side:string):number[]|null=>{
+  if(!side)return [];
+  const tokens=side.split(':'),out:number[]=[];
+  for(let i=0;i<tokens.length;i++){
+   const t=tokens[i]!;
+   if(t.includes('.')){
+    const v4=i===tokens.length-1?parseIpv4(t):null;
+    if(!v4)return null;
+    out.push((v4[0]<<8)|v4[1],(v4[2]<<8)|v4[3]);
+   }else if(/^[0-9a-f]{1,4}$/.test(t))out.push(Number.parseInt(t,16));
+   else return null;
+  }
+  return out;
+ };
+ const left=parseSide(halves[0]!),right=halves.length===2?parseSide(halves[1]!):[];
+ if(!left||!right)return null;
+ const missing=8-left.length-right.length;
+ return halves.length===1?(missing===0?left:null):missing>=1?[...left,...Array.from({length:missing},()=>0),...right]:null;
+}
+
+function embeddedIpv4(g:number[]):[number,number,number,number]|null{
+ const pair=(hi:number,lo:number):[number,number,number,number]=>[hi>>8,hi&0xff,lo>>8,lo&0xff];
+ const z01=g[0]===0&&g[1]===0,z25=g[2]===0&&g[3]===0&&g[4]===0&&g[5]===0;
+ if(z01&&g[2]===0&&g[3]===0&&((g[4]===0&&g[5]===0xffff)||(g[4]===0xffff&&g[5]===0)))return pair(g[6]!,g[7]!);
+ if((z01&&z25&&(g[6]!==0||g[7]!>1))||(g[0]===0x0064&&g[1]===0xff9b&&(z25||g[2]===1)))return pair(g[6]!,g[7]!);
+ if(g[0]===0x2002)return pair(g[1]!,g[2]!);
+ return g[0]===0x2001&&g[1]===0?pair(g[6]!^0xffff,g[7]!^0xffff):null;
+}
+
+function isBlockedGatewayIp(raw:string,allowPrivate:boolean):boolean{
+ const ip=raw.trim().replace(/^\[|\]$/g,'');
+ const v4=parseIpv4(ip);
+ if(v4)return isBlockedIpv4(v4,allowPrivate);
+ const g=parseIpv6(ip);
+ if(!g||g.every(v=>v===0)||(g[0]!&0xffc0)===0xfe80||(g[0]!&0xffc0)===0xfec0||(g[0]!&0xff00)===0xff00)return true;
+ if(g[0]===0xfd00&&g[1]===0x0ec2&&g[2]===0&&g[3]===0&&g[4]===0&&g[5]===0&&g[6]===0&&g[7]===0x0254)return true;
+ const emb=embeddedIpv4(g);
+ if(emb&&isBlockedIpv4(emb,allowPrivate))return true;
+ return !allowPrivate&&(
+  (g.slice(0,7).every(v=>v===0)&&g[7]===1)||(g[0]!&0xfe00)===0xfc00
+  ||(g[0]===0x0100&&g[1]===0&&g[2]===0&&g[3]===0)||(g[0]===0x0064&&g[1]===0xff9b&&g[2]===1)
+  ||(g[0]===0x2001&&(g[1]===0||g[1]===0x0db8||(g[1]===2&&g[2]===0)||(g[1]!&0xfff0)===0x0010||(g[1]!&0xfff0)===0x0020))
+ );
+}
+
+async function resolveSafeGatewayAddresses(url:URL):Promise<LookupAddress[]|undefined>{
+ if(url.protocol!=='wss:')return undefined;
+ const host=url.hostname.replace(/^\[|\]$/g,'').replace(/\.$/,'');
+ const allowPrivate=process.env.FLOCK_RECORDING_ALLOW_PRIVATE==='1';
+ const literalFamily=isIP(host);
+ if(literalFamily){
+  if(isBlockedGatewayIp(host,allowPrivate))throw Error('recording_gateway');
+  return [{address:host,family:literalFamily}];
+ }
+ const resolved=await lookup(host,{all:true,verbatim:true});
+ if(!resolved.length)throw Error('recording_gateway');
+ for(const entry of resolved){
+  if(isBlockedGatewayIp(entry.address,allowPrivate))throw Error('recording_gateway');
+ }
+ return resolved;
+}
+
 function validateGatewayUrl(raw:string):URL{
  const url=new URL(raw);
  const loopback=url.hostname==='127.0.0.1'||url.hostname==='localhost'||url.hostname==='[::1]';
@@ -33,8 +130,10 @@ function validateGatewayUrl(raw:string):URL{
 }
 
 const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
+const recordingsRoot=resolve(process.env.FLOCK_RECORDINGS_DIR??join(data,'recordings'));
 const control=validateControlUrl(process.env.CONTROL_URL??'http://127.0.0.1:8020');
-const key=(await readFile(join(data,'processing-workers','recording'),'utf8')).trim();
+const keyFile=resolve(process.env.FLOCK_RECORDING_KEY_FILE??join(data,'processing-workers','recording'));
+const key=(await readFile(keyFile,'utf8')).trim();
 const worker=randomUUID().replaceAll('-','');
 const assets=resolve(process.env.FLOCK_RECORDING_ASSETS??'.dev/recording-renderer');
 const bundle=await readFile(join(assets,'renderer.js'),'utf8');
@@ -59,11 +158,13 @@ async function call<T>(action:string,payload:ControlPayload={}):Promise<T>{
  return await response.json();
 }
 
-function connect(job:Job){
- const url=validateGatewayUrl(job.url);
+function openGatewaySocket(url:URL,job:Job,addresses?:LookupAddress[]){
+ const pinnedLookup:LookupFunction|undefined=addresses
+  ?(_host,options,cb)=>options.all?cb(null,addresses.map(a=>({address:a.address,family:a.family}))):cb(null,addresses[0]!.address,addresses[0]!.family)
+  :undefined;
  const ws=new WebSocket(url,{
   headers:{'X-Flock-Recorder-Run':job.run,'X-Flock-Recorder-Attempt':job.attempt,'X-Flock-Recorder-Credential':job.credential},
-  handshakeTimeout:2000,maxPayload:256*1024,
+  handshakeTimeout:2000,maxPayload:256*1024,lookup:pinnedLookup,
  });
  const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}>();
  let next=0;
@@ -75,12 +176,17 @@ function connect(job:Job){
  ws.on('error',disconnect);
  ws.on('message',(raw:RawData)=>{
   const text=Buffer.isBuffer(raw)?raw.toString('utf8'):Array.isArray(raw)?Buffer.concat(raw).toString('utf8'):Buffer.from(raw).toString('utf8');
-  const {id,result,error}=JSON.parse(text);
-  const request=pending.get(id);
+  let parsed:unknown;
+  try{parsed=JSON.parse(text);}catch{ws.close(1003,'invalid_json');return;}
+  if(!parsed||typeof parsed!=='object'||!('id' in parsed)||typeof parsed.id!=='number')return;
+  const request=pending.get(parsed.id);
   if(!request)return;
-  pending.delete(id);
+  pending.delete(parsed.id);
   clearTimeout(request.timer);
-  if(error)request.reject(Error(error));
+  const error='error' in parsed?parsed.error:undefined;
+  const result='result' in parsed?parsed.result:undefined;
+  if(typeof error==='string'&&error)request.reject(Error(error));
+  else if(error)request.reject(Error('renderer_error'));
   else request.resolve(result);
  });
  return {ws,request:(method:string,data:unknown)=>new Promise((resolve,reject)=>{
@@ -93,21 +199,38 @@ function connect(job:Job){
 }
 
 async function renderer(job:Job,segments:Segments){
+ const gatewayUrl=validateGatewayUrl(job.url);
+ const addresses=await resolveSafeGatewayAddresses(gatewayUrl);
  if(!browser.isConnected())browser=await chromium.launch(browserOptions);
  const context=await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:'block'});
- const connection=connect(job);
+ const connection=openGatewaySocket(gatewayUrl,job,addresses);
  const linked=once(connection.ws,'open');
  void linked.catch(()=>{});
  try{
   const projectUrls=process.env.FLOCK_RECORDING_RENDERERS_FILE;
-  const custom=projectUrls?JSON.parse(await readFile(projectUrls,'utf8'))[job.project]:undefined;
+  const parsedUrls:unknown=projectUrls?JSON.parse(await readFile(projectUrls,'utf8')):undefined;
+  let custom:unknown;
+  if(parsedUrls&&typeof parsedUrls==='object'&&!Array.isArray(parsedUrls)){
+   for(const [projectKey,entry] of Object.entries(parsedUrls)){
+    if(projectKey===job.project){custom=entry;break;}
+   }
+  }
+  if(custom!==undefined&&typeof custom!=='string')throw Error('renderer_origin');
   const url=new URL(custom??'http://127.0.0.1/flock-recorder');
   if(url.username||url.password||!(url.protocol==='https:' || url.protocol==='http:'&&url.hostname==='127.0.0.1'))
    throw Error('renderer_origin');
-  await context.route('**/*',route=>{
+  await context.routeWebSocket(/.*/,ws=>{void ws.close();});
+  await context.route('**/*',async route=>{
    const next=new URL(route.request().url());
    if(!custom&&next.href===url.href)return route.fulfill({contentType:'text/html',body:html});
-   return custom&&next.origin===url.origin?route.continue():route.abort();
+   if(!custom||next.origin!==url.origin)return route.abort();
+   try{
+    const response=await route.fetch({maxRedirects:0});
+    if(response.status()>=300&&response.status()<400)return route.abort();
+    return route.fulfill({response});
+   }catch{
+    return route.abort();
+   }
   });
   const page=await context.newPage();
   const main=(source:{page:Page;frame:Page['mainFrame'] extends ()=>infer F?F:never})=>{
@@ -195,7 +318,9 @@ function enqueueFinalize(task:FinalizeTask){
 }
 
 async function work(job:Job){
- const fence={run:job.run,attempt:job.attempt,credential:job.credential};
+ const safeAttempt=assertHexId(job.attempt,'attempt');
+ const directory=captureDirectory(recordingsRoot,job.capture);
+ const fence={run:job.run,attempt:safeAttempt,credential:job.credential};
  let status:Status=job, lastLease=performance.now()+job.remaining_ms;
  const abort=new AbortController();
  const heartbeat=(async()=>{
@@ -210,7 +335,6 @@ async function work(job:Job){
    }
   }
  })();
- const directory=join(data,'recordings',job.capture);
  const segments=new Segments(directory,job.allowance,job.min_free);
  let capture:Awaited<ReturnType<typeof renderer>>|undefined;
  let partial=!job.collect;
@@ -218,7 +342,7 @@ async function work(job:Job){
  let beganMs=job.started_ms;
  let handedOff=false;
  try{
-  await mkdir(directory,{recursive:true,mode:0o700});
+  await mkdir(directory,{recursive:true,mode:0o770});
   if(job.collect){
    capturing=true;
    try{

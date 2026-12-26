@@ -17,7 +17,7 @@ from .test_media_nodes import expire
 
 @pytest.fixture
 def fleet(storm_room, monkeypatch, tmp_path):
-    (tmp_path / 'fleet-secret').write_text('node-access-fleet')
+    (tmp_path / 'fleet-secret').write_text('node-access-fleet-' + '0' * 16)
     monkeypatch.setenv('FLOCK_DATA_DIR', str(tmp_path))
     monkeypatch.setenv('FLOCK_MEDIA_NODES', '1')
     project, room = storm_room
@@ -339,5 +339,5 @@ def test_a_connection_admitted_elsewhere_meanwhile_is_not_released(running, monk
 
 def test_the_fleet_secret_still_works(running):
     body = dict(sessions=[dict(project=running.project, room=running.room, session=running.session)])
-    assert running.call('node-access-fleet', 'pending', body) == []
+    assert running.call('node-access-fleet-' + '0' * 16, 'pending', body) == []
     assert running.call('wrong', 'pending', body) == 'invalid_fleet_credentials'

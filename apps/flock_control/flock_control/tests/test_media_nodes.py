@@ -113,19 +113,43 @@ def test_only_the_assigned_node_may_run_the_session(placed):
     own(project, session, 'one')
 
 
-@pytest.mark.parametrize('status', ['Draining', 'Retired'])
-def test_a_drained_node_keeps_its_running_call_but_gets_no_new_one(placed, status):
+def test_a_drained_node_keeps_its_running_call_but_gets_no_new_one(placed):
     project, room = placed
     beat('old')
     first = grant(project, room)
     own(project, first['session'], 'old')
     beat('new')
-    nodes.set_status('old', status)
-    assert beat('old') == {'status': status}
+    nodes.set_status('old', 'Draining')
+    assert beat('old') == {'status': 'Draining'}
     assert grant(project, room)['signaling_url'] == first['signaling_url']
     assert grant(project, room + '-2')['signaling_url'] == 'wss://new.example.com/signal'
     retire(dict(project=project, session=first['session'], generation='g1'))
     assert grant(project, room)['signaling_url'] == 'wss://new.example.com/signal'
+
+
+def test_a_retired_node_is_never_advertised_even_while_its_lease_is_live(placed):
+    project, room = placed
+    beat('old')
+    first = grant(project, room)
+    own(project, first['session'], 'old')
+    beat('new')
+    nodes.set_status('old', 'Retired')
+    frappe.db.savepoint('retired_refusal')
+    with pytest.raises(ControlError, match='media_capacity'):
+        grant(project, room)
+    frappe.db.rollback(save_point='retired_refusal')
+    assert grant(project, room + '-2')['signaling_url'] == 'wss://new.example.com/signal'
+    retire(dict(project=project, session=first['session'], generation='g1'))
+    assert grant(project, room)['signaling_url'] == 'wss://new.example.com/signal'
+
+
+def test_operator_configure_caps_workers_and_allows_url_rotation(placed):
+    project, room = placed
+    beat('honest', participants=4, workers=4)
+    beat('inflated', participants=10, workers=256)
+    nodes.configure('inflated', max_workers=4, signaling_url='wss://inflated-v2.example.com/signal')
+    assert beat('inflated', signaling_url='wss://inflated-v2.example.com/signal', participants=10, workers=256) == {'status': 'Active'}
+    assert grant(project, room)['signaling_url'] == 'wss://honest.example.com/signal'
 
 
 def test_a_silent_node_loses_the_session_only_after_its_lease(placed):
