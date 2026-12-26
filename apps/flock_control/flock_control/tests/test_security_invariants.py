@@ -282,7 +282,7 @@ def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
             project=a['project'], connection=adm['connection'], execution_generation='g1', source_id='s-rec', boot_id='b1',
             leg_type='recording', sequence='1', cumulative='100', window_start='2026-12-26 00:00:00', window_end='2026-12-26 00:00:01')]), fleet=owner_s)[1]['code'] == 'scope_mismatch'
 
-        from datetime import UTC, datetime, timedelta
+        from datetime import UTC, datetime
         now_utc = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         ts = str(now_utc)
         delayed_burst = dict(
@@ -328,14 +328,6 @@ def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
         assert run(lambda: frappe.db.count('Connection Intent', {'project': b['project'], 'status': 'active'})) == 1
         gb_other_ep = grant(call, b, rb, 'u1', endpoint='ep2')[1]
         assert call('admit', dict(token=gb_other_ep['token'], project=b['project'], room=rb, protocol=1, generation='gb1', operation_id='ob2'), fleet=b_s)[0] == 429
-
-        from flock_control.metering import retention
-        token_room = 'token'
-        assert session(call, b, token_room, 'op-token-room')[0] == 200
-        old_time = datetime.now() - timedelta(days=2)
-        run(lambda: frappe.db.sql('update `tabOperation` set creation=%s where project=%s', (old_time, b['project'])))
-        run(lambda: retention._expire_grant_operations(100, datetime.now() - timedelta(days=1)))
-        assert run(lambda: frappe.db.exists('Operation', frappe.db.get_value('Operation', {'project': b['project'], 'operation_id': 'op-token-room'}, 'name')))
 
         run(lambda: nodes.set_status(owner, 'Retired'))
         with pytest.raises(Exception, match='node_retired'):

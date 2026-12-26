@@ -207,183 +207,6 @@ test('microphone packet duration respects gateway and client ceilings', async t 
   }
 });
 
-test('wave 4 fail-closed RTP hooks, processorFailureMode fail, and signaling URL downgrade guard', async t => {
-  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: {
-      mediaDevices: {
-        getUserMedia: async () => ({getTracks: () => [new FakeTrack('audio')]}),
-      },
-    },
-  });
-  t.after(() => { Object.defineProperty(globalThis, 'navigator', prevNav); });
-
-  const senderRpcs: string[] = [];
-  let trackEnabledDuringProduce = true;
-  const senderCall = new Call({onRtpSender: () => {}});
-  t.after(async () => senderCall.leave());
-  Reflect.set(senderCall, 'state', 'joined');
-  t.mock.method(senderCall as never, 'request' as never, (async (m: string) => (senderRpcs.push(m), {id: 'p-1'})) as never);
-  await attachSend(senderCall, opts => { trackEnabledDuringProduce = opts.trackEnabledAtCall; });
-  await assert.rejects(() => senderCall.publish('mic'), {code: 'rtp_hook_not_invoked'});
-  assert.equal(trackEnabledDuringProduce, false);
-  assert.equal(internals(senderCall).publications.size, 0);
-  assert.ok(senderRpcs.includes('closeProducer'));
-
-  const recvErrors: Error[] = [];
-  let onTrackCalls = 0;
-  let consumerClosed = false;
-  const recvCall = new Call({onRtpReceiver: () => {}});
-  t.after(async () => recvCall.leave());
-  recvCall.onError = err => recvErrors.push(err);
-  recvCall.onTrack = () => { onTrackCalls++; };
-  Reflect.set(recvCall, 'state', 'joined');
-  Reflect.set(recvCall, 'actions', new Set(['subscribe']));
-  t.mock.method(recvCall as never, 'request' as never, (async (m: string) => (
-    m === 'consume' ? {id: 'c-1', producerId: 'p-1', kind: 'audio', rtpParameters: {}} : {}
-  )) as never);
-  const fakeRecv = {
-    id: 'recv-1',
-    consume: async () => ({
-      id: 'c-1',
-      kind: 'audio',
-      track: new FakeTrack('audio'),
-      observer: new EventEmitter(),
-      close() { consumerClosed = true; },
-    }),
-  };
-  Reflect.set(internals(recvCall).transports, 'receive', () => fakeRecv);
-  internals(recvCall).subscribe('p-1', 'conn-1', 'audio');
-  await internals(recvCall).subscriptions;
-  assert.equal(onTrackCalls, 0);
-  assert.equal(consumerClosed, true);
-  assert.equal((recvErrors[0] as {code?: string})?.code, 'rtp_hook_not_invoked');
-
-  const procCall = new Call({processorFailureMode: 'fail'});
-  t.after(async () => procCall.leave());
-  Reflect.set(procCall, 'state', 'joined');
-  let triggerInFlightError: ((cause: unknown) => void) | undefined;
-  let disposedCount = 0;
-  t.mock.method(procCall as never, 'request' as never, (async (m: string) => {
-    if (m === 'produce' && triggerInFlightError) {
-      const fire = triggerInFlightError;
-      triggerInFlightError = undefined;
-      fire(new Error('mid-flight crash'));
-    }
-    return {id: 'p-proc'};
-  }) as never);
-  await attachSend(procCall);
-  const asTrack = (track: FakeTrack): MediaStreamTrack => track as never;
-  await procCall.setProcessor('mic', (_raw, ctx) => {
-    triggerInFlightError = ctx.onError;
-    return {track: asTrack(new FakeTrack('audio')), dispose: () => { disposedCount++; }};
-  });
-  await assert.rejects(() => procCall.publish('mic'), {code: 'processor_failed'});
-  assert.equal(internals(procCall).publications.size, 0);
-  assert.ok(disposedCount >= 1);
-
-  disposedCount = 0;
-  await procCall.setProcessor('mic', () => ({
-    track: asTrack(new FakeTrack('audio')),
-    dispose: () => { disposedCount++; },
-  }));
-  await procCall.publish('mic');
-  const activeProd = internals(procCall).publications.get('mic')!;
-  await assert.rejects(() => procCall.setProcessor('mic', () => { throw new Error('swap failed'); }), {code: 'processor_failed'});
-  assert.equal(internals(procCall).publications.size, 0);
-  assert.equal(activeProd.closed, true);
-  assert.equal(disposedCount, 1);
-
-  const downgradeCall = new Call({allowInsecureWs: true});
-  t.after(async () => downgradeCall.leave());
-  Reflect.set(downgradeCall, 'signalingUrl', 'wss://media.example.com/signal');
-  Reflect.set(downgradeCall, 'recovering', true);
-  await assert.rejects(() => downgradeCall.connect('ws://media.example.com/signal'), {code: 'scope_mismatch'});
-  await assert.rejects(() => downgradeCall.connect('wss://media.example.com/signal?tok=1'), {code: 'invalid_url'});
-
-  const rawCall = new Call();
-  t.after(async () => rawCall.leave());
-  Reflect.set(rawCall, 'state', 'joined');
-  let triggerRawError: ((cause: unknown) => void) | undefined;
-  t.mock.method(rawCall as never, 'request' as never, (async (m: string) => {
-    if (m === 'produce' && triggerRawError) {
-      const fire = triggerRawError;
-      triggerRawError = undefined;
-      fire(new Error('raw-mode crash'));
-    }
-    return {id: 'p-raw'};
-  }) as never);
-  await attachSend(rawCall);
-  await rawCall.setProcessor('mic', (_raw, ctx) => {
-    triggerRawError = ctx.onError;
-    return {track: asTrack(new FakeTrack('audio'))};
-  });
-  await rawCall.publish('mic');
-  assert.equal(internals(rawCall).publications.has('mic'), true);
-
-  const previewRetryCall = new Call({onRtpSender: () => {}});
-  t.after(async () => previewRetryCall.leave());
-  const prevMediaStream = Object.getOwnPropertyDescriptor(globalThis, 'MediaStream');
-  Object.defineProperty(globalThis, 'MediaStream', {
-    configurable: true,
-    value: class {
-      constructor(private readonly tracks: FakeTrack[]) {}
-      getTracks() { return this.tracks; }
-    },
-  });
-  t.after(() => {
-    if (prevMediaStream) Object.defineProperty(globalThis, 'MediaStream', prevMediaStream);
-    else Reflect.deleteProperty(globalThis, 'MediaStream');
-  });
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: {
-      mediaDevices: {
-        enumerateDevices: async () => [],
-        getUserMedia: async () => ({getTracks: () => [new FakeTrack('audio')]}),
-      },
-    },
-  });
-  const previewTrack = await previewRetryCall.preview('mic');
-  Reflect.set(previewRetryCall, 'state', 'joined');
-  let produceAttempts = 0;
-  t.mock.method(previewRetryCall as never, 'request' as never, (async () => ({id: 'p-prev'})) as never);
-  const fakeSend = Object.assign(new EventEmitter(), {
-    id: 'send-prev', direction: 'send', closed: false, observer: new EventEmitter(), close() { this.closed = true; },
-    produce: async (opts: {track: FakeTrack; onRtpSender?: (s: RTCRtpSender) => void}) => {
-      produceAttempts++;
-      if (produceAttempts === 1) throw new Error('transient');
-      opts.onRtpSender?.({} as never);
-      return {id: 'p-prev', kind: 'audio', track: opts.track, paused: false, closed: false, rtpParameters: {}, pause() {}, resume() {}, close() {}, async replaceTrack() {}, on() {}};
-    },
-  });
-  internals(previewRetryCall).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => fakeSend});
-  await internals(previewRetryCall).transports.prepare({rtpCapabilities: {}}, new Set(['publish_audio']), {iceServers: []}, internals(previewRetryCall).generation);
-  await assert.rejects(() => previewRetryCall.publish('mic'), /transient/);
-  assert.equal(previewTrack.enabled, true);
-  await previewRetryCall.publish('mic');
-  assert.equal(previewTrack.enabled, true);
-
-  const muteRaceCall = new Call({onRtpSender: () => {}});
-  t.after(async () => muteRaceCall.leave());
-  Reflect.set(muteRaceCall, 'state', 'joined');
-  t.mock.method(muteRaceCall as never, 'request' as never, (async () => ({id: 'p-mute'})) as never);
-  const muteSend = Object.assign(new EventEmitter(), {
-    id: 'send-mute', direction: 'send', closed: false, observer: new EventEmitter(), close() { this.closed = true; },
-    produce: async (opts: {track: FakeTrack; onRtpSender?: (s: RTCRtpSender) => void}) => {
-      await muteRaceCall.setMuted('mic', true);
-      opts.onRtpSender?.({} as never);
-      assert.equal(opts.track.enabled, false);
-      return {id: 'p-mute', kind: 'audio', track: opts.track, paused: false, closed: false, rtpParameters: {}, pause() {}, resume() {}, close() {}, async replaceTrack() {}, on() {}};
-    },
-  });
-  internals(muteRaceCall).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => muteSend});
-  await internals(muteRaceCall).transports.prepare({rtpCapabilities: {}}, new Set(['publish_audio']), {iceServers: []}, internals(muteRaceCall).generation);
-  await muteRaceCall.publish('mic');
-  assert.equal(internals(muteRaceCall).publications.get('mic')!.track.enabled, false);
-});
-
 type DemandInternals = {
  publications:Map<string,{id:string}>;
  senderDemand:Map<string,{revision:number;layer:number}>;
@@ -457,4 +280,38 @@ test('a camera the browser refuses to pause or restart is retried and never repl
  demanding.senderDemand.set('camera',{revision:4,layer:2});
  t.mock.timers.tick(20000);await flush();
  assert.equal(state.writes,writes,'a newer change cancels the older retry');
+});
+
+test('fail-closed RTP hooks gate unencrypted media when hooks are skipped', async t => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {mediaDevices: {getUserMedia: async () => ({getTracks: () => [new FakeTrack('audio')]})}}});
+  t.after(() => { Object.defineProperty(globalThis, 'navigator', prevNav); });
+
+  const senderRpcs: string[] = [];
+  let trackEnabledDuringProduce = true;
+  const senderCall = new Call({onRtpSender: () => {}});
+  t.after(async () => senderCall.leave());
+  Reflect.set(senderCall, 'state', 'joined');
+  t.mock.method(senderCall as never, 'request' as never, (async (m: string) => (senderRpcs.push(m), {id: 'p-1'})) as never);
+  await attachSend(senderCall, opts => { trackEnabledDuringProduce = opts.trackEnabledAtCall; });
+  await assert.rejects(() => senderCall.publish('mic'), {code: 'rtp_hook_not_invoked'});
+  assert.deepEqual([trackEnabledDuringProduce, internals(senderCall).publications.size, senderRpcs.includes('closeProducer')], [false, 0, true]);
+
+  const recvErrors: Error[] = [];
+  let onTrackCalls = 0, consumerClosed = false;
+  const recvCall = new Call({onRtpReceiver: () => {}});
+  t.after(async () => recvCall.leave());
+  recvCall.onError = err => recvErrors.push(err);
+  recvCall.onTrack = () => { onTrackCalls++; };
+  Reflect.set(recvCall, 'state', 'joined');
+  Reflect.set(recvCall, 'actions', new Set(['subscribe']));
+  t.mock.method(recvCall as never, 'request' as never, (async (m: string) => (m === 'consume' ? {id: 'c-1', producerId: 'p-1', kind: 'audio', rtpParameters: {}} : {})) as never);
+  const fakeRecv = {
+    id: 'recv-1',
+    consume: async () => ({id: 'c-1', kind: 'audio', track: new FakeTrack('audio'), observer: new EventEmitter(), close() { consumerClosed = true; }}),
+  };
+  Reflect.set(internals(recvCall).transports, 'receive', () => fakeRecv);
+  internals(recvCall).subscribe('p-1', 'conn-1', 'audio');
+  await internals(recvCall).subscriptions;
+  assert.deepEqual([onTrackCalls, consumerClosed, (recvErrors[0] as {code?: string})?.code], [0, true, 'rtp_hook_not_invoked']);
 });

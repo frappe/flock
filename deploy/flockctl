@@ -139,140 +139,85 @@ db_root() {
 require_backup_key() {
   [[ -r "$BACKUP_KEY" && -s "$BACKUP_KEY" ]] || { echo "flockctl: missing backup key $BACKUP_KEY" >&2; exit 1; }
 }
-encrypt_file() {
-  local src=$1 dst=$2 context=${3:-backup}
-  python3 -I - "$BACKUP_KEY" "$src" "$dst" "$context" <<'PY'
-import hashlib, hmac, os, subprocess, sys
-master = open(sys.argv[1], 'rb').read().strip()
-if len(master) < 16:
-    sys.exit('flockctl: backup key too short')
-ctx = sys.argv[4].encode('utf-8')
-enc_key = hmac.new(master, b'flock-backup-enc-v1', hashlib.sha256).hexdigest().encode()
-mac_key = hmac.new(master, b'flock-backup-mac-v1', hashlib.sha256).digest()
-r_fd, w_fd = os.pipe()
-os.set_inheritable(r_fd, True)
-os.write(w_fd, enc_key + b'\n')
-os.close(w_fd)
-tmp_ct = sys.argv[3] + f'.ct.{os.getpid()}'
-ct_fd = -1
-try:
-    ct_fd = os.open(tmp_ct, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with open(sys.argv[2], 'rb') as fin:
-        subprocess.run(
-            ['openssl', 'enc', '-aes-256-cbc', '-pbkdf2', '-iter', '200000', '-salt', '-pass', f'fd:{r_fd}'],
-            stdin=fin, stdout=ct_fd, pass_fds=(r_fd,), check=True,
-        )
-    os.close(r_fd)
-    r_fd = -1
-    os.lseek(ct_fd, 0, os.SEEK_SET)
-    mac = hmac.new(mac_key, b'FLOCKAE1' + ctx + b'\0', hashlib.sha256)
-    while chunk := os.read(ct_fd, 65536):
-        mac.update(chunk)
-    os.lseek(ct_fd, 0, os.SEEK_SET)
-    out_fd = -1
-    out_ok = False
-    try:
-        out_fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(out_fd, 'wb') as fout:
-            out_fd = -1
-            fout.write(b'FLOCKAE1')
-            fout.write(mac.digest())
-            while chunk := os.read(ct_fd, 65536):
-                fout.write(chunk)
-        out_ok = True
-    finally:
-        if out_fd >= 0:
-            os.close(out_fd)
-        if not out_ok and os.path.exists(sys.argv[3]):
-            os.unlink(sys.argv[3])
-finally:
-    if r_fd >= 0:
-        os.close(r_fd)
-    if ct_fd >= 0:
-        os.close(ct_fd)
-    if os.path.exists(tmp_ct):
-        os.unlink(tmp_ct)
-PY
-}
-decrypt_file() {
-  local src=$1 dst=$2 context=${3:-backup} allow_legacy=${4:-0}
-  python3 -I - "$BACKUP_KEY" "$src" "$dst" "$context" "$allow_legacy" <<'PY'
+backup_crypto() {
+  local mode=$1 src=$2 dst=$3 context=${4:-backup} allow_legacy=${5:-0}
+  python3 -I - "$mode" "$BACKUP_KEY" "$src" "$dst" "$context" "$allow_legacy" <<'PY'
 import hashlib, hmac, os, stat, subprocess, sys
-master = open(sys.argv[1], 'rb').read().strip()
-if len(master) < 16:
-    sys.exit('flockctl: backup key too short')
-ctx = sys.argv[4].encode('utf-8')
-allow_legacy = sys.argv[5] == '1'
+mode, key_path, src, dst, ctx, allow_legacy = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5].encode(), sys.argv[6] == '1'
+master = open(key_path, 'rb').read().strip()
+if len(master) < 16: sys.exit('flockctl: backup key too short')
 enc_key = hmac.new(master, b'flock-backup-enc-v1', hashlib.sha256).hexdigest().encode()
 mac_key = hmac.new(master, b'flock-backup-mac-v1', hashlib.sha256).digest()
-in_fd = os.open(sys.argv[2], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-r_fd = -1
-try:
-    st = os.fstat(in_fd)
-    if not stat.S_ISREG(st.st_mode):
-        sys.exit('flockctl: backup input must be a regular file')
-    head = os.read(in_fd, 40)
-    if head[:8] == b'FLOCKAE1' and len(head) == 40:
-        tag = head[8:40]
-        mac = hmac.new(mac_key, b'FLOCKAE1' + ctx + b'\0', hashlib.sha256)
-        while chunk := os.read(in_fd, 65536):
-            mac.update(chunk)
-        if not hmac.compare_digest(mac.digest(), tag):
-            sys.exit('flockctl: backup integrity verification failed')
-        os.lseek(in_fd, 40, os.SEEK_SET)
-        pw = enc_key + b'\n'
-    elif allow_legacy and head[:8] == b'Salted__':
-        print('flockctl: WARNING restoring unauthenticated legacy backup archive', file=sys.stderr)
-        os.lseek(in_fd, 0, os.SEEK_SET)
-        pw = master + b'\n'
-    else:
-        sys.exit('flockctl: unauthenticated or corrupted backup archive (use --allow-unauthenticated-legacy for pre-MAC backups)')
+def run_openssl(args, pw, stdin_fd, stdout_fd):
     r_fd, w_fd = os.pipe()
     os.set_inheritable(r_fd, True)
-    os.write(w_fd, pw)
-    os.close(w_fd)
-    out_fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        subprocess.run(
-            ['openssl', 'enc', '-d', '-aes-256-cbc', '-pbkdf2', '-iter', '200000', '-pass', f'fd:{r_fd}'],
-            stdin=in_fd, stdout=out_fd, pass_fds=(r_fd,), check=True,
-        )
+        os.write(w_fd, pw + b'\n'); os.close(w_fd); w_fd = -1
+        subprocess.run(['openssl', 'enc', *args, '-aes-256-cbc', '-pbkdf2', '-iter', '200000', '-pass', f'fd:{r_fd}'], stdin=stdin_fd, stdout=stdout_fd, pass_fds=(r_fd,), check=True)
     finally:
-        os.close(out_fd)
-finally:
-    if r_fd >= 0:
+        if w_fd >= 0: os.close(w_fd)
         os.close(r_fd)
-    os.close(in_fd)
+if mode == 'encrypt':
+    tmp = dst + f'.ct.{os.getpid()}'
+    ct_fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    ok = False
+    try:
+        with open(src, 'rb') as fin: run_openssl(['-salt'], enc_key, fin, ct_fd)
+        os.lseek(ct_fd, 0, os.SEEK_SET)
+        mac = hmac.new(mac_key, b'FLOCKAE1' + ctx + b'\0', hashlib.sha256)
+        while c := os.read(ct_fd, 65536): mac.update(c)
+        os.lseek(ct_fd, 0, os.SEEK_SET)
+        with os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as fout:
+            fout.write(b'FLOCKAE1' + mac.digest())
+            while c := os.read(ct_fd, 65536): fout.write(c)
+        ok = True
+    finally:
+        os.close(ct_fd)
+        if os.path.exists(tmp): os.unlink(tmp)
+        if not ok and os.path.exists(dst): os.unlink(dst)
+else:
+    in_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(in_fd).st_mode): sys.exit('flockctl: backup input must be a regular file')
+        head = os.read(in_fd, 40)
+        if head[:8] == b'FLOCKAE1' and len(head) == 40:
+            mac = hmac.new(mac_key, b'FLOCKAE1' + ctx + b'\0', hashlib.sha256)
+            while c := os.read(in_fd, 65536): mac.update(c)
+            if not hmac.compare_digest(mac.digest(), head[8:40]): sys.exit('flockctl: backup integrity verification failed')
+            os.lseek(in_fd, 40, os.SEEK_SET); pw = enc_key
+        elif allow_legacy and head[:8] == b'Salted__':
+            print('flockctl: WARNING restoring unauthenticated legacy backup archive', file=sys.stderr)
+            os.lseek(in_fd, 0, os.SEEK_SET); pw = master
+        else:
+            sys.exit('flockctl: unauthenticated or corrupted backup archive (use --allow-unauthenticated-legacy for pre-MAC backups)')
+        out_fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try: run_openssl(['-d'], pw, in_fd, out_fd)
+        finally: os.close(out_fd)
+    finally:
+        os.close(in_fd)
 PY
 }
-safe_copy_flock_rel() {
-  local rel=$1 dst=$2
-  timeout 30 runuser -u flock -- python3 -I - "$STATE" "$rel" <<'PY' >"$dst"
+encrypt_file() { backup_crypto encrypt "$@"; }
+decrypt_file() { backup_crypto decrypt "$@"; }
+flock_read_rel() {
+  timeout 30 runuser -u flock -- python3 -I - "$STATE" "$1" <<'PY'
 import os, stat, sys
-root_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 parts = [p for p in sys.argv[2].split('/') if p]
-if not parts or any(p in ('.', '..') for p in parts):
-    sys.exit('flockctl: invalid relative path')
-cur = root_fd
+if not parts or any(p in ('.', '..') for p in parts): sys.exit('flockctl: invalid relative path')
+cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 try:
     for part in parts[:-1]:
         nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur)
-        cur = nxt
+        os.close(cur); cur = nxt
     fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            sys.exit(f'flockctl: non-regular file refused: {sys.argv[2]}')
-        while chunk := os.read(fd, 65536):
-            sys.stdout.buffer.write(chunk)
-    finally:
-        os.close(fd)
-finally:
-    os.close(cur)
+        if not stat.S_ISREG(os.fstat(fd).st_mode): sys.exit(f'flockctl: non-regular file refused: {sys.argv[2]}')
+        while c := os.read(fd, 65536): sys.stdout.buffer.write(c)
+    finally: os.close(fd)
+finally: os.close(cur)
 PY
-  chmod 600 "$dst"
 }
+safe_copy_flock_rel() { flock_read_rel "$1" >"$2" && chmod 600 "$2"; }
 safe_write_flock_rel() {
   local src=$1 rel=$2
   runuser -u flock -- python3 -I -c '
@@ -329,150 +274,49 @@ provision() {
   printf '%s\n' "$out"
 }
 call_control() {
-  local endpoint=$1 timeout_s=30 url=http://127.0.0.1:8020 body='{}' arg
+  local endpoint=$1 timeout_s=30 url=http://127.0.0.1:8020 body='{}' root=$STATE rel=data/fleet-secret arg runner=(timeout 35 runuser -u flock --)
   shift
   while (($#)); do
-    arg=$1
-    shift
-    case "$arg" in
-      --max-time) timeout_s=${1:-30}; shift ;;
-      --fail) ;;
-    esac
+    arg=$1; shift
+    case "$arg" in --max-time) timeout_s=${1:-30}; shift ;; --fail) ;; esac
   done
   if [[ "$ROLE" == media ]]; then
-    url=${CONTROL_URL:-}
-    body="{\"node\":\"${FLOCK_NODE_ID:-}\"}"
-    [[ -r "$ETC/node-secret" && ! -L "$ETC/node-secret" ]] || { [[ "$endpoint" == health ]] || echo "flockctl: $ETC/node-secret is missing" >&2; return 1; }
-    python3 -I - "$ETC" "node-secret" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
-import os, re, stat, sys
-from urllib.parse import urlsplit
-from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-dir_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    fd = os.open(sys.argv[2], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-    with os.fdopen(fd, 'r', encoding='utf-8') as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            sys.exit(1)
-        token = f.read(4096).strip()
-finally:
-    os.close(dir_fd)
-if not re.fullmatch(r'[A-Za-z0-9._-]{16,512}', token):
-    sys.exit(1)
-parsed = urlsplit(sys.argv[3])
-if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-    sys.exit(1)
-opener = OpenerDirector()
-opener.add_handler(HTTPHandler())
-opener.add_handler(HTTPSHandler())
-opener.add_handler(NoRedirect())
-opener.add_handler(HTTPErrorProcessor())
-opener.add_handler(HTTPDefaultErrorHandler())
-req = Request(
-    sys.argv[3],
-    data=sys.argv[4].encode('utf-8'),
-    headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'},
-    method='POST',
-)
-with opener.open(req, timeout=float(sys.argv[5])) as res:
-    data = res.read(1048576)
-    sys.stdout.buffer.write(data)
-    sys.exit(0 if 200 <= res.status < 300 else 1)
-PY
+    url=${CONTROL_URL:-} body="{\"node\":\"${FLOCK_NODE_ID:-}\"}" root=$ETC rel=node-secret runner=()
   elif [[ "$ROLE" == tern ]]; then
-    url=${CONTROL_URL:-}
-    [[ -r "$ETC/tern-secret" && ! -L "$ETC/tern-secret" ]] || { [[ "$endpoint" == health ]] || echo "flockctl: $ETC/tern-secret is missing" >&2; return 1; }
-    python3 -I - "$ETC" "tern-secret" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
-import os, re, stat, sys
-from urllib.parse import urlsplit
-from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-dir_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    fd = os.open(sys.argv[2], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-    with os.fdopen(fd, 'r', encoding='utf-8') as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            sys.exit(1)
-        token = f.read(4096).strip()
-finally:
-    os.close(dir_fd)
-if not re.fullmatch(r'[A-Za-z0-9._-]{16,512}', token):
-    sys.exit(1)
-parsed = urlsplit(sys.argv[3])
-if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-    sys.exit(1)
-opener = OpenerDirector()
-opener.add_handler(HTTPHandler())
-opener.add_handler(HTTPSHandler())
-opener.add_handler(NoRedirect())
-opener.add_handler(HTTPErrorProcessor())
-opener.add_handler(HTTPDefaultErrorHandler())
-req = Request(
-    sys.argv[3],
-    data=sys.argv[4].encode('utf-8'),
-    headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'},
-    method='POST',
-)
-with opener.open(req, timeout=float(sys.argv[5])) as res:
-    data = res.read(1048576)
-    sys.stdout.buffer.write(data)
-    sys.exit(0 if 200 <= res.status < 300 else 1)
-PY
+    url=${CONTROL_URL:-} root=$ETC rel=tern-secret runner=()
   else
-    timeout $((timeout_s + 5)) runuser -u flock -- python3 -I - "$STATE" "data/fleet-secret" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
+    runner=(timeout $((timeout_s + 5)) runuser -u flock --)
+  fi
+  if ((${#runner[@]} == 0)) && [[ ! -r "$root/$rel" || -L "$root/$rel" ]]; then
+    [[ "$endpoint" == health ]] || echo "flockctl: $root/$rel is missing" >&2
+    return 1
+  fi
+  "${runner[@]}" python3 -I - "$root" "$rel" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
 import os, re, stat, sys
 from urllib.parse import urlsplit
 from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
-
 class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
+    def redirect_request(self, *a, **kw): return None
 cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 parts = sys.argv[2].split('/')
 try:
     for part in parts[:-1]:
         nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur)
-        cur = nxt
-    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
-    with os.fdopen(fd, 'r', encoding='utf-8') as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            sys.exit(1)
+        os.close(cur); cur = nxt
+    with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur), 'r', encoding='utf-8') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): sys.exit(1)
         token = f.read(4096).strip()
-finally:
-    os.close(cur)
-if not re.fullmatch(r'[A-Za-z0-9._-]{16,512}', token):
-    sys.exit(1)
+finally: os.close(cur)
+if not re.fullmatch(r'[A-Za-z0-9._-]{16,512}', token): sys.exit(1)
 parsed = urlsplit(sys.argv[3])
-if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-    sys.exit(1)
+if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password: sys.exit(1)
 opener = OpenerDirector()
-opener.add_handler(HTTPHandler())
-opener.add_handler(HTTPSHandler())
-opener.add_handler(NoRedirect())
-opener.add_handler(HTTPErrorProcessor())
-opener.add_handler(HTTPDefaultErrorHandler())
-req = Request(
-    sys.argv[3],
-    data=sys.argv[4].encode('utf-8'),
-    headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'},
-    method='POST',
-)
+for h in (HTTPHandler(), HTTPSHandler(), NoRedirect(), HTTPErrorProcessor(), HTTPDefaultErrorHandler()): opener.add_handler(h)
+req = Request(sys.argv[3], data=sys.argv[4].encode(), headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'}, method='POST')
 with opener.open(req, timeout=float(sys.argv[5])) as res:
-    data = res.read(1048576)
-    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.write(res.read(1048576))
     sys.exit(0 if 200 <= res.status < 300 else 1)
 PY
-  fi
 }
 control_healthy() { call_control health --fail --max-time 5 >/dev/null 2>&1; }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
@@ -506,25 +350,7 @@ host_healthy() {
   if [[ "$ROLE" == tern ]]; then turn_healthy; else control_healthy && gateway_healthy; fi
 }
 credential_field() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
-flock_credential_field() {
-  timeout 10 runuser -u flock -- python3 -I - "$STATE" "$1" "$2" <<'PY'
-import json, os, stat, sys
-cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-parts = [p for p in sys.argv[2].split('/') if p]
-try:
-    for part in parts[:-1]:
-        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur)
-        cur = nxt
-    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
-    with os.fdopen(fd, 'r', encoding='utf-8') as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            sys.exit(1)
-        print(json.load(f)[sys.argv[3]])
-finally:
-    os.close(cur)
-PY
-}
+flock_credential_field() { flock_read_rel "$1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$2"; }
 release_has_datum_agent() {
   [[ -f "$1/deploy/systemd/flock-datum-agent.timer" ]] || return 1
   [[ "$ROLE" != tern ]] || grep -q FLOCK_DATUM_AGENT "$1/deploy/tern.env.example"
@@ -539,27 +365,8 @@ label_of() {
 }
 site_of() {
   local uuid
-  uuid=$(timeout 10 runuser -u flock -- python3 -I - "$STATE" "credentials/.identity/$1" <<'PY'
-import os, re, stat, sys
-cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-parts = sys.argv[2].split('/')
-try:
-    for part in parts[:-1]:
-        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur)
-        cur = nxt
-    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
-    with os.fdopen(fd, 'r', encoding='utf-8') as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            sys.exit(1)
-        val = f.read(128).strip()
-finally:
-    os.close(cur)
-if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', val):
-    sys.exit(1)
-print(val)
-PY
-  ) || { echo "No project named $1" >&2; exit 1; }
+  uuid=$(flock_read_rel "credentials/.identity/$1" 2>/dev/null | tr -d '\r\n') || { echo "No project named $1" >&2; exit 1; }
+  [[ "$uuid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "No project named $1" >&2; exit 1; }
   printf '%s' "$uuid"
 }
 

@@ -92,7 +92,7 @@ def execute_fast(project, operation_id, request, apply, fence=None, *, ignore_li
     try:
         result = apply()
         insert('Operation', identity, ignore_links=ignore_links, project=project, operation_id=operation_id,
-               operation_kind=request['kind'], request_digest=request_digest, expected_resource_version=None,
+               request_digest=request_digest, expected_resource_version=None,
                status='accepted', result=canonical(result))
         _record_delivery(project, identity, request['kind'], result, ignore_links=ignore_links)
         if fence is not None:
@@ -134,7 +134,7 @@ def execute(project, operation_id, request, expected_resource_version, apply):
         raise ControlError('version_conflict')
     result = apply()
     insert('Operation', identity, ignore_links=True, project=project, operation_id=operation_id,
-           operation_kind=request['kind'], request_digest=request_digest, expected_resource_version=expected_resource_version,
+           request_digest=request_digest, expected_resource_version=expected_resource_version,
            status='accepted', result=canonical(result))
     _record_delivery(project, identity, request['kind'], result, ignore_links=True)
     frappe.db.set_value('Project', project, 'resource_version', version + 1)

@@ -63,13 +63,6 @@ export interface Strings {
   enablePlayback?: string;
   notice: (code: string, message: string) => string;
 }
-const DEFAULT_NOTICES = new Map<string, string>([
-  ["removed", "You were removed from the room."],
-  ["banned", "You are banned from the room."],
-  ["room_ended", "The room has ended."],
-  ["authority_expired", "Your authorization has expired."],
-  ["attachment_replaced", "Meeting moved to another device."],
-]);
 export const defaultStrings: Strings = {
   controls: "Meeting controls",
   mic: "Microphone",
@@ -82,7 +75,14 @@ export const defaultStrings: Strings = {
   participants: "Participants",
   dismiss: "Dismiss",
   enablePlayback: "Enable playback",
-  notice: (code, message) => DEFAULT_NOTICES.get(code) ?? message,
+  notice: (code, message) =>
+    ({
+      removed: "You were removed from the room.",
+      banned: "You are banned from the room.",
+      room_ended: "The room has ended.",
+      authority_expired: "Your authorization has expired.",
+      attachment_replaced: "Meeting moved to another device.",
+    })[code] ?? message,
 };
 type Labels = { strings?: Partial<Strings> };
 const labels = (s?: Partial<Strings>) => ({ ...defaultStrings, ...s });

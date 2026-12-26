@@ -150,27 +150,14 @@ let paintedShape='';
 let repaintAt=0;
 
 const clipped=new Map<string,string>();
-const MAX_CLIPPED_CACHE=256;
-const MAX_CLIP_INPUT=512;
 
 function clip(text:string,width:number){
- const bounded=text.length>MAX_CLIP_INPUT?text.slice(0,MAX_CLIP_INPUT):text;
- const key=context.font+'\0'+width+'\0'+bounded;
+ const key=context.font+text;
  let result=clipped.get(key);
  if(result===undefined){
-  if(context.measureText(bounded).width<=width){
-   result=bounded;
-  }else{
-   const letters=Array.from(new Intl.Segmenter().segment(bounded),part=>part.segment);
-   let lo=0,hi=letters.length;
-   while(lo<hi){
-    const mid=(lo+hi+1)>>1;
-    if(context.measureText(letters.slice(0,mid).join('')+'…').width<=width)lo=mid;
-    else hi=mid-1;
-   }
-   result=letters.slice(0,lo).join('')+'…';
-  }
-  if(clipped.size>=MAX_CLIPPED_CACHE)clipped.clear();
+  result=text;
+  const letters=Array.from(new Intl.Segmenter().segment(text),part=>part.segment);
+  while(letters.length&&context.measureText(result).width>width){letters.pop();result=letters.join('')+'…';}
   clipped.set(key,result);
  }
  return result;

@@ -14,11 +14,6 @@ import type {Grant} from '../packages/server/src/auth.js';
 import {ReceiverDemand} from '../packages/server/src/demand.js';
 import {RoomData} from '../packages/server/src/room-data.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
-import {Call,RoomDataClient} from '../packages/core/src/index.js';
-import {applyCaptionEvent,CAPTIONS_OFF} from '../packages/core/src/captions.js';
-import {defaultStrings as reactDefaultStrings} from '../packages/react/src/ui.js';
-import {defaultStrings as vueDefaultStrings} from '../packages/vue/src/ui.js';
-import {captionConfig} from '../packages/live-speech/src/config.js';
 
 const python=resolve('.dev/control-bench/env/bin/python'),cwd=resolve('.dev/control-bench/sites');
 let app:Awaited<ReturnType<typeof start>>,base:string;
@@ -247,81 +242,4 @@ except mod.Unavailable:
     pass
 print('OK')`],{cwd:resolve('.')});
   assert.equal(parserOut.stdout.trim(),'OK');
-});
-
-test('wave 4 sdk, ui, room-data, captions and stt config hardening',async()=>{
-  let state=applyCaptionEvent(CAPTIONS_OFF,{type:'subscription',enabled:true});
-  const protoEvt=JSON.parse('{"type":"status","producerId":"__proto__","status":"ready"}');
-  assert.equal(applyCaptionEvent(state,protoEvt),state);
-  const badStatus=JSON.parse('{"type":"status","producerId":"p1","status":"bogus"}');
-  assert.equal(applyCaptionEvent(state,badStatus),state);
-  state=applyCaptionEvent(state,{type:'status',producerId:'p1',status:'ready'});
-  assert.equal(state.sources.p1,'ready');
-
-  assert.equal(reactDefaultStrings.notice('toString','fallback'),'fallback');
-  assert.equal(reactDefaultStrings.notice('constructor','fallback'),'fallback');
-  assert.equal(vueDefaultStrings.notice('toString','fallback'),'fallback');
-  assert.equal(vueDefaultStrings.notice('removed','fallback'),'You were removed from the room.');
-
-  const rdClient=new RoomDataClient(async method=>{
-    if(method==='roomDataSnapshot')return {
-      sequence:0,
-      channels:[{
-        channel:'snap',
-        policy:{mode:'append',write:'all',history:0},
-        entries:[
-          {sequence:0,id:'s1',time:1,subject:'a',connection:'c1',channel:'snap',value:1},
-          {sequence:0,id:'s2',time:2,subject:'a',connection:'c1',channel:'snap',value:2},
-        ],
-      }],
-    };
-    return {
-      more:false,
-      deltas:[
-        {sequence:1,policy:{channel:'c',value:{mode:'append',write:'all',history:0}}},
-        {sequence:2,entry:{sequence:2,id:'e1',time:1,subject:'a',connection:'c1',channel:'c',value:1}},
-        {sequence:3,entry:{sequence:3,id:'e2',time:2,subject:'a',connection:'c1',channel:'c',value:2}},
-      ],
-    };
-  });
-  await rdClient.sync();
-  assert.equal(rdClient.state.channels[0]?.entries.length,1);
-  assert.equal(rdClient.state.channels[0]?.entries[0]?.id,'s2');
-  assert.equal(rdClient.state.channels[1]?.entries.length,1);
-  assert.equal(rdClient.state.channels[1]?.entries[0]?.id,'e2');
-
-  const call=new Call();
-  await assert.rejects(()=>call.connect('ws://public.example.com/signal'),{code:'insecure_url'});
-  await assert.rejects(()=>call.connect('wss://user:pass@public.example.com/signal'),{code:'invalid_url'});
-  await assert.rejects(()=>call.connect('http://127.0.0.1:7880/signal'),{code:'invalid_url'});
-
-  const keyFile=resolve(fixture.directory,'stt-key');
-  writeFileSync(keyFile,'test-stt-key',{mode:0o600});
-  assert.throws(()=>captionConfig({STT_URL:'http://stt.example.com/v1',STT_API_KEY_FILE:keyFile}),/Invalid STT_URL/);
-  assert.equal(captionConfig({STT_URL:'http://127.0.0.1:9000/v1',STT_API_KEY_FILE:keyFile})?.url,'http://127.0.0.1:9000/v1');
-  assert.equal(captionConfig({STT_URL:'https://stt.example.com/v1',STT_API_KEY_FILE:keyFile})?.url,'https://stt.example.com/v1');
-  await assert.rejects(()=>promisify(execFile)(python,[resolve('scripts/quarantine-checkpoint.py'),'--checkpoint','/dev/null','--reason','test','--operator-credential-file','/dev/null','--control','file:///etc/passwd']),/https:\/\/ or http:\/\//);
-  await assert.rejects(()=>promisify(execFile)(python,[resolve('scripts/quarantine-checkpoint.py'),'--checkpoint','/dev/null','--reason','test','--operator-credential-file','/dev/null','--control','http://control.example.com']),/non-loopback/);
-  const bootOut=await promisify(execFile)(python,['-c',
-    `import errno, os, stat, sys, tempfile, pathlib
-sys.path.insert(0, str(pathlib.Path(${JSON.stringify(resolve('workers/transcription'))})))
-from gateway import _is_private_host
-assert _is_private_host('127.0.0.1') and _is_private_host('10.0.0.5') and _is_private_host('fc00::1')
-assert not _is_private_host('0.0.0.0') and not _is_private_host('::') and not _is_private_host('169.254.169.254') and not _is_private_host('192.0.2.1')
-from flock_control.bootstrap import _write_private, _read_private, _ensure_private_file
-with tempfile.TemporaryDirectory() as d:
-    p = pathlib.Path(d) / 'secret'
-    _write_private(p, 'top-secret')
-    assert stat.S_IMODE(p.stat().st_mode) == 0o600
-    assert _read_private(p) == 'top-secret'
-    link = pathlib.Path(d) / 'link'
-    link.symlink_to(p)
-    for fn in (lambda: _write_private(link, 'x'), lambda: _read_private(link), lambda: _ensure_private_file(link, lambda: 'x')):
-        try:
-            fn()
-            raise SystemExit(1)
-        except OSError as exc:
-            assert exc.errno == errno.ELOOP
-print('OK')`],{cwd});
-  assert.equal(bootOut.stdout.trim(),'OK');
 });

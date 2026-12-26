@@ -3,7 +3,7 @@ import {createServer,request,type Server} from 'node:http';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {once} from 'node:events';
-import {mkdirSync,realpathSync,readFileSync,writeFileSync,createWriteStream,mkdtempSync,rmSync} from 'node:fs';
+import {mkdirSync,realpathSync,readFileSync,writeFileSync,symlinkSync,createWriteStream,mkdtempSync,rmSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {basename,join,resolve} from 'node:path';
@@ -36,7 +36,7 @@ export async function nodeControl(file:string,options:{workers?:number;env?:Reco
  writeFileSync(resolve(directory,'owner.pid'),String(process.pid),{mode:0o600});
  const projects:Credential[]=['a','b'].map(role=>({id:`nt-${label.slice(0,24)}-${id}-${role}`,secret:randomBytes(32).toString('hex')}));
  writeFileSync(resolve(directory,'credentials.json'),JSON.stringify({projects}),{mode:0o600});
- writeFileSync(resolve(directory,'fleet-secret'),readFileSync(resolve('.dev/data/fleet-secret')),{mode:0o600});
+ symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
  await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-c',
   "import frappe;from flock_control.bootstrap import run;frappe.init(site='control.localhost',sites_path='.');frappe.connect();run();frappe.destroy()"],
   {cwd:resolve('.dev/control-bench/sites'),env:{...fixtureEnv,FLOCK_DATA_DIR:directory}});

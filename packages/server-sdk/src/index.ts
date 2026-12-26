@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 export type RoomRole = 'host' | 'cohost' | 'member' | 'guest';
 export type MeetingType = 'open' | 'restricted';
@@ -19,7 +19,6 @@ export interface FlockServerClientOptions {
   url: string;
   secret: string;
   timeoutMs?: number;
-  allowInsecureHttp?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -208,7 +207,6 @@ export interface RoomSummaryResponse {
 
 export interface DownloadRecordingOptions {
   timeoutMs?: number;
-  maxBytes?: number;
   signal?: AbortSignal;
 }
 
@@ -272,7 +270,7 @@ export type VerifyWebhookFailureReason =
   | 'invalid_signature';
 
 export type VerifyWebhookResult =
-  | { valid: true; timestamp: number; idempotencyKey: string | null; keyId: string | null; payloadDigest: string }
+  | { valid: true; timestamp: number; idempotencyKey: string | null; keyId: string | null }
   | { valid: false; reason: VerifyWebhookFailureReason };
 
 export class FlockServerError extends Error {
@@ -309,110 +307,20 @@ function parseOptionalNumber(raw: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-const MAX_ERROR_BYTES = 64 * 1024;
-const MAX_JSON_BYTES = 8 * 1024 * 1024;
-const DEFAULT_MAX_RECORDING_BYTES = 2 * 1024 * 1024 * 1024;
-
-async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
-  const declared = parseOptionalNumber(response.headers.get('content-length'));
-  if (declared !== null && declared > maxBytes) {
-    await response.body?.cancel().catch(() => {});
-    throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
-  }
-  try {
-    if (!response.body) {
-      const raw = new Uint8Array(await response.arrayBuffer());
-      if (raw.byteLength > maxBytes) {
-        throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
-      }
-      return raw;
-    }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
-        }
-        chunks.push(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const combined = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      combined.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return combined;
-  } catch (error) {
-    if (error instanceof FlockServerError) throw error;
-    throw new FlockServerError(
-      'control_unavailable',
-      response.status,
-      error instanceof Error ? error.message : String(error),
-      true,
-    );
-  }
-}
-
 async function throwHttpError(response: Response): Promise<never> {
   let parsedCode = '';
   let parsedMessage = '';
   try {
-    const raw = await readBoundedBytes(response, MAX_ERROR_BYTES);
-    const payload: unknown = JSON.parse(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8'));
+    const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
       if ('code' in payload && typeof payload.code === 'string') parsedCode = payload.code;
       if ('message' in payload && typeof payload.message === 'string') parsedMessage = payload.message;
     }
-  } catch (error) {
-    if (error instanceof FlockServerError) throw error;
+  } catch {
     parsedCode = '';
   }
   const code = parsedCode || (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
   throw new FlockServerError(code, response.status, parsedMessage || code || `HTTP ${response.status}`);
-}
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
-
-function validateBaseUrl(raw: string, allowInsecureHttp: boolean): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed || hasControlChars(trimmed)) {
-    throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a valid url', false);
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a valid url', false);
-  }
-  const loopback = LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
-  const schemeOk = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (loopback || allowInsecureHttp));
-  if (!schemeOk || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires https (or loopback http) without credentials, query, or fragment', false);
-  }
-  return trimmed;
-}
-
-function validatePathParam(value: string, label: string): string {
-  if (typeof value !== 'string' || !value || value === '.' || value === '..' || hasControlChars(value)) {
-    throw new FlockServerError('invalid_request', 0, `Invalid ${label}`, false);
-  }
-  return encodeURIComponent(value);
 }
 
 export class FlockServerClient {
@@ -422,11 +330,10 @@ export class FlockServerClient {
   private readonly fetchImpl: typeof globalThis.fetch;
 
   constructor(options: FlockServerClientOptions) {
-    const baseUrl = validateBaseUrl(options.url, options.allowInsecureHttp === true);
+    const baseUrl = options.url.trim().replace(/\/+$/, '');
+    if (!baseUrl) throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a non-empty url');
     const secret = options.secret.trim();
-    if (!secret || hasControlChars(secret)) {
-      throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a valid non-empty secret', false);
-    }
+    if (!secret) throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a non-empty secret');
     const timeoutMs = options.timeoutMs ?? 5000;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new FlockServerError('invalid_request', 0, 'FlockServerClient timeoutMs must be a positive number');
@@ -494,10 +401,8 @@ export class FlockServerClient {
   }
 
   private async parseJson<T>(response: Response): Promise<T> {
-    const raw = await readBoundedBytes(response, MAX_JSON_BYTES);
     try {
-      // SAFETY: Parsed JSON payload conforms to the endpoint response contract T.
-      return JSON.parse(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')) as T;
+      return await response.json();
     } catch {
       throw new FlockServerError('control_unavailable', response.status, 'Invalid JSON response', true);
     }
@@ -559,19 +464,15 @@ export class FlockServerClient {
     return this.requestJson('POST', '/v1/rooms/manage', body);
   }
 
-  async getOperation(operationId: string): Promise<OperationResponse> {
-    return this.requestJson('GET', `/v1/operations/${validatePathParam(operationId, 'operationId')}`);
+  getOperation(operationId: string): Promise<OperationResponse> {
+    return this.requestJson('GET', `/v1/operations/${encodeURIComponent(operationId)}`);
   }
 
-  async getRoom(project: string, room: string): Promise<RoomSummaryResponse> {
-    return this.requestJson('GET', `/v1/projects/${validatePathParam(project, 'project')}/rooms/${validatePathParam(room, 'room')}`);
+  getRoom(project: string, room: string): Promise<RoomSummaryResponse> {
+    return this.requestJson('GET', `/v1/projects/${encodeURIComponent(project)}/rooms/${encodeURIComponent(room)}`);
   }
 
   async downloadRecording(capture: string, options?: DownloadRecordingOptions): Promise<RecordingArtifact> {
-    const maxBytes = options?.maxBytes ?? DEFAULT_MAX_RECORDING_BYTES;
-    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-      throw new FlockServerError('invalid_request', 0, 'maxBytes must be a positive integer', false);
-    }
     const response = await this.send('POST', '/v1/recording/artifact', {
       body: { capture },
       headerTimeoutOnly: true,
@@ -579,16 +480,11 @@ export class FlockServerClient {
       signal: options?.signal,
     });
     if (!response.ok) await throwHttpError(response);
-    const contentLength = parseOptionalNumber(response.headers.get('content-length'));
-    if (contentLength !== null && contentLength > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
-    }
     return {
       body: response.body,
-      bytes: () => readBoundedBytes(response, maxBytes),
+      bytes: async () => new Uint8Array(await response.arrayBuffer()),
       contentType: response.headers.get('content-type'),
-      contentLength,
+      contentLength: parseOptionalNumber(response.headers.get('content-length')),
       state: response.headers.get('x-flock-recording-state'),
       durationMs: parseOptionalNumber(response.headers.get('x-flock-recording-duration-ms')),
     };
@@ -632,7 +528,7 @@ export function verifyWebhookSignature(options: VerifyWebhookOptions): VerifyWeb
     return { valid: false, reason: 'timestamp_out_of_range' };
   }
   const candidateSecrets = (typeof options.secret === 'string' ? [options.secret] : options.secret).filter(
-    value => value.trim().length > 0,
+    value => value.length > 0,
   );
   if (candidateSecrets.length === 0) return { valid: false, reason: 'invalid_secret' };
   const bodyBytes =
@@ -649,7 +545,6 @@ export function verifyWebhookSignature(options: VerifyWebhookOptions): VerifyWeb
         timestamp: parsedTimestamp,
         idempotencyKey: readHeader(options.headers, 'x-flock-idempotency-key'),
         keyId: readHeader(options.headers, 'x-flock-key-id'),
-        payloadDigest: createHash('sha256').update(signedPayload).digest('hex'),
       };
     }
   }
