@@ -49,7 +49,7 @@ export async function metering(store:MeteringStore,instance:string) {
  const send=async(checkpoints:MeteringCheckpoint[])=>{
   const result=await store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
   rejections=result.error?(result.results.length?1:rejections+1):0;
-  retryAt=rejections?Date.now()+Math.min(REJECTED_RETRY_MAX_MS,500*2**Math.min(rejections-1,10)):0;
+  retryAt=rejections?performance.now()+Math.min(REJECTED_RETRY_MAX_MS,500*2**Math.min(rejections-1,10)):0;
   return result;
  };
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined;
@@ -168,7 +168,7 @@ export async function metering(store:MeteringStore,instance:string) {
  }
  function deliver() {
   if(delivery)return delivery;
-  if(rejections&&Date.now()<retryAt)return Promise.resolve();
+  if(rejections&&performance.now()<retryAt)return Promise.resolve();
   let probing=false;
   const probe=rejections>0;
   delivery=spool.flushBatch(send,probe?1:128,()=>{
