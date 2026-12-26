@@ -156,12 +156,17 @@ async function presenter(t:TestContext,failures:unknown[]){
  Reflect.set(call,'state','joined');
  Reflect.set(call,'producerReplacement',true);
  t.mock.getter(inner.transports as never,'send' as never,(()=>send) as never);
- t.mock.method(call as never,'request' as never,(async(method:string,data?:{producerId:string})=>{if(link.lost&&method==='closeProducer')throw new Error('connection_closed');requests.push(method+':'+data?.producerId);return {};}) as never);
  const orphans:(string|{id:string;source:string})[]=[];
+ const answer=(method:string,data?:{producerId?:string})=>{
+  requests.push(method+':'+data?.producerId);
+  const closed=method==='closeProducer'?orphans.findIndex(row=>(typeof row==='string'?row:row.id)===data?.producerId):-1;
+  if(closed>=0)orphans.splice(closed,1);
+  return {};
+ };
+ t.mock.method(call as never,'request' as never,(async(method:string,data?:{producerId:string})=>{if(link.lost&&method==='closeProducer')throw new Error('connection_closed');return answer(method,data);}) as never);
  t.mock.method(call as never,'sendSignalRequest' as never,(async(method:string,data?:{producerId?:string})=>{
   if(method==='mediaInventory')return {producers:orphans.map(row=>typeof row==='string'?{id:row}:row),consumers:[],transports:[]};
-  requests.push(method+':'+data?.producerId);
-  return {};
+  return answer(method,data);
  }) as never);
  const errors:unknown[]=[];
  call.onError=error=>errors.push(error);
@@ -301,7 +306,7 @@ test('a share whose switch was accepted but not answered recovers while the came
  assert.deepEqual(f.requests,['produce','closeProducer:accepted','closeProducer:av1','produce']);
 });
 
-test('a replaced share whose close was lost is closed after the connection returns',async t=>{
+test('a replaced share whose close was lost is closed at the next inventory check',async t=>{
  const f=await presenter(t,[]);
  Reflect.set(f.call,'socket',{readyState:1,close(){}});
  Reflect.set(f.call,'resumeKey','key');
@@ -316,4 +321,23 @@ test('a replaced share whose close was lost is closed after the connection retur
  await f.inner.reconcileInventory.call(f.call);
  assert.equal(f.requests.at(-1),'closeProducer:av1');
  assert.equal(f.inner.pendingProducerCloses.size,0);
+});
+
+test('a leftover share is closed when the next share starts, although the camera is still starting',async t=>{
+ const f=await presenter(t,[]);
+ Reflect.set(f.call,'socket',{readyState:1,close(){}});
+ f.inner.publications.clear();
+ f.inner.retained.set('screen',f.track);
+ f.inner.sourceTails.set('camera',new Promise(()=>{}));
+ f.orphans.push({id:'accepted',source:'screen'},{id:'starting',source:'camera'});
+ let open=()=>{};
+ f.gate.wait=new Promise<void>(resolve=>{open=resolve;});
+ const publishing=f.call.publish('screen');
+ await wait(20);
+ await f.inner.reconcileInventory.call(f.call);
+ assert.deepEqual(f.requests,['produce']);
+ open();
+ await publishing;
+ await wait(20);
+ assert.deepEqual(f.requests,['produce','closeProducer:accepted']);
 });

@@ -73,6 +73,7 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
   const port = (app.server.address() as AddressInfo).port;
   const room = `room-codecs-${randomUUID()}`, fullVideo = ['video/VP8', 'video/H264', 'video/VP9', 'video/AV1'];
   const sockets: WebSocket[] = [];
+  let release = () => {};
 
   const issueGrant = async (subject: string, actions: string[], extra: Record<string, unknown> = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}/v1/grants`, { method: 'POST', headers: { authorization: `Bearer ${fixture.alpha.secret}` }, body: JSON.stringify({ room, subject, actions, ...extra }) });
@@ -136,11 +137,10 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
     assert.ok((await share(33321)).error, 'a second screen needs to replace the first');
     for (const other of [videoProd.id, micProd.id, 'missing']) assert.equal(((await share(33322, other)).error as { code?: string })?.code, 'scope_mismatch');
     const olderRecv = (await older.req('createTransport', { direction: 'recv' })).result as { id: string };
-    let release = () => {};
     const entered = new Promise<void>(resolve => { consuming.entered = resolve; });
     consuming.wait = new Promise<void>(resolve => { release = resolve; });
     const late = older.req('consume', { transportId: olderRecv.id, producerId: first.id, rtpCapabilities: routerCaps });
-    await entered;
+    await Promise.race([entered, late.then(reply => assert.fail(`consume ended early: ${JSON.stringify(reply)}`))]);
     await tick(); modern.events.length = older.events.length = 0;
     const second = (await share(33323, first.id)).result as { id: string };
     assert.ok(second.id, 'the successor is allowed beside a camera, a microphone and the share it replaces');
@@ -187,5 +187,5 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
     assert.equal(((await erin.req('consume', { transportId: erinRecv.id, producerId: vp9Prod.id, rtpCapabilities: vp8OnlyCaps })).error as { code?: string })?.code, 'policy_paused');
     await erin.req('leave');
     recWs.close(); await once(recWs, 'close'); await expectRoomCodecs(alice, fullVideo);
-  } finally { for (const ws of sockets) ws.terminate(); await app.close(); mediasoup.observer.off('newworker', watchWorker); }
+  } finally { release(); for (const ws of sockets) ws.terminate(); await app.close(); mediasoup.observer.off('newworker', watchWorker); }
 });
