@@ -1069,7 +1069,7 @@ export async function start(
   const SAFE_RECORDER_RUN = /^[a-f0-9]{32}$/;
   const SAFE_RECORDER_CRED = /^[a-f0-9]{64}$/;
   let preAuthInflight = 0;
-  const maxPreAuthInflight = Math.max(64, admissionConcurrency * 4);
+  const maxPreAuthInflight = Math.min(32, Math.max(8, admissionConcurrency * 2));
   const resumeFailures = new Map<string, { at: number; count: number }>();
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
