@@ -125,8 +125,105 @@ db_root() {
 require_backup_key() {
   [[ -r "$BACKUP_KEY" && -s "$BACKUP_KEY" ]] || { echo "flockctl: missing backup key $BACKUP_KEY" >&2; exit 1; }
 }
-encrypt_stream() { openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY"; }
-decrypt_stream() { openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$BACKUP_KEY"; }
+encrypt_file() {
+  local src=$1 dst=$2
+  python3 - "$BACKUP_KEY" "$src" "$dst" <<'PY'
+import hashlib, hmac, os, subprocess, sys
+master = open(sys.argv[1], 'rb').read().strip()
+if len(master) < 16:
+    sys.exit('flockctl: backup key too short')
+enc_key = hmac.new(master, b'flock-backup-enc-v1', hashlib.sha256).hexdigest().encode()
+mac_key = hmac.new(master, b'flock-backup-mac-v1', hashlib.sha256).digest()
+r_fd, w_fd = os.pipe()
+os.set_inheritable(r_fd, True)
+os.write(w_fd, enc_key + b'\n')
+os.close(w_fd)
+tmp_ct = sys.argv[3] + '.ct'
+try:
+    with open(sys.argv[2], 'rb') as fin, open(tmp_ct, 'wb') as fout:
+        subprocess.run(
+            ['openssl', 'enc', '-aes-256-cbc', '-pbkdf2', '-iter', '200000', '-salt', '-pass', f'fd:{r_fd}'],
+            stdin=fin, stdout=fout, pass_fds=(r_fd,), check=True,
+        )
+    os.close(r_fd)
+    r_fd = -1
+    mac = hmac.new(mac_key, b'FLOCKAE1', hashlib.sha256)
+    with open(tmp_ct, 'rb') as fin:
+        while chunk := fin.read(65536):
+            mac.update(chunk)
+    fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as fout, open(tmp_ct, 'rb') as fin:
+        fout.write(b'FLOCKAE1')
+        fout.write(mac.digest())
+        while chunk := fin.read(65536):
+            fout.write(chunk)
+finally:
+    if r_fd >= 0:
+        os.close(r_fd)
+    if os.path.exists(tmp_ct):
+        os.unlink(tmp_ct)
+PY
+}
+decrypt_file() {
+  local src=$1 dst=$2
+  python3 - "$BACKUP_KEY" "$src" "$dst" <<'PY'
+import hashlib, hmac, os, subprocess, sys
+master = open(sys.argv[1], 'rb').read().strip()
+if len(master) < 16:
+    sys.exit('flockctl: backup key too short')
+enc_key = hmac.new(master, b'flock-backup-enc-v1', hashlib.sha256).hexdigest().encode()
+mac_key = hmac.new(master, b'flock-backup-mac-v1', hashlib.sha256).digest()
+with open(sys.argv[2], 'rb') as fin:
+    magic = fin.read(8)
+    tag = fin.read(32)
+    if magic != b'FLOCKAE1' or len(tag) != 32:
+        sys.exit('flockctl: unauthenticated or corrupted backup archive')
+    mac = hmac.new(mac_key, magic, hashlib.sha256)
+    while chunk := fin.read(65536):
+        mac.update(chunk)
+    if not hmac.compare_digest(mac.digest(), tag):
+        sys.exit('flockctl: backup integrity verification failed')
+r_fd, w_fd = os.pipe()
+os.set_inheritable(r_fd, True)
+os.write(w_fd, enc_key + b'\n')
+os.close(w_fd)
+try:
+    with open(sys.argv[2], 'rb') as fin:
+        fin.seek(40)
+        fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as fout:
+            subprocess.run(
+                ['openssl', 'enc', '-d', '-aes-256-cbc', '-pbkdf2', '-iter', '200000', '-pass', f'fd:{r_fd}'],
+                stdin=fin, stdout=fout, pass_fds=(r_fd,), check=True,
+            )
+finally:
+    os.close(r_fd)
+PY
+}
+safe_copy_file() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import os, stat, sys
+base = os.path.realpath(sys.argv[1])
+src = sys.argv[2]
+dst = sys.argv[3]
+parent = os.path.realpath(os.path.dirname(src))
+if parent != base and not parent.startswith(base + os.sep):
+    sys.exit(f'flockctl: path outside allowed directory: {src}')
+fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(f'flockctl: non-regular file refused: {src}')
+    out_fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'rb') as fin, os.fdopen(out_fd, 'wb') as fout:
+        fd = -1
+        while chunk := fin.read(65536):
+            fout.write(chunk)
+finally:
+    if fd >= 0:
+        os.close(fd)
+PY
+}
 upload_backup_artifact() {
   [[ -z "${FLOCK_BACKUP_UPLOAD_CMD:-}" ]] || sh -c "$FLOCK_BACKUP_UPLOAD_CMD" _ "$1" "$2"
 }
@@ -148,9 +245,39 @@ provision() {
 control_healthy() {
   local secret=$STATE/data/fleet-secret url=http://127.0.0.1:8020 body='{}'
   [[ "$ROLE" != media ]] || secret=$ETC/node-secret url=${CONTROL_URL:-} body="{\"node\":\"${FLOCK_NODE_ID:-}\"}"
-  [[ -r "$secret" ]] || return 1
-  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$secret")" |
-    curl -fsS --max-time 5 -K - -H 'X-Flock-Protocol: 1' --data "$body" --globoff "$url/internal/v1/health" >/dev/null 2>&1
+  [[ -r "$secret" && ! -L "$secret" ]] || return 1
+  python3 - "$secret" "$url/internal/v1/health" "$body" <<'PY' >/dev/null 2>&1
+import os, re, stat, sys
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPHandler, HTTPSHandler, OpenerDirector, Request
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(fd, 'r', encoding='utf-8') as f:
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        sys.exit(1)
+    token = f.read(4096).strip()
+if not re.fullmatch(r'[A-Za-z0-9._-]{16,512}', token):
+    sys.exit(1)
+parsed = urlsplit(sys.argv[2])
+if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+    sys.exit(1)
+opener = OpenerDirector()
+opener.add_handler(HTTPHandler())
+opener.add_handler(HTTPSHandler())
+opener.add_handler(NoRedirect())
+req = Request(
+    sys.argv[2],
+    data=sys.argv[3].encode('utf-8'),
+    headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'},
+    method='POST',
+)
+with opener.open(req, timeout=5) as res:
+    sys.exit(0 if 200 <= res.status < 300 else 1)
+PY
 }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
 relay_ready() { curl -sS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" 2>/dev/null | grep '"turnAvailable":true' >/dev/null; }
@@ -239,16 +366,20 @@ case "${1:-}" in
     chmod 700 "$stage"
     trap 'rm -rf -- "$stage"' EXIT
     site_cfg=$STATE/control/sites/control.localhost/site_config.json
-    db_name=$(credential_field "$site_cfg" db_name)
-    db_root mariadb-dump --single-transaction --master-data=2 --flush-logs --routines --triggers --events \
-      --databases "$db_name" >"$stage/db.sql"
     install -d -m 700 "$stage/control-sites/control.localhost" "$stage/data" "$stage/credentials-identity"
-    cp "$site_cfg" "$stage/control-sites/control.localhost/site_config.json"
+    safe_copy_file "$STATE/control/sites/control.localhost" "$site_cfg" "$stage/control-sites/control.localhost/site_config.json"
+    db_name=$(credential_field "$stage/control-sites/control.localhost/site_config.json" db_name)
+    [[ "$db_name" =~ ^[A-Za-z0-9_]+$ ]] || { echo "flockctl: invalid db_name" >&2; exit 1; }
+    db_root mariadb-dump --single-transaction --master-data=2 --flush-logs --routines --triggers --events \
+      --databases -- "$db_name" >"$stage/db.sql"
     for item in fleet-secret provisioners.json metering-operators.json; do
-      [[ ! -f "$STATE/data/$item" ]] || cp "$STATE/data/$item" "$stage/data/$item"
+      [[ ! -e "$STATE/data/$item" ]] || safe_copy_file "$STATE/data" "$STATE/data/$item" "$stage/data/$item"
     done
-    if [[ -d "$STATE/credentials/.identity" ]]; then
-      cp -a "$STATE/credentials/.identity/." "$stage/credentials-identity/"
+    if [[ -d "$STATE/credentials/.identity" && ! -L "$STATE/credentials/.identity" ]]; then
+      for idfile in "$STATE/credentials/.identity"/*; do
+        [[ -e "$idfile" ]] || continue
+        safe_copy_file "$STATE/credentials/.identity" "$idfile" "$stage/credentials-identity/$(basename "$idfile")"
+      done
     fi
     python3 - "$stage/db.sql" "$stage/manifest.json" "$db_name" "$(readlink "$PREFIX/current" 2>/dev/null || echo none)" <<'PY'
 import datetime, json, re, sys
@@ -264,7 +395,7 @@ manifest = {
 open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(manifest, indent=2) + '\n')
 PY
     out=$BACKUP_DIR/flock-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.enc
-    (umask 077; tar -C "$stage" -czf - . | encrypt_stream >"$out.tmp")
+    (umask 077; tar -C "$stage" -czf "$stage/archive.tar.gz" control-sites data credentials-identity db.sql manifest.json && encrypt_file "$stage/archive.tar.gz" "$out.tmp")
     mv -f "$out.tmp" "$out"
     upload_backup_artifact "$out" "$(basename "$out")"
     find "$BACKUP_DIR" -maxdepth 1 -name 'flock-backup-*.tar.gz.enc' -mtime +"$BACKUP_RETENTION_DAYS" -delete
@@ -277,16 +408,40 @@ PY
       db_root mariadb -e 'FLUSH BINARY LOGS'
     fi
     index=$STATE/mariadb-binlog/mariadb-bin.index
-    [[ -f "$index" ]] || exit 0
-    mapfile -t logs <"$index"
-    count=${#logs[@]}
-    for ((i = 0; i < count - 1; i++)); do
-      path=${logs[i]}
-      [[ -f "$path" ]] || continue
+    [[ -f "$index" && ! -L "$index" ]] || exit 0
+    stage=$(mktemp -d)
+    chmod 700 "$stage"
+    trap 'rm -rf -- "$stage"' EXIT
+    mapfile -t logs < <(python3 - "$STATE/mariadb-binlog" "$index" <<'PY'
+import os, re, stat, sys
+base = os.path.realpath(sys.argv[1])
+fd = os.open(sys.argv[2], os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(fd, 'r', encoding='utf-8') as f:
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        sys.exit(1)
+    lines = [line.strip() for line in f if line.strip()]
+for entry in lines[:-1]:
+    name = os.path.basename(entry)
+    if not re.fullmatch(r'mariadb-bin\.[0-9]+', name):
+        continue
+    candidate = os.path.join(base, name)
+    if os.path.realpath(os.path.dirname(entry)) != base:
+        continue
+    try:
+        st = os.lstat(candidate)
+    except FileNotFoundError:
+        continue
+    if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+        print(candidate)
+PY
+)
+    for path in ${logs[@]+"${logs[@]}"}; do
       name=$(basename "$path")
       out=$BACKUP_DIR/binlogs/$name.gz.enc
       [[ ! -f "$out" ]] || continue
-      (umask 077; gzip -c "$path" | encrypt_stream >"$out.tmp")
+      safe_copy_file "$STATE/mariadb-binlog" "$path" "$stage/$name"
+      (umask 077; gzip -c "$stage/$name" >"$stage/$name.gz" && encrypt_file "$stage/$name.gz" "$out.tmp")
+      rm -f -- "$stage/$name" "$stage/$name.gz"
       mv -f "$out.tmp" "$out"
       upload_backup_artifact "$out" "binlogs/$name.gz.enc"
     done
@@ -306,14 +461,18 @@ PY
     stage=$(mktemp -d)
     chmod 700 "$stage"
     trap 'rm -rf -- "$stage"' EXIT
-    decrypt_stream <"$archive" | tar -xzf - -C "$stage"
-    site_cfg=$stage/control-sites/control.localhost/site_config.json
-    [[ -f "$stage/db.sql" && -f "$site_cfg" ]] || { echo 'flockctl: invalid backup archive' >&2; exit 1; }
+    decrypt_file "$archive" "$stage/archive.tar.gz"
+    mkdir -p "$stage/extract"
+    tar --no-same-owner --no-same-permissions -xzf "$stage/archive.tar.gz" -C "$stage/extract"
+    site_cfg=$stage/extract/control-sites/control.localhost/site_config.json
+    [[ -f "$stage/extract/db.sql" && ! -L "$stage/extract/db.sql" && -f "$site_cfg" && ! -L "$site_cfg" ]] || { echo 'flockctl: invalid backup archive' >&2; exit 1; }
     db_name=$(credential_field "$site_cfg" db_name)
     db_password=$(credential_field "$site_cfg" db_password)
     [[ "$db_name" =~ ^[A-Za-z0-9_]+$ ]] || { echo "flockctl: invalid db_name $db_name" >&2; exit 1; }
-    binlog_file=$(credential_field "$stage/manifest.json" binlog_file 2>/dev/null || true)
-    binlog_pos=$(credential_field "$stage/manifest.json" binlog_pos 2>/dev/null || echo 0)
+    binlog_file=$(credential_field "$stage/extract/manifest.json" binlog_file 2>/dev/null || true)
+    binlog_pos=$(credential_field "$stage/extract/manifest.json" binlog_pos 2>/dev/null || echo 0)
+    [[ -z "$binlog_file" || "$binlog_file" =~ ^mariadb-bin\.[0-9]+$ ]] || { echo "flockctl: invalid binlog_file" >&2; exit 1; }
+    [[ "$binlog_pos" =~ ^[0-9]+$ ]] || { echo "flockctl: invalid binlog_pos" >&2; exit 1; }
 
     systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service' flock-recording.service flock-gateway.service flock-turn.service flock-control.service flock-redis.service || true
     systemctl start flock-mariadb.service
@@ -322,7 +481,10 @@ PY
 
     python3 - "$db_name" "$db_password" <<'PY' | db_root mariadb
 import sys
-name, pwd = sys.argv[1], sys.argv[2].replace('\\', '\\\\').replace("'", "\\'")
+name, pwd = sys.argv[1], sys.argv[2]
+if any(ord(ch) < 32 for ch in pwd):
+    sys.exit('flockctl: invalid db_password')
+pwd = pwd.replace('\\', '\\\\').replace("'", "\\'")
 print(f"DROP DATABASE IF EXISTS `{name}`;")
 print(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
 for host in ('localhost', '127.0.0.1'):
@@ -331,17 +493,20 @@ for host in ('localhost', '127.0.0.1'):
     print(f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'{host}';")
 print("FLUSH PRIVILEGES;")
 PY
-    db_root mariadb <"$stage/db.sql"
+    db_root mariadb <"$stage/extract/db.sql"
     if [[ -n "$binlog_dir" && -n "$binlog_file" ]]; then
       mkdir -p "$stage/binlogs"
       while IFS= read -r enc; do
         base=$(basename "$enc" .gz.enc)
+        [[ "$base" =~ ^mariadb-bin\.[0-9]+$ ]] || continue
         [[ "$base" < "$binlog_file" ]] && continue
-        decrypt_stream <"$enc" | gunzip -c >"$stage/binlogs/$base"
+        decrypt_file "$enc" "$stage/binlogs/$base.gz"
+        gunzip -c "$stage/binlogs/$base.gz" >"$stage/binlogs/$base"
+        rm -f -- "$stage/binlogs/$base.gz"
         if [[ "$base" == "$binlog_file" && "$binlog_pos" -gt 0 ]]; then
-          "$PREFIX/vendor/mariadb/bin/mariadb-binlog" --database="$db_name" --start-position="$binlog_pos" "$stage/binlogs/$base" | db_root mariadb
+          "$PREFIX/vendor/mariadb/bin/mariadb-binlog" --database="$db_name" --start-position="$binlog_pos" -- "$stage/binlogs/$base" | db_root mariadb
         else
-          "$PREFIX/vendor/mariadb/bin/mariadb-binlog" --database="$db_name" "$stage/binlogs/$base" | db_root mariadb
+          "$PREFIX/vendor/mariadb/bin/mariadb-binlog" --database="$db_name" -- "$stage/binlogs/$base" | db_root mariadb
         fi
       done < <(find "$binlog_dir" -maxdepth 1 -name 'mariadb-bin.*.gz.enc' | sort)
     fi
@@ -350,13 +515,13 @@ PY
     install -o flock -g flock -m 600 "$site_cfg" "$STATE/control/sites/control.localhost/site_config.json"
     runuser -u flock -- touch "$STATE/control/sites/control.localhost/.flock-installed"
     for item in fleet-secret provisioners.json metering-operators.json; do
-      [[ ! -f "$stage/data/$item" ]] || install -o flock -g flock -m 600 "$stage/data/$item" "$STATE/data/$item"
+      [[ ! -f "$stage/extract/data/$item" || -L "$stage/extract/data/$item" ]] || install -o flock -g flock -m 600 "$stage/extract/data/$item" "$STATE/data/$item"
     done
     rm -rf -- "$STATE/credentials/.identity"
     install -d -o flock -g flock -m 700 "$STATE/credentials/.identity"
-    if [[ -d "$stage/credentials-identity" ]]; then
-      for idfile in "$stage/credentials-identity"/*; do
-        [[ ! -f "$idfile" ]] || install -o flock -g flock -m 600 "$idfile" "$STATE/credentials/.identity/$(basename "$idfile")"
+    if [[ -d "$stage/extract/credentials-identity" && ! -L "$stage/extract/credentials-identity" ]]; then
+      for idfile in "$stage/extract/credentials-identity"/*; do
+        [[ ! -f "$idfile" || -L "$idfile" ]] || install -o flock -g flock -m 600 "$idfile" "$STATE/credentials/.identity/$(basename "$idfile")"
       done
     fi
     systemctl start flock-redis.service

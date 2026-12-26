@@ -21,6 +21,8 @@ export class Segments {
   const disk=await statfs(dirname(this.source));
   if(!data.length||data.length>2*1024**2||this.bytes+data.length>this.allowance
    ||disk.bavail*disk.bsize-data.length<this.floor+this.allowance)throw Error('recording_budget');
+  if(this.count===0&&(data.length<4||data[0]!==0x1a||data[1]!==0x45||data[2]!==0xdf||data[3]!==0xa3))
+   throw Error('recording_invalid_container');
   const media=await open(this.source,'a',0o600);
   try{await media.writeFile(data);await media.datasync();}finally{await media.close();}
   this.bytes+=data.length;
@@ -85,12 +87,12 @@ export async function finalize(
  const threads=resolveThreads(options?.threads);
  const preset=resolvePreset(options?.preset);
  try{
-  const {stdout:inputProbeOut}=await execute(tools.ffprobe,['-v','error','-show_streams','-of','json',source],{timeout:15000,signal});
+  const {stdout:inputProbeOut}=await execute(tools.ffprobe,['-v','error','-f','matroska','-protocol_whitelist','file','-show_streams','-of','json',source],{timeout:15000,signal});
   const parsedInput:unknown=JSON.parse(inputProbeOut);
   const rawStreams=typeof parsedInput==='object'&&parsedInput!==null&&'streams' in parsedInput?parsedInput.streams:undefined;
   const hasAudio=Array.isArray(rawStreams)&&rawStreams.some(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='audio');
   const copyVideo=Array.isArray(rawStreams)&&playable(rawStreams.find(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='video'));
-  const args=['-hide_banner','-v','error','-nostdin','-y','-threads',threads,'-i',source];
+  const args=['-hide_banner','-v','error','-nostdin','-y','-threads',threads,'-protocol_whitelist','file','-f','matroska','-i',source];
   if(!hasAudio)args.push('-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=48000');
   args.push(
    '-map','0:v:0',

@@ -358,7 +358,7 @@ install -d -o root -g flock -m 750 "$STATE" "$ETC/tls"
 install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/turn" "$STATE/run"
 if has control; then
   install -d -o root -g flock -m 750 "$STATE/control"
-  install -d -o flock -g flock -m 700 "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs"
+  install -d -o flock -g flock -m 700 "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs" "$STATE/data/recordings"
   install -d -o root -g root -m 700 "${FLOCK_BACKUP_DIR:-$STATE/backups}" "${FLOCK_BACKUP_DIR:-$STATE/backups}/binlogs"
   backup_key=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
   if [[ ! -f "$backup_key" ]]; then

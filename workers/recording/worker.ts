@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {access,mkdir,readFile,rm} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
 import {chromium,type Page} from '@playwright/test';
@@ -21,6 +21,22 @@ function validateControlUrl(raw:string):URL{
   ||!(url.protocol==='https:'||(url.protocol==='http:'&&loopback)))
   throw Error('Recording worker needs https or loopback control');
  return url;
+}
+
+const SAFE_HEX=/^[a-f0-9]{16,64}$/;
+
+function assertHexId(value:string,label:string):string{
+ if(typeof value!=='string'||!SAFE_HEX.test(value))throw Error('recording_invalid_'+label);
+ return value;
+}
+
+function captureDirectory(root:string,captureId:string):string{
+ const valid=assertHexId(captureId,'capture');
+ const base=resolve(root,'recordings');
+ const target=resolve(base,valid);
+ const rel=relative(base,target);
+ if(!rel||rel.startsWith('..')||rel.includes('/')||rel.includes('\\'))throw Error('recording_invalid_capture');
+ return target;
 }
 
 function validateGatewayUrl(raw:string):URL{
@@ -75,12 +91,17 @@ function connect(job:Job){
  ws.on('error',disconnect);
  ws.on('message',(raw:RawData)=>{
   const text=Buffer.isBuffer(raw)?raw.toString('utf8'):Array.isArray(raw)?Buffer.concat(raw).toString('utf8'):Buffer.from(raw).toString('utf8');
-  const {id,result,error}=JSON.parse(text);
-  const request=pending.get(id);
+  let parsed:unknown;
+  try{parsed=JSON.parse(text);}catch{ws.close(1003,'invalid_json');return;}
+  if(!parsed||typeof parsed!=='object'||!('id' in parsed)||typeof parsed.id!=='number')return;
+  const request=pending.get(parsed.id);
   if(!request)return;
-  pending.delete(id);
+  pending.delete(parsed.id);
   clearTimeout(request.timer);
-  if(error)request.reject(Error(error));
+  const error='error' in parsed?parsed.error:undefined;
+  const result='result' in parsed?parsed.result:undefined;
+  if(typeof error==='string'&&error)request.reject(Error(error));
+  else if(error)request.reject(Error('renderer_error'));
   else request.resolve(result);
  });
  return {ws,request:(method:string,data:unknown)=>new Promise((resolve,reject)=>{
@@ -100,14 +121,28 @@ async function renderer(job:Job,segments:Segments){
  void linked.catch(()=>{});
  try{
   const projectUrls=process.env.FLOCK_RECORDING_RENDERERS_FILE;
-  const custom=projectUrls?JSON.parse(await readFile(projectUrls,'utf8'))[job.project]:undefined;
+  const parsedUrls:unknown=projectUrls?JSON.parse(await readFile(projectUrls,'utf8')):undefined;
+  let custom:unknown;
+  if(parsedUrls&&typeof parsedUrls==='object'&&!Array.isArray(parsedUrls)){
+   for(const [projectKey,entry] of Object.entries(parsedUrls)){
+    if(projectKey===job.project){custom=entry;break;}
+   }
+  }
+  if(custom!==undefined&&typeof custom!=='string')throw Error('renderer_origin');
   const url=new URL(custom??'http://127.0.0.1/flock-recorder');
   if(url.username||url.password||!(url.protocol==='https:' || url.protocol==='http:'&&url.hostname==='127.0.0.1'))
    throw Error('renderer_origin');
-  await context.route('**/*',route=>{
+  await context.route('**/*',async route=>{
    const next=new URL(route.request().url());
    if(!custom&&next.href===url.href)return route.fulfill({contentType:'text/html',body:html});
-   return custom&&next.origin===url.origin?route.continue():route.abort();
+   if(!custom||next.origin!==url.origin)return route.abort();
+   try{
+    const response=await route.fetch({maxRedirects:0});
+    if(response.status()>=300&&response.status()<400)return route.abort();
+    return route.fulfill({response});
+   }catch{
+    return route.abort();
+   }
   });
   const page=await context.newPage();
   const main=(source:{page:Page;frame:Page['mainFrame'] extends ()=>infer F?F:never})=>{
@@ -195,7 +230,8 @@ function enqueueFinalize(task:FinalizeTask){
 }
 
 async function work(job:Job){
- const fence={run:job.run,attempt:job.attempt,credential:job.credential};
+ const safeAttempt=assertHexId(job.attempt,'attempt');
+ const fence={run:job.run,attempt:safeAttempt,credential:job.credential};
  let status:Status=job, lastLease=performance.now()+job.remaining_ms;
  const abort=new AbortController();
  const heartbeat=(async()=>{
@@ -210,7 +246,7 @@ async function work(job:Job){
    }
   }
  })();
- const directory=join(data,'recordings',job.capture);
+ const directory=captureDirectory(data,job.capture);
  const segments=new Segments(directory,job.allowance,job.min_free);
  let capture:Awaited<ReturnType<typeof renderer>>|undefined;
  let partial=!job.collect;
