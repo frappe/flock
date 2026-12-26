@@ -373,7 +373,7 @@ async function throwHttpError(response: Response): Promise<never> {
       if ('message' in payload && typeof payload.message === 'string') parsedMessage = payload.message;
     }
   } catch (error) {
-    if (error instanceof FlockServerError && error.code === 'response_too_large') throw error;
+    if (error instanceof FlockServerError) throw error;
     parsedCode = '';
   }
   const code = parsedCode || (response.status >= 500 ? 'control_unavailable' : 'invalid_request');

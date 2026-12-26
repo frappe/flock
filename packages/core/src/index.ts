@@ -2313,7 +2313,8 @@ export class Call {
     this.sourceTails.set(source, tail);
     await previous;
     let senderGated = false;
-    let restoreEnabled = track.enabled;
+    const preMuteEnabled = track.enabled;
+    let restoreEnabled = preMuteEnabled;
     try {
       if (processedEntry?.failed) throw new FinchError("processor_failed", "Processor failed");
       if (!current()) throw new FinchError("obsolete_capture", "Publication superseded");
@@ -2329,7 +2330,7 @@ export class Call {
       }
       const {onRtpSender} = this.options;
       let senderHookInvoked = false;
-      restoreEnabled = track.enabled;
+      restoreEnabled = preMuteEnabled;
       if (onRtpSender) {
         senderGated = true;
         track.enabled = false;
@@ -2386,7 +2387,7 @@ export class Call {
       if (this.pendingLocalTracks.get(source) === track) { this.pendingLocalTracks.delete(source); this.emitLocalTracks(); }
       const keptPreview = source !== "screen" && this.previews.get(source) === track;
       if (senderGated && track.readyState === "live" && (sendReplaced() || keptPreview)) {
-        track.enabled = restoreEnabled && !(source !== "screen" && this.muted.has(source));
+        track.enabled = restoreEnabled;
       }
       if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e, track, stream.getTracks()); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
