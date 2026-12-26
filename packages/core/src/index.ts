@@ -240,7 +240,7 @@ type RosterSnapshotPage = {
   cursor: number;
 };
 type MediaInventory = {
-  producers: {id: string}[];
+  producers: {id: string; source?: Source}[];
   consumers: {id: string; producerId: string}[];
   transports?: {id: string}[];
 };
@@ -1471,11 +1471,12 @@ export class Call {
     if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
     const ownedProducer = (producerId: string) =>
       (protectedProducers.has(producerId) && !this.pendingProducerCloses.has(producerId)) || this.outgoingScreen?.id === producerId || [...this.publications.values()].some(p => p.id === producerId);
-    const liveProducers = new Set<string>(inventory.producers.map(p => p.id));
-    for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers])) {
+    const liveProducers = new Map(inventory.producers.map(p => [p.id, p.source]));
+    for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers.keys()])) {
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
       if (!ownedProducer(producerId) && liveProducers.has(producerId)) {
-        if (this.pendingProducerCloses.has(producerId) || this.sourceTails.size === 0) {
+        const source = liveProducers.get(producerId);
+        if (this.pendingProducerCloses.has(producerId) || (source ? !this.sourceTails.has(source) : this.sourceTails.size === 0)) {
           try {
             await this.sendSignalRequest("closeProducer", {producerId}, timeoutMs);
             this.pendingProducerCloses.delete(producerId);
