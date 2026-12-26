@@ -6,6 +6,7 @@ This runbook maps gateway `/health` states and Prometheus `/metrics` gauges to o
 
 - `GET /health` — JSON health snapshot. Returns HTTP `200` for `ok` and `degraded`, HTTP `503` for `authority_unavailable`. On worker observation timeout, `workers` is `null` (distinct from an empty array). `eventLoopLagMs.{p50,p99,max}` reflects a rolling 10 s window (`loopDelay.reset()`), while `eventLoopLagMs.lifetimeMax` records the process lifetime high-water mark.
 - `GET /health/ready` — Readiness probe for load balancers. Returns HTTP `200` when `authorityAvailable == true` and `liveWorkers > 0`; returns HTTP `503` when the authority supervisor is unavailable or every execution worker slot is dead.
+- `GET /v1/health` — Public. `200` with `{"status":"ok"}` when the gateway reaches Control and Control reaches its database, otherwise `503` with `{"status":"unavailable"}`. The answer is up to 5 seconds old. A Media Node answers `404`. Use it for monitoring from outside.
 - `GET /metrics` — Prometheus text exposition (`text/plain; version=0.0.4`). Restricted to loopback callers unless `FLOCK_METRICS_ALLOW_REMOTE=1`.
 
 ## `/health` Status Matrix

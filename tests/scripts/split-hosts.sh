@@ -215,10 +215,19 @@ etag=$(sed -n 's/^etag: *//Ip' "$archive.headers" | tr -d '\r')
 test "$("${beacon[@]}" -H "If-None-Match: $etag" -o /dev/null -w '%{http_code}')" = 304
 if [[ "$control_from" == installer ]] && on control 'flockctl beacon-token show'; then echo 'flockctl replaced a token it was asked to show' >&2; exit 1; fi
 "${beacon[@]}" -o /dev/null
+test "$(curl -fsS "$api/v1/health")" = '{"status":"ok"}'
 node node_modules/tsx/dist/cli.mjs tests/scripts/split-call.ts "$api" "$archive.credential" "MAP media-1.example.com $(address media inet)"
 
 for role in "${roles[@]}"; do
   installer "$role"
   on "$role" 'systemctl restart flock.target; flockctl wait'
 done
+if [[ "$control_from" == installer ]]; then
+  health() { timeout 60 bash -c 'until test "$(curl -s -o /dev/null -w "%{http_code}" "$1")" = "$2"; do sleep 1; done' _ "$api/v1/health" "$1"; }
+  on control 'systemctl stop flock-control'
+  health 503
+  curl -fsS "$api/health" >/dev/null
+  on control 'systemctl start flock-control; flockctl wait'
+  health 200
+fi
 echo 'Separate hosts test passed'
