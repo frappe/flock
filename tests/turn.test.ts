@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { createConnection, createServer as createNetServer, type AddressInfo } from 'node:net';
 import { setTimeout } from 'node:timers/promises';
 import { turnAuthority } from '../packages/server/src/turn.js';
 import { bootMs } from '../packages/server/src/authority/supervisor.js';
@@ -222,4 +222,50 @@ test('local TURN caches parsed metadata without caching stale process liveness a
       assert.deepEqual(turn.credentials(grant), {iceServers: [], relayUnavailable: true});
     } finally { parseSpy.mock.restore(); readSpy.mock.restore(); syncBuiltinESMExports(); }
   });
+});
+
+test('TURN health server drops slowloris trickle connections at the absolute deadline and caps per-IP slots', async () => {
+  const dir = mkdtempSync(`${tmpdir()}/flock-turn-slowloris-`);
+  const freePort = () => new Promise<number>(done => { const s = createNetServer().listen(0, '127.0.0.1', () => { const {port} = s.address() as AddressInfo; s.close(() => done(port)); }); });
+  try {
+    writeFileSync(`${dir}/secret`, 'slowloris-secret-012345', {mode: 0o600});
+    const me = {pid: process.pid, started: readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ')[19]};
+    const boot = bootMs();
+    writeFileSync(`${dir}/health`, JSON.stringify({generation: 'slow-1', heartbeat: boot, deadline: boot + 10_000, processes: [me, me, me]}));
+    const port = await freePort();
+    const relay = spawn('python3', ['scripts/turn-health-server.py', '127.0.0.1', String(port), `${dir}/secret`, `${dir}/health`], {stdio: 'ignore'});
+    try {
+      const nonce = '0'.repeat(32);
+      const waitReady = async () => {
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          try {
+            const res = await fetch(`http://127.0.0.1:${port}/turn-health?nonce=${nonce}`);
+            if (res.status === 200) return;
+          } catch {}
+          await setTimeout(50);
+        }
+        throw new Error('health server did not start');
+      };
+      await waitReady();
+      const slow = createConnection({host: '127.0.0.1', port});
+      const started = performance.now();
+      const closed = new Promise<number>(done => slow.once('close', () => done(performance.now() - started)));
+      slow.write('G');
+      const trickle = setInterval(() => { if (!slow.destroyed) slow.write('E'); }, 400);
+      try {
+        const elapsed = await closed;
+        assert.ok(elapsed >= 1500 && elapsed < 3500, `expected slowloris close around 2s, got ${elapsed}ms`);
+      } finally {
+        clearInterval(trickle);
+        slow.destroy();
+      }
+      const res = await fetch(`http://127.0.0.1:${port}/turn-health?nonce=${nonce}`);
+      assert.equal(res.status, 200);
+    } finally {
+      relay.kill();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });

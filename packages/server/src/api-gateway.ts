@@ -27,9 +27,7 @@ export async function startApiGateway(options: { port?: number } = {}) {
 
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
-    server.requestTimeout = 15_000;
-  server.headersTimeout = 10_000;
-  try {
+    try {
       if (req.url === '/health' || req.url === '/health/ready') {
         const health = meter.health();
         const ready = health.spoolAlive;

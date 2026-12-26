@@ -43,6 +43,7 @@ Each phase ships on its own and leaves production working. Phases 1 and 2 change
 - Only `api` and `all` deliver webhooks and run transcription and recording maintenance and usage. Run exactly one of them.
 - Control puts role changes and lobby decisions made through `/v1/rooms/manage` in its Outbox, and the gateway that runs the session tells its clients. It polls every second, or at once when it received the request itself.
 - A `media` gateway gives the recorder its own signaling URL, since the recorder runs on another machine.
+- When upgrading split-host TURN (`flock-turn-health` + `media` gateways) across the domain-separated health HMAC cutover (`flock-turn-health-v1`), upgrade the Tern and Media hosts together so remote health verification stays synchronized.
 - Draining needs no gateway code: Control stops naming the node in new grants.
 
 **Finch and Suite**

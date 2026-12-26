@@ -184,13 +184,30 @@ test('wave 3 gateway hardening: proxy health/metrics, mediaEvidence, rate limits
   }
   assert.equal(hitLimit,true);
   assert.equal(rd.write(hostGrant,{channel:'host_only',key:'h1',value:'important'}).key,'h1');
+  rd.configure(hostGrant,'self_ch',{mode:'state',write:'self',history:200,maxLength:8192});
+  assert.throws(()=>rd.write(memberGrant,JSON.parse('{"channel":"pub","key":"k0","value":"x","remove":"yes"}')),{code:'invalid_data'});
+  assert.equal(rd.requiresHostWrite(memberGrant,JSON.parse('{"channel":"self_ch","key":"other","value":null,"remove":1}')),true);
 
   const room='w3-'+randomUUID();
   const hostGrantRes=(await post('/v1/grants',fixture.alpha.secret,{room,subject:'host',role:'host',actions:['publish_audio','subscribe','read_data','send_data','manage_data','capture_video']})).body;
   const guestGrantRes=(await post('/v1/grants',fixture.alpha.secret,{room,subject:'guest',role:'guest',actions:['subscribe']})).body;
   const hostWs=await socket(),guestWs=await socket();
-  assert.ok((await hostWs.rpc('join',{...hostGrantRes,protocol:1})).result);
+  const hostJoin=(await hostWs.rpc('join',{...hostGrantRes,protocol:1,signalingContinuity:1})).result;
+  assert.ok(hostJoin.signalingResumeKey);
   assert.ok((await guestWs.rpc('join',{...guestGrantRes,protocol:1})).result);
+  for(let i=0;i<6;i++){
+    const badWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
+    sockets.push(badWs);
+    await new Promise<void>(r=>badWs.once('open',r));
+    const reply=await new Promise<any>(done=>{badWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));badWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:'bogus-'+i,cursor:0}}));});
+    assert.equal(reply.error?.code,'resume_unavailable');
+    badWs.terminate();
+  }
+  const validResumeWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
+  sockets.push(validResumeWs);
+  await new Promise<void>(r=>validResumeWs.once('open',r));
+  const validReply=await new Promise<any>(done=>{validResumeWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));validResumeWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:hostJoin.signalingResumeKey,cursor:0}}));});
+  assert.equal(validReply.result?.connection,hostJoin.connection);
   const evidence=(await guestWs.rpc('mediaEvidence',{})).result;
   assert.equal(evidence.workers,undefined);
   assert.equal(evidence.udp,undefined);

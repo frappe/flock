@@ -411,9 +411,24 @@ PY
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
 relay_ready() { curl -sS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" 2>/dev/null | grep '"turnAvailable":true' >/dev/null; }
 turn_healthy() {
-  local host=${PRIVATE_IP:-}
+  local host=${PRIVATE_IP:-} nonce url
   [[ "$host" != *:* ]] || host="[$host]"
-  curl -fsS --max-time 5 --globoff "http://$host:${TURN_HEALTH_PORT:-3480}/turn-health?nonce=$(openssl rand -hex 16)" 2>/dev/null | grep -q '"ready"'
+  nonce=$(openssl rand -hex 16)
+  url="http://$host:${TURN_HEALTH_PORT:-3480}/turn-health?nonce=$nonce"
+  python3 -I - "$url" <<'PY' >/dev/null 2>&1
+import os, sys
+from urllib.request import Request, OpenerDirector, HTTPHandler, HTTPErrorProcessor
+headers = {}
+token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
+if token:
+    headers['Authorization'] = 'Bearer ' + token
+opener = OpenerDirector()
+opener.add_handler(HTTPHandler())
+opener.add_handler(HTTPErrorProcessor())
+with opener.open(Request(sys.argv[1], headers=headers), timeout=5) as res:
+    body = res.read(4096)
+    sys.exit(0 if res.status == 200 and b'"ready"' in body else 1)
+PY
 }
 host_healthy() {
   if [[ "$ROLE" == tern ]]; then turn_healthy; else control_healthy && gateway_healthy; fi
