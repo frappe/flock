@@ -378,6 +378,7 @@ test('computeConnectionQuality maps RTT, delta packet loss, jitter, producer sco
   assert.deepEqual(computeConnectionQuality({ rows: [{ id: 's1', type: 'inbound-rtp', packetsReceived: 50, packetsLost: 1 }], prevStreams }), { quality: 'excellent', score: 4 });
   assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'inbound-rtp', packetsReceived: 100, packetsLost: 0, jitter: 0.065 }] }), { quality: 'fair', score: 2 });
   assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'inbound-rtp', packetsReceived: 100, packetsLost: 0 }], producers: [{ id: 'p1', connection: 'c1', kind: 'video', stats: [{ score: 3 }] }] }), { quality: 'poor', score: 1 });
+  assert.deepEqual(computeConnectionQuality({ rows: [{ type: 'inbound-rtp', packetsReceived: 100, packetsLost: 0 }], producers: [{ id: 'p1', connection: 'c1', kind: 'video', paused: true, stats: [{ score: 0 }] }] }), { quality: 'excellent', score: 4 });
   assert.deepEqual(computeConnectionQuality({ rows: [], pathStates: ['degraded'] }), { quality: 'fair', score: 2 });
   assert.deepEqual(computeConnectionQuality({ rows: [], pathStates: ['recovering'] }), { quality: 'poor', score: 1 });
 });

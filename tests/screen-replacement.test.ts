@@ -135,7 +135,7 @@ for(const [name,received] of [['has not arrived',false],['has no picture yet',tr
 }
 
 type Share={id:string;closed:boolean;track:{readyState:string;stop():void};close():void};
-type PresenterInternals={applyRoomCodecs(codecs:string[],generation:number,reconcile:boolean):void;generation:number;publications:Map<string,Share>;desired:Set<string>;transports:object;screenSwitchFailures:number;retained:Map<string,unknown>};
+type PresenterInternals={applyRoomCodecs(codecs:string[],generation:number,reconcile:boolean):void;generation:number;publications:Map<string,Share>;desired:Set<string>;transports:object;screenSwitchFailures:number;retained:Map<string,unknown>;senderDemand:Map<string,{revision:number;layer:number}>;applySenderDemand(id:string):Promise<void>};
 async function presenter(t:TestContext,failures:unknown[]){
  const call=new Call(),inner:PresenterInternals=call as never,requests:string[]=[],replaced:unknown[]=[];
  const handlers:(()=>void)[]=[],gate={wait:Promise.resolve()};
@@ -184,6 +184,23 @@ test('a share keeps going when its new codec cannot start, and tries again',asyn
  assert.deepEqual(f.replaced,['av1','av1']);
  await wait(2_100);
  assert.deepEqual([f.original.closed,f.track.readyState,f.requests],[true,'live',['produce','produce','closeProducer:av1']]);
+});
+
+test('a share that is kept starts sending if somebody began watching during the failed change',async t=>{
+ const f=await presenter(t,[new Error('produce_failed')]);
+ const encodings=[{active:false}];
+ Reflect.set(f.original,'rtpSender',{getParameters:()=>({encodings:encodings.map(row=>({...row}))}),setParameters:async(next:{encodings:{active:boolean}[]})=>{encodings.splice(0,1,...next.encodings);}});
+ let open=()=>{};
+ f.gate.wait=new Promise<void>(resolve=>{open=resolve;});
+ f.change();
+ await wait(20);
+ f.inner.senderDemand.set('av1',{revision:2,layer:2});
+ await f.inner.applySenderDemand('av1');
+ assert.deepEqual(encodings,[{active:false}]);
+ open();
+ await wait(50);
+ assert.equal(f.inner.publications.get('screen'),f.original);
+ assert.deepEqual(encodings,[{active:true}]);
 });
 
 test('a share starts afresh when the gateway no longer has the one being replaced',async t=>{

@@ -1,8 +1,10 @@
 """Private protocol-1 WSGI surface. No Frappe desk or generic document API exposed."""
+import gzip
 import hmac
 import json
 import os
 import random
+import zlib
 from datetime import UTC, datetime
 from time import perf_counter, sleep
 from pathlib import Path
@@ -14,6 +16,8 @@ from flock_control.processing import recording, runs, transcription
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
 from flock_control.metering import ledger
 
+
+SMALLEST_COMPRESSED_BODY = 1024
 
 _RATE_LIMIT_CODES = frozenset({
     'project_room_limit',
@@ -135,6 +139,49 @@ _INTERNAL_ROUTES = {
 }
 
 
+def _read_body(environ, maximum):
+    length = int(environ.get('CONTENT_LENGTH') or 0)
+    if not 0 <= length <= maximum:
+        raise ControlError('invalid_request')
+    raw = environ['wsgi.input'].read(length)
+    encoding = environ.get('HTTP_CONTENT_ENCODING', 'identity').strip().lower()
+    if encoding == 'identity':
+        return raw
+    if encoding != 'gzip':
+        raise ControlError('invalid_request')
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        body = stream.decompress(raw, maximum + 1)
+    except zlib.error:
+        raise ControlError('invalid_request') from None
+    if len(body) > maximum or not stream.eof or stream.unused_data:
+        raise ControlError('invalid_request')
+    return body
+
+
+def _accepts_gzip(header):
+    wildcard = False
+    for part in header.lower().split(','):
+        coding, *parameters = (value.strip() for value in part.split(';'))
+        quality = next((value[2:] for value in parameters if value.startswith('q=')), '1')
+        try:
+            willing = float(quality) > 0
+        except ValueError:
+            willing = False
+        if coding == 'gzip':
+            return willing
+        if coding == '*':
+            wildcard = willing
+    return wildcard
+
+
+def _encode_result(environ, result):
+    body = json.dumps(result, separators=(',', ':')).encode()
+    if len(body) < SMALLEST_COMPRESSED_BODY or not _accepts_gzip(environ.get('HTTP_ACCEPT_ENCODING', '')):
+        return body, []
+    return gzip.compress(body, 5, mtime=0), [('Content-Encoding', 'gzip')]
+
+
 def _reset_request_locals():
     frappe.local.project_lock_ms = 0.0
     frappe.local.room_lock_ms = 0.0
@@ -232,7 +279,6 @@ def application(environ, start_response):
             raise ControlError('unsupported_protocol')
         if environ.get('REQUEST_METHOD') != 'POST':
             raise ControlError('invalid_request')
-        length = int(environ.get('CONTENT_LENGTH') or 0)
         maximum = 16384
         if path in ('/internal/v1/usage-checkpoints', '/internal/v1/usage-retirement'):
             maximum = 131072
@@ -240,9 +286,7 @@ def application(environ, start_response):
             maximum = 65536
         if capture_action == 'append':
             maximum = 1_450_000
-        if not 0 <= length <= maximum:
-            raise ControlError('invalid_request')
-        b = json.loads(environ['wsgi.input'].read(length) or '{}')
+        b = json.loads(_read_body(environ, maximum) or '{}')
         if authenticated_worker:
             runs.authenticate_worker(environ.get('HTTP_AUTHORIZATION', ''),b)
         _ensure_frappe_session(reuse)
@@ -321,5 +365,6 @@ def application(environ, start_response):
             room_ms = getattr(frappe.local, 'room_lock_ms', 0.0)
             if not reuse or not getattr(frappe.local, '_flock_session_ready', False):
                 frappe.destroy()
-    start_response(status, [('Content-Type','application/json'), ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}, room_lock;dur={room_ms:.3f}')])
-    return [json.dumps(result, separators=(',', ':')).encode()]
+    body, encoding = _encode_result(environ, result)
+    start_response(status, [('Content-Type','application/json'), ('Accept-Encoding', 'gzip'), *encoding, ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}, room_lock;dur={room_ms:.3f}')])
+    return [body]

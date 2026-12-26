@@ -16,8 +16,8 @@ test('gateway logs who closed a connection and when a media transport is replace
   t.mock.method(console, 'info', (line: unknown) => { if (typeof line === 'string' && line.startsWith('{')) rows.push(JSON.parse(line)); });
   const app = await start({port: 0, rtcPort: 50168, workerCount: 1});
   const base = `127.0.0.1:${(app.server.address() as AddressInfo).port}`, sockets: WebSocket[] = [];
-  const open = async () => {
-    const ws = new WebSocket(`ws://${base}/signal`);
+  const open = async (perMessageDeflate = true) => {
+    const ws = new WebSocket(`ws://${base}/signal`, {perMessageDeflate});
     sockets.push(ws);
     await once(ws, 'open');
     let id = 0;
@@ -28,13 +28,13 @@ test('gateway logs who closed a connection and when a media transport is replace
     });
     return {ws, request};
   };
-  const join = async (subject: string) => {
+  const join = async (subject: string, perMessageDeflate = true) => {
     const response = await fetch(`http://${base}/v1/grants`, {
       method: 'POST', headers: {authorization: `Bearer ${fixture.alpha.secret}`},
       body: JSON.stringify({room: `close-log-${randomUUID()}`, subject}),
     });
     const grant = await response.json();
-    const {ws, request} = await open();
+    const {ws, request} = await open(perMessageDeflate);
     const joined = await request('join', {...grant, protocol: 1, signalingContinuity: 1});
     assert.ok(joined.result, JSON.stringify(joined.error));
     return {ws, request, connection: joined.result.connection as string, resumeKey: joined.result.signalingResumeKey as string};
@@ -73,12 +73,17 @@ test('gateway logs who closed a connection and when a media transport is replace
     await delay(2_500);
     assert.deepEqual(left(), [navigated.connection]);
 
-    const flooder = await join('flooder');
+    const flooder = await join('flooder', false);
     const transport = await flooder.request('createTransport', {direction: 'recv'});
     for (let i = 0; i < 80; i++) flooder.ws.send(JSON.stringify({id: 1000 + i, method: 'restartIce', data: {transportId: transport.result.id}}));
     const kicked = await logged('connection_leave', flooder.connection);
     assert.equal(kicked.closed_by, 'gateway');
     assert.equal(kicked.cause, 'slow_consumer_queue');
+
+    const burst = await join('compressed-burst');
+    const answered = Array.from({length: 80}, () => burst.request('setReceiverDemand', {}));
+    const outcome = await Promise.race([Promise.all(answered).then(() => 'answered'), once(burst.ws, 'close').then(([code]) => code)]);
+    assert.ok(outcome === 'answered' || outcome === 4008, String(outcome));
   } finally {
     for (const ws of sockets) ws.terminate();
     await app.close();

@@ -1,3 +1,4 @@
+import {askForFullHealthReports} from './full-health';
 import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
@@ -33,7 +34,7 @@ test(scenario==='slow-receiver-stats'?'native receive stats work stays inside th
     const receive=RTCRtpReceiver.prototype.getStats;
     RTCRtpReceiver.prototype.getStats=async function(){return delay(await receive.call(this));};
    },scenario==='slow-receiver-stats');
-   await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(permanent===true&&m.result?.observedAt)for(const c of m.result.consumers)c.paused=false;socket.send(JSON.stringify(m));});pause=id=>server.send(JSON.stringify({id:999999,method:'testPauseConsumer',data:{consumerId:id,permanent}}));});
+   await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();if(permanent===true)askForFullHealthReports(socket,server);server.onMessage(raw=>{const m=JSON.parse(String(raw));if(permanent===true&&m.result?.observedAt)for(const c of m.result.consumers)c.paused=false;socket.send(JSON.stringify(m));});pause=id=>server.send(JSON.stringify({id:999999,method:'testPauseConsumer',data:{consumerId:id,permanent}}));});
    const room='receiver-health-'+crypto.randomUUID();
    for(const [p,subject] of [[a,'a'],[b,'b']] as const){
     await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));

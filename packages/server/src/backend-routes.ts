@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { generateRouterRtpCapabilities } from 'mediasoup/ortc';
 import { AuthError } from './auth.js';
+import { acceptsGzip } from './http-encoding.js';
 import { routerCodecs } from './execution.js';
 import { repoRoot } from './paths.js';
 import type { openStore } from './store.js';
@@ -54,25 +56,29 @@ async function sendRecording(res: ServerResponse, capture: string, artifact: Art
   await pipeline(stream, res).catch(() => {});
 }
 
-function sendTagged(req: IncomingMessage, res: ServerResponse, body: string, etag: string) {
+function sendTagged(req: IncomingMessage, res: ServerResponse, body: string | Buffer, etag: string, encoding?: string) {
   res.setHeader('ETag', etag);
   if (etagMatches(req.headers['if-none-match'], etag)) {
     res.statusCode = 304;
     res.end();
-  } else res.end(body);
+    return;
+  }
+  if (encoding) res.setHeader('Content-Encoding', encoding);
+  res.end(body);
 }
 
-const etagOf = (body: string) => `"${createHash('sha256').update(body).digest('base64url')}"`;
+const etagOf = (body: string, suffix = '') => `"${createHash('sha256').update(body).digest('base64url')}${suffix}"`;
 
-let capabilities: { body: string; etag: string } | undefined;
+let capabilities: { body: string; etag: string; compressed: Buffer; compressedEtag: string } | undefined;
 export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET' || req.url !== '/v1/rtp-capabilities') return false;
   if (!capabilities) {
     const body = JSON.stringify(generateRouterRtpCapabilities(routerCodecs));
-    capabilities = { body, etag: etagOf(body) };
+    capabilities = { body, etag: etagOf(body), compressed: gzipSync(body, { level: 9 }), compressedEtag: etagOf(body, '-gzip') };
   }
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  sendTagged(req, res, capabilities.body, capabilities.etag);
+  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('Vary', 'Accept-Encoding');
+  if (acceptsGzip(req.headers['accept-encoding'])) sendTagged(req, res, capabilities.compressed, capabilities.compressedEtag, 'gzip');
+  else sendTagged(req, res, capabilities.body, capabilities.etag);
   return true;
 }
 

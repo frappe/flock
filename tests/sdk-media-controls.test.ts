@@ -3,7 +3,7 @@ import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 import {TransportLifecycle} from '../packages/core/src/transport-lifecycle.js';
-import {applySvcSenderDemand, isSpatialSvcProducer, receivableCapabilities, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
+import {applySvcSenderDemand, applyVideoSenderDemand, isSpatialSvcProducer, receivableCapabilities, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
 class FakeTrack extends EventTarget {
   readyState = 'live'; enabled = true; stops = 0; contentHint = '';
   constructor(readonly kind: 'audio' | 'video', readonly deviceId = 'dev-1') { super(); }
@@ -205,4 +205,79 @@ test('microphone packet duration respects gateway and client ceilings', async t 
     assert.equal(duration,expected);
     await call.leave();
   }
+});
+
+type DemandInternals = {
+ publications:Map<string,{id:string}>;
+ senderDemand:Map<string,{revision:number;layer:number}>;
+ applySenderDemand(id:string):Promise<void>;
+ republishRetained(source:string,producer:{id:string}):Promise<void>;
+};
+function fakeCamera(id: string, layers: number) {
+ const parameters={encodings:Array.from({length:layers},()=>({active:true}))};
+ const state={writes:0,failures:0,negotiated:0};
+ const track=new FakeTrack('video',`track-${id}`);
+ const sender={getParameters:()=>structuredClone(parameters),setParameters:async(next:typeof parameters)=>{if(state.failures>0){state.failures--;throw new Error('InvalidStateError');}state.writes++;parameters.encodings=next.encodings;}};
+ const producer={id,kind:'video',paused:false,closed:false,track,appData:{source:'camera'},rtpSender:sender,rtpParameters:{encodings:Array.from({length:layers},()=>({}))},close(){producer.closed=true;},
+  // SAFETY: a new producer has no layer limit until one is set.
+  maxSpatialLayer:undefined as number|undefined,
+  async setMaxSpatialLayer(layer:number){const next=sender.getParameters();next.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});await sender.setParameters(next);producer.maxSpatialLayer=layer;state.negotiated++;}};
+ return {producer,state,active:()=>parameters.encodings.map(encoding=>encoding.active)};
+}
+
+test('sender demand picks layers for simulcast and turns a single encoding on or off',async()=>{
+ const simulcast=fakeCamera('three',3),pair=fakeCamera('two',2),single=fakeCamera('one',1);
+ for(const [camera,layer,expected] of [
+  [simulcast,-1,[false,false,false]],[simulcast,0,[true,false,false]],[simulcast,2,[true,true,true]],
+  [pair,-1,[false,false]],[pair,0,[true,false]],[pair,2,[true,true]],[single,-1,[false]],[single,0,[true]],
+ ] as const){await applyVideoSenderDemand(camera.producer as never,layer);assert.deepEqual(camera.active(),expected);}
+ const writes=simulcast.state.writes;
+ await applyVideoSenderDemand(simulcast.producer as never,2);
+ assert.equal(simulcast.state.writes,writes,'an unchanged state writes nothing');
+ assert.deepEqual([simulcast.state.negotiated,pair.state.negotiated,single.state.negotiated],[3,3,0],'simulcast layers go through the negotiated limit');
+ await simulcast.producer.rtpSender.setParameters({encodings:[{active:false},{active:false},{active:false}]});
+ await applyVideoSenderDemand(simulcast.producer as never,2);
+ assert.deepEqual(simulcast.active(),[true,true,true],'layers that drifted from the limit are set again');
+ single.state.failures=1;
+ await assert.rejects(applyVideoSenderDemand(single.producer as never,-1));
+});
+
+test('a camera the browser refuses to pause or restart is retried and never replaced',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const call=new Call(),{producer,state,active}=fakeCamera('camera',3),replaced:string[]=[];
+ const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+ const demanding:DemandInternals=call as never;
+ demanding.publications.set('camera',producer);
+ demanding.republishRetained=async(_source,old)=>{replaced.push(old.id);};
+ const apply=async(layer:number)=>{demanding.senderDemand.set('camera',{revision:1,layer});void demanding.applySenderDemand('camera');await flush();};
+ state.failures=1;
+ await apply(-1);
+ assert.deepEqual(active(),[true,true,true]);
+ t.mock.timers.tick(250);await flush();
+ assert.deepEqual(active(),[false,false,false],'a failed pause is tried again');
+ state.failures=2;
+ await apply(0);
+ t.mock.timers.tick(250);await flush();
+ assert.deepEqual(active(),[false,false,false]);
+ t.mock.timers.tick(1000);await flush();
+ assert.deepEqual(active(),[true,false,false],'a failed restart is tried again');
+ state.failures=Infinity;
+ await apply(2);
+ for(const wait of [250,1000,4000,10000,10000]){t.mock.timers.tick(wait);await flush();}
+ assert.deepEqual(active(),[true,false,false],'a refused change leaves the working layers alone');
+ assert.deepEqual(replaced,[],'replacing a silent camera is left to health repair');
+ state.failures=0;
+ t.mock.timers.tick(10000);await flush();
+ assert.deepEqual(active(),[true,true,true]);
+ state.failures=1;
+ demanding.senderDemand.set('camera',{revision:2,layer:0});
+ void demanding.applySenderDemand('camera');
+ demanding.senderDemand.set('camera',{revision:3,layer:-1});
+ void demanding.applySenderDemand('camera');
+ await flush();
+ assert.deepEqual(active(),[false,false,false]);
+ const writes=state.writes;
+ demanding.senderDemand.set('camera',{revision:4,layer:2});
+ t.mock.timers.tick(20000);await flush();
+ assert.equal(state.writes,writes,'a newer change cancels the older retry');
 });

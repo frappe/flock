@@ -51,6 +51,10 @@ test('recorder is scoped to its authorized projection and has no participant mut
   assert.deepEqual(snapshot.result.members,[{connection:'human',name:'Host'}]);
   assert.deepEqual(snapshot.result.contentShare,{title:'Plan',sharer_name:'Ana',kind:'document'});
   assert.equal(attached,1);
+  const unchanged=await ask('snapshot',{since:snapshot.result.revision});
+  assert.deepEqual(Object.keys(unchanged.result).sort(),['observedMs','revision','unchanged','version']);
+  assert.ok(unchanged.result.revision>snapshot.result.revision);
+  assert.deepEqual((await ask('snapshot',{since:snapshot.result.revision})).result.members,snapshot.result.members);
   contentShare=null;
   const deadline=Date.now()+5000;
   while((await ask('snapshot')).result.contentShare!==null){

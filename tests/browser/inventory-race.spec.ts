@@ -6,7 +6,7 @@ test('a delayed inventory snapshot cannot remove a newer announced publication',
  const a=await context.newPage(),b=await context.newPage();let armed=false,held=false,release=()=>{};
  try{
   await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{
-   const m=JSON.parse(String(raw));if(armed&&m.result?.observedAt){armed=false;held=true;release=()=>socket.send(raw);return;}socket.send(raw);
+   const m=JSON.parse(String(raw));if(armed&&(m.result?.observedAt||m.result?.seq)){armed=false;held=true;release=()=>socket.send(raw);return;}socket.send(raw);
   });});
   const room='inventory-race-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}

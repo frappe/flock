@@ -154,7 +154,7 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
 
     assert.ok((await alice.req('toggleCapture', { enabled: true, outputs: { video: true, transcription: false } })).result);
     const recWs = new WebSocket(`ws://127.0.0.1:${port}/signal`, { headers: { 'x-flock-recorder-run': captureId, 'x-flock-recorder-attempt': 'att-1', 'x-flock-recorder-credential': 'cred-1' } });
-    sockets.push(recWs); await once(recWs, 'open'); const recAsk = wsAsk(recWs);
+    sockets.push(recWs); await once(recWs, 'open'); const recAsk = wsAsk(recWs); assert.equal(recWs.extensions, '');
     assert.equal((await recAsk('snapshot', { rtpCapabilities: routerCaps })).result?.version, 1);
     await tick(); assert.equal(alice.events.filter(e => e.event === 'producerDemand' && e.data?.producerId === videoProd.id).at(-1)?.data?.spatialLayer, 2);
     const vp9 = ((alice.joined.rtpCapabilities as mediasoup.types.RtpCapabilities).codecs ?? []).find(c => c.mimeType === 'video/VP9')!;

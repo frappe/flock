@@ -438,7 +438,7 @@ export function computeConnectionQuality(input: { rows: readonly StatsRow[]; pro
       if (r.type !== 'outbound-rtp' && validNum(r.jitter)) jitterMs = Math.max(jitterMs ?? 0, r.jitter * 1000);
     }
   }
-  for (const p of producers) for (const r of p.stats) if (typeof r.score === 'number' && Number.isFinite(r.score)) minScore = minScore === undefined ? r.score : Math.min(minScore, r.score);
+  for (const p of producers) if (!p.paused) for (const r of p.stats) if (typeof r.score === 'number' && Number.isFinite(r.score)) minScore = minScore === undefined ? r.score : Math.min(minScore, r.score);
   if (!pathStates.some(s => s !== 'unknown' && s !== 'checking') && rttMs === undefined && !hasMedia && minScore === undefined) return UNKNOWN_QUALITY;
   let score = pathStates.some(s => s === 'exhausted' || s === 'recovering') ? 1 : pathStates.some(s => s === 'degraded') ? 2 : 4;
   if (rttMs !== undefined) score = Math.min(score, rttMs >= 400 ? 1 : rttMs >= 250 ? 2 : rttMs >= 150 ? 3 : 4);

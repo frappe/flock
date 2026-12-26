@@ -31,7 +31,7 @@ With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degrad
 - **`turnAvailable == false` (`turn.status == "unavailable"`)**:
   - Relay-only participants cannot connect. Check coturn (`./scripts/dev.sh status` or Tern health endpoint) and TURN credential/listener configuration.
 - **`metering.rejected != null`**:
-  - Head-of-line metering checkpoint was rejected by Control. Do not delete the SQLite spool. Follow the exact `quarantineCommand` emitted in `/health` (`scripts/quarantine-checkpoint.py`) after inspecting the rejected checkpoint.
+  - Head-of-line metering checkpoint was rejected by Control. Do not delete the SQLite spool. Follow the exact `quarantineCommand` emitted in `/health` (`scripts/quarantine-checkpoint.py`) after inspecting the rejected checkpoint. The gateway retries it at growing gaps, so delivery resumes within 30 s of the quarantine.
 - **`flock_metering_pending` rising steadily**:
   - Control `/internal/v1/usage-checkpoints` is slow or unreachable. Check Control gunicorn worker pool (`CONTROL_WORKERS`, default 6), MariaDB slow query log, and network connectivity between gateway and Control.
 - **`flock_transcription_healthy_workers == 0` / `flock_recording_healthy_workers == 0` while jobs queued**:

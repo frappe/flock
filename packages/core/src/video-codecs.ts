@@ -70,17 +70,34 @@ export function producerVideoMimeType(producer: types.Producer): string | undefi
   return producer.rtpParameters.codecs?.find(c => /^video\//i.test(c.mimeType) && !AUX_VIDEO_CODEC.test(c.mimeType))?.mimeType;
 }
 const svcLayerTarget = (layer: number) => SVC_TARGETS[layer <= 0 ? 0 : layer === 1 ? 1 : 2];
+async function setActiveLayers(producer: types.Producer, highest: number): Promise<void> {
+  const sender = producer.rtpSender, parameters = sender?.getParameters();
+  if (!sender || !parameters?.encodings?.length) return;
+  const settled = parameters.encodings.every((encoding, index) => (encoding.active !== false) === index <= highest);
+  const { maxSpatialLayer } = producer;
+  if (settled && (maxSpatialLayer === undefined || maxSpatialLayer === highest)) return;
+  if (parameters.encodings.length > 1 && maxSpatialLayer !== highest) return producer.setMaxSpatialLayer(highest);
+  parameters.encodings.forEach((encoding, index) => { encoding.active = index <= highest; });
+  await sender.setParameters(parameters);
+}
 export async function applySvcSenderDemand(producer: types.Producer, layer: number): Promise<void> {
+  if (layer < 0) return setActiveLayers(producer, layer);
   const sender = producer.rtpSender, initial: SvcEncoding | undefined = sender?.getParameters().encodings?.[0];
   if (!sender || !initial) return;
   const origMode = initial.scalabilityMode, t = svcLayerTarget(layer);
   const keepMode: Partial<SvcEncoding> = {scaleResolutionDownBy: t.scaleResolutionDownBy, maxBitrate: t.maxBitrate};
+  let failure: unknown;
   for (const patch of [t, keepMode, {maxBitrate: t.maxBitrate}]) {
     const params = sender.getParameters(), enc: SvcEncoding | undefined = params.encodings?.[0];
     if (!enc) return;
     enc.active = true;
     Object.assign(enc, patch);
     if (patch === keepMode) { if (origMode !== undefined) enc.scalabilityMode = origMode; else delete enc.scalabilityMode; }
-    try { await sender.setParameters(params); return; } catch {}
+    try { await sender.setParameters(params); return; } catch (error) { failure = error; }
   }
+  throw failure;
+}
+export async function applyVideoSenderDemand(producer: types.Producer, layer: number): Promise<void> {
+  if (isSpatialSvcProducer(producer)) await applySvcSenderDemand(producer, layer);
+  else await setActiveLayers(producer, layer);
 }

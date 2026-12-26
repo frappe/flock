@@ -186,3 +186,46 @@ test(`muting ${timing} retires the publication before unmuting`, async ({page, c
     release();
   }
 });
+
+test('a subscription that loses its connection during join is replayed after the codec list it depends on', async ({page, context, browserName}) => {
+  if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
+  const viewer = await context.newPage(), room = 'caps-replay-' + crypto.randomUUID();
+  const replayed: string[] = [], failures: unknown[] = [];
+  let connections = 0;
+  await viewer.routeWebSocket('**/signal', socket => {
+    const remote = socket.connectToServer(), connection = ++connections, consumes = new Set<number>();
+    remote.onMessage(raw => {
+      const reply = JSON.parse(String(raw));
+      if (consumes.has(reply.id) && reply.error) failures.push(reply.error);
+      socket.send(raw);
+    });
+    socket.onMessage(raw => {
+      const request = JSON.parse(String(raw));
+      if (connection === 1) {
+        if (request.method === 'setReceiveCapabilities') return;
+        if (request.method === 'consume') {
+          expect(request.data.rtpCapabilities).toBeUndefined();
+          void socket.close({code: 1001, reason: 'Temporary disconnect'});
+          return;
+        }
+      } else if (request.method === 'consume' || request.method === 'setReceiveCapabilities') replayed.push(request.method);
+      if (request.method === 'consume') consumes.add(request.id);
+      remote.send(raw);
+    });
+  });
+  for (const [participant, subject] of [[page, 'publisher'], [viewer, 'viewer']] as const) {
+    await participant.goto('http://127.0.0.1:7881?recovery=1');
+    await participant.locator('#room').fill(room);
+    await participant.locator('#subject').fill(subject);
+    await participant.locator('#join').click();
+    if (participant === page) {
+      await expect(page.locator('#status')).toHaveText('joined');
+      await page.locator('#mic').click();
+      await expect.poll(() => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
+    }
+  }
+  await expect(viewer.locator('#remote audio')).toHaveCount(1);
+  expect(connections).toBe(2);
+  expect(replayed.slice(0, 2)).toEqual(['setReceiveCapabilities', 'consume']);
+  expect(failures).toEqual([]);
+});

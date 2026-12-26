@@ -18,6 +18,7 @@
         "scripts/reliability-load.ts",
         "scripts/reliability-soak.ts",
         "scripts/verify-mediasoup-bindings.cjs",
+        "scripts/wire-bench.ts",
         "tests/*.test.ts",
         "tests/beacon/*.test.ts",
         "tests/browser/sharded-host.mjs",

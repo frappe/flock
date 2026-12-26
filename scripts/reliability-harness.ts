@@ -78,11 +78,11 @@ export async function startGrantProxy(gateway: string, secret: string): Promise<
   return {server, url: `http://127.0.0.1:${addr.port}`};
 }
 
-export async function mint(gateway: string, secret: string, room: string, subject: string) {
+export async function mint(gateway: string, secret: string, room: string, subject: string, extra: {actions?: string[]} = {}) {
   const res = await fetch(`${gateway}/v1/grants`, {
     method: 'POST',
     headers: {authorization: `Bearer ${secret}`},
-    body: JSON.stringify({room, subject}),
+    body: JSON.stringify({room, subject, ...extra}),
   });
   if (!res.ok) throw new Error(`mint failed (${res.status}): ${await res.text()}`);
   return res.json();

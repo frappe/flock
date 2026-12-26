@@ -24,6 +24,7 @@ exec tsx --test --test-reporter=tap \
   tests/execution-pool-sim.test.ts \
   tests/framework-ssr.test.ts \
   tests/framework.test.ts \
+  tests/health-feed.test.ts \
   tests/initial-sdk-demand.test.ts \
   tests/join-budget-joined.test.ts \
   tests/joins.test.ts \
@@ -63,6 +64,7 @@ exec tsx --test --test-reporter=tap \
   tests/subscription-race.test.ts \
   tests/signaling-continuity.test.ts \
   tests/stack-health.test.ts \
+  tests/signal-compression.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \
   tests/thumbnail-layers.test.ts \
