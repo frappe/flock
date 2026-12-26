@@ -292,4 +292,85 @@ test('wave 4 fail-closed RTP hooks, processorFailureMode fail, and signaling URL
   Reflect.set(downgradeCall, 'recovering', true);
   await assert.rejects(() => downgradeCall.connect('ws://media.example.com/signal'), {code: 'scope_mismatch'});
   await assert.rejects(() => downgradeCall.connect('wss://media.example.com/signal?tok=1'), {code: 'invalid_url'});
+
+  const rawCall = new Call();
+  t.after(async () => rawCall.leave());
+  Reflect.set(rawCall, 'state', 'joined');
+  let triggerRawError: ((cause: unknown) => void) | undefined;
+  t.mock.method(rawCall as never, 'request' as never, (async (m: string) => {
+    if (m === 'produce' && triggerRawError) {
+      const fire = triggerRawError;
+      triggerRawError = undefined;
+      fire(new Error('raw-mode crash'));
+    }
+    return {id: 'p-raw'};
+  }) as never);
+  await attachSend(rawCall);
+  await rawCall.setProcessor('mic', (_raw, ctx) => {
+    triggerRawError = ctx.onError;
+    return {track: asTrack(new FakeTrack('audio'))};
+  });
+  await rawCall.publish('mic');
+  assert.equal(internals(rawCall).publications.has('mic'), true);
+
+  const previewRetryCall = new Call({onRtpSender: () => {}});
+  t.after(async () => previewRetryCall.leave());
+  const prevMediaStream = Object.getOwnPropertyDescriptor(globalThis, 'MediaStream');
+  Object.defineProperty(globalThis, 'MediaStream', {
+    configurable: true,
+    value: class {
+      constructor(private readonly tracks: FakeTrack[]) {}
+      getTracks() { return this.tracks; }
+    },
+  });
+  t.after(() => {
+    if (prevMediaStream) Object.defineProperty(globalThis, 'MediaStream', prevMediaStream);
+    else Reflect.deleteProperty(globalThis, 'MediaStream');
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        enumerateDevices: async () => [],
+        getUserMedia: async () => ({getTracks: () => [new FakeTrack('audio')]}),
+      },
+    },
+  });
+  const previewTrack = await previewRetryCall.preview('mic');
+  Reflect.set(previewRetryCall, 'state', 'joined');
+  let produceAttempts = 0;
+  t.mock.method(previewRetryCall as never, 'request' as never, (async () => ({id: 'p-prev'})) as never);
+  const fakeSend = Object.assign(new EventEmitter(), {
+    id: 'send-prev', direction: 'send', closed: false, observer: new EventEmitter(), close() { this.closed = true; },
+    produce: async (opts: {track: FakeTrack; onRtpSender?: (s: RTCRtpSender) => void}) => {
+      produceAttempts++;
+      if (produceAttempts === 1) throw new Error('transient');
+      opts.onRtpSender?.({} as never);
+      return {id: 'p-prev', kind: 'audio', track: opts.track, paused: false, closed: false, rtpParameters: {}, pause() {}, resume() {}, close() {}, async replaceTrack() {}, on() {}};
+    },
+  });
+  internals(previewRetryCall).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => fakeSend});
+  await internals(previewRetryCall).transports.prepare({rtpCapabilities: {}}, new Set(['publish_audio']), {iceServers: []}, internals(previewRetryCall).generation);
+  await assert.rejects(() => previewRetryCall.publish('mic'), /transient/);
+  assert.equal(previewTrack.enabled, true);
+  await previewRetryCall.publish('mic');
+  assert.equal(previewTrack.enabled, true);
+
+  const muteRaceCall = new Call({onRtpSender: () => {}});
+  t.after(async () => muteRaceCall.leave());
+  Reflect.set(muteRaceCall, 'state', 'joined');
+  t.mock.method(muteRaceCall as never, 'request' as never, (async () => ({id: 'p-mute'})) as never);
+  const muteSend = Object.assign(new EventEmitter(), {
+    id: 'send-mute', direction: 'send', closed: false, observer: new EventEmitter(), close() { this.closed = true; },
+    produce: async (opts: {track: FakeTrack; onRtpSender?: (s: RTCRtpSender) => void}) => {
+      await muteRaceCall.setMuted('mic', true);
+      opts.onRtpSender?.({} as never);
+      assert.equal(opts.track.enabled, false);
+      return {id: 'p-mute', kind: 'audio', track: opts.track, paused: false, closed: false, rtpParameters: {}, pause() {}, resume() {}, close() {}, async replaceTrack() {}, on() {}};
+    },
+  });
+  internals(muteRaceCall).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => muteSend});
+  await internals(muteRaceCall).transports.prepare({rtpCapabilities: {}}, new Set(['publish_audio']), {iceServers: []}, internals(muteRaceCall).generation);
+  await muteRaceCall.publish('mic');
+  assert.equal(internals(muteRaceCall).publications.get('mic')!.track.enabled, false);
 });

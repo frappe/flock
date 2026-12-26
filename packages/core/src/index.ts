@@ -535,9 +535,9 @@ export class Call {
         if(!committed){failed=true;failure=cause;return;}
         const entry=this.processing.get(source);
         if(entry?.track!==output.track || raw.readyState!=='live')return;
-        entry.failed=true;
         this.onProcessorError?.({code:'processor_failed',source,cause});
         if(this.options.processorFailureMode==='fail'){
+          entry.failed=true;
           if(this.publications.has(source))void this.unpublish(source).catch(error=>this.reportError(error));
           else if(this.previews.has(source)){this.releaseProcessing(source);this.previews.delete(source);this.emitLocalTracks();}
           else {
@@ -587,7 +587,10 @@ export class Call {
           if(producer && this.publications.get(source)===producer){
             this.publications.delete(source);this.desired.delete(source);this.sourceIntents.delete(source);
             producer.close();
-            if(generation===this.generation && this.socket?.readyState===WebSocket.OPEN)void this.request('closeProducer',{producerId:producer.id}).catch(()=>{});
+            if(this.resumeKey)this.pendingProducerCloses.add(producer.id);
+            if(generation===this.generation && !this.resumingSignal && this.socket?.readyState===WebSocket.OPEN){
+              void this.request('closeProducer',{producerId:producer.id}).then(()=>{this.pendingProducerCloses.delete(producer.id);}).catch(()=>{});
+            }
           }else if(preview && this.previews.get(source)===preview){
             this.previews.delete(source);
           }
@@ -2309,6 +2312,8 @@ export class Call {
     const tail = new Promise<void>(resolve => { release = resolve; });
     this.sourceTails.set(source, tail);
     await previous;
+    let senderGated = false;
+    let restoreEnabled = track.enabled;
     try {
       if (processedEntry?.failed) throw new FinchError("processor_failed", "Processor failed");
       if (!current()) throw new FinchError("obsolete_capture", "Publication superseded");
@@ -2324,13 +2329,16 @@ export class Call {
       }
       const {onRtpSender} = this.options;
       let senderHookInvoked = false;
-      const restoreEnabled = track.enabled;
+      restoreEnabled = track.enabled;
       if (onRtpSender) {
+        senderGated = true;
         track.enabled = false;
         produceOpts.onRtpSender = sender => {
           requireSync("onRtpSender", onRtpSender(sender, {source}));
           senderHookInvoked = true;
-          track.enabled = restoreEnabled && !muted;
+          senderGated = false;
+          const liveMuted = source !== "screen" && this.muted.has(source);
+          track.enabled = restoreEnabled && !liveMuted;
         };
       }
       const producer = await send.produce(produceOpts);
@@ -2376,6 +2384,10 @@ export class Call {
       return track;
     } catch (e) {
       if (this.pendingLocalTracks.get(source) === track) { this.pendingLocalTracks.delete(source); this.emitLocalTracks(); }
+      const keptPreview = source !== "screen" && this.previews.get(source) === track;
+      if (senderGated && track.readyState === "live" && (sendReplaced() || keptPreview)) {
+        track.enabled = restoreEnabled && !(source !== "screen" && this.muted.has(source));
+      }
       if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(e, track, stream.getTracks()); }
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
       if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);

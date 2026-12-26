@@ -319,37 +319,47 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<U
     await response.body?.cancel().catch(() => {});
     throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
   }
-  if (!response.body) {
-    const raw = new Uint8Array(await response.arrayBuffer());
-    if (raw.byteLength > maxBytes) {
-      throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
-    }
-    return raw;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+    if (!response.body) {
+      const raw = new Uint8Array(await response.arrayBuffer());
+      if (raw.byteLength > maxBytes) {
         throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
       }
-      chunks.push(value);
+      return raw;
     }
-  } finally {
-    reader.releaseLock();
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return combined;
+  } catch (error) {
+    if (error instanceof FlockServerError) throw error;
+    throw new FlockServerError(
+      'control_unavailable',
+      response.status,
+      error instanceof Error ? error.message : String(error),
+      true,
+    );
   }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return combined;
 }
 
 async function throwHttpError(response: Response): Promise<never> {

@@ -539,4 +539,24 @@ test('FlockServerClient rejects insecure remote URLs, control chars, and invalid
   } finally {
     await fixture.close();
   }
+
+  const failingStreamClient = new FlockServerClient({
+    url: 'http://127.0.0.1:1',
+    secret: 'secret',
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('terminated'));
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+  });
+  await assert.rejects(() => failingStreamClient.getSession({ room: 'r1' }), err => {
+    assert.ok(err instanceof FlockServerError);
+    assert.equal(err.code, 'control_unavailable');
+    assert.equal(err.retryable, true);
+    return true;
+  });
 });

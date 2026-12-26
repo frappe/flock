@@ -218,7 +218,20 @@ class FlockClient:
                 status = getattr(response, "status", 200)
                 return _read_bounded(response, max_bytes, status), response.headers
         except urllib.error.HTTPError as exc:
-            raw_body = exc.read(_MAX_ERROR_BYTES)
+            try:
+                raw_body = _read_bounded(exc, _MAX_ERROR_BYTES, exc.code)
+            except FlockError as read_err:
+                if read_err.code == "response_too_large":
+                    raw_body = b""
+                else:
+                    raise
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as read_exc:
+                raise FlockUnavailableError(
+                    "control_unavailable",
+                    exc.code if exc.code >= 500 else 0,
+                    str(read_exc),
+                    retryable=True,
+                ) from read_exc
             code, message = self._decode_error(raw_body, exc.code, exc.reason)
             if 300 <= exc.code < 400:
                 raise FlockError(

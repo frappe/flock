@@ -554,13 +554,14 @@ class WebhookVerificationTests(unittest.TestCase):
         port = listener.getsockname()[1]
 
         def _serve_truncated() -> None:
-            conn, _ = listener.accept()
-            with conn:
-                conn.recv(4096)
-                conn.sendall(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n"
-                    + b"x" * 100
-                )
+            for status_line in (
+                b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n",
+            ):
+                conn, _ = listener.accept()
+                with conn:
+                    conn.recv(4096)
+                    conn.sendall(status_line + b"x" * 100)
 
         t = threading.Thread(target=_serve_truncated, daemon=True)
         t.start()
@@ -569,6 +570,9 @@ class WebhookVerificationTests(unittest.TestCase):
             with self.assertRaises(FlockUnavailableError) as ctx_trunc:
                 trunc_client.download_recording("cap-1")
             self.assertTrue(ctx_trunc.exception.retryable)
+            with self.assertRaises(FlockUnavailableError) as ctx_err_trunc:
+                trunc_client.get_session("r1")
+            self.assertTrue(ctx_err_trunc.exception.retryable)
         finally:
             t.join(timeout=2.0)
             listener.close()
