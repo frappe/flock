@@ -100,7 +100,7 @@ test('a recording shows every camera that nobody was watching, at the start and 
     await pages.recorder.addScriptTag({content: outputFiles[0].text});
     const decoded = () => pages.recorder.evaluate(async () => {
       const rows: number[] = [];
-      for (const connection of (window as any).connections as RTCPeerConnection[]) for (const row of (await connection.getStats() as any).values()) if (row.type === 'inbound-rtp' && row.kind === 'video') rows.push(row.framesDecoded ?? 0);
+      for (const connection of (window as any).connections as RTCPeerConnection[]) for (const row of (await connection.getStats() as any).values()) if (row.type === 'inbound-rtp' && row.kind === 'video' && row.mid !== 'probator') rows.push(row.framesDecoded ?? 0);
       return rows;
     });
     await pages.recorder.evaluate(async () => (window as any).flockCapture.start());
