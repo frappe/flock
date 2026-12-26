@@ -264,7 +264,17 @@ test('wave 4 sdk, ui, room-data, captions and stt config hardening',async()=>{
   assert.equal(vueDefaultStrings.notice('removed','fallback'),'You were removed from the room.');
 
   const rdClient=new RoomDataClient(async method=>{
-    if(method==='roomDataSnapshot')return {sequence:0,channels:[]};
+    if(method==='roomDataSnapshot')return {
+      sequence:0,
+      channels:[{
+        channel:'snap',
+        policy:{mode:'append',write:'all',history:0},
+        entries:[
+          {sequence:0,id:'s1',time:1,subject:'a',connection:'c1',channel:'snap',value:1},
+          {sequence:0,id:'s2',time:2,subject:'a',connection:'c1',channel:'snap',value:2},
+        ],
+      }],
+    };
     return {
       more:false,
       deltas:[
@@ -276,7 +286,9 @@ test('wave 4 sdk, ui, room-data, captions and stt config hardening',async()=>{
   });
   await rdClient.sync();
   assert.equal(rdClient.state.channels[0]?.entries.length,1);
-  assert.equal(rdClient.state.channels[0]?.entries[0]?.id,'e2');
+  assert.equal(rdClient.state.channels[0]?.entries[0]?.id,'s2');
+  assert.equal(rdClient.state.channels[1]?.entries.length,1);
+  assert.equal(rdClient.state.channels[1]?.entries[0]?.id,'e2');
 
   const call=new Call();
   await assert.rejects(()=>call.connect('ws://public.example.com/signal'),{code:'insecure_url'});
@@ -291,20 +303,25 @@ test('wave 4 sdk, ui, room-data, captions and stt config hardening',async()=>{
   await assert.rejects(()=>promisify(execFile)(python,[resolve('scripts/quarantine-checkpoint.py'),'--checkpoint','/dev/null','--reason','test','--operator-credential-file','/dev/null','--control','file:///etc/passwd']),/https:\/\/ or http:\/\//);
   await assert.rejects(()=>promisify(execFile)(python,[resolve('scripts/quarantine-checkpoint.py'),'--checkpoint','/dev/null','--reason','test','--operator-credential-file','/dev/null','--control','http://control.example.com']),/non-loopback/);
   const bootOut=await promisify(execFile)(python,['-c',
-    `import errno, os, stat, tempfile, pathlib
-from flock_control.bootstrap import _write_private
+    `import errno, os, stat, sys, tempfile, pathlib
+sys.path.insert(0, str(pathlib.Path(${JSON.stringify(resolve('workers/transcription'))})))
+from gateway import _is_private_host
+assert _is_private_host('127.0.0.1') and _is_private_host('10.0.0.5') and _is_private_host('fc00::1')
+assert not _is_private_host('0.0.0.0') and not _is_private_host('::') and not _is_private_host('169.254.169.254') and not _is_private_host('192.0.2.1')
+from flock_control.bootstrap import _write_private, _read_private, _ensure_private_file
 with tempfile.TemporaryDirectory() as d:
     p = pathlib.Path(d) / 'secret'
     _write_private(p, 'top-secret')
     assert stat.S_IMODE(p.stat().st_mode) == 0o600
-    assert p.read_text() == 'top-secret'
+    assert _read_private(p) == 'top-secret'
     link = pathlib.Path(d) / 'link'
     link.symlink_to(p)
-    try:
-        _write_private(link, 'overwrite')
-        raise SystemExit(1)
-    except OSError as exc:
-        assert exc.errno == errno.ELOOP
+    for fn in (lambda: _write_private(link, 'x'), lambda: _read_private(link), lambda: _ensure_private_file(link, lambda: 'x')):
+        try:
+            fn()
+            raise SystemExit(1)
+        except OSError as exc:
+            assert exc.errno == errno.ELOOP
 print('OK')`],{cwd});
   assert.equal(bootOut.stdout.trim(),'OK');
 });

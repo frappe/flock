@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import re
@@ -21,7 +22,7 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _MAX_JSON_BYTES = 8 * 1024 * 1024
 _MAX_ERROR_BYTES = 64 * 1024
-_DEFAULT_MAX_RECORDING_BYTES = 256 * 1024 * 1024
+_DEFAULT_MAX_RECORDING_BYTES = 2 * 1024 * 1024 * 1024
 
 
 class FlockError(Exception):
@@ -95,6 +96,7 @@ def _parse_int_header(value: str | None) -> int | None:
 
 def _build_safe_opener() -> urllib.request.OpenerDirector:
     opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.ProxyHandler())
     opener.add_handler(urllib.request.HTTPHandler())
     opener.add_handler(urllib.request.HTTPSHandler())
     opener.add_handler(NoRedirect())
@@ -139,7 +141,11 @@ def _validate_path_segment(value: str, label: str) -> str:
     return urllib.parse.quote(value, safe="")
 
 
-def _read_bounded(stream: Any, max_bytes: int) -> bytes:
+def _read_bounded(stream: Any, max_bytes: int, status: int = 200) -> bytes:
+    headers = getattr(stream, "headers", None)
+    content_length = _parse_int_header(headers.get("Content-Length")) if headers is not None else None
+    if content_length is not None and content_length > max_bytes:
+        raise FlockError("response_too_large", status, "Response exceeded size limit", retryable=False)
     chunks: list[bytes] = []
     total = 0
     while True:
@@ -148,8 +154,14 @@ def _read_bounded(stream: Any, max_bytes: int) -> bytes:
             break
         total += len(chunk)
         if total > max_bytes:
-            raise FlockUnavailableError("control_unavailable", 0, "Response exceeded size limit", retryable=False)
+            raise FlockError("response_too_large", status, "Response exceeded size limit", retryable=False)
         chunks.append(chunk)
+    remaining = getattr(stream, "length", None)
+    transfer_encoding = headers.get("Transfer-Encoding") if headers is not None else None
+    if (isinstance(remaining, int) and remaining > 0) or (
+        content_length is not None and not transfer_encoding and total < content_length
+    ):
+        raise FlockUnavailableError("control_unavailable", 0, "Incomplete HTTP response body", retryable=True)
     return b"".join(chunks)
 
 
@@ -203,7 +215,8 @@ class FlockClient:
         )
         try:
             with self._opener.open(request, timeout=self._timeout) as response:
-                return _read_bounded(response, max_bytes), response.headers
+                status = getattr(response, "status", 200)
+                return _read_bounded(response, max_bytes, status), response.headers
         except urllib.error.HTTPError as exc:
             raw_body = exc.read(_MAX_ERROR_BYTES)
             code, message = self._decode_error(raw_body, exc.code, exc.reason)
@@ -219,7 +232,7 @@ class FlockClient:
                     code or "control_unavailable", exc.code, message, retryable=True
                 ) from exc
             raise FlockError(code or "request_failed", exc.code, message) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             raise FlockUnavailableError(
                 "control_unavailable", 0, str(exc), retryable=True
             ) from exc

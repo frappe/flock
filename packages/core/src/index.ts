@@ -281,6 +281,9 @@ function validateSignalingUrl(url: string, allowInsecureWs = false, previousUrl?
   if (parsed.username || parsed.password) {
     throw new FinchError("invalid_url", "Signaling URL must not contain credentials");
   }
+  if (parsed.search || parsed.hash) {
+    throw new FinchError("invalid_url", "Signaling URL must not contain query or fragment");
+  }
   if (parsed.protocol === "ws:") {
     const host = parsed.hostname.toLowerCase();
     const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
@@ -507,7 +510,7 @@ export class Call {
   }
   onProcessorError?: (event:ProcessorError)=>void;
   private processors=new Map<LocalInput,MediaProcessor>();
-  private processing=new Map<LocalInput,{raw:MediaStreamTrack;track:MediaStreamTrack;dispose?:()=>void}>();
+  private processing=new Map<LocalInput,{raw:MediaStreamTrack;track:MediaStreamTrack;dispose?:()=>void;failed?:boolean}>();
   private disposeProcessor(source:LocalInput,graph:{dispose?:()=>void}) {
     try{graph.dispose?.();}catch(cause){this.onProcessorError?.({code:'processor_failed',source,cause});}
   }
@@ -517,9 +520,12 @@ export class Call {
     this.disposeProcessor(source,old);
     if(old.track!==old.raw)old.track.stop();if(stopRaw)old.raw.stop();
   }
-  private async processInput(source:LocalInput,raw:MediaStreamTrack,current:()=>boolean=()=>true) {
+  private async processInput(source:LocalInput,raw:MediaStreamTrack,current:()=>boolean=()=>true,stopRawOnFail=true) {
     const existing=this.processing.get(source);
-    if(existing && (existing.track===raw || existing.raw===raw))return existing.track;
+    if(existing && (existing.track===raw || existing.raw===raw)){
+      if(existing.failed)throw new FinchError('processor_failed','Processor failed');
+      return existing.track;
+    }
     const processor=this.processors.get(source),generation=this.generation;
     if(!processor)return raw;
     try{
@@ -527,11 +533,20 @@ export class Call {
       let output:{track:MediaStreamTrack;dispose?:()=>void};
       const onError=(cause:unknown)=>{
         if(!committed){failed=true;failure=cause;return;}
-        if(this.processing.get(source)?.track!==output.track || raw.readyState!=='live')return;
+        const entry=this.processing.get(source);
+        if(entry?.track!==output.track || raw.readyState!=='live')return;
+        entry.failed=true;
         this.onProcessorError?.({code:'processor_failed',source,cause});
         if(this.options.processorFailureMode==='fail'){
           if(this.publications.has(source))void this.unpublish(source).catch(error=>this.reportError(error));
           else if(this.previews.has(source)){this.releaseProcessing(source);this.previews.delete(source);this.emitLocalTracks();}
+          else {
+            this.sourceIntents.delete(source);
+            if(this.retained.get(source)===output.track)this.retained.delete(source);
+            if(this.pendingLocalTracks.get(source)===output.track)this.pendingLocalTracks.delete(source);
+            this.releaseProcessing(source);
+            this.emitLocalTracks();
+          }
           return;
         }
         void this.setProcessor(source,undefined).catch(error=>this.reportError(error));
@@ -549,7 +564,7 @@ export class Call {
     }catch(cause){
       if(cause instanceof FinchError && cause.code==='obsolete_capture')throw cause;
       this.onProcessorError?.({code:'processor_failed',source,cause});
-      if(this.options.processorFailureMode==='fail'){raw.stop();throw new FinchError('processor_failed',toError(cause).message);}
+      if(this.options.processorFailureMode==='fail'){if(stopRawOnFail)raw.stop();throw new FinchError('processor_failed',toError(cause).message);}
       this.processing.set(source,{raw,track:raw});return raw;
     }
   }
@@ -562,7 +577,27 @@ export class Call {
       if(processor)this.processors.set(source,processor);else this.processors.delete(source);
       if(!raw)return;
       this.processing.delete(source);
-      const track=processor?await this.processInput(source,raw,()=>generation===this.generation && (producer?this.publications.get(source)===producer:this.previews.get(source)===preview)):raw;
+      let track:MediaStreamTrack;
+      try{
+        track=processor?await this.processInput(source,raw,()=>generation===this.generation && (producer?this.publications.get(source)===producer:this.previews.get(source)===preview),false):raw;
+      }catch(error){
+        if(this.options.processorFailureMode==='fail' && !(error instanceof FinchError && error.code==='obsolete_capture')){
+          if(old){this.disposeProcessor(source,old);if(old.track!==raw)old.track.stop();}
+          raw.stop();
+          if(producer && this.publications.get(source)===producer){
+            this.publications.delete(source);this.desired.delete(source);this.sourceIntents.delete(source);
+            producer.close();
+            if(generation===this.generation && this.socket?.readyState===WebSocket.OPEN)void this.request('closeProducer',{producerId:producer.id}).catch(()=>{});
+          }else if(preview && this.previews.get(source)===preview){
+            this.previews.delete(source);
+          }
+          this.emitLocalTracks();
+        }else{
+          this.releaseProcessing(source,false);
+          if(old && generation===this.generation)this.processing.set(source,old);
+        }
+        throw error;
+      }
       const candidate=this.processing.get(source);
       if(generation!==this.generation || (producer && this.publications.get(source)!==producer) || (!producer && this.previews.get(source)!==preview)){
         this.releaseProcessing(source,false);if(old && generation===this.generation)this.processing.set(source,old);throw new FinchError('obsolete_capture','Processor activation cancelled');
@@ -2256,6 +2291,11 @@ export class Call {
     const raw = source === "screen" ? (stream.getTracks().find(t => t.kind === "video") ?? stream.getTracks()[0]) : stream.getTracks()[0];
     if ((source === "camera" || source === "screen") && "contentHint" in raw) raw.contentHint = source === "screen" ? "detail" : "motion";
     const track = source==='screen'?raw:await this.processInput(source,raw,wanted);
+    const processedEntry = source !== "screen" ? this.processing.get(source) : undefined;
+    if (processedEntry?.failed) {
+      stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
+      throw new FinchError("processor_failed", "Processor failed");
+    }
     if (sendReplaced()) { this.retained.set(source, track); throw new SendTransportReplaced(new FinchError("obsolete_capture", "Send transport replaced"), track, stream.getTracks()); }
     if (!current()) {
       if(source!=='screen' && this.processing.get(source)?.track===track)this.releaseProcessing(source);
@@ -2270,6 +2310,7 @@ export class Call {
     this.sourceTails.set(source, tail);
     await previous;
     try {
+      if (processedEntry?.failed) throw new FinchError("processor_failed", "Processor failed");
       if (!current()) throw new FinchError("obsolete_capture", "Publication superseded");
       const muted = source !== "screen" && this.muted.has(source);
       if (muted) track.enabled = false;
@@ -2283,15 +2324,25 @@ export class Call {
       }
       const {onRtpSender} = this.options;
       let senderHookInvoked = false;
-      if (onRtpSender) produceOpts.onRtpSender = sender => {
-        senderHookInvoked = true;
-        requireSync("onRtpSender", onRtpSender(sender, {source}));
-      };
+      const restoreEnabled = track.enabled;
+      if (onRtpSender) {
+        track.enabled = false;
+        produceOpts.onRtpSender = sender => {
+          requireSync("onRtpSender", onRtpSender(sender, {source}));
+          senderHookInvoked = true;
+          track.enabled = restoreEnabled && !muted;
+        };
+      }
       const producer = await send.produce(produceOpts);
       if (onRtpSender && !senderHookInvoked) {
         producer.close();
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id}).catch(() => {});
         throw new FinchError("rtp_hook_not_invoked", "onRtpSender hook was not invoked");
+      }
+      if (processedEntry?.failed) {
+        producer.close();
+        if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id}).catch(() => {});
+        throw new FinchError("processor_failed", "Processor failed");
       }
       if (muted) producer.pause();
       if (source === "screen" && producer.rtpSender) {
@@ -2615,6 +2666,7 @@ export class Call {
           check();
           this.socket?.close(); this.dispose();
           if (error instanceof AuthorizationError && error.code !== "replacement_unavailable") throw error;
+          if (error instanceof FinchError && (error.code === "invalid_url" || error.code === "insecure_url")) throw error;
           backoff = Math.min(5000, backoff * 2);
         }
       }

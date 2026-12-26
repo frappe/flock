@@ -539,10 +539,39 @@ class WebhookVerificationTests(unittest.TestCase):
                 b"x" * 64,
             )
             local = FlockClient(server.url, "secret")
-            with self.assertRaises(FlockError):
+            with self.assertRaises(FlockError) as ctx_large:
                 local.download_recording("cap-1", max_bytes=16)
+            self.assertEqual(ctx_large.exception.code, "response_too_large")
+            self.assertFalse(ctx_large.exception.retryable)
         finally:
             server.close()
+
+        import socket as _socket
+
+        listener = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        def _serve_truncated() -> None:
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n"
+                    + b"x" * 100
+                )
+
+        t = threading.Thread(target=_serve_truncated, daemon=True)
+        t.start()
+        try:
+            trunc_client = FlockClient(f"http://127.0.0.1:{port}", "secret", timeout=2.0)
+            with self.assertRaises(FlockUnavailableError) as ctx_trunc:
+                trunc_client.download_recording("cap-1")
+            self.assertTrue(ctx_trunc.exception.retryable)
+        finally:
+            t.join(timeout=2.0)
+            listener.close()
 
 
 if __name__ == "__main__":

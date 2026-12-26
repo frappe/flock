@@ -5,6 +5,13 @@ export type DataWrite={channel:string;value:DataValue;key?:string;clientId?:stri
 export type RoomDataState={sequence:number;channels:{channel:string;policy:DataPolicy;entries:DataEntry[]}[]};
 export type DataDelta={sequence:number;entry?:DataEntry;policy?:{channel:string;value:DataPolicy};deleted?:{channel:string;key:string}};
 const clampHistory=(history?:number):number=>Math.max(1,Math.min(200,typeof history==='number'&&Number.isInteger(history)?history:200));
+function normalizeSnapshot(snapshot:RoomDataState):RoomDataState{
+ const channels=Array.isArray(snapshot.channels)?snapshot.channels.map(c=>{
+  const limit=clampHistory(c.policy?.history);
+  return {channel:c.channel,policy:c.policy,entries:Array.isArray(c.entries)?c.entries.slice(-limit):[]};
+ }):[];
+ return {sequence:typeof snapshot.sequence==='number'?snapshot.sequence:0,channels};
+}
 export class RoomDataClient {
  state:RoomDataState={sequence:0,channels:[]};
  onChange?:(state:RoomDataState)=>void;
@@ -35,7 +42,7 @@ export class RoomDataClient {
     const snapshot=await this.request('roomDataSnapshot');
     if(generation!==this.generation)return;
     // SAFETY: Server roomDataSnapshot RPC returns a RoomDataState snapshot.
-    this.state=snapshot as RoomDataState;
+    this.state=normalizeSnapshot(snapshot as RoomDataState);
     this.initialized=true;
    }
    try{

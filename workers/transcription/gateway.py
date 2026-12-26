@@ -10,13 +10,21 @@ from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
+from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, ProxyHandler, Request
 from uuid import uuid4
 
 from protocol import WorkError
 
 BUSY = {408, 429, 500, 502, 503, 504}
 BAD_CLIP = {400, 413, 415, 422}
+_ALLOWED_HTTP_NETWORKS = (
+    ipaddress.ip_network('127.0.0.0/8'),
+    ipaddress.ip_network('10.0.0.0/8'),
+    ipaddress.ip_network('172.16.0.0/12'),
+    ipaddress.ip_network('192.168.0.0/16'),
+    ipaddress.ip_network('::1/128'),
+    ipaddress.ip_network('fc00::/7'),
+)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -32,11 +40,12 @@ def _is_private_host(host: str) -> bool:
         ip = ipaddress.ip_address(lowered)
     except ValueError:
         return False
-    return (ip.is_loopback or ip.is_private) and not ip.is_link_local
+    return any(ip in net for net in _ALLOWED_HTTP_NETWORKS)
 
 
 def _build_http_opener() -> OpenerDirector:
     opener = OpenerDirector()
+    opener.add_handler(ProxyHandler())
     opener.add_handler(HTTPHandler())
     opener.add_handler(HTTPSHandler())
     opener.add_handler(NoRedirect())

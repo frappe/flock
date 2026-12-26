@@ -19,6 +19,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _build_safe_opener():
     opener = urllib.request.OpenerDirector()
     for handler in (
+        urllib.request.ProxyHandler(),
         urllib.request.HTTPHandler(),
         urllib.request.HTTPSHandler(),
         _NoRedirect(),
@@ -68,7 +69,17 @@ request = urllib.request.Request(
     },
 )
 with _build_safe_opener().open(request, timeout=10) as response:
-    data = response.read(_MAX_RESPONSE_BYTES + 1)
-    if len(data) > _MAX_RESPONSE_BYTES:
-        raise SystemExit('Control response exceeded 1 MiB limit')
-    print(data.decode())
+    chunks = []
+    total = 0
+    while True:
+        chunk = response.read(min(65536, _MAX_RESPONSE_BYTES - total + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > _MAX_RESPONSE_BYTES:
+            raise SystemExit('Control response exceeded 1 MiB limit')
+        chunks.append(chunk)
+    remaining = getattr(response, 'length', None)
+    if isinstance(remaining, int) and remaining > 0:
+        raise SystemExit('Incomplete control response body')
+    print(b''.join(chunks).decode())

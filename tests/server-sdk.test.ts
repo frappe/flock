@@ -522,4 +522,21 @@ test('FlockServerClient rejects insecure remote URLs, control chars, and invalid
   await assert.rejects(() => allowed.getOperation('..'), { code: 'invalid_request' });
   await assert.rejects(() => allowed.getOperation('.'), { code: 'invalid_request' });
   await assert.rejects(() => allowed.getRoom('proj\n1', 'room'), { code: 'invalid_request' });
+
+  const fixture = await startFixtureServer((req, _raw, res) => {
+    if (req.url === '/v1/recording/artifact') {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'video/mp4');
+      res.end(Buffer.alloc(64, 7));
+      return;
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  try {
+    const client = new FlockServerClient({ url: fixture.url, secret: 'secret' });
+    await assert.rejects(() => client.downloadRecording('cap-1', { maxBytes: 16 }), { code: 'response_too_large' });
+  } finally {
+    await fixture.close();
+  }
 });

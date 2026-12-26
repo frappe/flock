@@ -208,6 +208,7 @@ export interface RoomSummaryResponse {
 
 export interface DownloadRecordingOptions {
   timeoutMs?: number;
+  maxBytes?: number;
   signal?: AbortSignal;
 }
 
@@ -308,16 +309,61 @@ function parseOptionalNumber(raw: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+const MAX_ERROR_BYTES = 64 * 1024;
+const MAX_JSON_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_RECORDING_BYTES = 2 * 1024 * 1024 * 1024;
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = parseOptionalNumber(response.headers.get('content-length'));
+  if (declared !== null && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
+  }
+  if (!response.body) {
+    const raw = new Uint8Array(await response.arrayBuffer());
+    if (raw.byteLength > maxBytes) {
+      throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
+    }
+    return raw;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
 async function throwHttpError(response: Response): Promise<never> {
   let parsedCode = '';
   let parsedMessage = '';
   try {
-    const payload: unknown = await response.json();
+    const raw = await readBoundedBytes(response, MAX_ERROR_BYTES);
+    const payload: unknown = JSON.parse(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8'));
     if (typeof payload === 'object' && payload !== null) {
       if ('code' in payload && typeof payload.code === 'string') parsedCode = payload.code;
       if ('message' in payload && typeof payload.message === 'string') parsedMessage = payload.message;
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof FlockServerError && error.code === 'response_too_large') throw error;
     parsedCode = '';
   }
   const code = parsedCode || (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
@@ -438,8 +484,10 @@ export class FlockServerClient {
   }
 
   private async parseJson<T>(response: Response): Promise<T> {
+    const raw = await readBoundedBytes(response, MAX_JSON_BYTES);
     try {
-      return await response.json();
+      // SAFETY: Parsed JSON payload conforms to the endpoint response contract T.
+      return JSON.parse(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')) as T;
     } catch {
       throw new FlockServerError('control_unavailable', response.status, 'Invalid JSON response', true);
     }
@@ -510,6 +558,10 @@ export class FlockServerClient {
   }
 
   async downloadRecording(capture: string, options?: DownloadRecordingOptions): Promise<RecordingArtifact> {
+    const maxBytes = options?.maxBytes ?? DEFAULT_MAX_RECORDING_BYTES;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      throw new FlockServerError('invalid_request', 0, 'maxBytes must be a positive integer', false);
+    }
     const response = await this.send('POST', '/v1/recording/artifact', {
       body: { capture },
       headerTimeoutOnly: true,
@@ -517,11 +569,16 @@ export class FlockServerClient {
       signal: options?.signal,
     });
     if (!response.ok) await throwHttpError(response);
+    const contentLength = parseOptionalNumber(response.headers.get('content-length'));
+    if (contentLength !== null && contentLength > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new FlockServerError('response_too_large', response.status, 'Response exceeded size limit', false);
+    }
     return {
       body: response.body,
-      bytes: async () => new Uint8Array(await response.arrayBuffer()),
+      bytes: () => readBoundedBytes(response, maxBytes),
       contentType: response.headers.get('content-type'),
-      contentLength: parseOptionalNumber(response.headers.get('content-length')),
+      contentLength,
       state: response.headers.get('x-flock-recording-state'),
       durationMs: parseOptionalNumber(response.headers.get('x-flock-recording-duration-ms')),
     };
