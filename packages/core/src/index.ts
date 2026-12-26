@@ -1045,6 +1045,7 @@ export class Call {
   private resumeKey?: string;
   private signalCursor = 0;
   private resumingSignal = false;
+  private replayingSignal = false;
   private pendingProducerCloses = new Set<string>();
   private pendingConsumerCloses = new Set<string>();
   private authorityDeadline = 0;
@@ -1386,6 +1387,7 @@ export class Call {
         await new Promise(resolve => setTimeout(resolve, Math.min(remaining(), jittered)));
         if (epoch !== this.recoveryEpoch || !remaining()) break;
         let socket: WebSocket | undefined;
+        this.replayingSignal = false;
         try {
           socket = this.socket = new WebSocket(this.signalingUrl!);
           this.bindSignalMessages(socket);
@@ -1394,6 +1396,7 @@ export class Call {
           await this.sendSignalRequest("resumeSignal", {key, cursor: this.signalCursor}, Math.min(5_000, remaining()));
           if (epoch !== this.recoveryEpoch) return;
           const onReplayClose = () => {
+            this.replayingSignal = false;
             this.suspendPendingForResume(new FinchError("connection_closed", "Signaling interrupted during replay"));
           };
           socket.onclose = onReplayClose;
@@ -1402,6 +1405,10 @@ export class Call {
           const protectedTransports = new Set<string>();
           const replayed = this.deferredIdempotent.splice(0);
           if (replayed.length) {
+            this.replayingSignal = true;
+            if (!this.receiveCapsSent && replayed.some(item => item.method === "consume")) {
+              void this.sendSignalRequest("setReceiveCapabilities", {rtpCapabilities: this.receiveCapabilities()}, Math.min(5_000, remaining())).catch(() => {});
+            }
             const settled = replayed.map(item => this.resendDeferredRequest(item, Math.min(item.timeoutMs, Math.max(1000, remaining()))).then(res => {
               const resId = typeof res === "object" && res !== null && "id" in res && typeof res.id === "string" ? res.id : undefined;
               if (item.method === "produce" && resId !== undefined) protectedProducers.add(resId);
@@ -1413,7 +1420,7 @@ export class Call {
           }
           await this.reconcileInventory(epoch, protectedProducers, protectedConsumers, protectedTransports, Math.min(5_000, remaining()), true);
           if (epoch !== this.recoveryEpoch || socket.readyState !== WebSocket.OPEN) continue;
-          this.resumingSignal = false;
+          this.resumingSignal = this.replayingSignal = false;
           socket.onclose = event => this.signalClosed(socket!, event);
           this.onRecoveryChange?.(undefined);
           void this.syncReceiveCapabilities(this.generation, true);
@@ -1427,7 +1434,7 @@ export class Call {
       }
     } finally {
       if (epoch === this.recoveryEpoch) {
-        this.resumingSignal = false;
+        this.resumingSignal = this.replayingSignal = false;
         if (this.socket?.readyState !== WebSocket.OPEN || !this.socket.onclose) this.rebuild = this.recover(sources, false);
       }
       this.resumeSettled?.();
@@ -1546,7 +1553,7 @@ export class Call {
     });
   }
   private request<T = unknown>(method: string, data: unknown = {},timeoutMs?:number): Promise<T> {
-    if (this.resumingSignal){
+    if (this.resumingSignal && !(this.replayingSignal && (method === 'connectTransport' || method === 'resume'))){
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
     const idempotent = this.resumeKey && (method === 'produce' || method === 'createTransport' || method === 'consume' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
@@ -2733,7 +2740,7 @@ export class Call {
     this.rebuildController = undefined;
     ++this.recoveryEpoch;
     this.recovering = false;
-    this.resumingSignal = false;
+    this.resumingSignal = this.replayingSignal = false;
     this.authorityRoute=undefined;
     this.desired.clear();
     this.clearMuteState();
