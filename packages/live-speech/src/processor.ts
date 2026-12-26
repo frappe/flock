@@ -1,6 +1,8 @@
+import type {Socket} from 'node:net';
 import {WebSocket,type RawData} from 'ws';
 import type {CaptionText, CaptionStatus, SpeechHints} from '@flock/processing-protocol';
 import type {CaptionServer} from './config.js';
+import type {WarmSocket} from './warm-socket.js';
 type RealtimeEvent={
  type?:unknown;
  session?:{expires_at?:unknown};
@@ -19,7 +21,7 @@ function parseRealtimeEvent(raw:RawData):RealtimeEvent|undefined{
  if(!value||typeof value!=='object'||Array.isArray(value))return undefined;
  return value;
 }
-type ProcessorOptions={server:CaptionServer;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;onSettled?:()=>void;onDisconnect?:(connectedMs:number)=>void;timeoutMs?:number;maxBufferedBytes?:number};
+type ProcessorOptions={server:CaptionServer;warm?:Pick<WarmSocket,'take'>;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;onSettled?:()=>void;onDisconnect?:(connectedMs:number)=>void;timeoutMs?:number;maxBufferedBytes?:number};
 export class CaptionProcessor {
  private socket?:WebSocket;
  private ready=false;
@@ -45,39 +47,47 @@ export class CaptionProcessor {
   address.searchParams.set('model',server.model);
   return new Promise<void>((resolve,reject)=>{
    this.rejectConnect=reject;
-   const ws=this.socket=new WebSocket(address,{headers:{Authorization:`Bearer ${server.key()}`},maxPayload:65536,handshakeTimeout:this.options.timeoutMs??5000});
-   const timeout=this.timer(()=>this.fail('unavailable'),this.options.timeoutMs??5000);
-   ws.on('open',()=>{this.openedAt=performance.now();});
-   ws.on('error',()=>this.fail('unavailable'));
-   ws.on('unexpected-response',(_,response)=>{response.resume();console.error('Caption gateway refused a session: HTTP '+response.statusCode);this.fail(response.statusCode===429?'capacity':'unavailable');});
-   ws.on('close',(code)=>{if(!this.closed)this.fail(code===1013?'capacity':code===1000?'expired':'unavailable');});
-   ws.on('message',raw=>{
-    if(this.closed)return;
-    let e:RealtimeEvent|undefined;try{e=parseRealtimeEvent(raw);}catch{this.fail('unavailable');return;}
-    if(!e){this.fail('unavailable');return;}
-    if(e.type==='session.created'){
-     const expiresAt=e.session?.expires_at;
-     if(typeof expiresAt==='number'&&Number.isFinite(expiresAt))this.sessionExpiry=Math.max(1,Math.min(3590000,expiresAt*1000-Date.now()));
-     this.updateHints();
-    }
-    else if(e.type==='session.updated'){
-     if(this.ready)return;
-     clearTimeout(timeout);this.timers.delete(timeout);this.ready=true;this.rejectConnect=undefined;this.options.onStatus('ready');resolve();
-     this.timer(()=>this.fail('expired'),this.sessionExpiry);
-    }else if(e.type==='error')this.fail(/capacity|max_streams|overload/i.test(String(e.error?.code)+' '+String(e.error?.message))?'capacity':/expir/i.test(String(e.error?.code))?'expired':'unavailable');
-    else if(typeof e.item_id==='string'&&e.item_id.length<=128){
-     if(e.type==='conversation.item.input_audio_transcription.failed'){this.fail('unavailable');return;}
-     const final=e.type==='conversation.item.input_audio_transcription.completed';
-     if(!final&&e.type!=='conversation.item.input_audio_transcription.delta')return;
-     const transcript=typeof e.transcript==='string'?e.transcript:undefined;
-     const delta=typeof e.delta==='string'?e.delta:'';
-     const text=final?transcript??this.text.get(e.item_id)??'':(this.text.get(e.item_id)??'')+delta;
-     if(text.length>8192||(!this.text.has(e.item_id)&&this.text.size>=8)){this.fail('overloaded');return;}
-     if(final)this.text.delete(e.item_id);else this.text.set(e.item_id,text);
-     this.options.onTranscript({id:e.item_id,text,final});
-     if(final)this.settle();
-    }
-   });
+   const timeoutMs=this.options.timeoutMs??5000;
+   const timeout=this.timer(()=>this.fail('unavailable'),timeoutMs);
+   const open=(reused?:Socket)=>{
+    const ws=this.socket=new WebSocket(address,{headers:{Authorization:`Bearer ${server.key()}`},maxPayload:65536,handshakeTimeout:timeoutMs,...(reused&&{createConnection:()=>reused})});
+    ws.on('open',()=>{this.openedAt=performance.now();});
+    ws.on('error',()=>{
+     if(this.closed||this.socket!==ws)return;
+     if(!reused||this.openedAt!==undefined){this.fail('unavailable');return;}
+     try{open();}catch{this.fail('unavailable');}
+    });
+    ws.on('unexpected-response',(_,response)=>{response.resume();console.error('Caption gateway refused a session: HTTP '+response.statusCode);this.fail(response.statusCode===429?'capacity':'unavailable');});
+    ws.on('close',(code)=>{if(!this.closed&&this.socket===ws)this.fail(code===1013?'capacity':code===1000?'expired':'unavailable');});
+    ws.on('message',raw=>{
+     if(this.closed)return;
+     let e:RealtimeEvent|undefined;try{e=parseRealtimeEvent(raw);}catch{this.fail('unavailable');return;}
+     if(!e){this.fail('unavailable');return;}
+     if(e.type==='session.created'){
+      const expiresAt=e.session?.expires_at;
+      if(typeof expiresAt==='number'&&Number.isFinite(expiresAt))this.sessionExpiry=Math.max(1,Math.min(3590000,expiresAt*1000-Date.now()));
+      this.updateHints();
+     }
+     else if(e.type==='session.updated'){
+      if(this.ready)return;
+      clearTimeout(timeout);this.timers.delete(timeout);this.ready=true;this.rejectConnect=undefined;this.options.onStatus('ready');resolve();
+      this.timer(()=>this.fail('expired'),this.sessionExpiry);
+     }else if(e.type==='error')this.fail(/capacity|max_streams|overload/i.test(String(e.error?.code)+' '+String(e.error?.message))?'capacity':/expir/i.test(String(e.error?.code))?'expired':'unavailable');
+     else if(typeof e.item_id==='string'&&e.item_id.length<=128){
+      if(e.type==='conversation.item.input_audio_transcription.failed'){this.fail('unavailable');return;}
+      const final=e.type==='conversation.item.input_audio_transcription.completed';
+      if(!final&&e.type!=='conversation.item.input_audio_transcription.delta')return;
+      const transcript=typeof e.transcript==='string'?e.transcript:undefined;
+      const delta=typeof e.delta==='string'?e.delta:'';
+      const text=final?transcript??this.text.get(e.item_id)??'':(this.text.get(e.item_id)??'')+delta;
+      if(text.length>8192||(!this.text.has(e.item_id)&&this.text.size>=8)){this.fail('overloaded');return;}
+      if(final)this.text.delete(e.item_id);else this.text.set(e.item_id,text);
+      this.options.onTranscript({id:e.item_id,text,final});
+      if(final)this.settle();
+     }
+    });
+   };
+   open(this.options.warm?.take());
   });
  }
  private settle(){

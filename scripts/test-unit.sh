@@ -13,10 +13,12 @@ exec tsx --test --test-reporter=tap \
   tests/authority-supervisor.test.ts \
   tests/caption-config.test.ts \
   tests/caption-connection.test.ts \
+  tests/caption-phrases.test.ts \
   tests/caption-processor.test.ts \
   tests/caption-room.test.ts \
   tests/caption-speech-limit.test.ts \
   tests/caption-vad.test.ts \
+  tests/caption-warm-socket.test.ts \
   tests/connection-diagnostics.test.ts \
   tests/control-health.test.ts \
   tests/datum-agent.test.ts \
@@ -38,6 +40,7 @@ exec tsx --test --test-reporter=tap \
   tests/metering-retirement.test.ts \
   tests/metering-spool.test.ts \
   tests/pilot-usage-readback.test.ts \
+  tests/opus.test.ts \
   tests/playback.test.ts \
   tests/port-plan.test.ts \
   tests/problem-report.test.ts \
@@ -65,6 +68,7 @@ exec tsx --test --test-reporter=tap \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \
   tests/transcription-capture.test.ts \
+  tests/transcription-captioned.test.ts \
   tests/transport-lifecycle.test.ts \
   tests/turn.test.ts \
   tests/uplink-probe.test.ts \

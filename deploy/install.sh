@@ -248,6 +248,7 @@ prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
   share_secret "$STT_API_KEY_FILE"
   as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
+  has control || return 0
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
 }

@@ -61,6 +61,11 @@
       "github-actions": false,
       "vue": false
     },
+    "packages/live-speech": {
+      "entry": [
+        "src/detect.ts"
+      ]
+    },
     "packages/server": {
       "entry": [
         "src/index.ts",

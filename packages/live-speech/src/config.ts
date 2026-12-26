@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs';
-export type CaptionServer={url:string;model:string;language?:string;key:()=>string};
+export type CaptionServer={url:string;model:string;language?:string;phrases?:boolean;key:()=>string};
 export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|undefined{
  const {STT_URL:address,STT_API_KEY_FILE:keyFile}=env;
  if(!address&&!keyFile)return undefined;
@@ -12,10 +12,18 @@ export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|u
   return value;
  };
  key();
+ const mode=env.FLOCK_CAPTION_MODE?.trim()||'live';
+ if(mode!=='live'&&mode!=='phrases')throw Error('FLOCK_CAPTION_MODE must be live or phrases');
+ const phrases=mode==='phrases';
+ const language=env.STT_LANGUAGE?.trim()||undefined;
  const path=url.pathname.replace(/\/+$/,'');
  return {
-  url:url.origin+(path||'/v1'),key,
-  model:env.STT_MODEL?.trim()||'morph/transcribe-live',
-  language:env.STT_LANGUAGE?.trim()||undefined,
+  url:url.origin+(path||'/v1'),key,phrases,
+  model:phrases?env.STT_BATCH_MODEL?.trim()||'morph/transcribe':env.STT_MODEL?.trim()||'morph/transcribe-live',
+  language:phrases?language?.split('-')[0].toLowerCase():language,
  };
+}
+export function draftInterval(env:NodeJS.ProcessEnv=process.env):number{
+ const value=Number(env.FLOCK_CAPTION_DRAFT_MS?.trim()||1500);
+ return Number.isFinite(value)&&value>=0?value:1500;
 }

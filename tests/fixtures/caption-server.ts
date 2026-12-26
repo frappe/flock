@@ -4,16 +4,23 @@ import {decodeRawData} from '../../packages/server/src/ws-data.js';
 
 export async function captionStandIn(port=0){
  const audio={samples:0,commits:0,connections:0};
+ const uploads:{seconds:number;body:string}[]=[],answers:({status?:number;text?:string;wait?:number})[]=[];
  const hints:unknown[]=[];
  let mode:'ready'|'capacity'|'disconnect'|'slow'='ready';
  let counter=0;
  const server=createServer((request,response)=>{
   if(request.url==='/v1/audio/transcriptions'&&request.headers.authorization==='Bearer local-caption-fixture'){
-   request.resume().on('end',()=>response.end(JSON.stringify({text:'The morning train leaves at seven.'})));return;
+   const parts:Buffer[]=[];
+   request.on('data',(part:Buffer)=>parts.push(part)).on('end',()=>{
+    const body=Buffer.concat(parts),{status=200,text='The morning train leaves at seven.',wait=0}=answers.shift()??{};
+    uploads.push({seconds:body.readUInt32LE(body.indexOf('data',body.indexOf('WAVEfmt '))+4)/48000,body:body.toString('latin1')});
+    setTimeout(()=>response.writeHead(status).end(JSON.stringify({text})),wait);
+   });
+   return;
   }
   const known=request.url==='/v1/models'&&request.headers.authorization==='Bearer local-caption-fixture';
   if(!known||mode==='disconnect'){response.writeHead(known?503:404).end();return;}
-  response.end(JSON.stringify({data:[{id:'morph/transcribe-live'}]}));
+  response.end(JSON.stringify({data:[{id:'morph/transcribe-live'},{id:'morph/transcribe'}]}));
  });
  const sockets=new WebSocketServer({noServer:true});
  server.on('upgrade',(request,socket,head)=>{
@@ -59,7 +66,7 @@ export async function captionStandIn(port=0){
  await new Promise<void>(resolve=>server.listen(port,'127.0.0.1',resolve));
  return {
   url:'http://127.0.0.1:'+(server.address() as {port:number}).port,
-  audio,hints,active:()=>sockets.clients.size,
+  audio,hints,uploads,answers,active:()=>sockets.clients.size,
   mode(value:typeof mode){
    mode=value;
    if(value==='disconnect')for(const socket of sockets.clients)socket.terminate();

@@ -105,6 +105,30 @@ def test_opus_segments_are_stored_compressed_and_served_as_the_pcm_the_worker_ve
         tx.dispatch('source', {**claim, 'source': segment['source']})
 
 
+def test_captioned_sources_are_not_sent_to_the_worker_again(session, monkeypatch):
+    now = 100_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    capture = {**session, 'title': 'Weekly meeting', 'names': ['Ada']}
+    tx.dispatch('start', capture)
+    captioned, unread = uuid4().hex, uuid4().hex
+    for start, source in enumerate((captioned, unread)):
+        tx.dispatch('append', {**capture, 'source': source, 'start_ms': start * 200,
+                               'speaker_id': 'ada', 'speaker_name': 'Ada', 'pcm': 'ff00' * 2400})
+    tx.dispatch('captioned', {**capture, 'source': captioned, 'text': 'Hello.'})
+    tx.dispatch('captioned', {**capture, 'source': captioned, 'text': 'Changed.'})
+    tx.dispatch('captioned', {**capture, 'source': uuid4().hex, 'text': 'Nobody.'})
+    with pytest.raises(ControlError, match='not_found'):
+        tx.dispatch('captioned', {**capture, 'gateway': uuid4().hex, 'source': unread, 'text': 'Forged.'})
+    tx.dispatch('stop', {**capture, 'reason': 'host_stop'})
+    tx.dispatch('captioned', {**capture, 'source': unread, 'text': 'Late.'})
+    claim = tx.dispatch('claim', {'pool': tx.POOL})
+    assert {s['source_id']: s['complete'] for s in claim['work']['sources']} == {captioned: True, unread: False}
+    tx.dispatch('checkpoint', {**claim, 'source': unread, 'text': 'Bye.', 'transcribed': True})
+    assert tx.dispatch('finish', claim)['state'] == 'complete'
+    segments = tx.application('artifact', session['project'], {'capture': capture['run']})['segments']
+    assert [s['text'] for s in segments] == ['Hello.', 'Bye.']
+
+
 def test_fair_claim_checkpoint_retry_and_retention(session, monkeypatch):
     from flock_control.authority import sessions
     from flock_control.authority.operations import insert

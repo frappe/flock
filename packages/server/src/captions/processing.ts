@@ -265,6 +265,7 @@ class LiveSpeechRun {
     if(!stream.received||!stream.ready||!line||typeof line.id!=='string'||line.id.length>200||
        typeof line.text!=='string'||line.text.length>8192||typeof line.final!=='boolean')return;
     track.events.text({id:channel.attempt+':'+line.id,text:line.text,final:line.final});
+    if(line.final&&event.spoken)track.events.spoken?.({from:now-event.spoken.startedMsAgo,to:now-event.spoken.endedMsAgo,ended:event.spoken.paused,text:line.text});
     break;
    }
    default:this.detach(channel);

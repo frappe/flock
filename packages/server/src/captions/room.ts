@@ -1,4 +1,5 @@
 import {AuthError} from '../auth.js';
+import type {SpokenPhrase} from '../transcription/captioned.js';
 import type {CaptionStatus,CaptionText} from '@flock/processing-protocol';
 
 type Speaker={connection:string;subject:string;displayName:string};
@@ -7,7 +8,7 @@ export type CaptionEvent=
  | {type:'subscription';enabled:boolean}
  | {type:'status';producerId:string;status:CaptionStatus}
  | {type:'text';caption:CaptionText&Speaker&{producerId:string}};
-export type CaptionEvents={text:(value:CaptionText)=>void;status:(value:CaptionStatus)=>void};
+export type CaptionEvents={spoken?:(phrase:SpokenPhrase)=>void;text:(value:CaptionText)=>void;status:(value:CaptionStatus)=>void};
 type Subscription={stop:()=>void;status:CaptionStatus};
 type Options<S>={
  encrypted?:boolean;
@@ -46,6 +47,11 @@ export function selectCaptionSources<T extends {producerId:string}>(
   for(const item of all)take(item);
  }
  return selected;
+}
+
+export function withMutedSources<T>(speaking:readonly T[],known:readonly T[],mutedAt:(source:T)=>number,limit:number):T[]{
+ const muted=known.filter(source=>!speaking.includes(source)).sort((a,b)=>mutedAt(b)-mutedAt(a));
+ return [...speaking,...muted.slice(0,Math.max(0,limit-1-speaking.length))];
 }
 
 export class CaptionRoom<S extends CaptionSource> {

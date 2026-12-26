@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {CaptionRoom,selectCaptionSources,type CaptionSource,type CaptionEvents} from '../packages/server/src/captions/room.js';
+import {CaptionRoom,selectCaptionSources,withMutedSources,type CaptionSource,type CaptionEvents} from '../packages/server/src/captions/room.js';
 
 test('captions start once per speaker, follow current authority, and stop on unpublish, last off and room end',()=>{
  const messages=new Map<string,unknown[]>();
@@ -75,4 +75,13 @@ test('selectCaptionSources returns all when within limit and prioritizes active,
   ids(selectCaptionSources(items,[],new Map(),3)),
   ['a','b','c'],
  );
+});
+
+test('muted speakers keep their captions in the spare places, latest first, and leave one place open',()=>{
+ const muted=new Map([['c',1],['d',3],['e',2]]);
+ const pick=(limit:number)=>withMutedSources(['a','b'],['a','b','c','d','e'],id=>muted.get(id)??0,limit);
+ assert.deepEqual(pick(8),['a','b','d','e','c']);
+ assert.deepEqual(pick(4),['a','b','d']);
+ assert.deepEqual(pick(3),['a','b']);
+ assert.deepEqual(pick(2),['a','b']);
 });

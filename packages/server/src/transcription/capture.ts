@@ -1,5 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {AuthError} from '../auth.js';
+import {isSilence,oggOpus,opusMs,silence} from './opus.js';
+import {decodeOpus} from './pcm.js';
+import {CaptionedSources} from './captioned.js';
 
 export type CaptureOutputs={video:boolean;transcription:boolean};
 export type CaptureRecordingOptions={recording_url:string;connection:string;generation:string};
@@ -26,6 +29,7 @@ type CaptureBody={
  end_ms?:number;
  binding?:CaptureBinding|'';
  source?:string;
+ text?:string;
  speaker_id?:string;
  speaker_name?:string;
  opus?:string;
@@ -38,7 +42,7 @@ type CaptureBody={
 type Track={
  id:string;
  speaker:()=>Speaker|undefined;
- tap:(frame:(pcm:Buffer,firstPacket?:number)=>void,lost:()=>void,signal:AbortSignal,
+ tap:(packet:(opus:Buffer,at:number)=>void,signal:AbortSignal,
   gap:(start:number,end:number)=>void)=>Promise<()=>void>;
 };
 type Options={
@@ -47,15 +51,16 @@ type Options={
  videoReady?:(run:string)=>Promise<boolean>;
  names:()=>string[];
  sources:()=>Iterable<Track>;
- encode?:(pcm:Buffer)=>Promise<Buffer>;
 };
 type OpenTrack={
+ id:string;
  abort:AbortController;
  speaker:Speaker;
- chunks:Buffer[];
+ packets:Buffer[];
  bytes:number;
+ length:number;
+ start:number;
  observed?:number;
- started?:boolean;
  next:number;
  tail:Promise<void>;
  pending:number;
@@ -77,12 +82,15 @@ type Active={
  opus?:boolean;
 };
 
-const SEGMENT_BYTES=10*48_000;
+const SOURCE_MS=10_000;
+const SOURCE_BYTES=600_000;
+const PAUSE_MS=2000;
 const CAP_MS=14_400_000;
 
 export class TranscriptionCapture {
  private active?:Active;
  state?:CaptureState;
+ readonly captioned=new CaptionedSources();
 
  constructor(private options:Options){}
 
@@ -110,7 +118,7 @@ export class TranscriptionCapture {
    }
    const {audio,...state}=started;
    run.state=state;
-   run.opus=audio==='opus'&&!!this.options.encode;
+   run.opus=audio==='opus';
   }catch(error){
    if(this.active===run)this.active=undefined;
    void this.call(run,'stop',{reason:'source_interrupted'}).catch(()=>{});
@@ -138,6 +146,7 @@ export class TranscriptionCapture {
    }
   }
   run.started=performance.now()-Math.max(0,Date.now()-run.state.started_ms);
+  this.captioned.begin();
   this.publish(run.state);
   run.heartbeat=setInterval(()=>this.tick(run),1000).unref();
   run.cap=setTimeout(()=>void this.stop('capture_cap'),Math.max(0,run.state.max_ms-(Date.now()-run.state.started_ms))).unref();
@@ -158,7 +167,8 @@ export class TranscriptionCapture {
   run.stopped=performance.now();
   run.closing=(async()=>{
    for(const id of run.tracks.keys())this.detach(run,id);
-   await Promise.allSettled(run.flushes);
+   while(run.flushes.size)await Promise.allSettled(run.flushes);
+   this.captioned.end();
    clearInterval(run.heartbeat);
    try{
     const state=await this.call(run,'stop',{reason:run.lost?'source_interrupted':reason});
@@ -190,7 +200,7 @@ export class TranscriptionCapture {
     }
     continue;
    }
-   const track:OpenTrack={abort:new AbortController(),speaker,chunks:[],bytes:0,next:this.offset(run),
+   const track:OpenTrack={id:source.id,abort:new AbortController(),speaker,packets:[],bytes:0,length:0,start:0,next:this.offset(run),
     tail:Promise.resolve(),pending:0,failed:false};
    run.tracks.set(source.id,track);
    const lost=()=>{
@@ -200,17 +210,9 @@ export class TranscriptionCapture {
     this.flush(run,track);
     this.enqueue(run,track,()=>this.gap(run,Math.min(track.next,at),at+100));
    };
-   void source.tap((pcm,firstPacket)=>{
-    if(!track.started){
-     track.started=true;
-     if(firstPacket!==undefined)track.next=Math.min(CAP_MS,Math.max(0,Math.floor(firstPacket-run.started)));
-    }
-    if(this.active!==run||run.closing||track.failed||!source.speaker())return;
-    track.observed??=Date.now();
-    track.chunks.push(pcm);
-    track.bytes+=pcm.length;
-    if(track.bytes>=SEGMENT_BYTES)this.flush(run,track);
-   },lost,track.abort.signal,(start,end)=>{
+   void source.tap((opus,at)=>{
+    if(this.active===run&&!run.closing&&!track.failed&&source.speaker())this.add(run,track,opus,at-run.started);
+   },track.abort.signal,(start,end)=>{
     if(track.failed||track.pending>=2||track.abort.signal.aborted)return;
     this.enqueue(run,track,()=>this.gap(run,Math.max(0,Math.floor(start-run.started)),Math.ceil(end-run.started)));
    }).then(close=>{
@@ -223,6 +225,7 @@ export class TranscriptionCapture {
 
  private tick(run:Active){
   this.reconcile();
+  this.captioned.tick();
   if(run.touching)return;
   run.touching=true;
   void this.call(run,'touch',{names:run.outputs?.transcription===false?[]:this.options.names()}).then(state=>{
@@ -270,16 +273,34 @@ export class TranscriptionCapture {
    run.lost=true;
    queueMicrotask(()=>void this.stop('source_interrupted'));
   }).finally(()=>{track.pending--;});
-  run.flushes.add(task);
-  void task.then(()=>run.flushes.delete(task));
+  this.settle(run,task);
  }
 
- private async audio(run:Active,pcm:Buffer):Promise<{opus:string;samples:number}|{pcm:string}>{
-  if(run.opus){
-   try{return {opus:(await this.options.encode!(pcm)).toString('hex'),samples:pcm.length/2};}
-   catch{}
+ private add(run:Active,track:OpenTrack,opus:Buffer,at:number){
+  const silent=!opusMs(opus)||isSilence(opus),last=track.packets.at(-1);
+  if(last){
+   const missing=at-track.start-track.length;
+   if(missing>PAUSE_MS)this.flush(run,track);
+   else if(!silent)for(const packet of silence(last,missing))this.push(track,packet);
   }
-  return {pcm:pcm.toString('hex')};
+  if(silent)return;
+  if(!track.packets.length){
+   track.start=Math.max(track.next,Math.floor(at));
+   track.observed=Date.now();
+  }
+  this.push(track,opus);
+  if(track.length>=SOURCE_MS||track.bytes>=SOURCE_BYTES)this.flush(run,track);
+ }
+
+ private push(track:OpenTrack,packet:Buffer){
+  track.packets.push(packet);
+  track.bytes+=packet.length;
+  track.length+=opusMs(packet);
+ }
+
+ private async audio(run:Active,packets:readonly Buffer[],ms:number):Promise<{opus:string;samples:number}|{pcm:string}>{
+  if(run.opus)return {opus:oggOpus(packets).toString('hex'),samples:ms*24};
+  return {pcm:(await decodeOpus(packets)).subarray(0,ms*48).toString('hex')};
  }
 
  private async interruptAudio(run:Active){
@@ -296,34 +317,50 @@ export class TranscriptionCapture {
  }
 
  private flush(run:Active,track:OpenTrack){
-  if(!track.bytes)return;
-  const start=track.next;
-  const length=Math.min(track.bytes,Math.max(0,CAP_MS-start)*48);
-  const pcm=Buffer.concat(track.chunks,track.bytes).subarray(0,length);
-  track.next+=pcm.length/48;
-  track.chunks=[];
-  track.bytes=0;
-  if(!length)return;
+  const {packets,start,observed}=track;
+  if(!packets.length)return;
+  const ms=Math.min(Math.floor(track.length),CAP_MS-start);
+  track.next=start+Math.max(0,ms);
+  track.packets=[];
+  track.bytes=track.length=0;
+  if(ms<=0)return;
   if(track.pending>=2){
    track.failed=true;
    this.enqueue(run,track,()=>this.gap(run,start,track.next));
    return;
   }
-  const observed=track.observed;
-  track.observed=undefined;
   const binding=track.speaker.connection&&{connection:track.speaker.connection,generation:track.speaker.generation,observed};
-  const segment={binding,source:randomUUID().replaceAll('-',''),start_ms:start,
+  const source={binding,source:randomUUID().replaceAll('-',''),start_ms:start,
    speaker_id:track.speaker.subject,speaker_name:track.speaker.displayName};
   this.enqueue(run,track,async()=>{
-   const payload={...segment,...await this.audio(run,pcm)};
+   const payload={...source,...await this.audio(run,packets,ms)};
    let state:CaptureState;
-   try{state=await this.call(run,'append',payload);}
-   catch{state=await this.call(run,'append',payload);}
+   try{state=await this.append(run,payload);}
+   catch(error){
+    if(!(error instanceof AuthError)||error.code!=='invalid_capture_request')throw error;
+    await this.gap(run,start,start+ms);
+    return;
+   }
+   if(state.state==='capturing'&&!state.transcription_interrupted)this.captioned.source(track.id,{start:run.started+start,end:run.started+start+ms,
+    fill:text=>this.settle(run,this.call(run,'captioned',{source:source.source,text}).then(()=>{},()=>{}))});
    if(state.transcription_interrupted)await this.interruptAudio(run);
    if(state.state==='stopped'&&this.active===run&&!run.closing){
     this.publish(state);
     queueMicrotask(()=>void this.stop('source_interrupted'));
    }
   });
+ }
+
+ private settle(run:Active,task:Promise<void>){
+  run.flushes.add(task);
+  void task.then(()=>run.flushes.delete(task));
+ }
+
+ private async append(run:Active,payload:CaptureBody){
+  try{return await this.call(run,'append',payload);}
+  catch(error){
+   if(error instanceof AuthError&&error.code==='invalid_capture_request')throw error;
+   return await this.call(run,'append',payload);
+  }
  }
 }

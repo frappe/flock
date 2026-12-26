@@ -10,7 +10,7 @@ export const bunSpecs = {
   'packages/server-sdk': {entries: ['packages/server-sdk/src/index.ts'], target: 'node'},
   'workers/recording': {checkOnly: true},
   'packages/live-speech': {
-    entries: ['packages/live-speech/src/index.ts', 'packages/live-speech/src/audio-tap.ts'],
+    entries: ['index', 'audio-tap', 'detect', 'opus-pcm'].map(name => `packages/live-speech/src/${name}.ts`),
     rootDir: 'packages/live-speech/src',
     target: 'node',
   },

@@ -85,11 +85,11 @@ if [[ "${1:-}" == run ]]; then
     captions)
       export FLOCK_PROCESSING_POOL=captions FLOCK_PROCESSING_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/captions
       [[ "$ROLE" != media ]] || export FLOCK_PROCESSING_KEY_FILE=$ETC/node-secret
-      export STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FFMPEG_PATH=${FFMPEG_PATH:-$PWD/.dev/captions/bin/ffmpeg}
+      export STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key}
       exec node packages/live-speech/dist/index.js
       ;;
     transcription)
-      export FLOCK_TRANSCRIPTION_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/transcription STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key}
+      export FLOCK_TRANSCRIPTION_KEY_FILE=$FLOCK_DATA_DIR/processing-workers/transcription STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key} FLOCK_NODE=$PREFIX/vendor/node/bin/node
       exec "$STATE/control/env/bin/python" workers/transcription/worker.py
       ;;
     recording)

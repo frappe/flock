@@ -3,7 +3,7 @@ import {test,expect,type Browser,type Page} from '@playwright/test';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {networkInterfaces,tmpdir} from 'node:os';
 import {start} from '../../packages/server/src/index.js';
@@ -17,7 +17,7 @@ test.describe.configure({mode:'parallel'});
 const wav=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const tick=()=>new Promise(r=>setTimeout(r,100));
 
-async function fixture(browser:Browser){
+async function fixture(browser:Browser,mode='live',draftMs=''){
  const standIn=await captionStandIn();
  const directory=mkdtempSync(resolve(tmpdir(),'caption-fixture-'));
  const env={...process.env};
@@ -27,14 +27,12 @@ async function fixture(browser:Browser){
  const workerKey=resolve(workerKeys,pool);
  mkdirSync(workerKeys,{recursive:true,mode:0o700});
  writeFileSync(workerKey,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'});
- const decoder=resolve('.dev/captions/bin/ffmpeg');
  let worker:ChildProcess|undefined;
  async function startWorker(){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
-    FFMPEG_PATH:existsSync(decoder)?decoder:process.env.FFMPEG_PATH,
     FLOCK_PROCESSING_KEY_FILE:workerKey,
-    FLOCK_STT_RETRY_MS:'400'},
+    FLOCK_CAPTION_MODE:mode,FLOCK_CAPTION_DRAFT_MS:draftMs,FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],
   });
   const stdout=child.stdout!;
@@ -185,6 +183,79 @@ test('caption subscribers receive attributed partials and finals and one process
   await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000,intervals:[50]}).toBe(f.standIn.audio.samples);
   expect(f.standIn.audio.samples).toBeGreaterThan(0);
   expect((await f.usage()).watermarks.filter(r=>r.leg_type==='caption')).toHaveLength(2);
+ }finally{await f.close();}
+});
+
+test('phrase captions without drafts arrive as finals without a realtime session',async({browser})=>{
+ const f=await fixture(browser,'phrases','0');
+ try{
+  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  await play(b);
+  await expect.poll(async()=>(await state(a)).items.length,{timeout:20000,intervals:[50]}).toBeGreaterThan(0);
+  const texts=(await events(a)).flatMap(e=>e.type==='text'?[e.caption]:[]);
+  expect(texts[0]).toMatchObject({subject:'Bilal',final:true,text:'The morning train leaves at seven.'});
+  expect(texts.every(row=>row.final)).toBe(true);
+  expect(f.standIn.audio.connections).toBe(0);
+  await toggle(a,false);
+  await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000,intervals:[50]})
+   .toBe(Math.round(f.standIn.uploads.reduce((sum,{seconds})=>sum+seconds*24000,0)));
+ }finally{await f.close();}
+});
+
+test('a captioned phrase fills the transcript of the audio it came from',async({browser})=>{
+ const f=await fixture(browser,'phrases');
+ try{
+  const calls:{action:string;body:any;state?:string}[]=[],call=f.store.call.bind(f.store);
+  f.store.call=async(action:string,body:any)=>{
+   const result:any=await call(action,body);
+   if(action.startsWith('transcription-'))calls.push({action,body,state:result?.state});
+   return result;
+  };
+  const a=await f.join('Ada','host',['publish_audio','subscribe','use_captions','capture_transcription']),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  await a.evaluate(()=>(window as any).finch.toggleTranscription(true));
+  await play(b);
+  const filled=()=>calls.find(({action})=>action==='transcription-captioned');
+  const finals=async()=>(await events(a)).flatMap(e=>e.type==='text'?[e.caption.final]:[]);
+  await expect.poll(finals,{timeout:15000,intervals:[50]}).toContain(true);
+  expect((await finals())[0]).toBe(false);
+  await b.waitForTimeout(2500);
+  await play(b);
+  await expect.poll(()=>filled()?.body.text,{timeout:20000,intervals:[50]}).toBe('The morning train leaves at seven.');
+  const stored=calls.find(({action,body})=>action==='transcription-append'&&body.source===filled()!.body.source)!;
+  expect(stored.body.speaker_name).toBe('Bilal Example');
+  expect(filled()!.state).toBe('capturing');
+  await a.evaluate(()=>(window as any).finch.toggleTranscription(false));
+ }finally{await f.close();}
+});
+
+for(const mode of ['live','phrases'])test(`words around a mute are captioned without reconnecting in ${mode} mode`,async({browser})=>{
+ const f=await fixture(browser,mode);
+ try{
+  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  await play(b);
+  await b.waitForTimeout(1500);
+  await b.evaluate(()=>(window as any).finch.setMuted('mic',true));
+  await expect.poll(async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text),{timeout:4500,intervals:[50]})
+   .toEqual(['The morning train leaves at seven.']);
+  await b.waitForTimeout(6000);
+  expect(Object.values((await state(a)).sources)).toEqual(['ready']);
+  expect((await state(a)).items).toHaveLength(1);
+  expect(f.standIn.active()).toBe(0);
+  await b.evaluate(()=>(window as any).finch.setMuted('mic',false));
+  await play(b);
+  await expect.poll(async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text),{timeout:7000,intervals:[50]})
+   .toEqual(['The morning train leaves at seven.','The morning train leaves at seven.']);
+  expect((await events(a)).filter(e=>e.type==='status').map(e=>e.status).filter(status=>status!=='connecting')).toEqual(['ready']);
+  expect((await events(a)).findLast(e=>e.type==='status')).toMatchObject({status:'ready'});
  }finally{await f.close();}
 });
 

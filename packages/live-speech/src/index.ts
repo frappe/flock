@@ -6,9 +6,10 @@ import {
  MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,controlUrl,privateUrl,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
-import {captionConfig,type CaptionServer} from './config.js';
+import {captionConfig} from './config.js';
 import {CaptionHealth} from './health.js';
-import {LiveSpeechStream,retryBase} from './stream.js';
+import {LiveSpeechStream,retryBase,type Speech} from './stream.js';
+import {WarmSocket} from './warm-socket.js';
 
 type Control={
  claim:()=>Promise<Claim|null>;
@@ -41,7 +42,7 @@ function options(){
  return {control,capacity,server};
 }
 
-async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;health:CaptionHealth},until:number,
+async function handle(claim:Claim,control:Control,speech:Omit<Speech,'billed'>,until:number,
                       signal:AbortSignal,reserve:()=>boolean,release:()=>void){
  const url=privateUrl(claim.url,'wss:','ws:');
  if(url.pathname!==TRACK_PATH||claim.kind!=='live_speech'||signal.aborted||performance.now()>=until)return;
@@ -52,7 +53,7 @@ async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;h
  const tracks=new Map<number,LiveSpeechStream>();
  const cleanup=new Set<Promise<void>>();
  const usage={connections:0,seconds:0};
- const disconnected=(connectedMs:number)=>{usage.connections++;usage.seconds+=Math.ceil(connectedMs/1000);};
+ const billed=(seconds:number)=>{usage.connections++;usage.seconds+=seconds;};
  const stop=()=>ws.terminate();
  let timer:NodeJS.Timeout|undefined,renew:NodeJS.Timeout|undefined;
  const fence=()=>{
@@ -102,7 +103,7 @@ async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;h
   const track=tracks.get(message.stream);
   if(message.type==='track'){
    if(track||!reserve()){send({type:'status',stream:message.stream,status:'capacity'});stop();return;}
-   const stream=new LiveSpeechStream(message.stream,message.payloadType,message.hints,{...speech,disconnected},send,live);
+   const stream=new LiveSpeechStream(message.stream,message.payloadType,message.hints,{...speech,billed},send,live);
    tracks.set(message.stream,stream);
    stream.failed.addEventListener('abort',stop,{once:true});
   }else if(message.type==='close')remove(message.stream);
@@ -115,12 +116,12 @@ async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;h
  signal.removeEventListener('abort',stop);
  for(const id of tracks.keys())remove(id);
  await Promise.all(cleanup);
- if(usage.connections)console.log(JSON.stringify({captionUsage:{run:claim.run,...usage}}));
+ if(usage.connections)console.log(JSON.stringify({captionUsage:{run:claim.run,connections:usage.connections,seconds:Math.round(usage.seconds)}}));
 }
 
 async function main(){
  const {control,capacity,server}=options();
- const speech={server,health:new CaptionHealth(server,{retryMs:retryBase})};
+ const speech={server,health:new CaptionHealth(server,{retryMs:retryBase}),warm:new WarmSocket(server.url)};
  const lifetime=new AbortController();
  for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>lifetime.abort());
  const running=new Set<Promise<void>>();

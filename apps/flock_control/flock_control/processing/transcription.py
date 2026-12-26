@@ -27,7 +27,7 @@ CAPTURE_BYTES = CAP_MS // 1000 * 5 * OPUS_BYTES_PER_SECOND * 11 // 10
 RATE = 24000
 MODEL = {'identifier': 'morph/transcribe', 'configuration': {'vocabulary_version': 'frappe-v1'}}
 WORKER_ACTIONS = {'claim', 'heartbeat', 'source', 'checkpoint', 'finish'}
-GATEWAY_ACTIONS = {'metrics', 'start', 'touch', 'append', 'gap', 'audio-interrupted', 'stop', 'maintain', 'usage', 'usage-ack'}
+GATEWAY_ACTIONS = {'metrics', 'start', 'touch', 'append', 'captioned', 'gap', 'audio-interrupted', 'stop', 'maintain', 'usage', 'usage-ack'}
 
 
 def _row(query, values):
@@ -264,6 +264,14 @@ def _append(row, body, now, since_stop_ms):
     return _snap(row)
 
 
+def _captioned(row, body):
+    """Keep the text live captions already paid for, so the batch job skips this source."""
+    source, text = _key(body, 'source'), _text(body.get('text'), 8000)
+    frappe.db._cursor.execute('''update jb_capture_source set transcript=%s
+        where capture=%s and id=%s and transcript is null''', (text, row.id, source))
+    return _snap(row)
+
+
 def _segment(body):
     """(decoded PCM, stored bytes, codec) of one appended segment."""
     if 'opus' not in body:
@@ -304,6 +312,8 @@ def _gateway(action, body, now, arrived):
         return _stop(row, now, reason, since)
     if action == 'append':
         return _append(row, body, now, since)
+    if action == 'captioned':
+        return _captioned(row, body)
     if action == 'audio-interrupted':
         if not row.video or not row.transcribe:
             raise ControlError('capture_output_disabled')
