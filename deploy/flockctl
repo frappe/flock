@@ -24,9 +24,14 @@ Usage: flockctl <command>
   node secret <name>           give a media node its own secret, replacing any earlier one
   node drain|activate|retire <name>
                                stop or resume giving a media node new sessions
+  tern list                    show the Tern Nodes that have a secret
+  tern secret <name>           give a Tern Node its own secret for the Datum agent, replacing any earlier one
+  tern retire <name>           stop that secret and tell Beacon that the Tern Node is gone
   migrate                      apply control database migrations
   retention                    prune expired metering data per retention policy
   telemetry                    send Control's metrics and errors to Datum
+  datum-agent [remove]         install Datum's agent on this host or renew its token, or stop it
+  beacon-token                 make the token that Beacon lists this Flock's machines with, replacing any earlier one
   backup                       write an encrypted database and state backup
   binlog-archive [--flush]     encrypt and archive closed MariaDB binary logs
   restore <file> [--binlog-dir DIR]
@@ -38,7 +43,7 @@ Usage: flockctl <command>
   rollback                     switch back to the previous release
   logs [service]               follow logs (gateway, captions, transcription, recording, control, turn, turn-health, mariadb, redis)
 
-On a host with one role, project, node, database and backup commands work only on Control.
+On a host with one role, project, node, tern, beacon-token, database and backup commands work only on Control.
 EOF
   exit 2
 }
@@ -146,24 +151,33 @@ provision() {
     "$STATE/control/env/bin/python" -m flock_control.provisioning "$@") || { echo "flockctl: $out" >&2; exit 1; }
   printf '%s\n' "$out"
 }
-control_healthy() {
+call_control() {
   local secret=$STATE/data/fleet-secret url=http://127.0.0.1:8020 body='{}'
   [[ "$ROLE" != media ]] || secret=$ETC/node-secret url=${CONTROL_URL:-} body="{\"node\":\"${FLOCK_NODE_ID:-}\"}"
-  [[ -r "$secret" ]] || return 1
+  [[ "$ROLE" != tern ]] || secret=$ETC/tern-secret url=${CONTROL_URL:-}
+  [[ -r "$secret" ]] || { [[ "$1" == health ]] || echo "flockctl: $secret is missing" >&2; return 1; }
   printf 'header = "Authorization: Bearer %s"\n' "$(cat "$secret")" |
-    curl -fsS --max-time 5 -K - -H 'X-Flock-Protocol: 1' --data "$body" --globoff "$url/internal/v1/health" >/dev/null 2>&1
+    curl -sS -K - -H 'X-Flock-Protocol: 1' --data "$body" --globoff "${@:2}" "$url/internal/v1/$1"
 }
+control_healthy() { call_control health --fail --max-time 5 >/dev/null 2>&1; }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
 relay_ready() { curl -sS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" 2>/dev/null | grep '"turnAvailable":true' >/dev/null; }
-turn_healthy() {
+turn_url() {
   local host=${PRIVATE_IP:-}
   [[ "$host" != *:* ]] || host="[$host]"
-  curl -fsS --max-time 5 --globoff "http://$host:${TURN_HEALTH_PORT:-3480}/turn-health?nonce=$(openssl rand -hex 16)" 2>/dev/null | grep -q '"ready"'
+  echo "http://$host:${TURN_HEALTH_PORT:-3480}"
+}
+turn_healthy() {
+  curl -fsS --max-time 5 --globoff "$(turn_url)/turn-health?nonce=$(openssl rand -hex 16)" 2>/dev/null | grep -q '"ready"'
 }
 host_healthy() {
   if [[ "$ROLE" == tern ]]; then turn_healthy; else control_healthy && gateway_healthy; fi
 }
 credential_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
+release_has_datum_agent() {
+  [[ -f "$1/deploy/systemd/flock-datum-agent.timer" ]] || return 1
+  [[ "$ROLE" != tern ]] || grep -q FLOCK_DATUM_AGENT "$1/deploy/tern.env.example"
+}
 release_has_role() {
   [[ "$ROLE" == all || -f "$1/deploy/$ROLE.env.example" ]] ||
     { echo "flockctl: that release cannot run only the $ROLE role; choose a newer one" >&2; exit 1; }
@@ -178,7 +192,7 @@ site_of() {
 }
 
 case "${1:-}" in
-  project|node|migrate|retention|telemetry|backup|binlog-archive|restore)
+  project|node|tern|migrate|retention|telemetry|beacon-token|backup|binlog-archive|restore)
     has control || { echo "flockctl: run '$1' on the Control host; this one runs $ROLE" >&2; exit 1; }
     ;;
 esac
@@ -197,6 +211,7 @@ case "${1:-}" in
       done
     fi
     [[ "${FLOCK_RECORDING:-0}" != 1 ]] || ! has control || printf '%-16s %s\n' flock-recording "$(systemctl is-active flock-recording 2>/dev/null || true)"
+    [[ "${FLOCK_DATUM_AGENT:-0}" != 1 ]] || printf '%-16s %s\n' datum-agent "$(systemctl is-active vector 2>/dev/null || true)"
     if [[ "$ROLE" == tern ]]; then
       if turn_healthy; then echo 'turn             healthy'; else echo 'turn             not answering'; fi
       exit 0
@@ -227,6 +242,18 @@ case "${1:-}" in
     esac
     frappe_cli
     ;;
+  tern)
+    case "${2:-}" in
+      list) cli_args=(execute flock_control.authority.tern_nodes.listing) ;;
+      secret|retire)
+        [[ "${3:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
+        declare -A tern_call=([secret]=issue_secret [retire]=retire)
+        cli_args=(execute "flock_control.authority.tern_nodes.${tern_call[$2]}" --kwargs "{\"node\":\"$3\"}")
+        ;;
+      *) usage ;;
+    esac
+    frappe_cli
+    ;;
   migrate)
     run_migrate
     ;;
@@ -238,6 +265,27 @@ case "${1:-}" in
     newest=${newest:-$(stat -c %Y "$BACKUP_KEY")}
     cli_args=(execute flock_control.telemetry.publish --kwargs "{\"backup_at\":$newest}")
     frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}"
+    ;;
+  beacon-token)
+    [[ -z "${2:-}" ]] || usage
+    cli_args=(execute flock_control.beacon.issue_token); frappe_cli
+    ;;
+  datum-agent)
+    [[ -z "${2:-}" || "$2" == remove ]] || usage
+    if [[ "${2:-}" == remove ]]; then
+      answer=""
+    elif has control; then
+      cli_args=(execute flock_control.telemetry.control_token)
+      answer=$(frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}") ||
+        { printf '%s\n' "$answer" >&2; exit 1; }
+    elif [[ "$ROLE" == tern ]]; then
+      answer=$(call_control tern-datum-token --max-time 30)
+      FLOCK_METRICS_URL=$(turn_url)/metrics
+      export FLOCK_METRICS_URL
+    else
+      answer=$(call_control datum-token --max-time 30)
+    fi
+    FLOCK_PREFIX=$PREFIX FLOCK_ETC=$ETC "$PREFIX/current/deploy/datum-agent.sh" ${2:+"$2"} <<<"$answer"
     ;;
   backup)
     require_backup_key
@@ -434,11 +482,19 @@ PY
     previous=$(readlink "$PREFIX/previous" 2>/dev/null) || { echo 'No previous release' >&2; exit 1; }
     [[ -f "$previous/.complete" ]] || { echo "$previous is not a complete release" >&2; exit 1; }
     release_has_role "$previous"
+    if [[ "$ROLE" == tern && "${FLOCK_DATUM_AGENT:-0}" == 1 ]] && ! release_has_datum_agent "$previous"; then
+      echo "The previous release cannot run the Datum agent on a Tern Node. Remove FLOCK_DATUM_AGENT from $ETC/flock.env, then roll back" >&2
+      exit 1
+    fi
     for kind in captions transcription; do
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     ! has control || [[ -f "$previous/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
+    if ! release_has_datum_agent "$previous"; then
+      "$0" datum-agent remove ||
+        echo 'Warning: the Datum agent did not stop; check systemctl status flock-datum-agent.timer vector' >&2
+    fi
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
   logs)

@@ -211,7 +211,7 @@ def test_the_api_keeps_its_failures_and_answers_when_central_does_not(services, 
     assert call_api('datum-token', dict(node='media-1')) == ('503', 'telemetry_unavailable')
 
 
-def test_a_node_gets_only_its_own_token(services, monkeypatch):
+def test_a_node_gets_only_its_own_token(services, monkeypatch, capsys):
     monkeypatch.setitem(os.environ, 'FLOCK_MEDIA_NODES', '1')
     node = node_access.authenticate(node_access.issue_secret('media-1')['secret'])
     with pytest.raises(ControlError, match='does not authorize'):
@@ -221,12 +221,20 @@ def test_a_node_gets_only_its_own_token(services, monkeypatch):
     assert (answer['url'], answer['token']) == (services.url, 'jwt-1')
     assert answer['expires_at'] > time.time() + 6 * 86400
     assert services.seen['token'][0][0].endswith('resource_id=flock%3Amedia-1')
+    api._INTERNAL_ROUTES['tern-datum-token'](dict(node='media-1'))
+    assert services.seen['token'][-1][0].endswith('resource_id=flock%3Atern%3Amedia-1')
+    assert telemetry.control_token()['url'] == services.url
+    assert services.seen['token'][-1][0].endswith('resource_id=flock%3Acontrol')
     for reserved in ('control', 'Control'):
         with pytest.raises(ControlError, match='invalid_request'):
             telemetry.node_token(dict(node=reserved))
     services.answers['token'] = 401
     with pytest.raises(ControlError, match='telemetry_unavailable'):
         telemetry.node_token(dict(node='media-3'))
+    frappe.cache.delete_value(telemetry._token_key(telemetry._settings(), telemetry.CONTROL))
+    capsys.readouterr()
+    assert telemetry.control_token() == {'code': 'telemetry_unavailable'}
+    assert capsys.readouterr().out == ''
 
 
 def test_pilot_keeps_the_token_out_of_its_processes(monkeypatch, tmp_path, services):

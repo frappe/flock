@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { createServer as createHttpServer } from 'node:http';
+import { createServer as createHttpServer, get as httpGet } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { setTimeout } from 'node:timers/promises';
 import { turnAuthority } from '../packages/server/src/turn.js';
@@ -83,7 +83,7 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
     writeFileSync(`${dir}/secret`,'remote-secret',{mode:0o600});
     const fields=readFileSync('/proc/self/stat','ascii').split(') ').at(-1)!.split(' ');
     const me={pid:process.pid,started:fields[19]};
-    const heartbeat=(generation:string,validMs=1000)=>{const boot=bootMs();writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot,deadline:boot+validMs,processes:[me,me,me]}));};
+    const heartbeat=(generation:string,validMs=1000)=>{const boot=bootMs();writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot,deadline:boot+validMs,processes:[me,me,me],sessions:5}));};
     const port=await freePort();
     const relay=spawn('python3',['scripts/turn-health-server.py','::1',String(port),`${dir}/secret`,`${dir}/health`],{stdio:'ignore'});
     servers.push({close:()=>relay.kill()});
@@ -100,7 +100,11 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
       assert.equal(turn.credentials({v:1,iss:'flock-local',aud:'flock-participant',project:'alpha',room:'room',subject:'alice',jti:'remote',connection:'c',session:'s',endpoint:'alice',actions:['join'],incarnation:1,exp:Math.floor(Date.now()/1000)+60}).iceServers.length,1);
     } finally { clearInterval(beat); }
     assert.ok(await until(()=>!turn.available(),2500),'a stalled scanner lapses within the remote heartbeat window');
+    const metrics=async()=>(await fetch(`http://[::1]:${port}/metrics`)).text();
+    assert.doesNotMatch(await metrics(),/flock_tern_sessions/,'a relay that is not ready has no session count');
+    assert.match(await metrics(),/^flock_tern_ready 0$/m);
     heartbeat('remote-two');
+    assert.match(await metrics(),/^flock_tern_ready 1$[^]*^flock_tern_sessions 5$/m);
     assert.ok(await until(()=>turn.available()));
     rmSync(`${dir}/health`);
     assert.ok(await until(()=>!turn.available(),1500),'a TURN host without supervision withdraws readiness');
@@ -141,6 +145,27 @@ async function withTurnEnv(prefix: string, work: (dir: string) => Promise<void> 
     rmSync(dir, {recursive: true, force: true});
   }
 }
+
+test('a TURN host shows its metrics only to itself', async () => {
+  const dir=mkdtempSync(`${tmpdir()}/flock-turn-metrics-`);
+  const probe=createNetServer();
+  await new Promise<void>(done=>{probe.listen(0,'127.0.0.1',done);});
+  const {port}=probe.address() as AddressInfo;
+  await new Promise(done=>{probe.close(done);});
+  const server=spawn('python3',['scripts/turn-health-server.py','0.0.0.0',String(port),`${dir}/secret`,`${dir}/health`],{stdio:'ignore'});
+  const status=(host:string,localAddress:string)=>new Promise<number|undefined>((done,fail)=>{
+    httpGet({host,port,path:'/metrics',localAddress,agent:false},response=>{response.resume();done(response.statusCode);}).on('error',fail);
+  });
+  try {
+    for(let left=80;left&&!await status('127.0.0.1','127.0.0.1').catch(()=>undefined);left--)await setTimeout(50);
+    assert.equal(await status('127.0.0.1','127.0.0.1'),200);
+    assert.equal(await status('127.0.0.2','127.0.0.1'),200,'the host may use another of its addresses');
+    assert.equal(await status('127.0.0.1','127.0.0.2'),404);
+  } finally {
+    server.kill();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
 
 test('remote TURN credentials use cached async secret without blocking readFileSync', async ({mock}) => {
   await withTurnEnv('flock-turn-remote-cache-', async dir => {

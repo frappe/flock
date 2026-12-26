@@ -20,6 +20,7 @@
         "scripts/verify-mediasoup-bindings.cjs",
         "scripts/wire-bench.ts",
         "tests/*.test.ts",
+        "tests/beacon/*.test.ts",
         "tests/browser/sharded-host.mjs",
         "tests/fixtures/authority-wire-browser.ts",
         "tests/fixtures/authority-wire-host.ts",

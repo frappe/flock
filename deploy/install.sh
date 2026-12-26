@@ -87,6 +87,10 @@ clean = not any(character in '@?#' or character.isspace() for character in url)
 sys.exit(not (clean and host and port != 0 and parts.path == path and (private or parts.scheme == 'https')))
 PY
 }
+release_has_datum_agent() {
+  [[ -f "$1/deploy/systemd/flock-datum-agent.timer" ]] || return 1
+  [[ "$role" != tern ]] || grep -q FLOCK_DATUM_AGENT "$1/deploy/tern.env.example"
+}
 require() { [[ -n "${!1:-}" ]] || die "set $1 in $ETC/flock.env"; }
 require_private_ip() {
   require PRIVATE_IP
@@ -153,9 +157,22 @@ fi
 
 FLOCK_CENTRAL_TOKEN_FILE=${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}
 if has control && [[ -n "${FLOCK_DATUM_URL:-}" ]]; then
-  [[ "$FLOCK_DATUM_URL" == https://* && "${FLOCK_CENTRAL_URL:-}" == https://* ]] || die 'FLOCK_DATUM_URL needs FLOCK_CENTRAL_URL, and both must use https'
+  for url in "$FLOCK_DATUM_URL" "${FLOCK_CENTRAL_URL:-}"; do
+    [[ "$url" =~ ^(https://|http://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)) ]] || die 'FLOCK_DATUM_URL needs FLOCK_CENTRAL_URL, and both must use https outside this host'
+  done
   require FLOCK_DATUM_REGION
   grep -qs '[^[:space:]]' "$FLOCK_CENTRAL_TOKEN_FILE" || die "FLOCK_DATUM_URL needs the token for Central in $FLOCK_CENTRAL_TOKEN_FILE"
+fi
+[[ ${FLOCK_DATUM_AGENT:-0} =~ ^[01]$ ]] || die 'FLOCK_DATUM_AGENT must be 0 or 1'
+if [[ "${FLOCK_DATUM_AGENT:-0}" == 1 ]]; then
+  if [[ "$role" == tern ]]; then
+    is_node_url "${CONTROL_URL:-}" '' ||
+      die 'FLOCK_DATUM_AGENT needs CONTROL_URL, which must be https, or http with a private address and a port, for example http://[fd00::1]:8020, and end there'
+    grep -Eqxs 'fltn_[a-f0-9]{64}' "$ETC/tern-secret" || die "put the secret from 'flockctl tern secret <name>' on the Control host in $ETC/tern-secret"
+    [[ ! -e "$PREFIX/current" ]] || release_has_datum_agent "$PREFIX/current" ||
+      die 'upgrade this Tern Node without FLOCK_DATUM_AGENT first, then set it and run the installer again; the running release could not be restored with it'
+  fi
+  ! has control || require FLOCK_DATUM_URL
 fi
 
 stage=$(mktemp -d)
@@ -172,6 +189,7 @@ unit_in_role() {
     flock-captions@.service) has media ;;
     flock-turn.service) has tern ;;
     flock-turn-health.service) [[ "$role" == tern ]] ;;
+    flock-datum-agent.*) ;;
     *) has control ;;
   esac
 }
@@ -210,6 +228,11 @@ stop_unsupported() {
   done
   ! has control || [[ -f "$1/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
   ! has control || [[ -f "$1/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
+  release_has_datum_agent "$1" || stop_datum_agent
+}
+stop_datum_agent() {
+  /usr/local/sbin/flockctl datum-agent remove ||
+    echo 'Warning: the Datum agent did not stop; check systemctl status flock-datum-agent.timer vector' >&2
 }
 switch_to() {
   local target=$1 current
@@ -222,6 +245,9 @@ configure_telemetry() {
   local action=disable
   [[ -z "${FLOCK_DATUM_URL:-}" ]] || action=enable
   ! has control || systemctl "$action" --quiet --now flock-telemetry.timer
+  [[ "${FLOCK_DATUM_AGENT:-0}" == 1 ]] || { stop_datum_agent; return; }
+  { systemctl enable --quiet --now flock-datum-agent.timer && systemctl start flock-datum-agent.service; } ||
+    echo 'Warning: the Datum agent did not start; if its timer is active, Flock tries again every hour. See journalctl -u flock-datum-agent' >&2
 }
 share_secret() {
   chown root:flock "$1"
@@ -235,6 +261,10 @@ prepare_speech() {
   as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
 }
 prepare_telemetry() {
+  if [[ "$role" == tern && "${FLOCK_DATUM_AGENT:-0}" == 1 ]]; then
+    chown root:root "$ETC/tern-secret"
+    chmod 600 "$ETC/tern-secret"
+  fi
   has control && [[ -n "${FLOCK_DATUM_URL:-}" ]] || return 0
   share_secret "$FLOCK_CENTRAL_TOKEN_FILE"
   as_flock test -r "$FLOCK_CENTRAL_TOKEN_FILE" || die "the flock user cannot read $FLOCK_CENTRAL_TOKEN_FILE"
@@ -661,6 +691,8 @@ server-id=1
 log-bin=$STATE/mariadb-binlog/mariadb-bin
 log-bin-index=$STATE/mariadb-binlog/mariadb-bin.index
 binlog-format=ROW
+binlog-row-image=MINIMAL
+binlog-annotate-row-events=0
 sync-binlog=1
 expire-logs-days=7
 max-binlog-size=100M

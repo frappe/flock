@@ -3,7 +3,7 @@ import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 import {TransportLifecycle} from '../packages/core/src/transport-lifecycle.js';
-import {applySvcSenderDemand, applyVideoSenderDemand, isSpatialSvcProducer, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
+import {applySvcSenderDemand, applyVideoSenderDemand, isSpatialSvcProducer, receivableCapabilities, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
 class FakeTrack extends EventTarget {
   readyState = 'live'; enabled = true; stops = 0; contentHint = '';
   constructor(readonly kind: 'audio' | 'video', readonly deviceId = 'dev-1') { super(); }
@@ -125,16 +125,25 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
     ['camera', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L3T3_KEY']], ['camera', 'auto', undefined, undefined, 'Chrome111', false, ['video/VP8', undefined, 3, 'L1T3']],
     ['camera', 'vp8', all, sendCaps, 'Chrome111', false, ['video/VP8', 96, 3, 'L1T3']], ['camera', 'av1', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L3T3_KEY']],
     ['camera', 'auto', all, sendCaps, 'Safari12', false, ['video/H264', 101, 3, undefined]], ['camera', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP8', 96, 3, undefined]],
-    ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
+    ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L1T1']], ['screen', 'auto', ['video/VP8', 'video/VP9'], sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP9', 99, 1, undefined]], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
     ['screen', 'auto', all, sendCaps, 'Firefox120', true, ['video/VP8', 96, 2, undefined]], ['camera', 'auto', ['video/H264'], sendCaps, 'Chrome111', false, ['video/H264', 101, 3, 'L1T3']],
-  ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
+  ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast, av1Screen: handlerName === 'Chrome111'}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
+  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111', av1Screen: true, transformed: true}).mimeType, 'video/VP9');
+  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111'}).mimeType, 'video/VP9', 'a browser that only looks like Chrome shares as VP9');
+  const receive = {codecs: [cap('video/VP9', 99), cap('video/rtx', 100, {apt: 99}), cap('video/AV1', 102), cap('video/rtx', 103, {apt: 102})]};
+  const offered = (handler?: string) => receivableCapabilities(receive, handler).codecs?.map(c => c.preferredPayloadType);
+  assert.equal(receivableCapabilities(receive, 'Firefox120'), receive);
+  for (const handler of ['Safari12', 'Chrome111', undefined]) assert.deepEqual(offered(handler), [99, 100], 'only Firefox and real Chromium offer AV1');
+  const seenNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {userAgentData: {brands: [{brand: 'Chromium'}]}}});
+  try { assert.equal(receivableCapabilities(receive, 'Chrome111'), receive); } finally { Object.defineProperty(globalThis, 'navigator', seenNav); }
   const gallery = selectVideoPublishPlan({source: 'camera', preference: 'vp8', sendCaps, handlerName: 'Chrome111'});
-  assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,undefined],[1_800_000,undefined]]);
+  assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,30],[1_800_000,30]]);
   assert.deepEqual(['camera:L3T3_KEY', 'screen:L2T2_KEY', 'screen:L3T3_KEY'].map(s => { const [source, scalabilityMode] = s.split(':'); return isSpatialSvcProducer({kind: 'video', appData: {source}, rtpParameters: {encodings: [{scalabilityMode}]}} as never); }), [true, false, false]);
   const applied: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}> = []; let rejectMode = false;
   const svcProducer = {kind: 'video', rtpParameters: {encodings: [{scalabilityMode: 'L3T3_KEY'}]}, rtpSender: {getParameters: () => ({encodings: [{active: true, scalabilityMode: 'L3T3_KEY'}]}), setParameters: async (p: {encodings: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}>}) => { if (rejectMode && p.encodings[0]!.scalabilityMode !== 'L3T3_KEY') throw new Error('mode rejected'); applied.push({...p.encodings[0]!}); }}};
   await applySvcSenderDemand(svcProducer as never, 0); rejectMode = true; await applySvcSenderDemand(svcProducer as never, 1);
-  assert.deepEqual(applied, [{active: true, scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000}, {active: true, scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 500_000}]);
+  assert.deepEqual(applied, [{active: true, scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000}, {active: true, scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 400_000}]);
   const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!, prevMs = Object.getOwnPropertyDescriptor(globalThis, 'MediaStream');
   let gumCalls = 0, prodSeq = 0, failProduce = false, holdProduce: (() => void) | undefined;
   const gumConstraints: MediaStreamConstraints[] = [], produced: Array<{codec?: {mimeType?: string}; encodings?: unknown[]; contentHint: string}> = [], closedProducers: string[] = [], degradationPrefs: Array<string | undefined> = [], roomCodecEvents: Array<readonly string[]> = [];

@@ -8,9 +8,15 @@ const SVC_VIDEO_CODEC = /^video\/(vp9|av1)$/i;
 const PREFERENCE_MIME: Record<Exclude<VideoCodecPreference, 'auto'>, string> = {vp9: 'video/VP9', av1: 'video/AV1', h264: 'video/H264', vp8: 'video/VP8'};
 const SVC_TARGETS = [
   {scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000},
-  {scalabilityMode: 'L2T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 500_000},
-  {scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 1, maxBitrate: 1_800_000},
+  {scalabilityMode: 'L2T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 400_000},
+  {scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 1, maxBitrate: 1_500_000},
 ] as const;
+type BrandedNavigator = Navigator & {userAgentData?: {brands?: readonly {brand: string}[]}};
+export function isChromium(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const browser: BrandedNavigator = navigator;
+  return browser.userAgentData?.brands?.some(({brand}) => brand === 'Chromium') ?? false;
+}
 function findSendCodec(sendCaps: types.RtpCapabilities | undefined, mimeType: string): types.RtpCodecCapability | undefined {
   const target = mimeType.toLowerCase();
   if (AUX_VIDEO_CODEC.test(target)) return undefined;
@@ -20,14 +26,14 @@ function findSendCodec(sendCaps: types.RtpCapabilities | undefined, mimeType: st
 }
 export function selectVideoPublishPlan(input: {
   source: 'camera' | 'screen'; preference: VideoCodecPreference; roomVideoCodecs?: readonly string[];
-  sendCaps?: types.RtpCapabilities; handlerName?: string; screenSimulcast?: boolean;
+  sendCaps?: types.RtpCapabilities; handlerName?: string; screenSimulcast?: boolean; transformed?: boolean; av1Screen?: boolean;
 }): VideoPublishPlan {
   const chromium = input.handlerName !== 'Firefox120' && input.handlerName !== 'Safari12';
   const allowed = new Set((input.roomVideoCodecs ?? ['video/VP8']).map(m => m.toLowerCase()));
   const candidates = input.preference !== 'auto'
     ? (input.preference === 'vp8' ? ['video/VP8'] : [PREFERENCE_MIME[input.preference], 'video/VP8'])
     : input.source === 'screen'
-      ? (input.screenSimulcast && !chromium ? ['video/VP8', 'video/H264', 'video/VP9'] : ['video/VP9', 'video/H264', 'video/VP8'])
+      ? (input.screenSimulcast && !chromium ? ['video/VP8', 'video/H264', 'video/VP9'] : [...(input.av1Screen && !input.screenSimulcast && !input.transformed ? ['video/AV1'] : []), 'video/VP9', 'video/H264', 'video/VP8'])
       : input.handlerName === 'Firefox120' ? ['video/VP8'] : input.handlerName === 'Safari12' ? ['video/H264', 'video/VP8'] : ['video/VP9', 'video/VP8'];
   const pick = (list: readonly string[]) => {
     for (const c of list) {
@@ -43,13 +49,18 @@ export function selectVideoPublishPlan(input: {
   const codec = picked?.codec ?? (input.sendCaps ? findSendCodec(input.sendCaps, chosen) : undefined);
   const svcLayer = (mode: string): Partial<types.RtpEncodingParameters> => (chromium ? {scalabilityMode: mode} : {});
   const encodings: types.RtpEncodingParameters[] = SVC_VIDEO_CODEC.test(chosen)
-    ? [{maxBitrate: input.source === 'camera' ? 1_800_000 : 4_000_000, ...svcLayer(input.source === 'camera' ? 'L3T3_KEY' : input.screenSimulcast ? 'L2T2_KEY' : 'L1T3')}]
+    ? [{maxBitrate: input.source === 'camera' ? 1_500_000 : 4_000_000, ...svcLayer(input.source === 'camera' ? 'L3T3_KEY' : input.screenSimulcast ? 'L2T2_KEY' : chosen === 'video/AV1' ? 'L1T1' : 'L1T3')}]
     : input.source === 'camera'
-      ? [{scaleResolutionDownBy: 4, maxBitrate: 80_000, maxFramerate: 15, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 2, maxBitrate: 500_000, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 1, maxBitrate: 1_800_000, ...svcLayer('L1T3')}]
+      ? [{scaleResolutionDownBy: 4, maxBitrate: 80_000, maxFramerate: 15, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 2, maxBitrate: 500_000, maxFramerate: 30, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 1, maxBitrate: 1_800_000, maxFramerate: 30, ...svcLayer('L1T3')}]
       : input.screenSimulcast
         ? [{scaleResolutionDownBy: 2, maxBitrate: 1_000_000, ...svcLayer('L1T2')}, {scaleResolutionDownBy: 1, maxBitrate: 4_000_000, ...svcLayer('L1T2')}]
         : [{maxBitrate: 4_000_000}];
   return codec ? {codec, mimeType: chosen, encodings} : {mimeType: chosen, encodings};
+}
+export function receivableCapabilities(caps: types.RtpCapabilities, handlerName?: string): types.RtpCapabilities {
+  if (handlerName === 'Firefox120' || isChromium()) return caps;
+  const av1 = new Set(caps.codecs?.flatMap(c => c.mimeType.toLowerCase() === 'video/av1' ? [c.preferredPayloadType] : []));
+  return {...caps, codecs: caps.codecs?.filter(c => !av1.has(c.preferredPayloadType) && !av1.has(Number(c.parameters?.apt)))};
 }
 export function isSpatialSvcProducer(producer: types.Producer): boolean {
   return producer.kind === 'video' && producer.appData?.source !== 'screen'

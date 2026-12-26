@@ -66,11 +66,17 @@ function resolvePreset(value?:string):string{
 
 function playable(stream:unknown):boolean{
  if(typeof stream!=='object'||stream===null||!('codec_name' in stream)||stream.codec_name!=='h264'
-  ||!('pix_fmt' in stream)||stream.pix_fmt!=='yuv420p'
+  ||!('pix_fmt' in stream)||(stream.pix_fmt!=='yuv420p'&&stream.pix_fmt!=='yuvj420p')
   ||!('width' in stream)||!('height' in stream))return false;
  const {width,height}=stream;
  return typeof width==='number'&&typeof height==='number'
   &&width>=2&&width<=1280&&width%2===0&&height>=2&&height<=720&&height%2===0;
+}
+
+function describe(stream:unknown):string{
+ if(typeof stream!=='object'||stream===null)return 'no video stream';
+ const fields=new Map(Object.entries(stream));
+ return ['codec_name','pix_fmt','width','height'].map(key=>String(fields.get(key))).join(' ');
 }
 
 export async function finalize(
@@ -89,7 +95,9 @@ export async function finalize(
   const parsedInput:unknown=JSON.parse(inputProbeOut);
   const rawStreams=typeof parsedInput==='object'&&parsedInput!==null&&'streams' in parsedInput?parsedInput.streams:undefined;
   const hasAudio=Array.isArray(rawStreams)&&rawStreams.some(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='audio');
-  const copyVideo=Array.isArray(rawStreams)&&playable(rawStreams.find(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='video'));
+  const videoStream:unknown=Array.isArray(rawStreams)?rawStreams.find(s=>typeof s==='object'&&s!==null&&'codec_type' in s&&s.codec_type==='video'):undefined;
+  const copyVideo=playable(videoStream);
+  if(!copyVideo)console.error('Recording video is encoded again: '+describe(videoStream));
   const args=['-hide_banner','-v','error','-nostdin','-y','-threads',threads,'-i',source];
   if(!hasAudio)args.push('-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=48000');
   args.push(

@@ -10,8 +10,8 @@ from time import perf_counter, sleep
 from pathlib import Path
 from functools import partial
 import frappe
-from flock_control import telemetry
-from flock_control.authority import grants, enforcement, sessions, lobby, node_access, nodes, webhooks
+from flock_control import beacon, telemetry
+from flock_control.authority import grants, enforcement, sessions, lobby, node_access, nodes, tern_nodes, webhooks
 from flock_control.processing import recording, runs, transcription
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
 from flock_control.metering import ledger
@@ -119,6 +119,8 @@ _INTERNAL_ROUTES = {
     'moderate': _backend_call(enforcement.moderate),
     'node-heartbeat': nodes.heartbeat,
     'datum-token': telemetry.node_token,
+    'tern-datum-token': telemetry.tern_token,
+    'beacon-resources': beacon.resources,
     'lease': enforcement.lease,
     'activate': enforcement.activate,
     'pending': enforcement.pending,
@@ -261,11 +263,12 @@ def application(environ, start_response):
         authenticated_worker = (processing_action in runs.WORKER_ACTIONS or capture_action in transcription.WORKER_ACTIONS
                                 or recording_action in recording.WORKER_ACTIONS)
         operator=None
-        node_secret=None
+        access=node_secret=None
         if path=='/operator/v1/usage-quarantine':
             from flock_control.metering.quarantine import authenticate
             operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
-        elif (auth := environ.get('HTTP_AUTHORIZATION', '')).startswith('Bearer ' + node_access.PREFIX):
+        elif access := next((kind for kind in (node_access, tern_nodes)
+                             if (auth := environ.get('HTTP_AUTHORIZATION', '')).startswith('Bearer ' + kind.PREFIX)), None):
             node_secret = auth.removeprefix('Bearer ')
             authenticated_worker = False
         elif not authenticated_worker:
@@ -289,7 +292,7 @@ def application(environ, start_response):
         _ensure_frappe_session(reuse)
         session_started = True
         path = environ['PATH_INFO']
-        node = node_access.authenticate(node_secret) if node_secret else None
+        node = access.authenticate(node_secret) if access else None
         node_action = path.removeprefix('/internal/v1/')
         retryable = False
         if path == '/operator/v1/usage-quarantine':
@@ -320,10 +323,10 @@ def application(environ, start_response):
         for attempt in range(max_attempts):
             try:
                 if node:
-                    node_access.authorize(node, node_action, b)
+                    access.authorize(node, node_action, b)
                 result = call()
                 if node:
-                    node_access.confirm(node, node_action, b)
+                    access.confirm(node, node_action, b)
                 frappe.db.commit()
                 break
             except Exception as db_err:
