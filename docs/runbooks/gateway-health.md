@@ -70,6 +70,12 @@ With `FLOCK_DATUM_AGENT=1`, Vector sends the host's metrics, journal warnings an
 - **Only `flock_*` is missing**: the gateway does not answer on `/metrics`. Check `flockctl status`.
 - **`datum_agent_dropped_events_total`** grows: Vector lost data. `reason` is `cap` for more than 1,000 log lines a minute from one service.
 
+### Tern Nodes
+
+- **`flock_tern_ready == 0`**: the relay does not run, or its session scanner stalled. Read `sudo flockctl logs turn`.
+- **`flock_tern_sessions`** counts the relay sessions in use. Tern allows 12,000, or one for each relay port if there are fewer.
+- **A Tern Node sends nothing**: run `sudo flockctl datum-agent` on it. `invalid_node_credentials` means that `/etc/flock/tern-secret` was replaced or retired, and `invalid_fleet_credentials` that Control needs an upgrade.
+
 ## Log Severity
 
 Under systemd, errors, warnings and other lines have journal priorities 3, 4 and 6. Read only problems with `journalctl -u flock-gateway -p warning`.

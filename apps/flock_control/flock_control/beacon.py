@@ -44,7 +44,9 @@ def resources(b):
     """Each machine under the resource ID its telemetry carries. A draining node still runs calls, so it stays Active."""
     _authenticate(b.get('beacon_authorization'))
     nodes = frappe.get_all('Media Node', fields=['name', 'status'], order_by='name', limit_page_length=0)
+    terns = frappe.get_all('Tern Node', fields=['name', 'status'], order_by='name', limit_page_length=0)
     return dict(resources=[
         _row(CONTROL, 'Flock Control', 'Flock Control', 'Active'),
         *(_row(node.name, 'Flock Media Node', node.name, STATUSES.get(node.status, 'Pending')) for node in nodes if node.name.lower() != CONTROL),
+        *(_row(f'tern:{tern.name}', 'Flock Tern Node', tern.name, STATUSES.get(tern.status, 'Pending')) for tern in terns),
     ])

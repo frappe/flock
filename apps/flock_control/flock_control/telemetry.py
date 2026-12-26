@@ -88,6 +88,11 @@ def node_token(b):
     return _machine_token(node)
 
 
+def tern_token(b):
+    """The same for a Tern Node. Its resource ID has its own namespace, so it cannot match a Media Node's name."""
+    return _machine_token(f'tern:{nodes.node_name(b.get("node"))}')
+
+
 def control_token():
     """The same for the Datum agent on Control's own host. Only `flockctl` calls it."""
     try:

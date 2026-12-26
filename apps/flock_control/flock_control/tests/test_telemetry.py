@@ -221,6 +221,8 @@ def test_a_node_gets_only_its_own_token(services, monkeypatch, capsys):
     assert (answer['url'], answer['token']) == (services.url, 'jwt-1')
     assert answer['expires_at'] > time.time() + 6 * 86400
     assert services.seen['token'][0][0].endswith('resource_id=flock%3Amedia-1')
+    api._INTERNAL_ROUTES['tern-datum-token'](dict(node='media-1'))
+    assert services.seen['token'][-1][0].endswith('resource_id=flock%3Atern%3Amedia-1')
     assert telemetry.control_token()['url'] == services.url
     assert services.seen['token'][-1][0].endswith('resource_id=flock%3Acontrol')
     for reserved in ('control', 'Control'):

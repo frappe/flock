@@ -19,4 +19,4 @@ Flock sends telemetry to Datum (ADR 0066), but nobody is told when something bre
 
 The limits are guesses until production data arrives. The rule file of the HTTP check names one address, Frappe Cloud's, because Beacon has no variable for it. Another operator adds their own HTTP rule in Beacon instead. When a whole host is down, both this check and `flock-control-silent` fire.
 
-A failed upload of a backup raises no alert, because the age is that of the local file. A stopped Datum agent on a Media Node raises no alert, and neither does a full disk. Tern Nodes are seen only through the gateways that use them.
+A failed upload of a backup raises no alert, because the age is that of the local file. A stopped Datum agent on a Media Node raises no alert, and neither does a full disk. A Tern Node sends its own telemetry, but only charts read it: `flock-relay-down` already pages from the gateways, which see what people see.

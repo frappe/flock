@@ -17,7 +17,7 @@ const HEADERS = {
 };
 const schema = readFileSync('tests/fixtures/datum.sql', 'utf8');
 let now = Date.now();
-const media = 'flock:media-1', control = 'flock:control';
+const media = 'flock:media-1', control = 'flock:control', tern = 'flock:tern:tern-1';
 
 function read(path: string) {
   const query = readFileSync(path, 'utf8');
@@ -73,6 +73,7 @@ const healthy: Sample[] = [
     ...outcomes('flock_transcripts_finished_last_hour', 1, 1)(ago), { metric: 'flock_turn_available', value: 1, ago, from: media },
     { metric: 'flock_peers_active', value: 6, ago, from: media }, { metric: 'flock_rooms_active', value: 2, ago, from: media },
     { metric: 'flock_publications_active', value: 10, ago, from: media }, { metric: 'flock_publications_degraded', value: 1, ago, from: media },
+    { metric: 'flock_tern_ready', value: 1, ago, from: tern }, { metric: 'flock_tern_sessions', value: 7, ago, from: tern },
     { metric: 'flock_worker_cpu_percent', value: 20, ago, labels: { worker: '0' }, from: media },
     { metric: 'flock_worker_cpu_percent', value: 60, ago, labels: { worker: '1' }, from: media }]),
   ...every(15, 600, lag(0.02)), ...joins(4, 200, 50),
@@ -245,12 +246,14 @@ test('each chart draws its metrics', async () => {
     'flock-media-nodes': { Down: 0, Up: 1 },
     'flock-people': { People: 6, Rooms: 2 },
     'flock-recordings': { complete: 4, failed: 0 },
+    'flock-tern-ready': { Ready: 1 },
+    'flock-tern-sessions': { Sessions: 7 },
     'flock-transcripts': { complete: 1, failed: 1 },
     'flock-worker-cpu': { Average: 40, Busiest: 60 },
   }));
   assert.deepEqual(files.charts.map(chart => chart.key), [...series.keys(), 'flock-joins'].sort());
   for (const chart of files.charts) {
-    const from = chart.get('resource_type') === 'Flock Control' ? control : media;
+    const from = new Map([['Flock Control', control], ['Flock Tern Node', tern]]).get(chart.get('resource_type')) ?? media;
     assert.deepEqual(await select(chart.path, [], { ...window, resource_id: from }), [], chart.key);
     const rows = await select(chart.path, healthy, { ...window, resource_id: from });
     for (const row of rows) assert.deepEqual(Object.keys(row).sort(), ['series', 'ts', 'value'], chart.key);

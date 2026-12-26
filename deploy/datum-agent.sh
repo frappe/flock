@@ -62,7 +62,7 @@ if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", token):
 print(url, token, sep="\n")
 ') || exit 1
 export DATUM_ENDPOINT=${answer%%$'\n'*} DATUM_TOKEN=${answer#*$'\n'}
-export PRODUCT=flock ROLE_ENVIRONMENT="FLOCK_METRICS_URL=http://127.0.0.1:${SERVER_PORT:-7880}/metrics"
+export PRODUCT=flock ROLE_ENVIRONMENT="FLOCK_METRICS_URL=${FLOCK_METRICS_URL:-http://127.0.0.1:${SERVER_PORT:-7880}/metrics}"
 ROLE_CONFIG=$(cat "$here/datum-role.yaml")
 export ROLE_CONFIG
 
