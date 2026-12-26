@@ -8,7 +8,7 @@ export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
 import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
 import {renewMedia, type MediaRenewalReply} from "./renewal.js";
-import {MediaHealth, sourceCounters, type ConnectionQualitySnapshot, type Evidence, type SenderRepair, type ReceiverRepair, type ProducerEvidence, type StatsRow} from "./media-health.js";
+import {MediaHealth, selectCandidatePair, sourceCounters, type ConnectionQualitySnapshot, type Evidence, type SenderRepair, type ReceiverRepair, type ProducerEvidence, type StatsRow} from "./media-health.js";
 export {computeConnectionQuality, type ConnectionQuality, type ConnectionQualitySnapshot} from "./media-health.js";
 import {HealthEvidence, type HealthReply} from "./health-evidence.js";
 import {fingerprintText} from "./caps-fingerprint.js";
@@ -16,24 +16,17 @@ import {markSuccessor} from "./successors.js";
 import {probeUplink} from "./uplink-probe.js";
 import {VIDEO_CODEC_PREFERENCES, applyVideoSenderDemand, isChromium, producerVideoMimeType, receivableCapabilities, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
 export type {VideoCodecPreference} from "./video-codecs.js";
-export class AuthorizationError extends Error {
+class CodedError extends Error {
   constructor(
     public readonly code: string,
     message: string,
   ) {
     super(message);
-    this.name = "AuthorizationError";
+    this.name = new.target.name;
   }
 }
-export class FinchError extends Error {
-  constructor(
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "FinchError";
-  }
-}
+export class AuthorizationError extends CodedError {}
+export class FinchError extends CodedError {}
 export type ActiveSpeaker = { readonly connection: string; readonly producerId: string };
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
@@ -76,6 +69,23 @@ function errorName(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string'
     ? error.name
     : undefined;
+}
+const EMPTY_DAILY: DailyState = Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null});
+const REPORT_STAT_TYPES = ['inbound-rtp','outbound-rtp','remote-inbound-rtp'];
+const REPORT_STAT_FIELDS = ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'] as const;
+function extractReportStats(rows: StatsRow[]) {
+  const out: {kind: 'audio' | 'video'; values: Record<string, number>}[] = [];
+  for (const r of rows) {
+    if (r.type === undefined || !REPORT_STAT_TYPES.includes(r.type)) continue;
+    const values: Record<string, number> = {};
+    for (const key of REPORT_STAT_FIELDS) {
+      const value = r[key];
+      if (typeof value === 'number' && Number.isFinite(value)) values[key] = value;
+    }
+    out.push({kind: r.kind === 'audio' ? 'audio' : 'video', values});
+    if (out.length === 4) break;
+  }
+  return out;
 }
 const authCodes = new Set([
   "invalid_grant",
@@ -315,7 +325,7 @@ export class Call {
   async admitAll(){return this.decideLobby('admit',(await this.lobbySnapshot()).waiting);}
   setRole(subject:string,role:'member'|'cohost'){return this.request('setRole',{subject,role,operation_id:crypto.randomUUID()});}
 
-  daily:DailyState=Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null});
+  daily:DailyState=EMPTY_DAILY;
   onDaily?: (state:DailyState)=>void;
   private reactionTimer?:ReturnType<typeof setTimeout>;
   private updateDaily(patch:Partial<DailyState>){
@@ -691,7 +701,6 @@ export class Call {
   private rosterMembers=new Map<string,import("./session.js").Participant>();
   private rosterSync?:Promise<void>;
   private rosterDirty=false;
-  private lastRosterSyncAt=0;
   private rosterSummaryTimer?:ReturnType<typeof setTimeout>;
   rosterCount=0;
   async *participants():AsyncGenerator<import("./session.js").Participant[]> {
@@ -772,7 +781,7 @@ export class Call {
   private kickRosterSync(){
     if(this.rosterSync){this.rosterDirty=true;return;}
     if(this.rosterSummaryTimer)clearTimeout(this.rosterSummaryTimer);
-    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.reportError(toError(e)));},1000);
+    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;void this.syncRoster().catch(e=>this.reportError(toError(e)));},1000);
   }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
@@ -783,7 +792,6 @@ export class Call {
       let cursor=0,snapshotted=false;
       for(let round=0;round<6;round++){
         this.rosterDirty=false;
-        this.lastRosterSyncAt=Date.now();
         try{
           if(cursor===0||!snapshotted){
             members=new Map<string,import("./session.js").Participant>();
@@ -927,14 +935,8 @@ export class Call {
     if(this.healthEvents.length>60)this.healthEvents.shift();
   }
   private recordNativeStats(rows:StatsRow[]) {
-    for(const r of rows.filter(r=>r.type!==undefined&&['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
-      const values:Record<string,number>={};
-      for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'] as const){
-        const value=r[key];
-        if(typeof value==='number'&&Number.isFinite(value))values[key]=value;
-      }
-      this.reportMedia.push({at:Date.now(),kind:r.kind==='audio'?'audio':'video',values});
-    }
+    const at = Date.now();
+    for(const entry of extractReportStats(rows))this.reportMedia.push({at,...entry});
     this.reportMedia=this.reportMedia.slice(-64);
   }
   private releaseActivityMeters(id:string) {
@@ -989,16 +991,14 @@ export class Call {
         this.retained.set(source,track);
         await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
         if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){
-          if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();return;
+          this.stopUnownedTrack(track);return;
         }
         await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
         if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video'){
           await this.applySenderDemand(p.id,2);
         }
       } catch(error) {
-        if(generation!==this.generation || this.publications.get(source)!==p){
-          if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
-        }
+        if(generation!==this.generation || this.publications.get(source)!==p)this.stopUnownedTrack(track);
         else if(!p.track)await p.replaceTrack({track});
         throw error;
       } finally {
@@ -1035,8 +1035,8 @@ export class Call {
     return this.consumers.get(producer.id);
   }
   private pruneActivityMeters() {
-    for(const [id,meter] of this.videoMeters)if(![...this.publications.values()].some(p=>p.id===id)){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(id);}
-    for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
+    const active = new Set([...this.publications.values()].map(p => p.id));
+    for(const id of [...this.videoMeters.keys(), ...this.meters.keys()])if(!active.has(id))this.releaseActivityMeters(id);
   }
   private recoveryEpoch = 0;
   private rebuildController?: AbortController;
@@ -1180,22 +1180,25 @@ export class Call {
     this.reportStates.push({at:Date.now(),state});this.reportStates=this.reportStates.slice(-32);
     this.onStateChange?.(state);
   }
+  private resetSessionState() {
+    this.receiveCaption({type:'subscription',enabled:false});
+    this.receiveTranscription(undefined);
+    clearTimeout(this.reactionTimer);this.updateDaily(EMPTY_DAILY);
+    this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
+    this.setActiveSpeakers([]);
+  }
   async connect(url: string) {
     if (this.state !== "idle" && this.state !== "closed")
       throw new FinchError(
         "invalid_state",
         "Leave before connecting again",
       );
-    this.receiveCaption({type:'subscription',enabled:false});
-    this.receiveTranscription(undefined);
-    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
-    this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
-    this.setActiveSpeakers([]);
+    this.resetSessionState();
     if(!this.recovering){this.authorityRoute=undefined;this.clearDemandState();}
     this.signalingUrl = url;
     void this.preloadMedia();
     const generation = ++this.generation;
-    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
+    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
     const socket = new WebSocket(url);
     this.socket = socket;
     if (typeof window !== "undefined") {
@@ -1754,14 +1757,12 @@ export class Call {
     this.applySharedStage(joined.sharedStage);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
     const ice = {iceServers:this.renewalIceServers(joined.iceServers??[]), iceTransportPolicy:this.options.iceTransportPolicy};
+    this.localConnection=joined.connection;
     if(this.actions.size===0){
       this.transports.ice=ice;
-      this.localConnection=joined.connection;
-      this.applySharedStage(joined.sharedStage);
       await Promise.all([this.trackRosterSize(joined), roomDataSync]);
       check();this.buffered=[];this.change('joined');return;
     }
-    this.localConnection=joined.connection;
     await Promise.all([
       this.transports.prepare(joined,this.actions,ice,generation),
       this.trackRosterSize(joined),
@@ -1986,17 +1987,10 @@ export class Call {
       if (!transport) continue;
       if (transport === audio && hasReceivePair) continue;
       const stats = await transport.getStats();
-      const rows = [...stats.values()];
-      const transportStats = rows.find(row => row.type === "transport" && row.selectedCandidatePairId);
-      const pair = transportStats ? stats.get(transportStats.selectedCandidatePairId) :
-        rows.find(row => row.type === "candidate-pair" && row.selected === true) ??
-        rows.find(row => row.type === "candidate-pair" && row.nominated && row.state === "succeeded");
-      if (pair) {
-        const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
-        if (local && remote) {
-          result.push({direction:transport.direction,local,remote});
-          if (transport.direction === 'recv') hasReceivePair = true;
-        }
+      const {local, remote} = selectCandidatePair(stats);
+      if (local && remote) {
+        result.push({direction:transport.direction,local,remote});
+        if (transport.direction === 'recv') hasReceivePair = true;
       }
     }
     return result;
@@ -2523,8 +2517,7 @@ export class Call {
         else this.stopUnownedTrack(old);
         throw new FinchError('obsolete_capture','Input replacement superseded');
       }
-      const meter=this.videoMeters.get(producer.id);if(meter){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(producer.id);}
-      const audio=this.meters.get(producer.id);if(audio){void audio.context.close();this.meters.delete(producer.id);}
+      this.releaseActivityMeters(producer.id);
       this.health.forgetPath(producer.id);
       if(oldProcessing && oldProcessing!==candidate){this.disposeProcessor(source,oldProcessing);oldProcessing.raw.stop();if(oldProcessing.track!==old)oldProcessing.track.stop();}
       old?.stop();
@@ -2610,11 +2603,7 @@ export class Call {
     const allowedStates=['new','connecting','connected','disconnected','failed','closed','checking','completed'];
     const media=await Promise.all([...this.publications.values(),...this.consumers.values()].slice(0,32).map(async m=>{
       const rows=await this.health.readStats(m);
-      return rows.filter(r=>r.type!==undefined&&['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4).map(r=>{
-        const values:Record<string,number>={};
-        for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'] as const)if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
-        return {kind:m.kind==='audio'?'audio':'video',...values};
-      });
+      return extractReportStats(rows).map(entry=>({kind:m.kind==='audio'?'audio':'video',...entry.values}));
     }));
     let deviceKinds:string[]=[];
     if(typeof navigator!=='undefined'&&navigator.mediaDevices){
@@ -2657,10 +2646,7 @@ export class Call {
       return {...row,delta};
     });
     const paths=await Promise.all(this.transports.all().filter((t):t is types.Transport=>!!t).map(async t=>{
-      const rows=await this.health.readStats(t);
-      const selected=rows.find(r=>r.type==="transport"&&r.selectedCandidatePairId)?.selectedCandidatePairId;
-      const pair=rows.find(r=>r.id===selected)||rows.find(r=>r.type==="candidate-pair"&&(r.selected||(r.nominated&&r.state==="succeeded")));
-      const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
+      const {local, remote}=selectCandidatePair(await this.health.readStats(t));
       return {id:t.id,direction:t.direction,state:t.connectionState,localClass:local?.candidateType??null,remoteClass:remote?.candidateType??null,protocol:local?.protocol??null};
     }));
     let diagnosticEvidence=this.health.lastEvidence;
@@ -2814,11 +2800,7 @@ export class Call {
     }
     this.releasePreview();
     this.releaseProcessing('camera');this.releaseProcessing('mic');
-    this.receiveCaption({type:'subscription',enabled:false});
-    this.receiveTranscription(undefined);
-    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
-    this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
-    this.setActiveSpeakers([]);
+    this.resetSessionState();
     this.outgoingScreen?.close();this.outgoingScreen=undefined;this.forgetScreenRetries();this.successions.clear();
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
@@ -2830,9 +2812,8 @@ export class Call {
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
     this.lastKeyFrameAt.clear();
-    for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();
+    for(const id of [...this.videoMeters.keys(), ...this.meters.keys()])this.releaseActivityMeters(id);
     this.health.reset();
-    for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
     this.sourceIntents.clear();
     this.sourceTails.clear();this.senderRepairs.clear();
     this.publishing.clear();

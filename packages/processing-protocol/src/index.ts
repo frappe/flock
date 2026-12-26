@@ -27,20 +27,41 @@ export const MAX_MESSAGE_BYTES = 64 * 1024;
 export const MAX_QUEUED_BYTES = 96 * 1024;
 export const TRACK_PATH = '/processing';
 
+export type ContentShare = {title:string; sharer_name:string; kind:string};
+
+export type RawDataInput = Buffer | ArrayBuffer | Buffer[];
+
+export function rawDataToBuffer(raw: RawDataInput): Buffer {
+ if (Buffer.isBuffer(raw)) return raw;
+ if (Array.isArray(raw)) return Buffer.concat(raw);
+ return Buffer.from(raw);
+}
+
+export function decodeRawData(raw: RawDataInput): string {
+ return rawDataToBuffer(raw).toString('utf8');
+}
+
 const PRIVATE_HOST = /^(127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[::1\]|\[f[cd][0-9a-f]{2}:[0-9a-f:]+\]|localhost)$/;
 
-export function controlUrl(value:string){
+function parseStrictUrl(value:string, allow:(url:URL)=>boolean, message:string){
  const url = new URL(value);
- if(url.username || url.password || url.search || url.hash ||
-    !(url.protocol === 'https:' || (url.protocol === 'http:' && PRIVATE_HOST.test(url.hostname))))
-  throw Error('Control requires TLS outside a private network');
+ if(url.username || url.password || url.search || url.hash || !allow(url))
+  throw Error(message);
  return url;
 }
 
+export function controlUrl(value:string){
+ return parseStrictUrl(
+  value,
+  url => url.protocol === 'https:' || (url.protocol === 'http:' && PRIVATE_HOST.test(url.hostname)),
+  'Control requires TLS outside a private network',
+ );
+}
+
 export function privateUrl(value:string, tls:string, local:string){
- const url = new URL(value);
- if(url.username || url.password || url.search || url.hash ||
-    !(url.protocol === tls || (url.protocol === local && ['127.0.0.1','[::1]','localhost'].includes(url.hostname))))
-  throw Error('Processing endpoints require TLS outside loopback');
- return url;
+ return parseStrictUrl(
+  value,
+  url => url.protocol === tls || (url.protocol === local && ['127.0.0.1','[::1]','localhost'].includes(url.hostname)),
+  'Processing endpoints require TLS outside loopback',
+ );
 }

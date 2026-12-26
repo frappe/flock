@@ -23,7 +23,7 @@ const run = (cmd, args, options = {}) => new Promise((done, fail) => {
 });
 
 const copyStyle = name => copyFileSync(
-  resolve(root, 'packages', name, 'src/style.css'),
+  resolve(root, 'packages/core/src/ui.css'),
   resolve(root, 'packages', name, 'dist/style.css'),
 );
 
@@ -88,19 +88,17 @@ async function watchSdk() {
       fail(`tsc for packages/${name} exited (${signal ?? code})`);
     });
   }
-  for (const name of styled) {
-    const watcher = watch(resolve(root, 'packages', name, 'src'), (_event, filename) => {
-      if (filename && filename !== 'style.css') return;
-      try {
-        copyStyle(name);
-        console.log(`copied packages/${name}/src/style.css`);
-      } catch (error) {
-        console.error(error.message);
-      }
-    });
-    watcher.on('error', error => fail(`watching packages/${name}/src failed: ${error.message}`));
-    watchers.push(watcher);
-  }
+  const watcher = watch(resolve(root, 'packages/core/src'), (_event, filename) => {
+    if (filename && filename !== 'ui.css') return;
+    try {
+      styled.forEach(copyStyle);
+      console.log('copied packages/core/src/ui.css');
+    } catch (error) {
+      console.error(error.message);
+    }
+  });
+  watcher.on('error', error => fail(`watching packages/core/src failed: ${error.message}`));
+  watchers.push(watcher);
   process.on('SIGINT', () => stop(0));
   process.on('SIGTERM', () => stop(0));
 }

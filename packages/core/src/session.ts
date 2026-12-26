@@ -76,11 +76,24 @@ export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealt
   | "visibleCameraLimit"
   | "sharedStage"
 > & { preloadMedia?: Call["preloadMedia"] };
+const EMPTY_DAILY: DailyState = Object.freeze({messages: [], hands: [], reactions: [], polls: [], pinned: null});
+const CLOSED_BASE_PATCH = {
+  daily: EMPTY_DAILY,
+  unreadChat: 0,
+  activeSpeakers: EMPTY_ACTIVE_SPEAKERS,
+  connectionQuality: UNKNOWN_CONNECTION_QUALITY,
+  participants: [],
+  publications: [],
+  localTracks: {},
+  mutedSources: {},
+  remoteTracks: [],
+  sharedStage: undefined,
+};
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
     captions:CAPTIONS_OFF,
-    daily:Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null}),unreadChat:0,
+    daily:EMPTY_DAILY,unreadChat:0,
     mediaHealth: Object.freeze([]),
     activeSpeakers: EMPTY_ACTIVE_SPEAKERS,
     connectionQuality: UNKNOWN_CONNECTION_QUALITY,
@@ -169,11 +182,9 @@ export class MeetingSession {
       else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
+          ...CLOSED_BASE_PATCH,
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
-          daily: {messages: [], hands: [], reactions: [], polls: [], pinned: null}, unreadChat: 0,
-          activeSpeakers: EMPTY_ACTIVE_SPEAKERS, connectionQuality: UNKNOWN_CONNECTION_QUALITY,
-          participants: [], publications: [], localTracks: {}, mutedSources: {}, remoteTracks: [],
           sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
         });
         return;
@@ -375,7 +386,7 @@ export class MeetingSession {
     this.delivery.onLeave();
     this.bindDeviceChange(false);
     this.activation++;
-    this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [], activeSpeakers: EMPTY_ACTIVE_SPEAKERS, connectionQuality: UNKNOWN_CONNECTION_QUALITY, localTracks:{},mutedSources:{},remoteTracks:[],participants:[],publications:[]});
+    this.update({...CLOSED_BASE_PATCH, recovery: undefined, mediaHealth: []});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());

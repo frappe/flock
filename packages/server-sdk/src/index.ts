@@ -320,7 +320,7 @@ async function throwHttpError(response: Response): Promise<never> {
     parsedCode = '';
   }
   const code = parsedCode || (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
-  throw new FlockServerError(code, response.status, parsedMessage || code || `HTTP ${response.status}`);
+  throw new FlockServerError(code, response.status, parsedMessage || code);
 }
 
 export class FlockServerClient {
@@ -424,12 +424,16 @@ export class FlockServerClient {
     return { capabilities, etag: response.headers.get('etag'), notModified: false };
   }
 
+  private postWithOperationId<T>(path: string, params: { operation_id?: string }): Promise<T> {
+    return this.requestJson('POST', path, { ...params, operation_id: params.operation_id ?? randomUUID() });
+  }
+
   ensureRoom(params: EnsureRoomRequest): Promise<EnsureRoomResponse> {
-    return this.requestJson('POST', '/v1/rooms/ensure', { ...params, operation_id: params.operation_id ?? randomUUID() });
+    return this.postWithOperationId('/v1/rooms/ensure', params);
   }
 
   ensureSession(params: EnsureSessionRequest): Promise<SessionInfo> {
-    return this.requestJson('POST', '/v1/sessions/ensure', { ...params, operation_id: params.operation_id ?? randomUUID() });
+    return this.postWithOperationId('/v1/sessions/ensure', params);
   }
 
   getSession(params: GetSessionRequest): Promise<SessionInfo | null> {
@@ -437,7 +441,7 @@ export class FlockServerClient {
   }
 
   endSession(params: EndSessionRequest): Promise<EndSessionResponse> {
-    return this.requestJson('POST', '/v1/sessions/end', { ...params, operation_id: params.operation_id ?? randomUUID() });
+    return this.postWithOperationId('/v1/sessions/end', params);
   }
 
   createGrant(params: CreateGrantRequest): Promise<CreateGrantResponse> {
@@ -449,7 +453,7 @@ export class FlockServerClient {
   }
 
   moderate(params: ModerateRequest): Promise<ModerateResponse> {
-    return this.requestJson('POST', '/v1/moderation', { ...params, operation_id: params.operation_id ?? randomUUID() });
+    return this.postWithOperationId('/v1/moderation', params);
   }
 
   roomPolicy(params: { room: string; session: string }): Promise<RoomPolicyResponse> {
@@ -457,11 +461,9 @@ export class FlockServerClient {
   }
 
   manageRoom(params: ManageRoomRequest): Promise<ManageRoomResponse> {
-    const body =
-      params.action === 'snapshot'
-        ? params
-        : { ...params, operation_id: params.operation_id ?? randomUUID() };
-    return this.requestJson('POST', '/v1/rooms/manage', body);
+    return params.action === 'snapshot'
+      ? this.requestJson('POST', '/v1/rooms/manage', params)
+      : this.postWithOperationId('/v1/rooms/manage', params);
   }
 
   getOperation(operationId: string): Promise<OperationResponse> {

@@ -1,5 +1,12 @@
 import { computed, defineComponent, h, inject, provide, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type PropType } from "vue";
 import {
+  defaultStrings,
+  labels,
+  resolveParticipantTile,
+  type Strings,
+} from "@frappe/finch/ui-helpers";
+import {
+  REACTION_EMOJI,
   useAdaptiveDelivery,
   useDevices,
   useMeeting,
@@ -10,6 +17,7 @@ import {
   type Source,
 } from "./index.js";
 
+export { defaultStrings, type Strings };
 export type { AdaptiveDeliveryOptions } from "./index.js";
 const adaptiveKey: InjectionKey<ComputedRef<AdaptiveDeliveryController | null | undefined>> = Symbol("flock-adaptive");
 
@@ -37,41 +45,6 @@ const CameraSlot = defineComponent(
   { props: ["producerId", "track", "strings"] },
 );
 
-export interface Strings {
-  controls: string;
-  mic: string;
-  camera: string;
-  screen: string;
-  leave: string;
-  devices: string;
-  refresh: string;
-  local: string;
-  participants: string;
-  dismiss?: string;
-  enablePlayback?: string;
-  notice: (code: string, message: string) => string;
-}
-export const defaultStrings: Strings = {
-  controls: "Meeting controls",
-  mic: "Microphone",
-  camera: "Camera",
-  screen: "Screen share",
-  leave: "Leave",
-  devices: "Device chooser",
-  refresh: "Refresh devices",
-  local: "You",
-  participants: "Participants",
-  dismiss: "Dismiss",
-  enablePlayback: "Enable playback",
-  notice: (code, message) =>
-    ({
-      removed: "You were removed from the room.",
-      banned: "You are banned from the room.",
-      room_ended: "The room has ended.",
-      authority_expired: "Your authorization has expired.",
-      attachment_replaced: "Meeting moved to another device.",
-    })[code] ?? message,
-};
 const stringProp = {
   // SAFETY: Vue runtime prop constructor carries PropType metadata only.
   type: Object as PropType<Partial<Strings>>,
@@ -109,7 +82,7 @@ export const Track = defineComponent({
                 ? h(
                     "button",
                     { type: "button", onClick: () => void retry() },
-                    { ...defaultStrings, ...props.strings }.enablePlayback ?? "Enable playback",
+                    labels(props.strings).enablePlayback ?? "Enable playback",
                   )
                 : null,
             ],
@@ -128,16 +101,7 @@ export const ParticipantTile = defineComponent({
     const { snapshot } = useMeeting();
     const adaptive = inject(adaptiveKey, null);
     return () => {
-      const state = snapshot.value;
-      const label = props.participant.name || props.participant.subject;
-      const speaking = state.activeSpeakers.some((sp) => sp.connection === props.participant.connection);
-      const tracks = state.remoteTracks.filter((t) => t.connection === props.participant.connection);
-      const pubById = new Map(state.publications.map((p) => [p.id, p]));
-      const cameras = adaptive?.value !== undefined
-        ? state.publications.filter((p) => p.connection === props.participant.connection && p.kind === "video" && p.source !== "screen")
-        : [];
-      const cameraIds = new Set(cameras.map((p) => p.id));
-      const trackById = new Map(tracks.map((t) => [t.id, t.track]));
+      const { label, speaking, tracks, pubById, cameras, cameraIds, trackById } = resolveParticipantTile(snapshot.value, props.participant, adaptive?.value !== undefined);
       return h(
         "article",
         {
@@ -163,7 +127,7 @@ export const Notice = defineComponent({
     return () => {
       const error = snapshot.value.error;
       const code = error?.code ?? "unknown_error";
-      const s = { ...defaultStrings, ...props.strings };
+      const s = labels(props.strings);
       return error
         ? h("div", { "data-finch-notice": "", "data-code": code }, [
             h("p", { role: "alert", "data-code": code }, s.notice(code, error.message)),
@@ -192,7 +156,7 @@ export const Toolbar = defineComponent({
       }
     };
     return () => {
-      const s = { ...defaultStrings, ...props.strings };
+      const s = labels(props.strings);
       const leaving = busyKeys.value.has("leave");
       return h("div", { role: "toolbar", "aria-label": s.controls }, [
         ...(["mic", "camera", "screen"] as const).map((source) =>
@@ -245,7 +209,7 @@ export const DeviceChooser = defineComponent({
       }
     };
     return () => {
-      const s = { ...defaultStrings, ...props.strings };
+      const s = labels(props.strings);
       return h(
         "fieldset",
         { disabled: busy.value, "data-finch-devices": "" },
@@ -325,7 +289,7 @@ export const Meeting = defineComponent(
     const controller = useAdaptiveDelivery(() => props.adaptiveDelivery);
     provide(adaptiveKey, computed(() => (enabled.value ? controller.value : undefined)));
     return () => {
-      const s = { ...defaultStrings, ...props.strings };
+      const s = labels(props.strings);
       const state = snapshot.value;
       const remoteParticipants = state.participants.filter((p) => !p.local);
       const tiles = h(
@@ -369,6 +333,7 @@ export const DailyPanel = defineComponent({
     const { session, snapshot } = useMeeting(), text = ref(""), open = ref(false), question = ref(""), options = ref("");
     const host = () => ["host", "cohost"].includes(snapshot.value.admission?.role ?? "");
     const run = (work: Promise<unknown>) => void work.catch(session.reportError);
+    const isLocal = (connection: string) => snapshot.value.participants.some((p) => p.local && p.connection === connection);
     return () =>
       h("aside", { "aria-label": "In-call activity", "data-finch-daily": "" }, [
         snapshot.value.daily.pinned ? h("section", { "aria-label": "Pinned message" }, [snapshot.value.daily.pinned.text, host() ? h("button", { onClick: () => run(session.pinChat(null)) }, "Unpin") : null]) : null,
@@ -381,9 +346,9 @@ export const DailyPanel = defineComponent({
               h("form", { onSubmit: (e: Event) => { e.preventDefault(); run(session.sendChat(text.value).then(() => (text.value = ""))); } }, [h("input", { "aria-label": "Message", value: text.value, maxLength: 4096, onInput: (e: Event) => { if (e.target instanceof HTMLInputElement) text.value = e.target.value; } }), h("button", { type: "submit" }, "Send")]),
             ])
           : null,
-        h("button", { onClick: () => run(session.setHand(!snapshot.value.daily.hands.some((x) => snapshot.value.participants.some((p) => p.local && p.connection === x.connection)))) }, "Raise or lower hand"),
-        h("ol", { "aria-label": "Raised hands" }, snapshot.value.daily.hands.map((hand) => h("li", { key: hand.connection }, [hand.subject, host() || snapshot.value.participants.some((p) => p.local && p.connection === hand.connection) ? h("button", { onClick: () => run(session.setHand(false, hand.connection)) }, "Lower hand") : null]))),
-        ...(["👍", "👏", "❤️", "😂", "🎉"] as const).map((emoji) => h("button", { key: emoji, "aria-label": `React ${emoji}`, onClick: () => run(session.react(emoji)) }, emoji)),
+        h("button", { onClick: () => run(session.setHand(!snapshot.value.daily.hands.some((x) => isLocal(x.connection)))) }, "Raise or lower hand"),
+        h("ol", { "aria-label": "Raised hands" }, snapshot.value.daily.hands.map((hand) => h("li", { key: hand.connection }, [hand.subject, host() || isLocal(hand.connection) ? h("button", { onClick: () => run(session.setHand(false, hand.connection)) }, "Lower hand") : null]))),
+        ...REACTION_EMOJI.map((emoji) => h("button", { key: emoji, "aria-label": `React ${emoji}`, onClick: () => run(session.react(emoji)) }, emoji)),
         h("output", { "aria-label": "Reactions" }, snapshot.value.daily.reactions.map((r) => `${r.subject} ${r.emoji}`).join(" ")),
       ]);
   },

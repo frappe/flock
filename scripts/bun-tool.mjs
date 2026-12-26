@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 
 export const bunSpecs = {
   'packages/processing-protocol': {entries: ['packages/processing-protocol/src/index.ts'], target: 'node'},
-  'packages/core': {entries: ['packages/core/src/index.ts'], target: 'browser'},
+  'packages/core': {entries: ['packages/core/src/index.ts', 'packages/core/src/ui-helpers.ts'], target: 'browser'},
   'packages/server-sdk': {entries: ['packages/server-sdk/src/index.ts'], target: 'node'},
   'workers/recording': {checkOnly: true},
   'packages/live-speech': {

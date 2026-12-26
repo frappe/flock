@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import {spawn} from 'node:child_process';
-import {rmSync} from 'node:fs';
+import {copyFileSync, rmSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {bunBuildArgs, bunSpecs, findBun, stripAotFiles} from './bun-tool.mjs';
@@ -57,9 +57,8 @@ try {
     ],
     'cc pdeathsig-exec',
   );
-  const copy = spawn(process.execPath, [resolve(root, 'scripts/copy-ui-css.mjs')], {cwd: root, stdio: 'inherit'});
-  copy.on('error', error => { console.error(error); process.exit(1); });
-  copy.on('close', code => process.exit(code ?? 1));
+  for (const framework of ['react', 'vue'])
+    copyFileSync(resolve(root, 'packages/core/src/ui.css'), resolve(root, 'packages', framework, 'dist/style.css'));
 } catch (error) {
   console.error(error);
   process.exit(1);

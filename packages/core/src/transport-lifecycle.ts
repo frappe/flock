@@ -138,8 +138,10 @@ export class TransportLifecycle {
 
   canReplace(slot: TransportSlot) {
     if (!this.transports[slot] || !this.device) return false;
-    const state = this.budgetFor(slot);
-    const now = this.now();
+    return this.canConsumeBudget(this.budgetFor(slot), this.now());
+  }
+
+  private canConsumeBudget(state: RepairBudgetState, now: number) {
     if (state.blocked && now - state.lastAt < this.cooldownMs(state)) return false;
     if (state.history.length >= this.maxReplacements()) return false;
     if (state.lastAt > 0 && now - state.lastAt < this.cooldownMs(state)) return false;
@@ -161,12 +163,7 @@ export class TransportLifecycle {
     if (!old && !this.allocatedSlots.has(slot)) return;
     const state = this.budgetFor(slot);
     const now = this.now();
-    if (state.blocked) {
-      if (now - state.lastAt < this.cooldownMs(state)) return;
-      state.blocked = false;
-    }
-    if (state.history.length >= this.maxReplacements()) return;
-    if (state.lastAt > 0 && now - state.lastAt < this.cooldownMs(state)) return;
+    if (!this.canConsumeBudget(state, now)) return;
     const prevLastAt = state.lastAt;
     const prevConsecutive = state.consecutive;
     state.blocked = true;
@@ -210,10 +207,17 @@ export class TransportLifecycle {
     if (!this.adapters.isCurrent(generation)) throw this.adapters.obsoleteSetup();
   }
 
+  private ensureCurrent(generation: number, operation: 'join' | 'active') {
+    if (operation === 'join') {
+      this.checkSetup(generation);
+      return true;
+    }
+    return this.adapters.isCurrent(generation);
+  }
+
   private async load(profile: Profile, generation: number, operation: 'join' | 'active') {
     const device = await this.adapters.createDevice(profile.rtpCapabilities);
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) return;
+    if (!this.ensureCurrent(generation, operation)) return;
     this.device = device;
     this.splitReceive = profile.separateReceiveKinds === true && device.handlerName === 'Firefox120';
     if (!device.loaded) await device.load({routerRtpCapabilities: profile.rtpCapabilities});
@@ -239,11 +243,9 @@ export class TransportLifecycle {
   }
 
   private async allocate(slot: TransportSlot, generation: number, operation: 'join' | 'active', ice?: Ice) {
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) return;
+    if (!this.ensureCurrent(generation, operation)) return;
     const options = await this.requestTransportOptions(slot, this.splitReceive);
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) {
+    if (!this.ensureCurrent(generation, operation)) {
       await this.adapters.request('closeTransport', {transportId: options.id});
       return;
     }
