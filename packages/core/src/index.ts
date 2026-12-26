@@ -12,7 +12,7 @@ import {MediaHealth, sourceCounters, type ConnectionQualitySnapshot, type Eviden
 export {computeConnectionQuality, type ConnectionQuality, type ConnectionQualitySnapshot} from "./media-health.js";
 import {markSuccessor} from "./successors.js";
 import {probeUplink} from "./uplink-probe.js";
-import {VIDEO_CODEC_PREFERENCES, applySvcSenderDemand, isSpatialSvcProducer, producerVideoMimeType, receivableCapabilities, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
+import {VIDEO_CODEC_PREFERENCES, applySvcSenderDemand, isChromium, isSpatialSvcProducer, producerVideoMimeType, receivableCapabilities, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
 export type {VideoCodecPreference} from "./video-codecs.js";
 export class AuthorizationError extends Error {
   constructor(
@@ -43,8 +43,9 @@ export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;readonly paused?:boolean;}
 export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
 const SCREEN_OVERLAP_MS = 2_000;
-const SUCCESSOR_WAIT_MS = 3_000;
+const SUCCESSOR_WAIT_MS = 5_000;
 const SUCCESSOR_FADE_MS = 500;
+const SCREEN_SWITCH_RETRIES = 4;
 const closureCodes = new Map<string, string>([
   ['remove_participant', 'removed'],
   ['ban_subject', 'banned'],
@@ -366,7 +367,8 @@ export class Call {
   private screenSimulcastActive = false;
   private producerReplacement = false;
   private outgoingScreen?: types.Producer;
-  private successions = new Map<string, {id: string; closed: boolean}>();
+  private screenSwitchFailures = 0;
+  private successions = new Map<string, {id: string; closed: boolean; expired: boolean}>();
   private codecSwitches = new Set<"camera" | "screen">();
   get roomVideoCodecs(): readonly string[] { return Object.freeze([...(this.negotiatedVideoCodecs ?? [])]); }
   private republishSource(source: Source) { return source === "screen" ? this.publish("screen", this.screenSimulcastActive ? {simulcast: true} : undefined) : this.publish(source); }
@@ -380,9 +382,10 @@ export class Call {
     if (!prev || prev.length !== next.length || prev.some((c, i) => c !== next[i])) { this.roomCodecsVersion++; this.onRoomCodecs?.(this.roomVideoCodecs); }
     if (reconcile) this.reconcileActiveVideoCodecs(generation);
   }
+  private receiveCapabilities() { return this.transports.rtpCapabilities && receivableCapabilities(this.transports.rtpCapabilities, this.detectedHandlerName); }
   private async syncReceiveCapabilities(generation: number, reconcile: boolean) {
     if (!this.actions.has("subscribe") || this.receiveCapsSent || !this.transports.rtpCapabilities) return;
-    const reply = await this.request<{roomVideoCodecs?: string[]}>("setReceiveCapabilities", {rtpCapabilities: receivableCapabilities(this.transports.rtpCapabilities, this.detectedHandlerName)}).catch(() => undefined);
+    const reply = await this.request<{roomVideoCodecs?: string[]}>("setReceiveCapabilities", {rtpCapabilities: this.receiveCapabilities()}).catch(() => undefined);
     if (generation !== this.generation || !reply) return;
     this.receiveCapsSent = true; if (reply.roomVideoCodecs) this.applyRoomCodecs(reply.roomVideoCodecs, generation, reconcile);
   }
@@ -402,19 +405,20 @@ export class Call {
     for(const [old,next] of this.successions)if(next.id===id){this.successions.delete(old);if(next.closed)this.forgetProducer(old);}
   }
   private awaitSuccessor(old: string, id: string) {
-    const next={id,closed:false};
+    const next={id,closed:false,expired:false};
     this.successions.set(old,next);
     unrefTimer(setTimeout(()=>{
       if(this.successions.get(old)!==next)return;
+      if(this.consumers.has(id)){next.expired=true;return;}
       this.successions.delete(old);
       if(next.closed)this.forgetProducer(old);else this.onPublications?.(this.getPublications());
-    },SUCCESSOR_WAIT_MS+SCREEN_OVERLAP_MS));
+    },SUCCESSOR_WAIT_MS));
   }
   private successorOf(id: string) { return [...this.successions].find(([,next])=>next.id===id); }
   private async presentSuccessor(consumer: types.Consumer, connection?: string) {
-    const generation=this.generation,id=consumer.producerId,until=performance.now()+SUCCESSOR_WAIT_MS;
+    const generation=this.generation,id=consumer.producerId;
     const current=()=>generation===this.generation&&this.consumers.get(id)===consumer;
-    while(current()&&this.successorOf(id)&&performance.now()<until){
+    while(current()&&this.successorOf(id)?.[1].expired===false){
       const rows:InboundRtpStat[]=[];
       (await consumer.getStats().catch(()=>undefined))?.forEach(row=>rows.push(row));
       if(rows.some(row=>row.type==='inbound-rtp'&&(row.framesDecoded??0)>0))break;
@@ -434,22 +438,34 @@ export class Call {
     if(generation===this.generation&&!entry[1].closed)await this.request("closeConsumer",{consumerId:previous.id}).catch(()=>{});
   }
   private async replaceScreen(p: types.Producer, track: MediaStreamTrack, generation: number) {
-    this.retained.set("screen", track); this.publications.delete("screen"); this.senderDemand.delete(p.id);
+    this.retained.set("screen", track); this.publications.delete("screen");
     this.outgoingScreen = p;
     try {
       await this.republishSource("screen");
+      this.screenSwitchFailures = 0;
       const until = performance.now() + SCREEN_OVERLAP_MS;
       const replacement = this.publications.get("screen");
       while (generation === this.generation && this.outgoingScreen === p && !p.closed && replacement && this.isVideoProducerAllowed(replacement) && performance.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
+    } catch (error) {
+      if (!this.keepScreen(p, track, generation)) throw error;
+      if (error instanceof AuthorizationError && error.code === "scope_mismatch") { await this.republishRetained("screen", p, track, generation); return; }
+      if (this.screenSwitchFailures < SCREEN_SWITCH_RETRIES) unrefTimer(setTimeout(() => this.reconcileActiveVideoCodecs(generation), 1_000 * 2 ** this.screenSwitchFailures++));
+      throw error;
     } finally {
       if (this.outgoingScreen === p) await this.closeOutgoingScreen();
-      if (this.retained.get("screen") === track && !this.publications.has("screen") && !this.sendReplacement && !this.recovering) { this.retained.delete("screen"); this.stopUnownedTrack(track); }
+      if (!this.publications.has("screen") && !this.sendReplacement && !this.recovering) { if (this.retained.get("screen") === track) this.retained.delete("screen"); this.stopUnownedTrack(track); }
     }
+  }
+  private keepScreen(p: types.Producer, track: MediaStreamTrack, generation: number) {
+    if (generation !== this.generation || this.state !== "joined" || this.outgoingScreen !== p || p.closed || track.readyState !== "live" || !this.desired.has("screen") || this.publications.has("screen")) return false;
+    this.outgoingScreen = undefined; this.retained.delete("screen"); this.publications.set("screen", p);
+    this.emitLocalTracks();
+    return true;
   }
   private async closeOutgoingScreen() {
     const p = this.outgoingScreen;
     if (!p) return;
-    this.outgoingScreen = undefined; p.close();
+    this.outgoingScreen = undefined; this.senderDemand.delete(p.id); p.close();
     try { await this.request("closeProducer", {producerId: p.id}); } catch { if (this.resumeKey) this.pendingProducerCloses.add(p.id); }
   }
   private async republishRetained(source: Source, p: types.Producer, track: MediaStreamTrack, generation: number, measure = false) {
@@ -497,7 +513,8 @@ export class Call {
   private preloadedDevice?: { key: string; promise: Promise<Device> };
   onLocalTracks?: (tracks:Readonly<Partial<Record<Source,MediaStreamTrack>>>)=>void;
   localTracks():Readonly<Partial<Record<Source,MediaStreamTrack>>> {
-    return Object.freeze({...Object.fromEntries(this.previews),...Object.fromEntries(this.pendingLocalTracks),...Object.fromEntries([...this.publications].flatMap(([source,p])=>p.track?.readyState==='live'?[[source,p.track]]:[]))});
+    const switching=this.outgoingScreen?.track;
+    return Object.freeze({...Object.fromEntries(switching?.readyState==='live'?[['screen',switching]]:[]),...Object.fromEntries(this.previews),...Object.fromEntries(this.pendingLocalTracks),...Object.fromEntries([...this.publications].flatMap(([source,p])=>p.track?.readyState==='live'?[[source,p.track]]:[]))});
   }
   private rtpCapsCacheKey() {
     if (this.signalingUrl) {
@@ -629,7 +646,7 @@ export class Call {
     this.previewIntents.clear();for(const [source,track] of this.previews){this.releaseProcessing(source);track.stop();}this.previews.clear();this.emitLocalTracks();
   }
   private stopUnownedTrack(track?: MediaStreamTrack | null) {
-    if(track?.readyState==='live' && ![...this.retained.values()].includes(track) && ![...this.previews.values()].includes(track) &&
+    if(track?.readyState==='live' && this.outgoingScreen?.track!==track && ![...this.retained.values()].includes(track) && ![...this.previews.values()].includes(track) &&
       ![...this.publications.values()].some(p=>p.track===track))track.stop();
   }
   private emitLocalTracks(){this.onLocalTracks?.(this.localTracks());}
@@ -794,7 +811,7 @@ export class Call {
     policyPaused:id=>this.policyPaused.has(id),
     tombstoned:id=>this.tombstones.has(id),
     subscribe:producer=>this.subscribe(producer.id,producer.connection,producer.kind),
-    closeConsumer:(id,consumer)=>this.closeHealthConsumer(id,consumer),
+    closeConsumer:async(id,consumer)=>{if(!this.successions.has(id))await this.closeHealthConsumer(id,consumer);},
     repairSender:(action,source,producer,track,generation)=>this.repairHealthSender(action,source,producer,track,generation),
     repairReceiver:(action,producer,consumer,generation)=>this.repairHealthReceiver(action,producer,consumer,generation),
     onSlotHealthy:slot=>this.transports.markHealthy(slot),
@@ -2061,7 +2078,7 @@ export class Call {
           this.beginConsumeRequest(recv);
           try {
             options = await this.request<types.ConsumerOptions>("consume", {
-              transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
+              transportId: recv.id, producerId: id, rtpCapabilities: this.receiveCapabilities(),
             });
           } catch (error) {
             this.endConsumeRequest(recv);
@@ -2291,7 +2308,7 @@ export class Call {
       const produceOpts: types.ProducerOptions = {track, stopTracks: false, appData: muted ? {source, paused: true} : {source}};
       if (source === "mic") produceOpts.codecOptions = {opusPtime: Math.min(this.options.audioPtime ?? this.gatewayPtime, this.gatewayPtime)};
       if (source === "camera" || source === "screen") {
-        const plan = selectVideoPublishPlan({source, preference: this.options.videoCodec ?? "auto", roomVideoCodecs: this.negotiatedVideoCodecs, sendCaps: this.transports.sendRtpCapabilities, handlerName: this.detectedHandlerName, screenSimulcast: Boolean(screenOpts?.simulcast), transformed: Boolean(this.options.onRtpSender)});
+        const plan = selectVideoPublishPlan({source, preference: this.options.videoCodec ?? "auto", roomVideoCodecs: this.negotiatedVideoCodecs, sendCaps: this.transports.sendRtpCapabilities, handlerName: this.detectedHandlerName, screenSimulcast: Boolean(screenOpts?.simulcast), transformed: Boolean(this.options.onRtpSender), av1Screen: isChromium()});
         produceOpts.encodings = plan.encodings; if (plan.codec) produceOpts.codec = plan.codec;
       }
       if (source === "screen" && this.outgoingScreen && !this.outgoingScreen.closed) produceOpts.appData = {source, replaces: this.outgoingScreen.id};
@@ -2429,7 +2446,7 @@ export class Call {
   }
   async unpublish(source: Source) {
     this.desired.delete(source);
-    if (source === "screen") this.screenSimulcastActive = false;
+    if (source === "screen") { this.screenSimulcastActive = false; this.screenSwitchFailures = 0; void this.closeOutgoingScreen(); }
     if(source!=='screen'){this.muted.delete(source);this.dirtyMute.delete(source);this.muteVersion.delete(source);this.muteTail.delete(source);const preview=this.previews.get(source);this.previewIntents.delete(source);this.previews.delete(source);this.releaseProcessing(source);preview?.stop();if(preview)this.emitLocalTracks();}
     this.sourceIntents.delete(source);
     this.publishing.delete(source);
@@ -2438,7 +2455,6 @@ export class Call {
     const p = this.publications.get(source);
     if (!p) return;
     this.publications.delete(source);this.emitLocalTracks();
-    if(source==='screen')void this.closeOutgoingScreen();
     p.close();
     if(p.track!==retained)p.track?.stop();
     p.track?.dispatchEvent(new Event("ended"));
@@ -2691,7 +2707,7 @@ export class Call {
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     this.setActiveSpeakers([]);
-    this.outgoingScreen?.close();this.outgoingScreen=undefined;this.successions.clear();
+    this.outgoingScreen?.close();this.outgoingScreen=undefined;this.screenSwitchFailures=0;this.successions.clear();
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.serverDemandRevision=0;

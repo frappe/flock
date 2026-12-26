@@ -1,8 +1,8 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {Call} from '../packages/core/src/index.js';
+import {AuthorizationError,Call} from '../packages/core/src/index.js';
 
-type Internals={bindSignalMessages:(socket:unknown)=>void;subscriptions:Promise<void>;transports:object;successions:Map<string,unknown>;consumers:Map<string,unknown>};
+type Internals={bindSignalMessages:(socket:unknown)=>void;subscriptions:Promise<void>;transports:object;successions:Map<string,unknown>;consumers:Map<string,unknown>;health:{adapters:{closeConsumer(id:string,consumer:unknown):Promise<unknown>}}};
 type Socket={readyState:number;close():void;onmessage?:(event:{data:string})=>void};
 type Signal={id:string;kind?:string;source?:string;connection?:string;expected?:boolean;replaces?:string};
 const internals=(call:never):Internals=>call;
@@ -85,4 +85,87 @@ test('a viewer that never received the first share takes the successor directly'
  await wait(20);
  assert.deepEqual(f.call.getPublications().map(row=>row.id),['vp9']);
  assert.ok(f.log.includes('track vp9'));
+});
+
+test('the health check leaves a replaced share alone until its successor has a picture',async t=>{
+ const f=await viewer(t),{adapters:health}=f.inner.health;
+ f.share('vp9','av1');
+ f.signal('producerClosed',{id:'av1'});
+ await health.closeConsumer('av1',f.inner.consumers.get('av1'));
+ assert.deepEqual(f.closed,[]);
+ assert.equal(f.log.includes('closed av1'),false);
+ f.decoded.add('vp9');
+ await wait(80);
+ assert.deepEqual(f.log.slice(-3),['track vp9','list vp9','closed av1']);
+});
+
+test('a replaced share holds its last picture for five seconds when its successor never shows one',async t=>{
+ const f=await viewer(t);
+ f.share('vp9','av1');
+ f.signal('producerClosed',{id:'av1'});
+ await wait(4_500);
+ assert.equal(f.log.includes('track vp9'),false);
+ await wait(700);
+ assert.deepEqual(f.log.slice(-3),['track vp9','list vp9','closed av1']);
+});
+
+type Share={id:string;closed:boolean;track:{readyState:string;stop():void};close():void};
+type PresenterInternals={applyRoomCodecs(codecs:string[],generation:number,reconcile:boolean):void;generation:number;publications:Map<string,Share>;desired:Set<string>;transports:object};
+async function presenter(t:TestContext,failures:unknown[]){
+ const call=new Call(),inner:PresenterInternals=call as never,requests:string[]=[],replaced:unknown[]=[];
+ let made=0;
+ const track={kind:'video',readyState:'live',stop(){track.readyState='ended';},dispatchEvent(){}};
+ const share=(id:string,mimeType:string)=>({id,kind:'video',closed:false,track,appData:{},rtpParameters:{codecs:[{mimeType}],encodings:[{}]},on(){},close(){this.closed=true;}});
+ const send={id:'send',closed:false,async produce({appData}:{appData:{replaces?:string}}){
+  replaced.push(appData.replaces);
+  const failure=failures.shift();
+  if(failure)throw failure;
+  return share('vp9-'+(++made),'video/VP9');
+ }};
+ const streams=Object.getOwnPropertyDescriptor(globalThis,'MediaStream');
+ Object.defineProperty(globalThis,'MediaStream',{configurable:true,value:class{constructor(private readonly tracks:unknown[]){}getTracks(){return this.tracks;}}});
+ t.after(async()=>{await call.leave();if(streams)Object.defineProperty(globalThis,'MediaStream',streams);else Reflect.deleteProperty(globalThis,'MediaStream');});
+ Reflect.set(call,'state','joined');
+ Reflect.set(call,'producerReplacement',true);
+ t.mock.getter(inner.transports as never,'send' as never,(()=>send) as never);
+ t.mock.method(call as never,'request' as never,(async(method:string,data:{producerId:string})=>{requests.push(method+':'+data.producerId);return {};}) as never);
+ const errors:unknown[]=[];
+ call.onError=error=>errors.push(error);
+ inner.desired.add('screen');
+ const original=share('av1','video/AV1');
+ inner.publications.set('screen',original as never);
+ const change=()=>inner.applyRoomCodecs(['video/VP9','video/VP8'],inner.generation,true);
+ return {call,inner,track,original,requests,replaced,errors,change};
+}
+
+test('a share keeps going when its new codec cannot start, and tries again',async t=>{
+ const f=await presenter(t,[new Error('produce_failed')]);
+ f.change();
+ await wait(50);
+ assert.equal(f.inner.publications.get('screen'),f.original);
+ assert.deepEqual([f.original.closed,f.track.readyState,f.requests,f.errors.length],[false,'live',[],1]);
+ assert.equal(f.call.localTracks().screen,f.track);
+ await wait(1_100);
+ assert.equal(f.inner.publications.get('screen')?.id,'vp9-1');
+ assert.deepEqual(f.replaced,['av1','av1']);
+ await wait(2_100);
+ assert.deepEqual([f.original.closed,f.track.readyState,f.requests],[true,'live',['closeProducer:av1']]);
+});
+
+test('a share starts afresh when the gateway no longer has the one being replaced',async t=>{
+ const f=await presenter(t,[new AuthorizationError('scope_mismatch','Producer cannot be replaced')]);
+ f.change();
+ await wait(50);
+ assert.equal(f.inner.publications.get('screen')?.id,'vp9-1');
+ assert.deepEqual([f.replaced,f.original.closed,f.track.readyState],[['av1',undefined],true,'live']);
+});
+
+test('stopping a share while its codec changes stops both streams and the capture',async t=>{
+ const f=await presenter(t,[]);
+ f.change();
+ await wait(20);
+ await f.call.unpublish('screen');
+ await wait(80);
+ assert.equal(f.inner.publications.size,0);
+ assert.deepEqual([f.original.closed,f.track.readyState,f.requests.sort()],[true,'ended',['closeProducer:av1','closeProducer:vp9-1']]);
 });

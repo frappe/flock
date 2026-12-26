@@ -11,6 +11,12 @@ const SVC_TARGETS = [
   {scalabilityMode: 'L2T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 400_000},
   {scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 1, maxBitrate: 1_500_000},
 ] as const;
+type BrandedNavigator = Navigator & {userAgentData?: {brands?: readonly {brand: string}[]}};
+export function isChromium(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const browser: BrandedNavigator = navigator;
+  return browser.userAgentData?.brands?.some(({brand}) => brand === 'Chromium') ?? false;
+}
 function findSendCodec(sendCaps: types.RtpCapabilities | undefined, mimeType: string): types.RtpCodecCapability | undefined {
   const target = mimeType.toLowerCase();
   if (AUX_VIDEO_CODEC.test(target)) return undefined;
@@ -20,14 +26,14 @@ function findSendCodec(sendCaps: types.RtpCapabilities | undefined, mimeType: st
 }
 export function selectVideoPublishPlan(input: {
   source: 'camera' | 'screen'; preference: VideoCodecPreference; roomVideoCodecs?: readonly string[];
-  sendCaps?: types.RtpCapabilities; handlerName?: string; screenSimulcast?: boolean; transformed?: boolean;
+  sendCaps?: types.RtpCapabilities; handlerName?: string; screenSimulcast?: boolean; transformed?: boolean; av1Screen?: boolean;
 }): VideoPublishPlan {
   const chromium = input.handlerName !== 'Firefox120' && input.handlerName !== 'Safari12';
   const allowed = new Set((input.roomVideoCodecs ?? ['video/VP8']).map(m => m.toLowerCase()));
   const candidates = input.preference !== 'auto'
     ? (input.preference === 'vp8' ? ['video/VP8'] : [PREFERENCE_MIME[input.preference], 'video/VP8'])
     : input.source === 'screen'
-      ? (input.screenSimulcast && !chromium ? ['video/VP8', 'video/H264', 'video/VP9'] : [...(chromium && !input.screenSimulcast && !input.transformed ? ['video/AV1'] : []), 'video/VP9', 'video/H264', 'video/VP8'])
+      ? (input.screenSimulcast && !chromium ? ['video/VP8', 'video/H264', 'video/VP9'] : [...(input.av1Screen && !input.screenSimulcast && !input.transformed ? ['video/AV1'] : []), 'video/VP9', 'video/H264', 'video/VP8'])
       : input.handlerName === 'Firefox120' ? ['video/VP8'] : input.handlerName === 'Safari12' ? ['video/H264', 'video/VP8'] : ['video/VP9', 'video/VP8'];
   const pick = (list: readonly string[]) => {
     for (const c of list) {
@@ -52,7 +58,7 @@ export function selectVideoPublishPlan(input: {
   return codec ? {codec, mimeType: chosen, encodings} : {mimeType: chosen, encodings};
 }
 export function receivableCapabilities(caps: types.RtpCapabilities, handlerName?: string): types.RtpCapabilities {
-  if (handlerName !== 'Safari12') return caps;
+  if (handlerName === 'Firefox120' || isChromium()) return caps;
   const av1 = new Set(caps.codecs?.flatMap(c => c.mimeType.toLowerCase() === 'video/av1' ? [c.preferredPayloadType] : []));
   return {...caps, codecs: caps.codecs?.filter(c => !av1.has(c.preferredPayloadType) && !av1.has(Number(c.parameters?.apt)))};
 }

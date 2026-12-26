@@ -127,11 +127,16 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
     ['camera', 'auto', all, sendCaps, 'Safari12', false, ['video/H264', 101, 3, undefined]], ['camera', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP8', 96, 3, undefined]],
     ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L1T1']], ['screen', 'auto', ['video/VP8', 'video/VP9'], sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP9', 99, 1, undefined]], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
     ['screen', 'auto', all, sendCaps, 'Firefox120', true, ['video/VP8', 96, 2, undefined]], ['camera', 'auto', ['video/H264'], sendCaps, 'Chrome111', false, ['video/H264', 101, 3, 'L1T3']],
-  ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
-  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111', transformed: true}).mimeType, 'video/VP9');
+  ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast, av1Screen: handlerName === 'Chrome111'}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
+  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111', av1Screen: true, transformed: true}).mimeType, 'video/VP9');
+  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111'}).mimeType, 'video/VP9', 'a browser that only looks like Chrome shares as VP9');
   const receive = {codecs: [cap('video/VP9', 99), cap('video/rtx', 100, {apt: 99}), cap('video/AV1', 102), cap('video/rtx', 103, {apt: 102})]};
-  assert.deepEqual(receivableCapabilities(receive, 'Safari12').codecs?.map(c => c.preferredPayloadType), [99, 100], 'Safari blanks when a share changes codec, so it never offers AV1');
-  for (const handler of ['Chrome111', 'Firefox120', undefined]) assert.equal(receivableCapabilities(receive, handler), receive);
+  const offered = (handler?: string) => receivableCapabilities(receive, handler).codecs?.map(c => c.preferredPayloadType);
+  assert.equal(receivableCapabilities(receive, 'Firefox120'), receive);
+  for (const handler of ['Safari12', 'Chrome111', undefined]) assert.deepEqual(offered(handler), [99, 100], 'only Firefox and real Chromium offer AV1');
+  const seenNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {userAgentData: {brands: [{brand: 'Chromium'}]}}});
+  try { assert.equal(receivableCapabilities(receive, 'Chrome111'), receive); } finally { Object.defineProperty(globalThis, 'navigator', seenNav); }
   const gallery = selectVideoPublishPlan({source: 'camera', preference: 'vp8', sendCaps, handlerName: 'Chrome111'});
   assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,undefined],[1_800_000,undefined]]);
   assert.deepEqual(['camera:L3T3_KEY', 'screen:L2T2_KEY', 'screen:L3T3_KEY'].map(s => { const [source, scalabilityMode] = s.split(':'); return isSpatialSvcProducer({kind: 'video', appData: {source}, rtpParameters: {encodings: [{scalabilityMode}]}} as never); }), [true, false, false]);

@@ -86,6 +86,7 @@ export function formatWorkerMetrics(workers: readonly WorkerMetricSample[]): str
   return out;
 }
 
+const replacementOverlapMs = 4_000;
 const receive332 = supports332Receive(mediasoup.version);
 const INLINE_ROSTER_LIMIT = 64;
 const captionMaxSpeakers = (() => {
@@ -420,6 +421,12 @@ export async function start(
   const broadcastProducerClosed = (room: Room, id: string, skip?: Peer) => {
     const prepared = prepareBroadcast({ event: "producerClosed", data: { id } });
     for (const other of room.peers) if (other !== skip && other.announced) sendBroadcast(other.ws, prepared);
+  };
+  const closeOwnProducer = (room: Room, peer: Peer, p: mediasoup.types.Producer) => {
+    broadcastProducerClosed(room, p.id, peer);
+    p.close();
+    peer.signaling?.invalidateResultId("produce", p.id);
+    unregisterProducer(room, peer, p.id, p);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
   };
   function sendFrame(ws: WebSocket, encoded: string) {
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -1812,6 +1819,9 @@ export async function start(
                     }
                   announceStage?.();
                   reconcileVideo(room);
+                  if (replaced) setTimeout(() => {
+                    if (!p.closed && !replaced.closed && publisher.producers.get(replaced.id) === replaced) closeOwnProducer(publicationRoom, publisher, replaced);
+                  }, replacementOverlapMs).unref();
                   return { id: p.id };
                 }
                 case "setReceiveCapabilities": {
@@ -1968,7 +1978,7 @@ export async function start(
                   };
                   for(const producer of peer.producers.values()){if(producerTasks.length>=128)break;pushProducer(peer,producer);}
                   if(peer.grant.actions.includes("subscribe"))
-                    for(const [pid,entry] of room.producersById){if(producerTasks.length>=128)break;if(entry.peer!==peer&&liveProducer(room,pid,entry))pushProducer(entry.peer,entry.producer);}
+                    for(const [pid,entry] of room.producersById){if(producerTasks.length>=128)break;if(entry.peer!==peer&&liveProducer(room,pid,entry)&&(!replacementFor(entry.peer,pid)||[...peer.consumers.values()].some(c=>c.producerId===pid)))pushProducer(entry.peer,entry.producer);}
                   const consumerTasks:Promise<MediaEvidenceConsumer>[]=[];
                   for(const c of peer.consumers.values()){
                     if(consumerTasks.length>=128)break;
@@ -2053,10 +2063,7 @@ export async function start(
                   const p = peer.producers.get(b.producerId);
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
-                  broadcastProducerClosed(room, p.id, peer);
-                  p.close();
-                  peer.signaling?.invalidateResultId("produce", p.id);
-                  unregisterProducer(room, peer, p.id, p);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
+                  closeOwnProducer(room, peer, p);
                   return {};
                 }
                 case "leaving":

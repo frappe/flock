@@ -1,12 +1,8 @@
-import {expect, test, type Page} from '@playwright/test';
+import {expect, test, type BrowserContext, type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {demoOrigin} from './stack-urls';
 
-type Caps = {codecs?: Array<{mimeType?: string; preferredPayloadType?: number; parameters?: {apt?: number}}>};
-const withoutAv1 = (caps: Caps): Caps => {
-  const av1 = new Set(caps.codecs?.flatMap(c => c.mimeType?.toLowerCase() === 'video/av1' ? [c.preferredPayloadType] : []));
-  return {...caps, codecs: caps.codecs?.filter(c => !av1.has(c.preferredPayloadType) && !av1.has(c.parameters?.apt))};
-};
+type Signal = {id?: string; method?: string; data?: {replaces?: string}};
 const shareScreen = () => {
   navigator.mediaDevices.getDisplayMedia = async () => {
     const canvas = document.createElement('canvas');
@@ -51,29 +47,40 @@ const keepsPlaying = async (page: Page) => {
   await expect.poll(() => decoded(page)).toBeGreaterThan(before + 10);
 };
 
-test('a screen share uses AV1 until someone who cannot decode it joins', async ({browser}) => {
+const looksLikeChrome = () => {
+  Object.defineProperty(Navigator.prototype, 'userAgentData', {configurable: true, get: () => undefined});
+  Object.defineProperty(Navigator.prototype, 'userAgent', {configurable: true, get: () => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Ladybird/1.0 Chrome/159.0.0.0 Safari/537.36'});
+};
+const shareCount = (page: Page) => page.evaluate(async () => {
+  const media = await (window as any).finch.mediaInventory();
+  return [(window as any).finch.getPublications().filter((p: any) => p.source === 'screen').length, media.consumers.length];
+});
+const joinCall = async (context: BrowserContext, room: string, subject: string, options: {av1?: boolean; refuse?: (message: Signal) => boolean} = {}) => {
+  const page = await context.newPage();
+  await page.addInitScript(shareScreen);
+  if (options.av1 === false) await page.addInitScript(looksLikeChrome);
+  const {refuse} = options;
+  if (refuse) await page.routeWebSocket('**/signal', socket => {
+    const server = socket.connectToServer();
+    socket.onMessage(raw => {
+      const message: Signal = JSON.parse(String(raw));
+      if (refuse(message)) socket.send(JSON.stringify({id: message.id, error: {code: 'refused', message: 'Refused by the test'}}));
+      else server.send(raw);
+    });
+    server.onMessage(raw => socket.send(raw));
+  });
+  await page.goto(demoOrigin);
+  await page.locator('#room').fill(room);
+  await page.locator('#subject').fill(subject);
+  await page.locator('#join').click();
+  await expect(page.locator('#status')).toHaveText('joined');
+  return page;
+};
+
+test('a screen share uses AV1 until a browser that is not known to handle it joins', async ({browser}) => {
   const context = await browser.newContext(), room = 'screen-codec-' + randomUUID();
   try {
-    const join = async (subject: string, av1 = true) => {
-      const page = await context.newPage();
-      await page.addInitScript(shareScreen);
-      if (!av1) await page.routeWebSocket('**/signal', socket => {
-        const server = socket.connectToServer();
-        socket.onMessage(raw => {
-          const message = JSON.parse(String(raw));
-          if (message.data?.recvRtpCapabilities) message.data.recvRtpCapabilities = withoutAv1(message.data.recvRtpCapabilities);
-          if (message.data?.rtpCapabilities) message.data.rtpCapabilities = withoutAv1(message.data.rtpCapabilities);
-          server.send(JSON.stringify(message));
-        });
-        server.onMessage(raw => socket.send(raw));
-      });
-      await page.goto(demoOrigin);
-      await page.locator('#room').fill(room);
-      await page.locator('#subject').fill(subject);
-      await page.locator('#join').click();
-      await expect(page.locator('#status')).toHaveText('joined');
-      return page;
-    };
+    const join = (subject: string, av1 = true) => joinCall(context, room, subject, {av1});
     const presenter = await join('presenter'), viewer = await join('viewer');
     await presenter.locator('#screen').click();
     await expect.poll(() => sentCodec(presenter)).toBe('video/AV1');
@@ -88,5 +95,47 @@ test('a screen share uses AV1 until someone who cannot decode it joins', async (
     expect(picture.samples).toBeGreaterThan(50);
     expect(picture).toMatchObject({missing: 0, shares: [1]});
     await expect.poll(() => presenter.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
+  } finally { await context.close(); }
+});
+
+test('the gateway ends a replaced share that its presenter leaves open, and late viewers see one share', async ({browser}) => {
+  const context = await browser.newContext(), room = 'screen-codec-' + randomUUID();
+  try {
+    const presenter = await joinCall(context, room, 'presenter', {refuse: message => message.method === 'closeProducer'});
+    const viewer = await joinCall(context, room, 'viewer');
+    await presenter.locator('#screen').click();
+    await keepsPlaying(viewer);
+    const original = await receivedShare(viewer);
+    await joinCall(context, room, 'other', {av1: false});
+    await expect.poll(() => sentCodec(presenter), {timeout: 15_000}).toBe('video/VP9');
+    const late = await joinCall(context, room, 'late');
+    const seen: number[][] = [];
+    for (const until = Date.now() + 5_000; Date.now() < until;) { seen.push(await shareCount(late)); await late.waitForTimeout(100); }
+    expect(seen.every(([shares, consumers]) => shares <= 1 && consumers <= 1), JSON.stringify(seen)).toBe(true);
+    await Promise.all([keepsPlaying(viewer), keepsPlaying(late)]);
+    expect(await receivedShare(viewer)).not.toBe(original);
+    await expect.poll(() => presenter.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
+  } finally { await context.close(); }
+});
+
+test('a screen share stays up when its new codec cannot start, then changes on a later try', async ({browser}) => {
+  const context = await browser.newContext(), room = 'screen-codec-' + randomUUID();
+  try {
+    let refusing = true, refused = 0;
+    const presenter = await joinCall(context, room, 'presenter', {refuse: message => refusing && message.method === 'produce' && message.data?.replaces !== undefined && ++refused > 0});
+    const viewer = await joinCall(context, room, 'viewer');
+    await presenter.locator('#screen').click();
+    await keepsPlaying(viewer);
+    const original = await receivedShare(viewer);
+    await watchPicture(viewer);
+    const late = await joinCall(context, room, 'late', {av1: false});
+    await expect.poll(() => refused, {timeout: 15_000}).toBeGreaterThan(1);
+    expect(await receivedShare(viewer)).toBe(original);
+    await keepsPlaying(viewer);
+    refusing = false;
+    await expect.poll(() => sentCodec(presenter), {timeout: 20_000}).toBe('video/VP9');
+    await expect.poll(() => receivedShare(viewer), {timeout: 10_000}).not.toBe(original);
+    await Promise.all([keepsPlaying(viewer), keepsPlaying(late)]);
+    expect(await viewer.evaluate(() => (window as any).picture.missing)).toBe(0);
   } finally { await context.close(); }
 });
