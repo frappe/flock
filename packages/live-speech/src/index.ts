@@ -3,7 +3,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {resolve} from 'node:path';
 import {WebSocket,type RawData} from 'ws';
 import {
- MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,controlUrl,privateUrl,
+ MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,controlUrl,privateUrl,rawDataToBuffer,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
 import {captionConfig,type CaptionServer} from './config.js';
@@ -90,7 +90,7 @@ async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;h
  ws.on('open',()=>void heartbeat());
  ws.on('message',(raw:RawData,binary)=>{
   if(!live())return;
-  const bytes=Buffer.isBuffer(raw)?raw:Array.isArray(raw)?Buffer.concat(raw):Buffer.from(raw);
+  const bytes=rawDataToBuffer(raw);
   if(binary){
    if(bytes.length<16||bytes.length>MAX_PACKET_BYTES+4){stop();return;}
    tracks.get(bytes.readUInt32BE(0))?.packet(bytes.subarray(4));

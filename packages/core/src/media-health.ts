@@ -44,6 +44,8 @@ export type StatsRow = {
   remoteCandidateId?: string;
   candidateType?: string;
   protocol?: string;
+  usernameFragment?: string;
+  port?: number;
   currentRoundTripTime?: number; framesDropped?: number; score?: number; fractionLost?: number;
 } & Partial<Record<CounterField, number>>;
 
@@ -448,4 +450,18 @@ export function computeConnectionQuality(input: { rows: readonly StatsRow[]; pro
   if (jitterMs !== undefined) score = Math.min(score, jitterMs >= 60 ? 2 : jitterMs >= 30 ? 3 : 4);
   if (minScore !== undefined) score = Math.min(score, minScore <= 3 ? 1 : minScore <= 6 ? 2 : minScore <= 8 ? 3 : 4);
   return Object.freeze({ quality: QUALITY_BY_SCORE[score], score });
+}
+
+export function selectCandidatePair(stats: RTCStatsReport | readonly StatsRow[], fallbackOnMissing = false) {
+  const rows: readonly StatsRow[] = 'get' in stats ? [...stats.values()] : stats;
+  const get = (id?: string): StatsRow | undefined =>
+    id ? ('get' in stats ? stats.get(id) : rows.find(r => r.id === id)) : undefined;
+  const transport = rows.find(r => r.type === 'transport' && r.selectedCandidatePairId);
+  const scan = () =>
+    rows.find(r => r.type === 'candidate-pair' && r.selected === true)
+    ?? rows.find(r => r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded');
+  const pair = transport
+    ? (get(transport.selectedCandidatePairId) ?? (fallbackOnMissing ? scan() : undefined))
+    : scan();
+  return { pair, local: get(pair?.localCandidateId), remote: get(pair?.remoteCandidateId) };
 }

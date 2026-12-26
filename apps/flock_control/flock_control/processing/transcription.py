@@ -1,12 +1,10 @@
 """Capture and batch processing under the durable processing-run contract."""
 
 import hashlib
-import hmac
 import json
 import os
 import shutil
 import subprocess
-from datetime import datetime, UTC
 from uuid import uuid4
 
 import frappe
@@ -370,10 +368,7 @@ def _retry(run, row, now, attempt_state):
     runs._end_attempt(run, attempt_state, now)
     if run.attempt_count >= 4:
         return _publish(run, row, now)
-    retry_at = now + 30_000 * 4 ** (run.attempt_count - 1)
-    frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
-                  (retry_at, run.id))
-    runs._audit(run, 'retry_scheduled', now)
+    runs._schedule_retry(run, now, delay=30_000 * 4 ** (run.attempt_count - 1))
     return dict(capture=row.id, state='retry_wait')
 
 
@@ -388,14 +383,7 @@ def _claim(now):
     if not job:
         return None
     run, row = _run(job.id), _capture(job.id, 'job')
-    from secrets import token_hex
-    credential, run.attempt = token_hex(32), uuid4().hex
-    ordinal = run.attempt_count + 1
-    frappe.db.sql("""insert into jb_processing_attempt (id,run,ordinal,state,credential_hash,lease_until)
-        values (%s,%s,%s,'running',%s,%s)""", (run.attempt, run.id, ordinal, runs._hash(credential), now + LEASE_MS))
-    frappe.db.sql("update jb_processing_run set state='running',attempt=%s,attempt_count=%s where id=%s",
-                  (run.attempt, ordinal, run.id))
-    runs._audit(run, 'claimed', now)
+    credential = runs._start_attempt(run, now, lease_ms=LEASE_MS)
     frappe.db.sql("""update jb_transcription_project set last_claim=
         (select coalesce(max(sequence),0) from jb_processing_audit) where project=%s""", run.project)
     sources = _sources(row.id)
@@ -412,8 +400,7 @@ def _worker(action, body, now):
     if not run or run.kind != 'batch_transcription' or run.attempt != body.get('attempt'):
         raise ControlError('processing_fenced')
     attempt = runs._attempt(run)
-    credential = runs._value(body, 'credential', r'[a-f0-9]{64}')
-    if not hmac.compare_digest(attempt.credential_hash, runs._hash(credential)):
+    if not runs._verify_credential(attempt, body):
         raise ControlError('processing_fenced')
     row = _capture(run.id, 'job')
     if action == 'finish' and row.outcome:
@@ -475,11 +462,8 @@ def _worker(action, body, now):
                       (now // 60_000, entry.size // 2))
         binding = _row('select * from jb_capture_source_binding where capture=%s and source=%s', (row.id, source))
         if binding:
-            observed = datetime.fromtimestamp(binding.observed / 1000, UTC).isoformat(timespec='milliseconds')
-            observed = observed.replace('T', ' ').removesuffix('+00:00')
-            payload = dict(project=row.project, connection=binding.connection, execution_generation=binding.generation,
-                           source_id='transcription-' + source, boot_id=row.id, leg_type='transcription',
-                           cumulative=str(sent), window_start=observed, window_end=observed)
+            payload = runs._usage_payload(row.project, binding.connection, binding.generation,
+                                          'transcription-' + source, row.id, 'transcription', sent, binding.observed)
             frappe.db.sql('insert into jb_transcription_usage values (%s,%s)', (source, json.dumps(payload)))
     frappe.db._cursor.execute('update jb_capture_source set transcript=%s where capture=%s and id=%s', (text, row.id, source))
     return dict(checkpointed=True)
@@ -504,10 +488,7 @@ def _metrics(now):
 
 
 def dispatch(action, body):
-    if action not in WORKER_ACTIONS | GATEWAY_ACTIONS or not isinstance(body, dict):
-        raise ControlError('invalid_processing_request')
-    if action in WORKER_ACTIONS and body.get('pool') != POOL:
-        raise ControlError('invalid_processor_credentials')
+    runs._validate_dispatch(action, body, POOL, WORKER_ACTIONS, GATEWAY_ACTIONS)
     arrived = runs.milliseconds()
     outputs = body.get('outputs')
     if action == 'start' and isinstance(outputs, dict) and outputs.get('video') is True:
@@ -538,12 +519,8 @@ def dispatch(action, body):
         return [json.loads(payload) for payload, in frappe.db.sql(
             'select payload from jb_transcription_usage order by source limit 32')]
     if action == 'usage-ack':
-        sources = body.get('sources')
-        if not isinstance(sources, list) or len(sources) > 32:
-            raise ControlError('invalid_capture_request')
-        for source in sources:
-            key = runs._value({'source': source}, 'source', r'transcription-[a-f0-9]{32}')
-            frappe.db.sql('delete from jb_transcription_usage where source=%s', key.removeprefix('transcription-'))
+        for key in runs._ack_usage_sources(body, 'transcription', 'invalid_capture_request'):
+            frappe.db.sql('delete from jb_transcription_usage where source=%s', key)
         return dict(ok=True)
     if action in GATEWAY_ACTIONS:
         return _gateway(action, body, now, arrived)

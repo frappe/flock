@@ -1,4 +1,5 @@
 import type {types} from 'mediasoup-client';
+import {selectCandidatePair} from './media-health.js';
 
 type RefreshTransport = Pick<types.Transport, 'id' | 'closed' | 'getStats' | 'updateIceServers' | 'restartIce'>;
 type SenderRepair = {done: Promise<void>; renewed: boolean};
@@ -106,11 +107,6 @@ async function relayState(transport: RefreshTransport): Promise<{id: string; ufr
     clearTimeout(timer);
   }
   if (!stats) return undefined;
-  const rows = [...stats.values()];
-  const active = rows.find(row => row.type === 'transport' && row.selectedCandidatePairId);
-  const pair = active ? stats.get(active.selectedCandidatePairId)
-    : rows.find(row => row.type === 'candidate-pair' && row.selected === true)
-    ?? rows.find(row => row.type === 'candidate-pair' && row.nominated && row.state === 'succeeded');
-  const local = pair && stats.get(pair.localCandidateId);
-  return local ? {id: local.id, ufrag: local.usernameFragment, port: local.port, relay: local.candidateType === 'relay'} : undefined;
+  const {local} = selectCandidatePair(stats);
+  return local?.id ? {id: local.id, ufrag: local.usernameFragment, port: local.port, relay: local.candidateType === 'relay'} : undefined;
 }

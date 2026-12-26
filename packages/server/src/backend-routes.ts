@@ -131,6 +131,12 @@ function controlHealth(store: Store) {
   };
 }
 
+const DYNAMIC_ROUTES: readonly [RegExp, string, number, 'backend_authorization' | 'provisioner_authorization', boolean][] = [
+  [/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|limits|ping)$/, 'provisioning-', 4096, 'provisioner_authorization', true],
+  [/^\/v1\/recording\/(artifact|ack|delete|delivery-status|content-share)$/, 'recording-', 8192, 'backend_authorization', false],
+  [/^\/v1\/transcription\/(artifact|ack)$/, 'transcription-', 2048, 'backend_authorization', false],
+];
+
 export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
   const controlAnswers = controlHealth(store);
   async function post(req: IncomingMessage, res: ServerResponse, path: string) {
@@ -142,28 +148,15 @@ export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
       res.end(JSON.stringify(result));
       return true;
     }
-    const provisioning = path.match(/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|limits|ping)$/);
-    if (provisioning) {
-      res.setHeader('Cache-Control', 'no-store');
-      const request = await readJson(req, 4096);
-      res.end(JSON.stringify(await store.call('provisioning-' + provisioning[1], { provisioner_authorization: req.headers.authorization, request })));
-      return true;
-    }
-    const recording = path.match(/^\/v1\/recording\/(artifact|ack|delete|delivery-status|content-share)$/);
-    if (recording) {
-      const request = await readJson(req, 8192);
-      const result = await store.call<Artifact>('recording-' + recording[1], { ...authorization, request });
-      res.setHeader('Cache-Control', 'no-store');
-      if (recording[1] === 'artifact') await sendRecording(res, request.capture, result);
+    for (const [pattern, prefix, limit, authKey, earlyNoStore] of DYNAMIC_ROUTES) {
+      const match = path.match(pattern);
+      if (!match) continue;
+      if (earlyNoStore) res.setHeader('Cache-Control', 'no-store');
+      const request = await readJson(req, limit);
+      const result = await store.call<Artifact>(prefix + match[1], { [authKey]: req.headers.authorization, request });
+      if (!earlyNoStore) res.setHeader('Cache-Control', 'no-store');
+      if (prefix === 'recording-' && match[1] === 'artifact') await sendRecording(res, request.capture, result);
       else res.end(JSON.stringify(result));
-      return true;
-    }
-    const transcription = path.match(/^\/v1\/transcription\/(artifact|ack)$/);
-    if (transcription) {
-      const request = await readJson(req, 2048);
-      const result = await store.call('transcription-' + transcription[1], { ...authorization, request });
-      res.setHeader('Cache-Control', 'no-store');
-      res.end(JSON.stringify(result));
       return true;
     }
     return false;

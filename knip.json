@@ -13,7 +13,6 @@
         "scripts/check-ports.mjs",
         "scripts/check-stack.mjs",
         "scripts/configure-turn.mjs",
-        "scripts/copy-ui-css.mjs",
         "scripts/mediasoup-gateway-heartbeat.cjs",
         "scripts/reliability-load.ts",
         "scripts/reliability-soak.ts",

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from time import time_ns
 from urllib.parse import urlsplit
@@ -104,9 +105,9 @@ def _refresh(row, now):
         _schedule_retry(row, now)
 
 
-def _schedule_retry(row, now):
+def _schedule_retry(row, now, delay=None):
     row.state = 'retry_wait'
-    row.retry_at = now + min(2000, 300 * 2 ** min(row.attempt_count - 1, 3))
+    row.retry_at = now + (min(2000, 300 * 2 ** min(row.attempt_count - 1, 3)) if delay is None else delay)
     frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
                   (row.retry_at, row.id))
     _audit(row, 'retry_scheduled', now)
@@ -193,18 +194,53 @@ def claim(body):
     return None
 
 
-def _claim_attempt(row, now):
+def _start_attempt(row, now, lease_ms=LEASE_MS):
     credential = secrets.token_hex(32)
     row.attempt, row.state = uuid4().hex, 'running'
     row.attempt_count += 1
     frappe.db.sql("""insert into jb_processing_attempt
         (id,run,ordinal,state,credential_hash,lease_until) values (%s,%s,%s,'running',%s,%s)""",
-        (row.attempt, row.id, row.attempt_count, _hash(credential), now + LEASE_MS))
+        (row.attempt, row.id, row.attempt_count, _hash(credential), now + lease_ms))
     frappe.db.sql("update jb_processing_run set state='running',attempt=%s,attempt_count=%s where id=%s",
                   (row.attempt, row.attempt_count, row.id))
     _audit(row, 'claimed', now)
+    return credential
+
+
+def _claim_attempt(row, now):
+    credential = _start_attempt(row, now)
     return dict(**_view(row, now), pool=row.pool, credential=credential, kind=row.kind,
                 url=json.loads(row.configuration)['gateway_url'])
+
+
+def _verify_credential(attempt, body, credential=None):
+    if credential is None:
+        credential = _value(body, 'credential', r'[a-f0-9]{64}')
+    return hmac.compare_digest(attempt.credential_hash, _hash(credential))
+
+
+def _usage_payload(project, connection, generation, source_id, boot_id, leg_type, cumulative, timestamp_ms):
+    at = datetime.fromtimestamp(timestamp_ms / 1000, UTC).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+    return dict(project=project, connection=connection, execution_generation=generation,
+                source_id=source_id, boot_id=boot_id, leg_type=leg_type,
+                cumulative=str(cumulative), window_start=at, window_end=at)
+
+
+def _ack_usage_sources(body, prefix, error_code='invalid_processing_request'):
+    sources = body.get('sources')
+    if not isinstance(sources, list) or len(sources) > 32:
+        raise ControlError(error_code)
+    return [
+        _value({'source': source}, 'source', rf'{prefix}-[a-f0-9]{{32}}').removeprefix(prefix + '-')
+        for source in sources
+    ]
+
+
+def _validate_dispatch(action, body, pool, worker_actions, gateway_actions):
+    if action not in worker_actions | gateway_actions or not isinstance(body, dict):
+        raise ControlError('invalid_processing_request')
+    if action in worker_actions and body.get('pool') != pool:
+        raise ControlError('invalid_processor_credentials')
 
 
 def _hash(value):

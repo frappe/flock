@@ -41,7 +41,6 @@ export class AudioTap {
    });
    check();
    const sdp=`v=0\no=- 0 0 IN IP4 127.0.0.1\ns=audio\nc=IN IP4 127.0.0.1\nt=0 0\nm=audio ${tap.port} RTP/AVP ${payloadType}\na=rtpmap:${payloadType} opus/48000/2\n`;
-   check();
    const child=tap.decoder=spawn(pdeathsigExec,[String(process.pid),options?.ffmpeg??process.env.FFMPEG_PATH??'ffmpeg',
     '-nostdin','-loglevel','error','-protocol_whitelist','pipe,udp,rtp','-listen_timeout','-1',
     ...(options?.lowLatency?['-probesize','32','-analyzeduration','0']:[]),
@@ -64,10 +63,13 @@ export class AudioTap {
   if(this.stopped||!this.socket||this.socket.getSendQueueSize()>96000)return;
   this.socket.send(rtp,this.port,'127.0.0.1');
  }
+ private dropSink(sink:Sink){
+  sink.active=false;sink.queue=[];sink.bytes=0;this.sinks.delete(sink);
+ }
  subscribe(write:Sink['write'],failed:()=>void){
   if(this.stopped)throw Error('Audio tap closed');
   const sink:Sink={write,failed,queue:[],bytes:0,busy:false,active:true};this.sinks.add(sink);
-  return()=>{sink.active=false;sink.queue=[];sink.bytes=0;this.sinks.delete(sink);};
+  return()=>this.dropSink(sink);
  }
  private decoded(chunk:Buffer){
   if(this.stopped)return;
@@ -75,7 +77,7 @@ export class AudioTap {
   while(this.tail.length>=4800){
    const frame={pcm:Buffer.from(this.tail.subarray(0,4800)),sample:this.sample,rate:24000 as const};this.sample+=2400;this.tail=this.tail.subarray(4800);
    for(const sink of this.sinks){
-    if(sink.bytes+4800>96000){sink.active=false;sink.queue=[];sink.bytes=0;this.sinks.delete(sink);sink.failed();continue;}
+    if(sink.bytes+4800>96000){this.dropSink(sink);sink.failed();continue;}
     sink.queue.push(frame);sink.bytes+=4800;void this.drain(sink);
    }
   }
@@ -83,7 +85,7 @@ export class AudioTap {
  private async drain(sink:Sink){
   if(sink.busy)return;sink.busy=true;
   try{while(sink.active&&sink.queue.length){const frame=sink.queue.shift()!;await sink.write(frame);sink.bytes-=frame.pcm.length;}}
-  catch{sink.active=false;this.sinks.delete(sink);sink.queue=[];sink.failed();}
+  catch{this.dropSink(sink);sink.failed();}
   finally{sink.busy=false;}
  }
  async close(){

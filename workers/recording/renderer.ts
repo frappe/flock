@@ -99,19 +99,17 @@ function tileLayout(state:Snapshot){
 
 function syncPreferredLayers(state:Snapshot){
  const videoPubs=state.publications.filter(p=>p.kind==='video');
- const layers:{producerId:string;spatialLayer:number}[]=[];
+ let layers:{producerId:string;spatialLayer:number}[];
  if(window.flockRenderer){
-  for(const pub of videoPubs)layers.push({producerId:pub.id,spatialLayer:2});
+  layers=videoPubs.map(pub=>({producerId:pub.id,spatialLayer:2}));
  }else{
   const {camera,visible,w,h}=tileLayout(state);
   const visibleCameraIds=new Set(visible.map(member=>camera.get(member.connection)));
-  for(const pub of videoPubs){
-   if(pub.source==='screen')layers.push({producerId:pub.id,spatialLayer:2});
-   else{
-    const feed=visibleCameraIds.has(pub.id)?feeds.get(pub.id):undefined;
-    layers.push({producerId:pub.id,spatialLayer:feed?.layer.choose(w-8,h-8,feed.video)??0});
-   }
-  }
+  layers=videoPubs.map(pub=>{
+   if(pub.source==='screen')return {producerId:pub.id,spatialLayer:2};
+   const feed=visibleCameraIds.has(pub.id)?feeds.get(pub.id):undefined;
+   return {producerId:pub.id,spatialLayer:feed?.layer.choose(w-8,h-8,feed.video)??0};
+  });
  }
  const key=layers.map(l=>`${l.producerId}:${l.spatialLayer}`).sort().join(',');
  if(key===lastLayersKey)return;

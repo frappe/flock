@@ -8,7 +8,8 @@ import {ProcessingGateway} from './captions/processing.js';
 import {CaptionRoom,selectCaptionSources,type CaptionSource} from './captions/room.js';
 import {captionHints} from './captions/hints.js';
 import {deliverWebhooks} from './webhooks.js';
-import {startApiGateway} from './api-gateway.js';
+import {allowMetrics,startApiGateway} from './api-gateway.js';
+import {withTimeout} from './authority/supervisor.js';
 import {backendRoutes,serveCapabilities} from './backend-routes.js';
 import {errorMessage,sendError} from './http-errors.js';
 import {startMaintenance} from './maintenance.js';
@@ -194,24 +195,13 @@ type JoinReply = {
   protocol: 1;
   signalingResumeKey?: string;
 };
-type RenewReply = {
-  renewed: true;
-  expires_in: number;
-  actions: string[];
-  connection: string;
-  iceServers: ReturnType<ReturnType<typeof turnAuthority>['credentials']>['iceServers'];
-  relayUnavailable?: boolean;
-  rtpCapabilities?: mediasoup.types.RtpCapabilities;
-  roomVideoCodecs: string[];
-  separateReceiveKinds?: boolean;
-  participants: { connection: string; subject: string; local: boolean }[];
-  rosterProtocol: 1;
-  receiverDemandProtocol: 1;
-  maxVisibleCameras: number;
-  sharedStage: SharedStageSnapshot;
-  memberCount: number;
-  producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean; paused: boolean }[];
-};
+type RenewReply = Pick<
+  JoinReply,
+  | 'expires_in' | 'actions' | 'connection' | 'iceServers' | 'relayUnavailable'
+  | 'roomVideoCodecs' | 'separateReceiveKinds' | 'participants'
+  | 'rosterProtocol' | 'receiverDemandProtocol' | 'maxVisibleCameras' | 'sharedStage'
+  | 'memberCount' | 'producers'
+> & { renewed: true; rtpCapabilities?: mediasoup.types.RtpCapabilities };
 type MediaEvidenceConsumer = {
   id: string;
   producerId: string;
@@ -301,26 +291,18 @@ export async function start(
   const captureEncoder=opusEncoder(captureDecoder);
   const captureGateway=generation.replaceAll('-','');
   let lagWindow = { p50: 0, p99: 0, max: 0, lifetimeMax: 0 };
+  const roundLagMs = (ns: number) => Math.round(ns / 1e6 * 100) / 100;
   const sampleLagWindow = () => {
     if (loopDelay.count > 0) {
-      const p50 = Math.round(loopDelay.percentile(50) / 1e6 * 100) / 100;
-      const p99 = Math.round(loopDelay.percentile(99) / 1e6 * 100) / 100;
-      const max = Math.round(loopDelay.max / 1e6 * 100) / 100;
+      const p50 = roundLagMs(loopDelay.percentile(50));
+      const p99 = roundLagMs(loopDelay.percentile(99));
+      const max = roundLagMs(loopDelay.max);
       lagWindow = { p50, p99, max, lifetimeMax: Math.max(lagWindow.lifetimeMax, max) };
       loopDelay.reset();
     }
   };
   const lagWindowTimer = setInterval(sampleLagWindow, 10_000);
   lagWindowTimer.unref();
-  const withTimeout = <T>(work: Promise<T>, ms: number, label: string): Promise<T> => {
-    let timer: NodeJS.Timeout | undefined;
-    return Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms).unref();
-      }),
-    ]).finally(() => clearTimeout(timer));
-  };
   const detachVolumeHandler = (room: Room, shard: ExecutionShard) => {
     const handler = room.volumeHandlers.get(shard);
     if (handler) {
@@ -726,7 +708,6 @@ export async function start(
       room.audio.remove(id);room.publisherDemand.remove(id);
     }
     notifyParticipants(room,peer,true);
-    for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     for(const key of testBlackholes.keys())if(key.startsWith(peer.grant.connection+":"))testBlackholes.delete(key);
     releaseConnection(peer);
     clearTimeout(peer.timer);
@@ -749,12 +730,7 @@ export async function start(
     nativeClosures.set(peer.grant.connection, closureState);
     ownCleanup(withTimeout(closureState.finalize(), 5000, 'cleanup.closure').catch(() => {}));
     reconcileAudio(room);reconcileVideo(room);reconcileRoomCodecs(room);recomputeStage(room);
-    if (!room.peers.size && !preserve && room.inflight===0) {
-      clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();room.captions.close();
-      for(const shard of room.shards){detachVolumeHandler(room,shard);ownCleanup(pool.retire(shard).catch(()=>{}));}
-      room.shards.clear();
-      rooms.delete(roomKey(peer.grant.project, peer.grant.room));
-    }
+    if (!preserve) teardownEmptyRoom(roomKey(peer.grant.project, peer.grant.room), room);
   }
   const expire = (peer: Peer, room: Room, reason: string) => {
     send(peer.ws, {event: "authorityClosed", data: {reason}});
@@ -914,9 +890,9 @@ export async function start(
   };
   const readEventLoopLag = () => {
     const hasCurrent = loopDelay.count > 0;
-    const p50 = hasCurrent ? Math.round(loopDelay.percentile(50) / 1e6 * 100) / 100 : lagWindow.p50;
-    const p99 = hasCurrent ? Math.round(loopDelay.percentile(99) / 1e6 * 100) / 100 : lagWindow.p99;
-    const max = hasCurrent ? Math.round(loopDelay.max / 1e6 * 100) / 100 : lagWindow.max;
+    const p50 = hasCurrent ? roundLagMs(loopDelay.percentile(50)) : lagWindow.p50;
+    const p99 = hasCurrent ? roundLagMs(loopDelay.percentile(99)) : lagWindow.p99;
+    const max = hasCurrent ? roundLagMs(loopDelay.max) : lagWindow.max;
     const lifetimeMax = Math.max(lagWindow.lifetimeMax, max);
     const alarm = p99 > 100;
     if (alarm && Date.now() - lastLagAlarmAt >= 10_000) {
@@ -966,11 +942,7 @@ export async function start(
         return;
       }
       if (req.method === "GET" && req.url === "/metrics") {
-        if (!isDirectLoopback(req.socket.remoteAddress, req.headers) && process.env.FLOCK_METRICS_ALLOW_REMOTE !== '1') {
-          res.statusCode = 403;
-          res.end(JSON.stringify({ code: 'forbidden' }));
-          return;
-        }
+        if (!allowMetrics(req, res)) return;
         const {p50, p99, max, lifetimeMax, alarm} = readEventLoopLag();
         const stuckClosures = countStuckClosures();
         const workers = await withTimeout(workerObservations(), 1500, 'metrics.workers').catch(() => []);
@@ -979,72 +951,36 @@ export async function start(
         const publications = publicationQuality([...rooms.values()].flatMap(room => [...room.peers].flatMap(p => [...p.producers.values()])));
         const rss = process.memoryUsage().rss;
         const mh = readMeterHealth();
+        type MetricFamily = readonly [string, 'gauge' | 'counter', string, readonly string[]];
+        const emitFamilies = (items: readonly MetricFamily[]) =>
+          items.flatMap(([name, type, help, samples]) => [`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`, ...samples]);
         const lines = [
-          '# HELP flock_authority_available 1 when the independent media authority supervisor is live',
-          '# TYPE flock_authority_available gauge',
-          `flock_authority_available ${pool.authorityAvailable ? 1 : 0}`,
-          '# HELP flock_degraded 1 when the media authority, every worker slot, or the metering spool is unavailable',
-          '# TYPE flock_degraded gauge',
-          `flock_degraded ${!pool.authorityAvailable || liveWorkers === 0 || !mh.spoolAlive ? 1 : 0}`,
-          '# HELP flock_event_loop_lag_seconds Windowed (10s) Gateway Node event-loop delay quantiles in seconds',
-          '# TYPE flock_event_loop_lag_seconds gauge',
-          `flock_event_loop_lag_seconds{quantile="0.5"} ${p50 / 1000}`,
-          `flock_event_loop_lag_seconds{quantile="0.99"} ${p99 / 1000}`,
-          '# HELP flock_event_loop_lag_max_seconds Windowed (10s) maximum observed Node event-loop delay in seconds',
-          '# TYPE flock_event_loop_lag_max_seconds gauge',
-          `flock_event_loop_lag_max_seconds ${max / 1000}`,
-          '# HELP flock_event_loop_lag_lifetime_max_seconds Lifetime high-water Node event-loop delay in seconds',
-          '# TYPE flock_event_loop_lag_lifetime_max_seconds gauge',
-          `flock_event_loop_lag_lifetime_max_seconds ${lifetimeMax / 1000}`,
-          '# HELP flock_event_loop_lag_alarm 1 when event-loop p99 lag exceeds 100ms',
-          '# TYPE flock_event_loop_lag_alarm gauge',
-          `flock_event_loop_lag_alarm ${alarm ? 1 : 0}`,
-          '# HELP flock_stuck_native_closures Native peer closures pending drain longer than 10 seconds',
-          '# TYPE flock_stuck_native_closures gauge',
-          `flock_stuck_native_closures ${stuckClosures}`,
-          '# HELP flock_rooms_active Active rooms hosted on this gateway',
-          '# TYPE flock_rooms_active gauge',
-          `flock_rooms_active ${rooms.size}`,
-          '# HELP flock_peers_active Active participant connections hosted on this gateway',
-          '# TYPE flock_peers_active gauge',
-          `flock_peers_active ${peersCount}`,
+          ...emitFamilies([
+            ['flock_authority_available', 'gauge', '1 when the independent media authority supervisor is live', [`flock_authority_available ${pool.authorityAvailable ? 1 : 0}`]],
+            ['flock_degraded', 'gauge', '1 when the media authority, every worker slot, or the metering spool is unavailable', [`flock_degraded ${!pool.authorityAvailable || liveWorkers === 0 || !mh.spoolAlive ? 1 : 0}`]],
+            ['flock_event_loop_lag_seconds', 'gauge', 'Windowed (10s) Gateway Node event-loop delay quantiles in seconds', [`flock_event_loop_lag_seconds{quantile="0.5"} ${p50 / 1000}`, `flock_event_loop_lag_seconds{quantile="0.99"} ${p99 / 1000}`]],
+            ['flock_event_loop_lag_max_seconds', 'gauge', 'Windowed (10s) maximum observed Node event-loop delay in seconds', [`flock_event_loop_lag_max_seconds ${max / 1000}`]],
+            ['flock_event_loop_lag_lifetime_max_seconds', 'gauge', 'Lifetime high-water Node event-loop delay in seconds', [`flock_event_loop_lag_lifetime_max_seconds ${lifetimeMax / 1000}`]],
+            ['flock_event_loop_lag_alarm', 'gauge', '1 when event-loop p99 lag exceeds 100ms', [`flock_event_loop_lag_alarm ${alarm ? 1 : 0}`]],
+            ['flock_stuck_native_closures', 'gauge', 'Native peer closures pending drain longer than 10 seconds', [`flock_stuck_native_closures ${stuckClosures}`]],
+            ['flock_rooms_active', 'gauge', 'Active rooms hosted on this gateway', [`flock_rooms_active ${rooms.size}`]],
+            ['flock_peers_active', 'gauge', 'Active participant connections hosted on this gateway', [`flock_peers_active ${peersCount}`]],
+          ]),
           ...joins.lines(),
-          '# HELP flock_publications_active Unmuted published streams that are sending media',
-          '# TYPE flock_publications_active gauge',
-          `flock_publications_active ${publications.active}`,
-          '# HELP flock_publications_degraded Active published streams losing packets on the way to the gateway',
-          '# TYPE flock_publications_degraded gauge',
-          `flock_publications_degraded ${publications.degraded}`,
-          '# HELP flock_turn_available 0 when TURN is configured but not answering',
-          '# TYPE flock_turn_available gauge',
-          `flock_turn_available ${turn.health().status === 'unavailable' ? 0 : 1}`,
-          '# HELP flock_workers_total Configured mediasoup execution worker slots',
-          '# TYPE flock_workers_total gauge',
-          `flock_workers_total ${workers.length}`,
-          '# HELP flock_workers_available Healthy mediasoup execution worker slots',
-          '# TYPE flock_workers_available gauge',
-          `flock_workers_available ${liveWorkers}`,
-          '# HELP flock_metering_pending Unacknowledged metering checkpoints in local spool',
-          '# TYPE flock_metering_pending gauge',
-          `flock_metering_pending ${mh.pending}`,
-          '# HELP flock_metering_deferred Deferred metering observations awaiting commit',
-          '# TYPE flock_metering_deferred gauge',
-          `flock_metering_deferred ${mh.deferred}`,
-          '# HELP flock_metering_cursors_used Active metering cursor count',
-          '# TYPE flock_metering_cursors_used gauge',
-          `flock_metering_cursors_used ${mh.cursors.used}`,
-          '# HELP flock_metering_spool_alive 1 when the metering spool worker is alive',
-          '# TYPE flock_metering_spool_alive gauge',
-          `flock_metering_spool_alive ${mh.spoolAlive ? 1 : 0}`,
-          '# HELP flock_metering_spool_restarts_total In-process metering spool worker respawns',
-          '# TYPE flock_metering_spool_restarts_total counter',
-          `flock_metering_spool_restarts_total ${mh.restarts}`,
-          '# HELP flock_metering_last_write_timestamp_seconds Unix timestamp of the last durable metering spool write',
-          '# TYPE flock_metering_last_write_timestamp_seconds gauge',
-          `flock_metering_last_write_timestamp_seconds ${(mh.lastWriteAt ?? 0) / 1000}`,
-          '# HELP flock_process_resident_memory_bytes Gateway Node process RSS in bytes',
-          '# TYPE flock_process_resident_memory_bytes gauge',
-          `flock_process_resident_memory_bytes ${rss}`,
+          ...emitFamilies([
+            ['flock_publications_active', 'gauge', 'Unmuted published streams that are sending media', [`flock_publications_active ${publications.active}`]],
+            ['flock_publications_degraded', 'gauge', 'Active published streams losing packets on the way to the gateway', [`flock_publications_degraded ${publications.degraded}`]],
+            ['flock_turn_available', 'gauge', '0 when TURN is configured but not answering', [`flock_turn_available ${turn.health().status === 'unavailable' ? 0 : 1}`]],
+            ['flock_workers_total', 'gauge', 'Configured mediasoup execution worker slots', [`flock_workers_total ${workers.length}`]],
+            ['flock_workers_available', 'gauge', 'Healthy mediasoup execution worker slots', [`flock_workers_available ${liveWorkers}`]],
+            ['flock_metering_pending', 'gauge', 'Unacknowledged metering checkpoints in local spool', [`flock_metering_pending ${mh.pending}`]],
+            ['flock_metering_deferred', 'gauge', 'Deferred metering observations awaiting commit', [`flock_metering_deferred ${mh.deferred}`]],
+            ['flock_metering_cursors_used', 'gauge', 'Active metering cursor count', [`flock_metering_cursors_used ${mh.cursors.used}`]],
+            ['flock_metering_spool_alive', 'gauge', '1 when the metering spool worker is alive', [`flock_metering_spool_alive ${mh.spoolAlive ? 1 : 0}`]],
+            ['flock_metering_spool_restarts_total', 'counter', 'In-process metering spool worker respawns', [`flock_metering_spool_restarts_total ${mh.restarts}`]],
+            ['flock_metering_last_write_timestamp_seconds', 'gauge', 'Unix timestamp of the last durable metering spool write', [`flock_metering_last_write_timestamp_seconds ${(mh.lastWriteAt ?? 0) / 1000}`]],
+            ['flock_process_resident_memory_bytes', 'gauge', 'Gateway Node process RSS in bytes', [`flock_process_resident_memory_bytes ${rss}`]],
+          ]),
         ];
         lines.push(...formatWorkerMetrics(workers));
         if (maintenance) lines.push(...maintenance.lines());
@@ -2097,7 +2033,7 @@ export async function start(
                       if(!selected(room,peer,c.producerId,c.kind)){
                         c.close();peer.consumers.delete(id);
                         send(ws,{event:"receiverPolicy",data:{producerId:c.producerId,selected:false,revision:peer.demand.revision}});
-                      }else if(c.kind==='video'){
+                      }else{
                         const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);
                         if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer)){
                           const allocation = peer.transports.get(String(c.appData.transportId))?.allocation;

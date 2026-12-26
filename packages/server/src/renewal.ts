@@ -72,7 +72,6 @@ export async function renewParticipantConnection<Transport, Peer extends Receive
 
   const next = before + (grant.exp * 1000 - adapters.nowWall()) - 100;
   for (const {transport} of peer.transports.values()) await adapters.deadline(transport, next, peer.shard.lease);
-  peer.grant = grant;
   peer.authority = next;
   if (peer.producers.size) await adapters.refreshOrigins();
   adapters.assertAuthority();

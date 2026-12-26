@@ -10,6 +10,7 @@ from frappe.utils import get_datetime
 from frappe.utils.password import decrypt, encrypt
 from flock_control.authority import sessions, endpoints, limits, nodes
 from flock_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock, lock_room, lock_session
+from flock_control.authority.webhooks import participant
 
 
 def name(value):
@@ -112,20 +113,33 @@ def _supersede_endpoint(project, session, subject, endpoint):
         frappe.db.set_value('Connection Intent', old.name, 'status', 'released')
 
 
-def consume(b):
+def _require_joinable(grant, claims):
+    endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
+    allowed(grant.project, claims['room'], claims['subject'])
+    sessions.require_active(grant.project, claims['room'], grant.session)
+
+
+def _lock_grant_for_consume(b, *, renew=False, require_generation=False):
     token = b.get('token')
-    if not isinstance(token, str) or len(token)>4096:
+    if not isinstance(token, str) or len(token) > 4096:
         raise ControlError('invalid_grant')
     turn_requested = b.get('turn_requested', True)
     if type(turn_requested) is not bool:
         raise ControlError('invalid_request')
-    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session', 'claims'], as_dict=True)
-    if not grant_meta: raise ControlError('invalid_grant')
+    generation = name(b.get('generation')) if require_generation else None
+    grant_meta = frappe.db.get_value(
+        'Grant',
+        {'token_hash': hashlib.sha256(token.encode()).hexdigest()},
+        ['name', 'project', 'session', 'claims'],
+        as_dict=True,
+    )
+    if not grant_meta:
+        raise ControlError('invalid_grant')
     meta_claims = json.loads(grant_meta.claims)
     if grant_meta.project != b.get('project') or meta_claims['room'] != b.get('room'):
         raise ControlError('scope_mismatch')
     gid = grant_meta.name
-    policy = limits.get_limits(grant_meta.project) if not b.get('renew_connection') else None
+    policy = limits.get_limits(grant_meta.project) if not renew else None
     if policy and limits.requires_project_lock(policy):
         lock(grant_meta.project)
         policy = limits.get_limits(grant_meta.project)
@@ -140,17 +154,24 @@ def consume(b):
         raise ControlError('unsupported_protocol')
     if encrypted:
         raise ControlError('e2ee_unsupported')
+    return gid, grant, claims, turn_requested, policy, generation
+
+
+def _check_unconsumed(grant, claims):
+    _require_joinable(grant, claims)
+    from .lobby import require_admitted
+    require_admitted(claims)
+    if claims['exp'] <= time.time():
+        raise ControlError('grant_expired')
+    if grant.consumed_at:
+        raise ControlError('grant_replayed')
+
+
+def consume(b):
+    previous = b.get('renew_connection')
+    gid, grant, claims, turn_requested, policy, _ = _lock_grant_for_consume(b, renew=bool(previous))
     def apply():
-        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
-        allowed(grant.project, claims['room'], claims['subject'])
-        sessions.require_active(grant.project, claims['room'], grant.session)
-        from .lobby import require_admitted
-        require_admitted(claims)
-        if claims['exp'] <= time.time():
-            raise ControlError('grant_expired')
-        if grant.consumed_at:
-            raise ControlError('grant_replayed')
-        previous = b.get('renew_connection')
+        _check_unconsumed(grant, claims)
         if not previous:
             _supersede_endpoint(grant.project, grant.session, grant.subject, grant.endpoint)
             limits.check_join(grant.project, grant.session, grant.subject, grant.endpoint, turn_requested=turn_requested, policy=policy)
@@ -171,9 +192,7 @@ def consume(b):
                grant=gid, status='intended', expires_at=grant.expires_at,
                turn_allocated=1 if turn_requested else 0, created_utc=now_utc)
         claims['turn_allocated'] = bool(turn_requested)
-        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
-        allowed(grant.project, claims['room'], claims['subject'])
-        sessions.require_active(grant.project, claims['room'], grant.session)
+        _require_joinable(grant, claims)
         return claims
     return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply, ignore_links=True)
 
@@ -186,50 +205,13 @@ def admit(b):
     lock shared with ensure/end/moderate; receipt atomicity and idempotency ride
     execute_fast; metering and quarantine stores are untouched.
     """
-    token = b.get('token')
-    if not isinstance(token, str) or len(token) > 4096:
-        raise ControlError('invalid_grant')
-    turn_requested = b.get('turn_requested', True)
-    if type(turn_requested) is not bool:
-        raise ControlError('invalid_request')
-    generation = name(b.get('generation'))
-    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session', 'claims'], as_dict=True)
-    if not grant_meta: raise ControlError('invalid_grant')
-    meta_claims = json.loads(grant_meta.claims)
-    if grant_meta.project != b.get('project') or meta_claims['room'] != b.get('room'):
-        raise ControlError('scope_mismatch')
-    gid = grant_meta.name
-    policy = limits.get_limits(grant_meta.project)
-    if limits.requires_project_lock(policy):
-        lock(grant_meta.project)
-        policy = limits.get_limits(grant_meta.project)
-    sessions.room_lock(b.get('project'), b.get('room'))
-    encrypted = lock_session(grant_meta.session)
-    rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
-    grant = frappe._dict(rows[0])
-    claims = json.loads(grant.claims)
-    if claims['project'] != b.get('project') or claims['room'] != b.get('room'):
-        raise ControlError('scope_mismatch')
-    if b.get('protocol') != 1:
-        raise ControlError('unsupported_protocol')
-    if encrypted:
-        raise ControlError('e2ee_unsupported')
+    gid, grant, claims, turn_requested, policy, generation = _lock_grant_for_consume(b, require_generation=True)
     def fence():
         if lock_room(grant.project, claims['room']) is None:
             raise ControlError('not_found')
-        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
-        allowed(grant.project, claims['room'], claims['subject'])
-        sessions.require_active(grant.project, claims['room'], grant.session)
+        _require_joinable(grant, claims)
     def apply():
-        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
-        allowed(grant.project, claims['room'], claims['subject'])
-        sessions.require_active(grant.project, claims['room'], grant.session)
-        from .lobby import require_admitted
-        require_admitted(claims)
-        if claims['exp'] <= time.time():
-            raise ControlError('grant_expired')
-        if grant.consumed_at:
-            raise ControlError('grant_replayed')
+        _check_unconsumed(grant, claims)
         assignment = frappe.db.get_value('Execution Assignment',
             digest([grant.project, grant.session, generation]), ['lease_expires_at','status'], as_dict=True)
         now_utc = datetime.now(UTC).replace(tzinfo=None)
@@ -243,7 +225,6 @@ def admit(b):
                grant=gid, status='active', generation=generation,
                expires_at=grant.expires_at, turn_allocated=1 if turn_requested else 0, created_utc=now_utc)
         claims['turn_allocated'] = bool(turn_requested)
-        from .webhooks import participant
         participant(claims,'participant_joined')
         return claims
     return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence, ignore_links=True)
@@ -262,7 +243,6 @@ def release(b):
     locked = rows[0]
     def apply():
         if locked.status == 'active':
-            from .webhooks import participant
             leave_claims = claims if locked.grant == initial_grant_id else json.loads(frappe.db.get_value('Grant', locked.grant, 'claims'))
             participant(leave_claims, 'participant_left')
         frappe.db.set_value('Connection Intent', cid, 'status', 'released')
