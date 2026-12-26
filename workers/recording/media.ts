@@ -36,10 +36,7 @@ export class Segments {
   this.bytes=nextBytes;
   await appendFile(this.index,JSON.stringify({segment:++this.count,bytes:this.bytes,at:Date.now()})+'\n',{mode:0o600,flush:true});
   if(this.count===1){
-   for(const path of [dirname(this.source),dirname(dirname(this.source))]){
-    const dir=await open(path,'r');
-    try{await dir.sync();}finally{await dir.close();}
-   }
+   for(const path of [dirname(this.source),dirname(dirname(this.source))])await syncPath(path,'r');
   }
  }
 
@@ -56,6 +53,16 @@ export class Segments {
   }finally{await media.close();}
   return true;
  }
+}
+
+async function syncPath(path:string,mode:'r'|'r+'){
+ const handle=await open(path,mode);
+ try{await (mode==='r+'?handle.datasync():handle.sync());}finally{await handle.close();}
+}
+
+function validDimensions(width:unknown,height:unknown):boolean{
+ return typeof width==='number'&&typeof height==='number'
+  &&width>=2&&width<=1280&&width%2===0&&height>=2&&height<=720&&height%2===0;
 }
 
 const PRESETS=new Set(['ultrafast','superfast','veryfast','faster','fast']);
@@ -79,8 +86,7 @@ function playable(stream:unknown):boolean{
   ||!('pix_fmt' in stream)||(stream.pix_fmt!=='yuv420p'&&stream.pix_fmt!=='yuvj420p')
   ||!('width' in stream)||!('height' in stream))return false;
  const {width,height}=stream;
- return typeof width==='number'&&typeof height==='number'
-  &&width>=2&&width<=1280&&width%2===0&&height>=2&&height<=720&&height%2===0;
+ return validDimensions(width,height);
 }
 
 function describe(stream:unknown):string{
@@ -128,16 +134,12 @@ export async function finalize(
   const video=probe.streams.find((s:{codec_name:string})=>s.codec_name==='h264');
   const sound=probe.streams.find((s:{codec_name:string})=>s.codec_name==='aac');
   const duration=Math.round(Number(probe.format.duration)*1000);
-  if(!video||!Number.isSafeInteger(video.width)||!Number.isSafeInteger(video.height)
-   ||video.width<2||video.width>1280||video.height<2||video.height>720
-   ||video.width%2!==0||video.height%2!==0||(!copyVideo&&video.r_frame_rate!=='30/1')
+  if(!video||!validDimensions(video.width,video.height)||(!copyVideo&&video.r_frame_rate!=='30/1')
    ||!sound||!Number.isSafeInteger(duration)||duration<=0)
    throw Error('invalid_composition');
-  const file=await open(temporary,'r+');
-  try{await file.datasync();}finally{await file.close();}
+  await syncPath(temporary,'r+');
   await rename(temporary,target);
-  const directory=await open(dirname(target),'r');
-  try{await directory.sync();}finally{await directory.close();}
+  await syncPath(dirname(target),'r');
   return duration;
  }finally{
   await rm(temporary,{force:true});

@@ -17,12 +17,12 @@ type WorkerFence={run:string;attempt:string;credential:string};
 type FinishGap={start_ms:number;end_ms:number;reason:string};
 type ControlPayload=Partial<WorkerFence&{duration_ms:number;partial:boolean;gaps:FinishGap[];retry:boolean;captured:boolean}>;
 
-function validateControlUrl(raw:string):URL{
+function validateUrl(raw:string,tls:string,local:string,hosts:readonly string[],message:string,pathname?:string):URL{
  const url=new URL(raw);
- const loopback=url.hostname==='127.0.0.1'||url.hostname==='[::1]';
  if(!url.hostname||url.username||url.password||url.search||url.hash
-  ||!(url.protocol==='https:'||(url.protocol==='http:'&&loopback)))
-  throw Error('Recording worker needs https or loopback control');
+  ||(pathname!==undefined&&url.pathname!==pathname)
+  ||!(url.protocol===tls||(url.protocol===local&&hosts.includes(url.hostname))))
+  throw Error(message);
  return url;
 }
 
@@ -120,14 +120,8 @@ async function resolveSafeGatewayAddresses(url:URL):Promise<LookupAddress[]|unde
  return resolved;
 }
 
-function validateGatewayUrl(raw:string):URL{
- const url=new URL(raw);
- const loopback=url.hostname==='127.0.0.1'||url.hostname==='localhost'||url.hostname==='[::1]';
- if(!url.hostname||url.username||url.password||url.search||url.hash||url.pathname!=='/signal'
-  ||!(url.protocol==='wss:'||(url.protocol==='ws:'&&loopback)))
-  throw Error('recording_gateway');
- return url;
-}
+const validateControlUrl=(raw:string)=>validateUrl(raw,'https:','http:',['127.0.0.1','[::1]'],'Recording worker needs https or loopback control');
+const validateGatewayUrl=(raw:string)=>validateUrl(raw,'wss:','ws:',['127.0.0.1','localhost','[::1]'],'recording_gateway','/signal');
 
 const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
 const recordingsRoot=resolve(process.env.FLOCK_RECORDINGS_DIR??join(data,'recordings'));
@@ -275,6 +269,12 @@ type FinalizeTask={
  getStatus:()=>Status;
 };
 
+async function reportInterrupted(error:unknown,fence:WorkerFence,signal:AbortSignal,retry:boolean){
+ const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
+ if(!signal.aborted)await call<void>('finish',{...fence,retry}).catch(()=>{});
+ console.log('Recording attempt interrupted'+(detail?' ('+detail+')':''));
+}
+
 function enqueueFinalize(task:FinalizeTask){
  pendingFinalizations++;
  finalizeQueue=finalizeQueue.then(async()=>{
@@ -306,9 +306,7 @@ function enqueueFinalize(task:FinalizeTask){
    const outcome=await call<{state:string}>('finish',{...task.fence,duration_ms:duration,partial,gaps});
    console.log('Recording outcome: '+outcome.state+(partial?` (${Math.round(tail.end_ms-tail.start_ms)} ms missing at the end)`:''));
   }catch(error){
-   const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
-   if(!task.abort.signal.aborted)await call<void>('finish',{...task.fence,retry:task.tookMedia||!task.job.collect}).catch(()=>{});
-   console.log('Recording attempt interrupted'+(detail?' ('+detail+')':''));
+   await reportInterrupted(error,task.fence,task.abort.signal,task.tookMedia||!task.job.collect);
   }finally{
    task.abort.abort();
    await task.heartbeat;
@@ -322,14 +320,17 @@ async function work(job:Job){
  const directory=captureDirectory(recordingsRoot,job.capture);
  const fence={run:job.run,attempt:safeAttempt,credential:job.credential};
  let status:Status=job, lastLease=performance.now()+job.remaining_ms;
+ const beat=async(extra?:ControlPayload)=>{
+  const began=performance.now();
+  status=await call<Status>('heartbeat',extra?{...fence,...extra}:fence);
+  lastLease=began+status.remaining_ms;
+ };
  const abort=new AbortController();
  const heartbeat=(async()=>{
   while(!abort.signal.aborted){
    try{
     await delay(400,undefined,{signal:abort.signal});
-    const began=performance.now();
-    status=await call('heartbeat',fence);
-    lastLease=began+status.remaining_ms;
+    await beat();
    }catch{
     if(performance.now()>=lastLease)abort.abort();
    }
@@ -355,11 +356,7 @@ async function work(job:Job){
      const failure=await capture.failure();
      if(failure){
       if(failure!=='recording_fenced'&&failure!=='recorder_disconnected'){
-       try{
-        const began=performance.now();
-        status=await call<Status>('heartbeat',fence);
-        lastLease=began+status.remaining_ms;
-       }catch{}
+       try{await beat();}catch{}
        partial||=status.live;
        if(partial)console.log('Recording collection interrupted ('+failure+')');
       }
@@ -378,18 +375,13 @@ async function work(job:Job){
    }
   }
   if(abort.signal.aborted)return;
-  const began=performance.now();
-  status=await call<Status>('heartbeat',{...fence,captured:true});
-  lastLease=began+status.remaining_ms;
+  await beat({captured:true});
   if(abort.signal.aborted)return;
   enqueueFinalize({job,fence,directory,segments,partial,beganMs,tookMedia,abort,heartbeat,getStatus:()=>status});
   handedOff=true;
  }catch(error){
-  const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
-  if(!abort.signal.aborted)await call<void>('finish',{...fence,retry:tookMedia||!job.collect}).catch(()=>{});
-  console.log('Recording attempt interrupted'+(detail?' ('+detail+')':''));
+  await reportInterrupted(error,fence,abort.signal,tookMedia||!job.collect);
  }finally{
-  capturing=false;
   await capture?.close().catch(()=>{});
   if(!handedOff){
    abort.abort();

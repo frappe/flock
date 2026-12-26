@@ -224,6 +224,12 @@ def _wait(stopping, seconds):
         time.sleep(seconds)
 
 
+def _touch_health(stats, health_file, **updates):
+    if stats is not None:
+        stats.update(updates)
+        _write_health(health_file, stats)
+
+
 def drain(control, recognizer, *, stats=None, health_file=None, stopping=None,
           empty_polls=1, poll_interval=1.0, error_delay=2.0, max_errors=None):
     """Claim and process queued jobs until empty_polls consecutive empty claims or stopping."""
@@ -233,15 +239,11 @@ def drain(control, recognizer, *, stats=None, health_file=None, stopping=None,
         try:
             claim = control.call('claim', {})
             if stats is not None and stats['last_ok_at'] is None:
-                stats['last_ok_at'] = int(time.time() * 1000)
-                _write_health(health_file, stats)
+                _touch_health(stats, health_file, last_ok_at=int(time.time() * 1000))
                 print('Transcription worker ready', flush=True)
             if not claim:
                 errors = 0
-                if stats is not None:
-                    stats['consecutive_errors'] = 0
-                    stats['last_ok_at'] = int(time.time() * 1000)
-                    _write_health(health_file, stats)
+                _touch_health(stats, health_file, consecutive_errors=0, last_ok_at=int(time.time() * 1000))
                 empty += 1
                 if empty >= empty_polls:
                     return True
@@ -250,15 +252,11 @@ def drain(control, recognizer, *, stats=None, health_file=None, stopping=None,
             empty = 0
             process(control, recognizer, claim, stats=stats, health_file=health_file, stopping=stopping)
             errors = 0
-            if stats is not None:
-                stats['consecutive_errors'] = 0
-                stats['last_ok_at'] = int(time.time() * 1000)
-                _write_health(health_file, stats)
+            _touch_health(stats, health_file, consecutive_errors=0, last_ok_at=int(time.time() * 1000))
         except Exception as exc:
             errors += 1
             if stats is not None:
-                stats['consecutive_errors'] += 1
-                _write_health(health_file, stats)
+                _touch_health(stats, health_file, consecutive_errors=stats['consecutive_errors'] + 1)
             print(f'Transcription drain error: {type(exc).__name__}', file=sys.stderr, flush=True)
             if max_errors is not None and errors >= max_errors:
                 return False
