@@ -80,7 +80,7 @@ export class VideoAllocation {
   }
 
   register(consumer: Consumer, canForward: () => boolean, ingress?: SimulcastIngress) {
-    if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
+    if (consumer.closed || (consumer.type !== 'simulcast' && consumer.type !== 'svc')) return;
 
     const observation: Observation = {
       canForward, forwarded: false,

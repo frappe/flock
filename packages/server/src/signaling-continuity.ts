@@ -11,6 +11,8 @@ export const IDEMPOTENT_METHODS = new Set([
   'createTransport',
   'produce',
   'consume',
+  'connectTransport',
+  'resume',
   'closeTransport',
   'closeProducer',
   'closeConsumer',
