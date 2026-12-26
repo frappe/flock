@@ -137,7 +137,7 @@ function analyzeSource(relativePath, source) {
       } else if (node.kind === ts.SyntaxKind.AnyKeyword) {
         rule = 'FTP002'
         message = 'Explicit any disables the Flock type contract.'
-      } else if (!isTestPath(relativePath) && isUnsafeUnknownAssertion(node)) {
+      } else if (isUnsafeUnknownAssertion(node)) {
         rule = 'FTP003'
         message = "Do not launder a value through 'as unknown as'; model or validate it."
       }
@@ -157,6 +157,15 @@ function analyzeSource(relativePath, source) {
   }
 
   return findings
+}
+
+function locationKey(item, includeRule) {
+  const base = `${item.path}:${String(item.line).padStart(8, '0')}:${String(item.column).padStart(8, '0')}`
+  return includeRule ? `${base}:${item.rule}` : base
+}
+
+function compareLocation(left, right, includeRule = false) {
+  return locationKey(left, includeRule).localeCompare(locationKey(right, includeRule))
 }
 
 function loadAllowlist() {
@@ -181,11 +190,7 @@ function loadAllowlist() {
     if (keys.has(key)) throw new Error(`Duplicate allowlist entry: ${key}`)
     keys.add(key)
   }
-  const sorted = [...parsed.exceptions].sort((left, right) =>
-    `${left.path}:${String(left.line).padStart(8, '0')}:${String(left.column).padStart(8, '0')}`.localeCompare(
-      `${right.path}:${String(right.line).padStart(8, '0')}:${String(right.column).padStart(8, '0')}`,
-    ),
-  )
+  const sorted = [...parsed.exceptions].sort((left, right) => compareLocation(left, right))
   if (JSON.stringify(sorted) !== JSON.stringify(parsed.exceptions)) {
     throw new Error('Allowlist exceptions must be sorted by path, line, and column')
   }
@@ -199,11 +204,7 @@ function runPolicy() {
       if (isTestPath(relativePath)) return []
       return analyzeSource(relativePath, fs.readFileSync(file, 'utf8'))
     }),
-  ).sort((left, right) =>
-    `${left.path}:${String(left.line).padStart(8, '0')}:${String(left.column).padStart(8, '0')}:${left.rule}`.localeCompare(
-      `${right.path}:${String(right.line).padStart(8, '0')}:${String(right.column).padStart(8, '0')}:${right.rule}`,
-    ),
-  )
+  ).sort((left, right) => compareLocation(left, right, true))
 
   const allowlist = loadAllowlist()
   const used = new Set()
@@ -232,11 +233,7 @@ function runPolicy() {
     }
   }
 
-  return active.sort((left, right) =>
-    `${left.path}:${String(left.line).padStart(8, '0')}:${String(left.column).padStart(8, '0')}:${left.rule}`.localeCompare(
-      `${right.path}:${String(right.line).padStart(8, '0')}:${String(right.column).padStart(8, '0')}:${right.rule}`,
-    ),
-  )
+  return active.sort((left, right) => compareLocation(left, right, true))
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

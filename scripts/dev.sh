@@ -112,7 +112,6 @@ case "${1:-status}" in
       echo "$PUBLIC_ORIGIN" >.dev/public-url
     else rm -f .dev/public-url; fi
     setsid nohup node packages/server/dist/index.js >.dev/server.log 2>&1 < /dev/null & echo $! >.dev/server.pid
-    trap 'stop' ERR
     for _ in {1..100}; do
       if curl -fsS "http://127.0.0.1:$SERVER_PORT/health" >/dev/null 2>&1; then break; fi
       sleep .1
