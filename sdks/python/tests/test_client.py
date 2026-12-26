@@ -487,11 +487,23 @@ class WebhookVerificationTests(unittest.TestCase):
         empty_secret = verify_webhook_signature(
             body,
             {"x-flock-timestamp": str(ts), "x-flock-signature": _sign(body, secret, ts)},
-            ["", ""],
+            ["", "   "],
             now=ts,
         )
         self.assertFalse(empty_secret.valid)
         self.assertEqual(empty_secret.reason, "invalid_secret")
+
+        valid_res = verify_webhook_signature(
+            body,
+            {"x-flock-timestamp": str(ts), "x-flock-signature": _sign(body, secret, ts)},
+            secret,
+            now=ts,
+        )
+        self.assertTrue(valid_res.valid)
+        self.assertEqual(
+            valid_res.payload_digest,
+            hashlib.sha256(f"{ts}.".encode() + body).hexdigest(),
+        )
 
         for bad_age in (-1, float("nan")):
             bad_window = verify_webhook_signature(
@@ -503,6 +515,34 @@ class WebhookVerificationTests(unittest.TestCase):
             )
             self.assertFalse(bad_window.valid)
             self.assertEqual(bad_window.reason, "timestamp_out_of_range")
+
+    def test_client_url_scheme_path_and_size_bounds(self) -> None:
+        for bad_url in (
+            "file:///etc/passwd",
+            "http://flock.example.com",
+            "https://user:pass@flock.example.com",
+            "https://flock.example.com?a=1",
+        ):
+            with self.assertRaises(FlockError):
+                FlockClient(bad_url, "secret")
+        with self.assertRaises(FlockError):
+            FlockClient("https://flock.example.com", "bad\r\nsecret")
+        client = FlockClient("http://flock.example.com", "secret", allow_insecure_http=True)
+        for bad_seg in ("", ".", "..", "a\nb"):
+            with self.assertRaises(FlockError):
+                client.get_operation(bad_seg)
+        server = _RecordingServer()
+        try:
+            server.routes[("POST", "/v1/recording/artifact")] = lambda req: (
+                200,
+                {"Content-Type": "video/mp4"},
+                b"x" * 64,
+            )
+            local = FlockClient(server.url, "secret")
+            with self.assertRaises(FlockError):
+                local.download_recording("cap-1", max_bytes=16)
+        finally:
+            server.close()
 
 
 if __name__ == "__main__":

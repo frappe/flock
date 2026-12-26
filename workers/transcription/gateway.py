@@ -1,14 +1,16 @@
 """OpenAI-compatible batch transcription over HTTP."""
 
 import io
+import ipaddress
 import json
+import os
 import sys
 import wave
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
 from uuid import uuid4
 
 from protocol import WorkError
@@ -22,14 +24,37 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _is_private_host(host: str) -> bool:
+    lowered = host.rstrip('.').lower()
+    if lowered == 'localhost':
+        return True
+    try:
+        ip = ipaddress.ip_address(lowered)
+    except ValueError:
+        return False
+    return (ip.is_loopback or ip.is_private) and not ip.is_link_local
+
+
+def _build_http_opener() -> OpenerDirector:
+    opener = OpenerDirector()
+    opener.add_handler(HTTPHandler())
+    opener.add_handler(HTTPSHandler())
+    opener.add_handler(NoRedirect())
+    opener.add_handler(HTTPErrorProcessor())
+    opener.add_handler(HTTPDefaultErrorHandler())
+    return opener
+
+
 class Gateway:
     def __init__(self, url, key_file, model='morph/transcribe', *, waits=(10, 60), timeout=30):
         parsed = urlsplit(url)
-        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        allow_http = bool(parsed.hostname and _is_private_host(parsed.hostname)) or os.environ.get('FLOCK_ALLOW_INSECURE_STT') == '1'
+        scheme_ok = parsed.scheme == 'https' or (parsed.scheme == 'http' and allow_http)
+        if not scheme_ok or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError('Invalid STT_URL')
         self.url = f'{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip("/") or "/v1"}/audio/transcriptions'
         self.key_file, self.model, self.waits, self.timeout = Path(key_file), model, waits, timeout
-        self.opener = build_opener(NoRedirect())
+        self.opener = _build_http_opener()
         self.key()
 
     def key(self):

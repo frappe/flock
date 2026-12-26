@@ -86,9 +86,11 @@ export class CaptionProcessor {
   if(!this.closed&&!this.commits.length&&!this.bytes)this.options.onSettled?.();
  }
  private updateHints(){
-  const hints=this.options.hints(),key=JSON.stringify(hints);
+  const raw=this.options.hints();
+  const safeHints={names:Array.isArray(raw.names)?raw.names:[],title:typeof raw.title==='string'?raw.title:'',vocabulary_version:typeof raw.vocabulary_version==='string'?raw.vocabulary_version:''};
+  const key=JSON.stringify(safeHints);
   if(key===this.hintKey)return true;
-  if(!this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{language:this.options.server.language,...hints},turn_detection:null}}}}))return false;
+  if(!this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{language:this.options.server.language,names:safeHints.names,title:safeHints.title,vocabulary_version:safeHints.vocabulary_version},turn_detection:null}}}}))return false;
   this.hintKey=key;
   return true;
  }

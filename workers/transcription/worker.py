@@ -2,18 +2,22 @@
 
 import json
 import os
+import re
 import signal
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from uuid import uuid4
 from urllib.error import HTTPError
 from http.client import HTTPException
-from urllib.request import Request, build_opener
+from urllib.request import Request
 
-from gateway import Gateway, NoRedirect
+from gateway import Gateway, _build_http_opener
 from protocol import Source, WorkError, origin
+
+_SOURCE_ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,128}$')
 
 
 class Control:
@@ -23,11 +27,13 @@ class Control:
             raise ValueError('Cleartext control requires a loopback tunnel')
         self.secret = secret
         self.worker = uuid4().hex
-        self.opener = build_opener(NoRedirect())
+        self.opener = _build_http_opener()
 
     def call(self, action, payload, source=None):
         path = '/internal/v1/transcription-' + action
         if source is not None:
+            if not isinstance(source, str) or not _SOURCE_ID_RE.fullmatch(source):
+                raise WorkError('invalid_source', transient=False)
             path += '/' + source
         req = Request(self.url + path, json.dumps(dict(payload, pool='transcription', worker=self.worker), ensure_ascii=False).encode(),
                       headers={'authorization': 'Bearer ' + self.secret, 'x-flock-protocol': '1',
@@ -72,13 +78,20 @@ def speech(pcm: bytes) -> bytes:
 def _write_health(path_str, state):
     if not path_str:
         return
+    tmp_path = None
     try:
         target = Path(path_str)
-        tmp = target.with_suffix(target.suffix + '.tmp')
-        tmp.write_text(json.dumps(state, sort_keys=True) + '\n', encoding='utf-8')
-        os.replace(tmp, target)
+        fd, tmp_path = tempfile.mkstemp(dir=target.parent, prefix=target.name + '.', suffix='.tmp')
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(json.dumps(state, sort_keys=True) + '\n')
+        os.replace(tmp_path, target)
+        tmp_path = None
     except OSError:
-        pass
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def check_health(path_str, max_age_s=60):

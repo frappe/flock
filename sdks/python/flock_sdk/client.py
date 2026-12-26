@@ -17,6 +17,11 @@ from typing import Any
 from uuid import uuid4
 
 _TIMESTAMP_RE = re.compile(r"[0-9]{1,12}")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_MAX_JSON_BYTES = 8 * 1024 * 1024
+_MAX_ERROR_BYTES = 64 * 1024
+_DEFAULT_MAX_RECORDING_BYTES = 256 * 1024 * 1024
 
 
 class FlockError(Exception):
@@ -65,6 +70,7 @@ class WebhookVerification:
     timestamp: int | None = None
     idempotency_key: str | None = None
     key_id: str | None = None
+    payload_digest: str | None = None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -87,6 +93,66 @@ def _parse_int_header(value: str | None) -> int | None:
         return None
 
 
+def _build_safe_opener() -> urllib.request.OpenerDirector:
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPHandler())
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(NoRedirect())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    return opener
+
+
+def _validate_base_url(url: str, *, allow_insecure_http: bool) -> str:
+    base_url = url.strip().rstrip("/")
+    if not base_url or _CONTROL_RE.search(base_url):
+        raise FlockError("invalid_request", 0, "FlockClient requires a valid non-empty url", retryable=False)
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+        port = parsed.port
+    except ValueError as exc:
+        raise FlockError("invalid_request", 0, "FlockClient requires a valid url", retryable=False) from exc
+    host = (parsed.hostname or "").lower()
+    loopback = host in _LOOPBACK_HOSTS
+    scheme_ok = parsed.scheme == "https" or (parsed.scheme == "http" and (loopback or allow_insecure_http))
+    if (
+        not scheme_ok
+        or not host
+        or port == 0
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise FlockError(
+            "invalid_request",
+            0,
+            "FlockClient requires https (or loopback http) without credentials, query, or fragment",
+            retryable=False,
+        )
+    return base_url
+
+
+def _validate_path_segment(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value or value in (".", "..") or _CONTROL_RE.search(value):
+        raise FlockError("invalid_request", 0, f"Invalid {label}", retryable=False)
+    return urllib.parse.quote(value, safe="")
+
+
+def _read_bounded(stream: Any, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = stream.read(min(65536, max_bytes - total + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise FlockUnavailableError("control_unavailable", 0, "Response exceeded size limit", retryable=False)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 class FlockClient:
     """Synchronous stdlib-only client for the Flock gateway /v1/* API."""
 
@@ -96,22 +162,19 @@ class FlockClient:
         secret: str,
         *,
         timeout: float = 5.0,
+        allow_insecure_http: bool = False,
         opener: urllib.request.OpenerDirector | None = None,
     ) -> None:
-        base_url = url.strip().rstrip("/")
-        if not base_url:
-            raise FlockError("invalid_request", 0, "FlockClient requires a non-empty url", retryable=False)
+        base_url = _validate_base_url(url, allow_insecure_http=allow_insecure_http)
         cleaned_secret = secret.strip()
-        if not cleaned_secret:
-            raise FlockError("invalid_request", 0, "FlockClient requires a non-empty secret", retryable=False)
+        if not cleaned_secret or _CONTROL_RE.search(cleaned_secret):
+            raise FlockError("invalid_request", 0, "FlockClient requires a valid non-empty secret", retryable=False)
         if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
             raise FlockError("invalid_request", 0, "FlockClient timeout must be a positive number", retryable=False)
         self._base_url = base_url
         self._secret = cleaned_secret
         self._timeout = float(timeout)
-        self._opener = (
-            opener if opener is not None else urllib.request.build_opener(NoRedirect())
-        )
+        self._opener = opener if opener is not None else _build_safe_opener()
 
     def _open(
         self,
@@ -121,6 +184,7 @@ class FlockClient:
         *,
         headers: Mapping[str, str] | None = None,
         authenticate: bool = True,
+        max_bytes: int = _MAX_JSON_BYTES,
     ) -> tuple[bytes, Any]:
         req_headers: dict[str, str] = {}
         if authenticate:
@@ -139,9 +203,9 @@ class FlockClient:
         )
         try:
             with self._opener.open(request, timeout=self._timeout) as response:
-                return response.read(), response.headers
+                return _read_bounded(response, max_bytes), response.headers
         except urllib.error.HTTPError as exc:
-            raw_body = exc.read()
+            raw_body = exc.read(_MAX_ERROR_BYTES)
             code, message = self._decode_error(raw_body, exc.code, exc.reason)
             if 300 <= exc.code < 400:
                 raise FlockError(
@@ -328,17 +392,21 @@ class FlockClient:
         return self._json("POST", "/v1/rooms/manage", payload)
 
     def get_operation(self, operation_id: str) -> dict[str, Any]:
-        encoded = urllib.parse.quote(operation_id, safe="")
+        encoded = _validate_path_segment(operation_id, "operation_id")
         return self._json("GET", f"/v1/operations/{encoded}")
 
     def get_room(self, project: str, room: str) -> dict[str, Any]:
-        encoded_project = urllib.parse.quote(project, safe="")
-        encoded_room = urllib.parse.quote(room, safe="")
+        encoded_project = _validate_path_segment(project, "project")
+        encoded_room = _validate_path_segment(room, "room")
         return self._json("GET", f"/v1/projects/{encoded_project}/rooms/{encoded_room}")
 
-    def download_recording(self, capture: str) -> RecordingArtifact:
+    def download_recording(
+        self, capture: str, *, max_bytes: int = _DEFAULT_MAX_RECORDING_BYTES
+    ) -> RecordingArtifact:
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+            raise FlockError("invalid_request", 0, "max_bytes must be a positive integer", retryable=False)
         body, resp_headers = self._open(
-            "POST", "/v1/recording/artifact", {"capture": capture}
+            "POST", "/v1/recording/artifact", {"capture": capture}, max_bytes=max_bytes
         )
         return RecordingArtifact(
             data=body,
@@ -415,7 +483,7 @@ def verify_webhook_signature(
         )
 
     secrets = (secret,) if isinstance(secret, str) else tuple(secret)
-    candidates = [candidate for candidate in secrets if candidate]
+    candidates = [candidate for candidate in secrets if isinstance(candidate, str) and candidate.strip()]
     if not candidates:
         return WebhookVerification(
             valid=False,
@@ -439,6 +507,7 @@ def verify_webhook_signature(
                 timestamp=parsed_ts,
                 idempotency_key=idempotency_key,
                 key_id=key_id,
+                payload_digest=hashlib.sha256(signed_payload).hexdigest(),
             )
 
     return WebhookVerification(

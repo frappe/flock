@@ -17,6 +17,18 @@ def ensure_site_encryption_key():
         get_encryption_key()
 
 
+def _write_private(path: Path, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            fd = -1
+            handle.write(text)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def run():
     directory = Path(os.environ['FLOCK_DATA_DIR'])
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -27,7 +39,7 @@ def run():
         return
     if not path.exists():
         value = dict(projects=[dict(id=p, secret=secrets.token_hex(32)) for p in ('alpha','beta')])
-        path.write_text(json.dumps(value)); path.chmod(0o600)
+        _write_private(path, json.dumps(value))
     value = json.loads(path.read_text())
     for item in value['projects']:
         project = item['id']
@@ -37,7 +49,7 @@ def run():
         if not frappe.db.exists('Backend Credential', hashed):
             insert('Backend Credential', hashed, project=project, secret_hash=hashed, status='active')
         backend = directory / f'backend-{project}.json'
-        backend.write_text(json.dumps(item)); backend.chmod(0o600)
+        _write_private(backend, json.dumps(item))
     path.chmod(0o600)
     _ensure_fleet_secret(directory)
     frappe.db.commit()
@@ -46,5 +58,5 @@ def run():
 def _ensure_fleet_secret(directory):
     fleet = directory / 'fleet-secret'
     if not fleet.exists():
-        fleet.write_text(secrets.token_hex(32))
+        _write_private(fleet, secrets.token_hex(32))
     fleet.chmod(0o600)

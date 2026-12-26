@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 export type RoomRole = 'host' | 'cohost' | 'member' | 'guest';
 export type MeetingType = 'open' | 'restricted';
@@ -19,6 +19,7 @@ export interface FlockServerClientOptions {
   url: string;
   secret: string;
   timeoutMs?: number;
+  allowInsecureHttp?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -270,7 +271,7 @@ export type VerifyWebhookFailureReason =
   | 'invalid_signature';
 
 export type VerifyWebhookResult =
-  | { valid: true; timestamp: number; idempotencyKey: string | null; keyId: string | null }
+  | { valid: true; timestamp: number; idempotencyKey: string | null; keyId: string | null; payloadDigest: string }
   | { valid: false; reason: VerifyWebhookFailureReason };
 
 export class FlockServerError extends Error {
@@ -323,6 +324,41 @@ async function throwHttpError(response: Response): Promise<never> {
   throw new FlockServerError(code, response.status, parsedMessage || code || `HTTP ${response.status}`);
 }
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
+
+function validateBaseUrl(raw: string, allowInsecureHttp: boolean): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || hasControlChars(trimmed)) {
+    throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a valid url', false);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a valid url', false);
+  }
+  const loopback = LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  const schemeOk = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (loopback || allowInsecureHttp));
+  if (!schemeOk || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires https (or loopback http) without credentials, query, or fragment', false);
+  }
+  return trimmed;
+}
+
+function validatePathParam(value: string, label: string): string {
+  if (typeof value !== 'string' || !value || value === '.' || value === '..' || hasControlChars(value)) {
+    throw new FlockServerError('invalid_request', 0, `Invalid ${label}`, false);
+  }
+  return encodeURIComponent(value);
+}
+
 export class FlockServerClient {
   private readonly baseUrl: string;
   private readonly secret: string;
@@ -330,10 +366,11 @@ export class FlockServerClient {
   private readonly fetchImpl: typeof globalThis.fetch;
 
   constructor(options: FlockServerClientOptions) {
-    const baseUrl = options.url.trim().replace(/\/+$/, '');
-    if (!baseUrl) throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a non-empty url');
+    const baseUrl = validateBaseUrl(options.url, options.allowInsecureHttp === true);
     const secret = options.secret.trim();
-    if (!secret) throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a non-empty secret');
+    if (!secret || hasControlChars(secret)) {
+      throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a valid non-empty secret', false);
+    }
     const timeoutMs = options.timeoutMs ?? 5000;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new FlockServerError('invalid_request', 0, 'FlockServerClient timeoutMs must be a positive number');
@@ -464,12 +501,12 @@ export class FlockServerClient {
     return this.requestJson('POST', '/v1/rooms/manage', body);
   }
 
-  getOperation(operationId: string): Promise<OperationResponse> {
-    return this.requestJson('GET', `/v1/operations/${encodeURIComponent(operationId)}`);
+  async getOperation(operationId: string): Promise<OperationResponse> {
+    return this.requestJson('GET', `/v1/operations/${validatePathParam(operationId, 'operationId')}`);
   }
 
-  getRoom(project: string, room: string): Promise<RoomSummaryResponse> {
-    return this.requestJson('GET', `/v1/projects/${encodeURIComponent(project)}/rooms/${encodeURIComponent(room)}`);
+  async getRoom(project: string, room: string): Promise<RoomSummaryResponse> {
+    return this.requestJson('GET', `/v1/projects/${validatePathParam(project, 'project')}/rooms/${validatePathParam(room, 'room')}`);
   }
 
   async downloadRecording(capture: string, options?: DownloadRecordingOptions): Promise<RecordingArtifact> {
@@ -528,7 +565,7 @@ export function verifyWebhookSignature(options: VerifyWebhookOptions): VerifyWeb
     return { valid: false, reason: 'timestamp_out_of_range' };
   }
   const candidateSecrets = (typeof options.secret === 'string' ? [options.secret] : options.secret).filter(
-    value => value.length > 0,
+    value => value.trim().length > 0,
   );
   if (candidateSecrets.length === 0) return { valid: false, reason: 'invalid_secret' };
   const bodyBytes =
@@ -545,6 +582,7 @@ export function verifyWebhookSignature(options: VerifyWebhookOptions): VerifyWeb
         timestamp: parsedTimestamp,
         idempotencyKey: readHeader(options.headers, 'x-flock-idempotency-key'),
         keyId: readHeader(options.headers, 'x-flock-key-id'),
+        payloadDigest: createHash('sha256').update(signedPayload).digest('hex'),
       };
     }
   }

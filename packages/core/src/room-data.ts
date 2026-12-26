@@ -4,6 +4,7 @@ export type DataEntry={sequence:number;id:string;time:number;subject:string;conn
 export type DataWrite={channel:string;value:DataValue;key?:string;clientId?:string;target?:string;remove?:boolean};
 export type RoomDataState={sequence:number;channels:{channel:string;policy:DataPolicy;entries:DataEntry[]}[]};
 export type DataDelta={sequence:number;entry?:DataEntry;policy?:{channel:string;value:DataPolicy};deleted?:{channel:string;key:string}};
+const clampHistory=(history?:number):number=>Math.max(1,Math.min(200,typeof history==='number'&&Number.isInteger(history)?history:200));
 export class RoomDataClient {
  state:RoomDataState={sequence:0,channels:[]};
  onChange?:(state:RoomDataState)=>void;
@@ -47,8 +48,8 @@ export class RoomDataClient {
      for(const delta of page.deltas){
       if(delta.sequence<=state.sequence)continue;
       if(delta.sequence!==state.sequence+1)throw Object.assign(Error('Room data cursor gap'),{code:'data_reset'});
-      if(delta.policy){const old=state.channels.find(c=>c.channel===delta.policy!.channel);if(old){old.policy=delta.policy.value;old.entries=old.entries.slice(-(old.policy.history??200));}else state.channels.push({channel:delta.policy.channel,policy:delta.policy.value,entries:[]});}
-      if(delta.entry){const e=delta.entry,c=state.channels.find(c=>c.channel===e.channel);if(c){if(e.key!==undefined)c.entries=c.entries.filter(row=>row.key!==e.key);c.entries.push(e);c.entries=c.entries.slice(-(c.policy.history??200));}}
+      if(delta.policy){const old=state.channels.find(c=>c.channel===delta.policy!.channel);if(old){old.policy=delta.policy.value;old.entries=old.entries.slice(-clampHistory(old.policy.history));}else state.channels.push({channel:delta.policy.channel,policy:delta.policy.value,entries:[]});}
+      if(delta.entry){const e=delta.entry,c=state.channels.find(c=>c.channel===e.channel);if(c){if(e.key!==undefined)c.entries=c.entries.filter(row=>row.key!==e.key);c.entries.push(e);c.entries=c.entries.slice(-clampHistory(c.policy.history));}}
       if(delta.deleted){const c=state.channels.find(c=>c.channel===delta.deleted!.channel);if(c)c.entries=c.entries.filter(e=>e.key!==delta.deleted!.key);}
       state.sequence=delta.sequence;
      }
