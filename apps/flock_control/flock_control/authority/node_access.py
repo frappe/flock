@@ -32,7 +32,8 @@ def authenticate(secret):
     """Without placement no Session belongs to a node, so only the fleet secret can be used."""
     if not nodes.placement_enabled():
         raise ControlError('node_placement_disabled')
-    node = frappe.db.get_value('Media Node', {'secret_hash': _hash(secret)}) if _SECRET.fullmatch(secret) else None
+    node = (frappe.db.get_value('Media Node', {'secret_hash': _hash(secret), 'status': ['!=', 'Retired']})
+            if _SECRET.fullmatch(secret) else None)
     if not node:
         raise ControlError('invalid_node_credentials')
     return node
@@ -103,11 +104,15 @@ def _granted(b):
 
 def _grant(node, b):
     grant = _granted(b)
+    if b.get('project') is not None and grant.project != b.get('project'):
+        raise ControlError('scope_mismatch')
     _require_session(node, grant.project, grant.session)
 
 
 def _admit(node, b):
     grant = _granted(b)
+    if b.get('project') is not None and grant.project != b.get('project'):
+        raise ControlError('scope_mismatch')
     _require_generation(node, grant.project, grant.session, b.get('generation'))
 
 
@@ -150,15 +155,51 @@ def _receipt(node, b):
         _require_session(node, row.project, row.session_id)
 
 
+_NODE_ALLOWED_LEGS = frozenset({'direct', 'turn', 'sfu_egress', 'duration', 'caption'})
+
+
 def _usage(node, b):
     checkpoints = b.get('checkpoints')
     if not isinstance(checkpoints, list) or len(checkpoints) > 128:
         raise ControlError('invalid_request')
+    for row in checkpoints:
+        if isinstance(row, dict) and row.get('leg_type') is not None and row.get('leg_type') not in _NODE_ALLOWED_LEGS:
+            raise ControlError('scope_mismatch')
     connections = {row['connection'] for row in checkpoints if isinstance(row, dict) and isinstance(row.get('connection'), str)}
     if connections and frappe.db.sql("""select 1 from `tabConnection Intent` i join `tabExecution Assignment` a
             on a.project=i.project and a.session=i.session and a.generation=i.generation
             where i.name in %s and a.node_id != %s limit 1""", (tuple(connections), node)):
         raise ControlError('scope_mismatch')
+
+
+def _transcription_start(node, b):
+    _scoped_session(node, b)
+    outputs = b.get('outputs')
+    if isinstance(outputs, dict) and outputs.get('video') is True:
+        registered = frappe.db.get_value('Media Node', node, 'signaling_url')
+        if not registered or b.get('recording_url') != registered:
+            raise ControlError('invalid_recording_gateway')
+        if not isinstance(b.get('connection'), str) or not isinstance(b.get('generation'), str):
+            raise ControlError('scope_mismatch')
+
+
+def _capture_owner(node, b, *, require_binding=False):
+    run_id, gateway = b.get('run'), b.get('gateway')
+    if not isinstance(run_id, str) or not isinstance(gateway, str):
+        raise ControlError('invalid_capture_request')
+    rows = frappe.db.sql(
+        "select project, session, gateway from jb_processing_run where id=%s and kind='source_capture'",
+        (run_id,), as_dict=True,
+    )
+    if not rows or rows[0].gateway != gateway:
+        raise ControlError('not_found')
+    _require_session(node, rows[0].project, rows[0].session)
+    if require_binding and not isinstance(b.get('binding'), dict):
+        raise ControlError('scope_mismatch')
+
+
+def _capture_append(node, b):
+    _capture_owner(node, b, require_binding=True)
 
 
 def _open(_node, _b):
@@ -194,12 +235,12 @@ _CHECKS = {
     'processing-cancel': _own_pool,
     'processing-claim': _own_pool,
     'processing-heartbeat': _own_pool,
-    'transcription-start': _scoped_session,
-    'transcription-touch': _open,
-    'transcription-append': _open,
-    'transcription-gap': _open,
-    'transcription-audio-interrupted': _open,
-    'transcription-stop': _open,
+    'transcription-start': _transcription_start,
+    'transcription-touch': _capture_owner,
+    'transcription-append': _capture_append,
+    'transcription-gap': _capture_owner,
+    'transcription-audio-interrupted': _capture_owner,
+    'transcription-stop': _capture_owner,
     'recording-attach': _open,
     'recording-verify': _open,
     'recording-status': _open,

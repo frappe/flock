@@ -78,7 +78,11 @@ def _operation(b):
     if not row:
         raise ControlError('not_found')
     enforcement.observe_closure(project, b.get('operation_id'))
-    result = dict(status=row.status, result=json.loads(row.result), enforcement=frappe.db.get_value('Outbox', digest([project, b.get('operation_id')]), ['delivered_at', 'enforcement_receipt', 'assignment_receipts'], as_dict=True))
+    parsed = json.loads(row.result)
+    if isinstance(parsed, dict):
+        parsed.pop('encrypted_token', None)
+        parsed.pop('token', None)
+    result = dict(status=row.status, result=parsed, enforcement=frappe.db.get_value('Outbox', digest([project, b.get('operation_id')]), ['delivered_at', 'enforcement_receipt', 'assignment_receipts'], as_dict=True))
     if result['enforcement'] and result['enforcement'].delivered_at:
         result['enforcement'].delivered_at = result['enforcement'].delivered_at.isoformat() + 'Z'
     return result
@@ -186,9 +190,13 @@ def _fleet_secret(force=False):
     path = os.path.join(os.environ['FLOCK_DATA_DIR'], 'fleet-secret')
     st = os.stat(path)
     key = (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-    if not force and _FLEET_SECRET_CACHE['key'] == key and _FLEET_SECRET_CACHE['value'] is not None: return _FLEET_SECRET_CACHE['value']
-    secret = Path(path).read_text().strip()
-    _FLEET_SECRET_CACHE.update(key=key, value=secret)
+    if not force and _FLEET_SECRET_CACHE['key'] == key and _FLEET_SECRET_CACHE['value'] is not None:
+        secret = _FLEET_SECRET_CACHE['value']
+    else:
+        secret = Path(path).read_text().strip()
+        _FLEET_SECRET_CACHE.update(key=key, value=secret)
+    if len(secret) < 8:
+        raise ControlError('invalid_fleet_credentials')
     return secret
 
 

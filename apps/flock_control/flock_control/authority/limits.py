@@ -144,25 +144,29 @@ def _count_active(where, params):
 
 def check_join(project, session, subject, endpoint, *, turn_requested=True, policy=None):
     limits = policy if policy is not None else get_limits(project)
-    if frappe.db.sql(
-        "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status IN ('intended','active','released') LIMIT 1",
-        (project, session, subject, endpoint),
-    ):
-        return
     now = datetime.now(UTC).replace(tzinfo=None)
     if limits['max_room_participants'] > 0 and _count_active(
-        'project=%s AND session=%s AND NOT (subject=%s AND endpoint=%s)', (now, project, session, subject, endpoint)
+        'project=%s AND session=%s', (now, project, session)
     ) >= limits['max_room_participants']:
         raise ControlError('project_room_limit')
     if limits['max_concurrent_connections'] > 0 and _count_active(
-        'project=%s AND NOT (session=%s AND subject=%s AND endpoint=%s)', (now, project, session, subject, endpoint)
+        'project=%s', (now, project)
     ) >= limits['max_concurrent_connections']:
         raise ControlError('project_connection_limit')
     if turn_requested and limits['max_turn_allocations'] > 0 and _count_active(
-        'project=%s AND turn_allocated=1 AND NOT (session=%s AND subject=%s AND endpoint=%s)', (now, project, session, subject, endpoint)
+        'project=%s AND turn_allocated=1', (now, project)
     ) >= limits['max_turn_allocations']:
         raise ControlError('project_turn_limit')
     if limits['monthly_budget_minutes'] > 0:
+        reconnecting = bool(frappe.db.sql(
+            "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status='released' LIMIT 1",
+            (project, session, subject, endpoint),
+        )) and not bool(frappe.db.sql(
+            "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status IN ('intended','active') AND expires_at > %s LIMIT 1",
+            (project, session, subject, endpoint, now),
+        ))
+        if reconnecting:
+            return
         status = budget_status(project, limits)
         if status['exceeded']:
             raise ControlError('project_budget_exceeded')

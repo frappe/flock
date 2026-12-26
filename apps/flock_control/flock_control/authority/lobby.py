@@ -107,7 +107,15 @@ def status(claims, state):
 def require_admitted(claims, state=None):
     if state is None: state = load(claims['project'], claims['room'])
     if status(claims, state) != 'admitted': raise ControlError('lobby_waiting')
-    claims['role'] = role(claims, state)
+    current_role = role(claims, state)
+    claims['role'] = current_role
+    actions = claims.get('actions')
+    if isinstance(actions, list):
+        if current_role not in ('host', 'cohost'):
+            actions = [a for a in actions if a not in ('manage_data', 'capture_video', 'capture_transcription')]
+        if current_role == 'guest':
+            actions = [a for a in actions if a != 'moderate_hands']
+        claims['actions'] = actions
 
 def enter(b):
     sessions.inspect_grant(b)

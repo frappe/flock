@@ -20,10 +20,16 @@ def forward():
 
     port = (frappe.conf.get('flock') or {}).get('SERVER_PORT') or 7880
     query = request.query_string.decode()
+    max_body = 256 * 1024
+    if request.content_length is not None and request.content_length > max_body:
+        raise HTTPException(response=Response('{"code":"invalid_request"}', 413, content_type='application/json'))
+    body = request.stream.read(max_body + 1)
+    if len(body) > max_body:
+        raise HTTPException(response=Response('{"code":"invalid_request"}', 413, content_type='application/json'))
     try:
         upstream = requests.request(
             request.method, f'http://127.0.0.1:{port}{path}' + (f'?{query}' if query else ''),
-            data=request.get_data(), headers={name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers},
+            data=body, headers={name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers},
             stream=True, allow_redirects=False, timeout=(2, 30))
     except requests.RequestException:
         raise HTTPException(response=Response('{"code":"control_unavailable"}', 503, content_type='application/json')) from None

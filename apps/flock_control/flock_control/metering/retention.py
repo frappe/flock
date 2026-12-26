@@ -93,6 +93,13 @@ def expire_outbox(project, topic, *, limit):
     return _expire_outbox(topic, limit, None, project=project)[0]
 
 
+def _expire_grant_operations(limit, cutoff):
+    rows = frappe.db.sql("""SELECT name FROM `tabOperation`
+        WHERE creation <= %s AND (result LIKE '%%"encrypted_token"%%' OR result LIKE '%%"token"%%')
+        ORDER BY creation, name LIMIT %s""", (cutoff, limit), as_dict=True)
+    return _delete_names('Operation', [row.name for row in rows])
+
+
 def run(*, batch_size=2000, seconds=30, created_before=None):
     """Run from a dedicated maintenance connection, committing each batch.
 
@@ -105,7 +112,7 @@ def run(*, batch_size=2000, seconds=30, created_before=None):
     deadline = monotonic() + seconds
     cutoff = get_datetime(created_before) if created_before else None
     notice_cutoff = now_datetime() - NOTICE_LIFETIME
-    counts = dict(outbox={}, checkpoint_operations=0, archived_evidence=0)
+    counts = dict(outbox={}, checkpoint_operations=0, grant_operations=0, archived_evidence=0)
     lock_name = 'flock-retention-' + digest(frappe.local.site)[:24]
     frappe.db.sql('SET SESSION innodb_lock_wait_timeout=2')
     frappe.db.sql('SET SESSION lock_wait_timeout=2')
@@ -126,6 +133,15 @@ def run(*, batch_size=2000, seconds=30, created_before=None):
                         break
                 else:
                     return counts
+        grant_cutoff = min(filter(None, (cutoff, notice_cutoff)))
+        while monotonic() < deadline:
+            deleted_grants = _expire_grant_operations(batch_size, grant_cutoff)
+            frappe.db.commit()
+            counts['grant_operations'] += deleted_grants
+            if deleted_grants < batch_size:
+                break
+        else:
+            return counts
         counts['archived_evidence'] = finalized_retention.sweep(deadline=deadline, limit=min(batch_size, 250))
         return counts
     finally:

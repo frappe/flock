@@ -239,3 +239,69 @@ def test_a_rotated_credential_stops_working_at_once(control):
     assert call('provisioning-revoke', {**prov, 'request': site})[0] == 200
     assert session(call, dict(secret=new), room)[1]['code'] == 'invalid_credentials'
     assert session(call, accounts['b'], 'other', 'other')[0] == 200
+
+
+def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
+    from flock_control.authority import node_access, nodes
+    call, accounts = control
+    a, b = accounts['a'], accounts['b']
+    monkeypatch.setenv('FLOCK_MEDIA_NODES', '1')
+    (tmp_path / 'processing-workers').mkdir(exist_ok=True)
+    tx_secret = secrets.token_hex(32)
+    (tmp_path / 'processing-workers' / 'transcription').write_text(tx_secret)
+    n1, n2 = 'secn1-' + uuid.uuid4().hex[:6], 'secn2-' + uuid.uuid4().hex[:6]
+    prev_active = run(lambda: frappe.get_all('Media Node', filters=dict(status='Active'), pluck='name'))
+    run(lambda: frappe.db.sql("update `tabMedia Node` set status='Retired' where status='Active'"))
+    s1 = run(lambda: node_access.issue_secret(n1)['secret'])
+    s2 = run(lambda: node_access.issue_secret(n2)['secret'])
+    try:
+        assert call('node-heartbeat', dict(node=n1, signaling_url='wss://n1.invalid/signal', participants=0, workers=1, release='r'), fleet=s1)[0] == 200
+        assert call('node-heartbeat', dict(node=n2, signaling_url='wss://n2.invalid/signal', participants=0, workers=1, release='r'), fleet=s2)[0] == 200
+        assert call('node-heartbeat', dict(node=n1, signaling_url='wss://evil.invalid/signal', participants=0, workers=1, release='r'), fleet=s1)[1]['code'] == 'scope_mismatch'
+        assert call('node-heartbeat', dict(node=n1, signaling_url='wss://n1.invalid/signal', participants=0, workers=1_000_000, release='r'), fleet=s1)[1]['code'] == 'invalid_request'
+
+        room = 'w2-' + uuid.uuid4().hex[:8]
+        issued = grant(call, a, room, 'host', role='host')[1]
+        owner, owner_s = (n1, s1) if 'n1.invalid' in issued['signaling_url'] else (n2, s2)
+        other, other_s = (n2, s2) if owner == n1 else (n1, s1)
+        assert call('lease', dict(project=a['project'], session=issued['session'], generation='g1', node_id=owner, worker_id='1', shard_id='0', cohort_id='g1', execution_protocol=2), fleet=owner_s)[0] == 200
+        adm = call('admit', dict(token=issued['token'], project=a['project'], room=room, protocol=1, generation='g1', operation_id='ad1'), fleet=owner_s)[1]
+
+        op_rows = run(lambda: frappe.db.sql('select result from tabOperation where project=%s', a['project']))
+        assert not any(issued['token'] in (row[0] or '') for row in op_rows)
+
+        run(lambda: recording.dispatch('claim', dict(pool='recording', worker=uuid.uuid4().hex)))
+        assert call('transcription-start', dict(
+            run=uuid.uuid4().hex, gateway=uuid.uuid4().hex, project=a['project'], room=room, session=issued['session'],
+            outputs=dict(video=True, transcription=False), recording_url='ws://127.0.0.1:8020/signal',
+            connection=adm['connection'], generation='g1', title='t'), fleet=owner_s)[1]['code'] == 'invalid_recording_gateway'
+
+        assert call('processing-claim', dict(pool='transcription'), fleet=tx_secret)[1]['code'] == 'invalid_processing_request'
+
+        assert call('usage-checkpoints', dict(checkpoints=[dict(
+            project=a['project'], connection=adm['connection'], execution_generation='g1', source_id='s-rec', boot_id='b1',
+            leg_type='recording', sequence='1', cumulative='100', window_start='2026-12-26 00:00:00', window_end='2026-12-26 00:00:01')]), fleet=owner_s)[1]['code'] == 'scope_mismatch'
+
+        run(lambda: frappe.db.set_value('Project', b['project'], dict(max_room_participants=1, max_concurrent_connections=1, max_turn_allocations=1)))
+        rb = 'w2b-' + uuid.uuid4().hex[:8]
+        gb1 = grant(call, b, rb, 'u1')[1]
+        b_owner, b_s = (n1, s1) if 'n1.invalid' in gb1['signaling_url'] else (n2, s2)
+        assert call('lease', dict(project=b['project'], session=gb1['session'], generation='gb1', node_id=b_owner, worker_id='1', shard_id='0', cohort_id='gb1', execution_protocol=2), fleet=b_s)[0] == 200
+        assert call('admit', dict(token=gb1['token'], project=b['project'], room=rb, protocol=1, generation='gb1', operation_id='ob1'), fleet=b_s)[0] == 200
+        gb2 = grant(call, b, rb, 'u1')[1]
+        assert call('admit', dict(token=gb2['token'], project=b['project'], room=rb, protocol=1, generation='gb1', operation_id='ob2'), fleet=b_s)[0] == 429
+
+        run(lambda: nodes.set_status(owner, 'Retired'))
+        owner_url = 'wss://n1.invalid/signal' if owner == n1 else 'wss://n2.invalid/signal'
+        other_url = 'wss://n2.invalid/signal' if owner == n1 else 'wss://n1.invalid/signal'
+        assert call('node-heartbeat', dict(node=owner, signaling_url=owner_url, participants=0, workers=1, release='r'), fleet=owner_s)[1]['code'] == 'invalid_node_credentials'
+        assert call('lease', dict(project=a['project'], session=issued['session'], generation='g1', node_id=owner, worker_id='1', shard_id='0', cohort_id='g1', execution_protocol=2), fleet=owner_s)[1]['code'] == 'invalid_node_credentials'
+        assert call('node-heartbeat', dict(node=other, signaling_url=other_url, participants=0, workers=1, release='r'), fleet=other_s)[0] == 200
+
+        (tmp_path / 'fleet-secret').write_text('')
+        assert call('health', {}, fleet='')[1]['code'] == 'invalid_fleet_credentials'
+    finally:
+        run(lambda: (
+            frappe.db.sql('delete from `tabMedia Node` where name in %s', ((n1, n2),)),
+            frappe.db.sql("update `tabMedia Node` set status='Active' where name in %s", (tuple(prev_active),)) if prev_active else None,
+        ))

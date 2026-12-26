@@ -128,6 +128,10 @@ def admit(row, source, body, now):
         if (not valid_scheme or not valid_port or not url.hostname or url.path != '/signal'
                 or '@' in url.netloc or url.username or url.password or url.query or url.fragment):
             raise ValueError()
+        if url.scheme == 'wss':
+            ip = webhooks._parse_ip_literal(url.hostname.rstrip('.').lower())
+            if ip is not None and (webhooks._is_always_blocked(ip) or not ip.is_global):
+                raise ValueError()
     except (TypeError, ValueError, AttributeError) as exc:
         raise ControlError('invalid_recording_gateway') from exc
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]

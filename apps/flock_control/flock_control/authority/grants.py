@@ -7,6 +7,7 @@ import time
 import uuid
 import frappe
 from frappe.utils import get_datetime
+from frappe.utils.password import decrypt, encrypt
 from flock_control.authority import sessions, endpoints, limits, nodes
 from flock_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock, lock_room, lock_session
 
@@ -82,7 +83,7 @@ def issue(project, b):
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], UTC).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
-        result = dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
+        result = dict(encrypted_token=encrypt(token), project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
         if signaling_url:
             result['signaling_url'] = signaling_url
         if lobby_admitted:
@@ -91,8 +92,13 @@ def issue(project, b):
     operation_id = b.get('operation_id', str(uuid.uuid4()))
     expected = b.get('expected_resource_version')
     if expected is None:
-        return execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply, ignore_links=True)
-    return execute(project, operation_id, dict(kind='issue_grant', payload=b), expected, apply)
+        stored = execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply, ignore_links=True)
+    else:
+        stored = execute(project, operation_id, dict(kind='issue_grant', payload=b), expected, apply)
+    out = dict(stored)
+    if 'encrypted_token' in out:
+        out['token'] = decrypt(out.pop('encrypted_token'))
+    return out
 
 def consume(b):
     token = b.get('token')
@@ -101,8 +107,11 @@ def consume(b):
     turn_requested = b.get('turn_requested', True)
     if type(turn_requested) is not bool:
         raise ControlError('invalid_request')
-    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True)
+    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session', 'claims'], as_dict=True)
     if not grant_meta: raise ControlError('invalid_grant')
+    meta_claims = json.loads(grant_meta.claims)
+    if grant_meta.project != b.get('project') or meta_claims['room'] != b.get('room'):
+        raise ControlError('scope_mismatch')
     gid = grant_meta.name
     policy = limits.get_limits(grant_meta.project) if not b.get('renew_connection') else None
     if policy and limits.requires_project_lock(policy):
@@ -170,8 +179,11 @@ def admit(b):
     if type(turn_requested) is not bool:
         raise ControlError('invalid_request')
     generation = name(b.get('generation'))
-    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session'], as_dict=True)
+    grant_meta = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, ['name', 'project', 'session', 'claims'], as_dict=True)
     if not grant_meta: raise ControlError('invalid_grant')
+    meta_claims = json.loads(grant_meta.claims)
+    if grant_meta.project != b.get('project') or meta_claims['room'] != b.get('room'):
+        raise ControlError('scope_mismatch')
     gid = grant_meta.name
     policy = limits.get_limits(grant_meta.project)
     if limits.requires_project_lock(policy):

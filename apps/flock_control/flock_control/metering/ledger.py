@@ -3,11 +3,12 @@ No commit or external I/O in callbacks. Quantities retain exact integer octets o
 """
 import json
 import re
-from datetime import timedelta
+from datetime import UTC, timedelta
 from decimal import Decimal
 from itertools import pairwise
+from zoneinfo import ZoneInfo
 import frappe
-from frappe.utils import get_datetime
+from frappe.utils import get_datetime, get_system_timezone
 from flock_control.authority.operations import ControlError, canonical, digest, execute, insert, lock as lock_project
 from flock_control.metering import receipts
 
@@ -86,7 +87,7 @@ def _prefetch(checkpoints, cache):
     gids=list(dict.fromkeys(gids)); names=list({b['connection'] for b in candidates})
     def rows(kind, names, fields):
         return frappe.get_all(kind,filters=dict(name=['in',names]),fields=fields) if names else []
-    connections={r.name:r for r in rows('Connection Intent',names,['name','project','session','generation','expires_at'])}
+    connections={r.name:r for r in rows('Connection Intent',names,['name','project','session','generation','creation','expires_at'])}
     for name,row in connections.items(): cache[('connection',name)]=row
     for row in rows('Session',list({c.session for c in connections.values()}),['name','project']): cache[('session',row.name)]=row
     assignments={(connections[b['connection']].session,b['execution_generation']):digest([b['project'],connections[b['connection']].session,b['execution_generation']]) for b in candidates if b['connection'] in connections}
@@ -163,6 +164,8 @@ def _accept(b, values, cache, write):
     if connection.project!=project or connection.generation!=b['execution_generation'] or not assignment or session.project!=project:
         raise ControlError('scope_mismatch')
     if end>get_datetime(connection.expires_at): raise ControlError('outside_authority')
+    created_utc=get_datetime(connection.creation).replace(tzinfo=ZoneInfo(get_system_timezone())).astimezone(UTC).replace(tzinfo=None)
+    if start<created_utc-timedelta(seconds=60): raise ControlError('outside_authority')
     if cached(('generation',gid),lambda:frappe.db.exists('Usage Generation',gid)):
         g=cached(('generation_doc',gid),lambda:frappe.get_doc('Usage Generation',gid))
         if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
@@ -194,6 +197,9 @@ def _accept(b, values, cache, write):
             if lo>cursor: quantity+=(lo-cursor)//timedelta(milliseconds=1)
             cursor=max(cursor,hi)
         quantity+=max(0,(end-cursor)//timedelta(milliseconds=1))
+    if b['leg_type']=='caption':
+        max_samples=int(24_000*max(10.0,(end-start).total_seconds()+10.0))
+        if quantity>max_samples: raise ControlError('invalid_counter')
     quarantined=cached(('quarantine',connection.name),lambda:frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project,connection=connection.name),fields=['payload']))
     floors=[json.loads(r.payload) for r in quarantined]
     floors=[r for r in floors if digest([r['project'],r['source_id'],r['boot_id'],r['execution_generation'],r['leg_type']])==gid]
