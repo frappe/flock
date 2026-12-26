@@ -159,7 +159,7 @@ const MAX_CLIP_INPUT=512;
 
 function clip(text:string,width:number){
  const bounded=text.length>MAX_CLIP_INPUT?text.slice(0,MAX_CLIP_INPUT):text;
- const key=context.font+'\0'+bounded;
+ const key=context.font+'\0'+width+'\0'+bounded;
  let result=clipped.get(key);
  if(result===undefined){
   if(context.measureText(bounded).width<=width){

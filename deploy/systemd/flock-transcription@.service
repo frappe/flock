@@ -6,8 +6,8 @@ ConditionPathExists=@PREFIX@/current/deploy/systemd/flock-transcription@.service
 After=flock-control.service flock-gateway.service
 
 [Service]
-User=flock
-Group=flock
+User=flock-speech
+Group=flock-speech
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -20,7 +20,7 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
-InaccessiblePaths=-@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/credentials -@STATE@/control/sites -@STATE@/turn -@STATE@/run -@ETC@/tls -@STATE@/data/fleet-secret -@STATE@/data/turn-secret -@STATE@/data/turn-cli-password -@STATE@/data/provisioners.json -@STATE@/data/metering-operators.json -@STATE@/data/recordings -@STATE@/data/processing-workers/captions -@STATE@/data/processing-workers/recording
+InaccessiblePaths=-@STATE@/data -@STATE@/recordings -@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/credentials -@STATE@/control/sites -@STATE@/turn -@STATE@/run -@ETC@/tls -@ETC@/node-secret -@ETC@/turn-secret
 Environment=PATH=/usr/bin:/bin FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@ FLOCK_TRANSCRIPTION_CONTROL=http://127.0.0.1:8020
 EnvironmentFile=@ETC@/flock.env
 ExecStart=@PREFIX@/current/deploy/flockctl run transcription

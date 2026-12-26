@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { generateRouterRtpCapabilities } from 'mediasoup/ortc';
 import { AuthError } from './auth.js';
@@ -38,8 +38,18 @@ async function readJson(req: IncomingMessage, limit: number) {
   return JSON.parse(body);
 }
 
+const SAFE_RECORDING_HEX = /^[a-f0-9]{16,64}$/;
+
 async function sendRecording(res: ServerResponse, capture: string, artifact: Artifact) {
-  const path = resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings', capture, artifact.attempt + '.mp4');
+  if (!SAFE_RECORDING_HEX.test(capture) || !SAFE_RECORDING_HEX.test(artifact.attempt)) {
+    throw new AuthError('invalid_request', 'Invalid recording identifier');
+  }
+  const root = resolve(process.env.FLOCK_RECORDINGS_DIR ?? resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings'));
+  const path = resolve(root, capture, artifact.attempt + '.mp4');
+  const rel = relative(root, path);
+  if (!rel || rel.startsWith('..') || rel.includes('..')) {
+    throw new AuthError('invalid_request', 'Invalid recording path');
+  }
   const stream = createReadStream(path);
   await new Promise<void>((opened, reject) => {
     stream.once('open', () => opened());

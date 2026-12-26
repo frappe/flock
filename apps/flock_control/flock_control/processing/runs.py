@@ -27,7 +27,8 @@ def authenticate_worker(authorization, body):
     if not isinstance(body, dict):
         raise ControlError('invalid_processing_request')
     pool = _value(body, 'pool', r'[a-zA-Z0-9_-]{1,64}')
-    path = Path(os.environ['FLOCK_DATA_DIR'], 'processing-workers', pool)
+    keys_dir = os.environ.get('FLOCK_PROCESSING_KEYS_DIR')
+    path = Path(keys_dir, pool) if keys_dir else Path(os.environ['FLOCK_DATA_DIR'], 'processing-workers', pool)
     try:
         key = path.read_text().strip()
     except FileNotFoundError:

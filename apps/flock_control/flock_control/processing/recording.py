@@ -40,7 +40,8 @@ def _limit(name, default):
 
 
 def _root():
-    return Path(os.environ.get('FLOCK_DATA_DIR', '.'), 'recordings')
+    custom = os.environ.get('FLOCK_RECORDINGS_DIR')
+    return Path(custom) if custom else Path(os.environ.get('FLOCK_DATA_DIR', '.'), 'recordings')
 
 
 _REALM_RE = re.compile(r'^[a-zA-Z0-9._-]{1,64}$')

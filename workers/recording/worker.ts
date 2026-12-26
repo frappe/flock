@@ -30,9 +30,8 @@ function assertHexId(value:string,label:string):string{
  return value;
 }
 
-function captureDirectory(root:string,captureId:string):string{
+function captureDirectory(base:string,captureId:string):string{
  const valid=assertHexId(captureId,'capture');
- const base=resolve(root,'recordings');
  const target=resolve(base,valid);
  const rel=relative(base,target);
  if(!rel||rel.startsWith('..')||rel.includes('/')||rel.includes('\\'))throw Error('recording_invalid_capture');
@@ -49,8 +48,10 @@ function validateGatewayUrl(raw:string):URL{
 }
 
 const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
+const recordingsRoot=resolve(process.env.FLOCK_RECORDINGS_DIR??join(data,'recordings'));
 const control=validateControlUrl(process.env.CONTROL_URL??'http://127.0.0.1:8020');
-const key=(await readFile(join(data,'processing-workers','recording'),'utf8')).trim();
+const keyFile=resolve(process.env.FLOCK_RECORDING_KEY_FILE??join(data,'processing-workers','recording'));
+const key=(await readFile(keyFile,'utf8')).trim();
 const worker=randomUUID().replaceAll('-','');
 const assets=resolve(process.env.FLOCK_RECORDING_ASSETS??'.dev/recording-renderer');
 const bundle=await readFile(join(assets,'renderer.js'),'utf8');
@@ -132,6 +133,7 @@ async function renderer(job:Job,segments:Segments){
   const url=new URL(custom??'http://127.0.0.1/flock-recorder');
   if(url.username||url.password||!(url.protocol==='https:' || url.protocol==='http:'&&url.hostname==='127.0.0.1'))
    throw Error('renderer_origin');
+  await context.routeWebSocket(/.*/,ws=>{void ws.close();});
   await context.route('**/*',async route=>{
    const next=new URL(route.request().url());
    if(!custom&&next.href===url.href)return route.fulfill({contentType:'text/html',body:html});
@@ -231,6 +233,7 @@ function enqueueFinalize(task:FinalizeTask){
 
 async function work(job:Job){
  const safeAttempt=assertHexId(job.attempt,'attempt');
+ const directory=captureDirectory(recordingsRoot,job.capture);
  const fence={run:job.run,attempt:safeAttempt,credential:job.credential};
  let status:Status=job, lastLease=performance.now()+job.remaining_ms;
  const abort=new AbortController();
@@ -246,7 +249,6 @@ async function work(job:Job){
    }
   }
  })();
- const directory=captureDirectory(data,job.capture);
  const segments=new Segments(directory,job.allowance,job.min_free);
  let capture:Awaited<ReturnType<typeof renderer>>|undefined;
  let partial=!job.collect;
@@ -254,7 +256,7 @@ async function work(job:Job){
  let beganMs=job.started_ms;
  let handedOff=false;
  try{
-  await mkdir(directory,{recursive:true,mode:0o700});
+  await mkdir(directory,{recursive:true,mode:0o770});
   if(job.collect){
    capturing=true;
    try{

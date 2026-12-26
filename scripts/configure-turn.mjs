@@ -1,16 +1,22 @@
 import { configureOwnedTurn, relayPortRange } from './turn-config.mjs';
 import { mkdirSync, existsSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 const relayPorts = relayPortRange();
 const config = resolve(process.env.TURN_CONFIG_FILE ?? '.dev/turnserver.conf');
 const data = resolve(process.env.FLOCK_DATA_DIR ?? '.dev/data');
-mkdirSync(data, {recursive:true});
-const secret = resolve(data, 'turn-secret');
-if (!existsSync(secret)) writeFileSync(secret, randomBytes(32).toString('hex'), {mode:0o600});
-chmodSync(secret, 0o600);
-const cert = process.env.TURN_CERT_FILE ?? resolve(data,'turn-cert.pem'), key = process.env.TURN_KEY_FILE ?? resolve(data,'turn-key.pem');
+const secret = resolve(process.env.TURN_SECRET_FILE ?? resolve(data, 'turn-secret'));
+const cliPassword = resolve(process.env.TURN_CLI_PASSWORD_FILE ?? resolve(data, 'turn-cli-password'));
+mkdirSync(dirname(config), {recursive:true});
+mkdirSync(dirname(secret), {recursive:true});
+mkdirSync(dirname(cliPassword), {recursive:true});
+if (!existsSync(secret)) {
+  writeFileSync(secret, randomBytes(32).toString('hex'), {mode:0o600});
+  chmodSync(secret, 0o600);
+}
+const certDir = dirname(config);
+const cert = process.env.TURN_CERT_FILE ?? resolve(certDir,'turn-cert.pem'), key = process.env.TURN_KEY_FILE ?? resolve(certDir,'turn-key.pem');
 if (!process.env.TURN_CERT_FILE && (!existsSync(cert) || !existsSync(key))) {
   const prefixed = resolve(process.env.TURN_INSTALL_PREFIX ?? '.dev/turn','bin/openssl');
   execFileSync(existsSync(prefixed) ? prefixed : 'openssl', ['req','-config','/dev/null','-x509','-newkey','rsa:2048','-nodes','-days','30','-subj',`/CN=${process.env.PUBLIC_IP ?? 'flock.local'}`,'-keyout',key,'-out',cert], {stdio:'ignore'});
@@ -36,5 +42,5 @@ const lines = [
  ...['0.0.0.0-255.255.255.255','::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'].map(r=>`denied-peer-ip=${r}`),
  ...(publicProfile ? [] : ['allow-loopback-peers']),
 ];
-configureOwnedTurn(config, resolve(data,'turn-cli-password'),
+configureOwnedTurn(config, cliPassword,
  process.env.TURN_CLI_PORT ?? 5766, lines, totalQuota + 64);

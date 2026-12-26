@@ -193,6 +193,15 @@ EOF
 [Service]
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 EOF
+  elif [[ "$role" == media ]]; then
+    override flock-gateway <<EOF
+[Service]
+SupplementaryGroups=flock-recording flock-turn flock-media
+EOF
+    override flock-captions@ <<EOF
+[Service]
+SupplementaryGroups=flock-media
+EOF
   fi
   systemctl daemon-reload
 }
@@ -211,15 +220,15 @@ switch_to() {
   ln -sfn "$target" "$PREFIX/current.new" && mv -T "$PREFIX/current.new" "$PREFIX/current"
 }
 share_secret() {
-  chown root:flock "$1"
+  chown "root:${2:-flock}" "$1"
   chmod 640 "$1"
 }
 prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
-  share_secret "$STT_API_KEY_FILE"
-  as_flock test -r "$STT_API_KEY_FILE" || die "the flock user cannot read $STT_API_KEY_FILE"
+  share_secret "$STT_API_KEY_FILE" flock-speech
+  runuser -u flock-speech -- test -r "$STT_API_KEY_FILE" || die "the flock-speech user cannot read $STT_API_KEY_FILE"
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
-  as_flock "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock user cannot run ffmpeg'
+  runuser -u flock-speech -- "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock-speech user cannot run ffmpeg'
 }
 prepare_recording() {
   [[ "${FLOCK_RECORDING:-0}" == 1 && ! -f "$release/.recording-ready" ]] || return 0
@@ -242,7 +251,7 @@ worker_units() {
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || echo flock-recording.service
 }
 configure_workers() {
-  local keys=$STATE/data/processing-workers pool pools=()
+  local keys=$ETC/worker-keys pool pools=() grp
   systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
   if has control; then
     systemctl stop flock-recording.service
@@ -254,9 +263,23 @@ configure_workers() {
   [[ -z "${STT_URL:-}" || "$role" != all ]] || pools+=(captions)
   [[ -z "${STT_URL:-}" ]] || ! has control || pools+=(transcription)
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || pools+=(recording)
-  as_flock install -d -m 700 "$keys"
+  install -d -o root -g root -m 755 "$keys"
   for pool in ${pools[@]+"${pools[@]}"}; do
-    [[ -s "$keys/$pool" ]] || openssl rand -hex 32 | write_as_flock "$keys/$pool"
+    grp=flock-speech
+    [[ "$pool" != recording ]] || grp=flock-recording
+    if [[ ! -s "$keys/$pool" ]]; then
+      if [[ -f "$STATE/data/processing-workers/$pool" && ! -L "$STATE/data/processing-workers/$pool" ]]; then
+        (umask 077; runuser -u flock -- cat "$STATE/data/processing-workers/$pool" >"$keys/$pool.tmp")
+      else
+        (umask 077; openssl rand -hex 32 >"$keys/$pool.tmp")
+      fi
+      chown "root:$grp" "$keys/$pool.tmp"
+      chmod 640 "$keys/$pool.tmp"
+      mv -f "$keys/$pool.tmp" "$keys/$pool"
+    else
+      chown "root:$grp" "$keys/$pool"
+      chmod 640 "$keys/$pool"
+    fi
   done
   worker_units | xargs systemctl enable --quiet
 }
@@ -278,9 +301,12 @@ check_workers() {
   done
 }
 restart_changed_database() {
-  ! cmp -s "$ETC/mariadb.cnf" "$STATE/run/mariadb.cnf" || return 0
+  if cmp -s "$ETC/mariadb.cnf" "$STATE/run/mariadb.cnf" && cmp -s /etc/systemd/system/flock-mariadb.service "$STATE/run/flock-mariadb.service"; then
+    return 0
+  fi
   log 'Restarting MariaDB with its new settings'
   systemctl restart flock-mariadb.service
+  install -m 644 /etc/systemd/system/flock-mariadb.service "$STATE/run/flock-mariadb.service"
   wait_for_database
 }
 restart_app() {
@@ -352,13 +378,36 @@ DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-r
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 ! has control || [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
-id flock >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin flock
+for svc_user in flock flock-recording flock-speech flock-turn; do
+  id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
+done
+for svc_group in flock-tls flock-media; do
+  getent group "$svc_group" >/dev/null 2>&1 || groupadd --system "$svc_group"
+done
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
-install -d -o root -g flock -m 750 "$STATE" "$ETC/tls"
-install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/turn" "$STATE/run"
+install -d -o root -g root -m 755 "$STATE"
+install -d -o root -g flock-tls -m 750 "$ETC/tls"
+install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/run"
+install -d -o flock-turn -g flock-turn -m 750 "$STATE/turn"
+if has tern; then
+  if [[ ! -s "$STATE/turn/turn-secret" ]]; then
+    if [[ -f "$STATE/data/turn-secret" && ! -L "$STATE/data/turn-secret" ]]; then
+      (umask 077; runuser -u flock -- cat "$STATE/data/turn-secret" >"$STATE/turn/turn-secret.tmp")
+    else
+      (umask 077; openssl rand -hex 32 >"$STATE/turn/turn-secret.tmp")
+    fi
+    chown flock-turn:flock-turn "$STATE/turn/turn-secret.tmp"
+    chmod 640 "$STATE/turn/turn-secret.tmp"
+    mv -f "$STATE/turn/turn-secret.tmp" "$STATE/turn/turn-secret"
+  else
+    chown flock-turn:flock-turn "$STATE/turn/turn-secret"
+    chmod 640 "$STATE/turn/turn-secret"
+  fi
+fi
 if has control; then
   install -d -o root -g flock -m 750 "$STATE/control"
-  install -d -o flock -g flock -m 700 "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs" "$STATE/data/recordings"
+  install -d -o flock -g flock -m 700 "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs"
+  install -d -o flock-recording -g flock-recording -m 2770 "$STATE/recordings"
   install -d -o root -g root -m 700 "${FLOCK_BACKUP_DIR:-$STATE/backups}" "${FLOCK_BACKUP_DIR:-$STATE/backups}/binlogs"
   backup_key=${FLOCK_BACKUP_KEY_FILE:-$ETC/backup-key}
   if [[ ! -f "$backup_key" ]]; then
@@ -367,8 +416,8 @@ if has control; then
   fi
 fi
 if [[ "$role" == media ]]; then
-  share_secret "$ETC/node-secret"
-  share_secret "$ETC/turn-secret"
+  share_secret "$ETC/node-secret" flock-media
+  share_secret "$ETC/turn-secret" flock
 fi
 
 fetch() {
@@ -531,10 +580,10 @@ request_certificate() {
   cat >"$ETC/renew-hook" <<EOF
 #!/bin/sh
 set -e
-install -o root -g flock -m 640 /etc/letsencrypt/live/flock/fullchain.pem $ETC/tls/cert.pem
-install -o root -g flock -m 640 /etc/letsencrypt/live/flock/privkey.pem $ETC/tls/key.pem
+install -o root -g flock-tls -m 640 /etc/letsencrypt/live/flock/fullchain.pem $ETC/tls/cert.pem
+install -o root -g flock-tls -m 640 /etc/letsencrypt/live/flock/privkey.pem $ETC/tls/key.pem
 systemctl reload nginx || true
-pkill -USR2 -u flock -x turnserver || true
+pkill -USR2 -u flock-turn -x turnserver || true
 EOF
   chmod 755 "$ETC/renew-hook"
   for domain in "${certificate_domains[@]}"; do domain_args+=(-d "$domain"); done
@@ -742,7 +791,7 @@ systemctl enable flock.target >/dev/null
 ! has control || systemctl enable --now flock-backup.timer flock-binlog-archive.timer flock-retention.timer >/dev/null
 echo
 echo "Flock $version is running."
-[[ "$role" != tern ]] || { echo "Copy $STATE/data/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }
+[[ "$role" != tern ]] || { echo "Copy $STATE/turn/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then echo "Gateway: https://$FLOCK_DOMAIN"; else echo "Gateway: http://127.0.0.1:${SERVER_PORT:-7880} (put a TLS proxy in front)"; fi
 case "$role" in
   control) echo 'Add a Media Node with: flockctl node secret <name>' ;;
