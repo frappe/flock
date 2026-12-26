@@ -269,6 +269,16 @@ async function joinRoom(page: Page, room: string, subject: string) {
   await page.locator('#join').click();
 }
 
+const watchCapture = (page: Page) => page.addInitScript(() => {
+  const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  (window as any).captured = [];
+  navigator.mediaDevices.getUserMedia = async constraints => {
+    const stream = await capture(constraints);
+    (window as any).captured.push(...stream.getTracks());
+    return stream;
+  };
+});
+
 const hears = (page: Page) => page.evaluate(async () => (await (window as any).finch.inboundStats()).some((row: any) => row.packetsReceived > 0));
 
 for (const [method, part, faults] of [
@@ -307,15 +317,7 @@ test(`a first microphone is heard after an outage that loses the ${method} ${par
 test('a first microphone turned on during an outage fails at once and is released', async ({page, context, browserName}) => {
   if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
   let online = true, disconnect!: () => void;
-  await page.addInitScript(() => {
-    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-    (window as any).captured = [];
-    navigator.mediaDevices.getUserMedia = async constraints => {
-      const stream = await capture(constraints);
-      (window as any).captured.push(...stream.getTracks());
-      return stream;
-    };
-  });
+  await watchCapture(page);
   await page.routeWebSocket('**/signal', socket => {
     if (!online) { void socket.close({code: 1001, reason: 'Still offline'}); return; }
     socket.connectToServer();
@@ -334,4 +336,27 @@ test('a first microphone turned on during an outage fails at once and is release
   await expect.poll(() => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length).catch(() => -1), {timeout: 15_000}).toBe(0);
   await page.evaluate(() => (window as any).finch.publishMic());
   expect(await page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
+});
+
+for (const method of ['connectTransport', 'produce'])
+test(`turning a microphone off during an outage releases it when ${method} was under way`, async ({page, context, browserName}) => {
+  if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
+  await watchCapture(page);
+  const signal = await losingSignal(page, {method, part: 'request'});
+  await joinRoom(page, 'cancelled-mic-' + crypto.randomUUID(), 'publisher');
+  await expect(page.locator('#status')).toHaveText('joined');
+  await page.evaluate(() => { (window as any).publishing = (window as any).finch.publishMic().then(() => 'published', (error: any) => error.code); });
+  await expect.poll(() => signal.faults).toBe(0);
+  const released = await page.evaluate(async () => {
+    const call = (window as any).finch, before = (window as any).captured.map((track: MediaStreamTrack) => track.readyState);
+    await call.unpublish('mic');
+    return {before, after: (window as any).captured.map((track: MediaStreamTrack) => track.readyState), shown: Object.keys(call.localTracks()), online: call.socket.readyState === WebSocket.OPEN};
+  });
+  expect(released).toEqual({before: ['live'], after: ['ended'], shown: [], online: false});
+  expect(await page.evaluate(() => (window as any).publishing)).toBe('obsolete_capture');
+  const producers = () => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length).catch(() => -1);
+  await expect.poll(producers, {timeout: 15_000}).toBe(0);
+  await page.evaluate(() => (window as any).finch.publishMic());
+  expect(await producers()).toBe(1);
+  expect(signal).toEqual({faults: 0, grants: 1});
 });

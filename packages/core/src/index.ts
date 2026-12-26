@@ -1463,7 +1463,7 @@ export class Call {
     const inventory = await this.sendSignalRequest<MediaInventory>("mediaInventory", {}, timeoutMs);
     if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
     const ownedProducer = (producerId: string) =>
-      protectedProducers.has(producerId) || this.outgoingScreen?.id === producerId || [...this.publications.values()].some(p => p.id === producerId);
+      (protectedProducers.has(producerId) && !this.pendingProducerCloses.has(producerId)) || this.outgoingScreen?.id === producerId || [...this.publications.values()].some(p => p.id === producerId);
     const liveProducers = new Set<string>(inventory.producers.map(p => p.id));
     for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers])) {
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
@@ -1556,9 +1556,9 @@ export class Call {
     });
   }
   private request<T = unknown>(method: string, data: unknown = {},timeoutMs?:number): Promise<T> {
-    const replayable = method === 'consume' || method === 'connectTransport' || method === 'resume' || method === 'produce';
+    const replayable = method === 'consume' || method === 'connectTransport' || method === 'resume' || method === 'produce' || method === 'closeProducer';
     if (this.resumingSignal && !(this.replayingSignal && replayable && this.socket?.readyState === WebSocket.OPEN)){
-      const publishing = method === 'produce' || (typeof data === 'object' && data !== null && 'transportId' in data && data.transportId === this.transports.send?.id);
+      const publishing = method === 'produce' || method === 'closeProducer' || (typeof data === 'object' && data !== null && 'transportId' in data && data.transportId === this.transports.send?.id);
       if (replayable && !publishing && this.resumeKey && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
         return new Promise<T>((resolve, reject) => {
           // SAFETY: Server JSON-RPC response payload for this request id matches the caller's expected method reply shape.
@@ -1567,7 +1567,7 @@ export class Call {
       }
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
-    const idempotent = this.resumeKey && (replayable || method === 'createTransport' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
+    const idempotent = this.resumeKey && (replayable || method === 'createTransport' || method === 'closeTransport' || method === 'closeConsumer');
     const opId = idempotent && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined;
     return this.sendSignalRequest<T>(method, data, timeoutMs??this.options.requestTimeoutMs??10000, opId);
   }
@@ -2402,7 +2402,10 @@ export class Call {
       }
       if (!current()) {
         producer.close();
-        if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
+        if (generation === this.generation) {
+          this.pendingProducerCloses.add(producer.id);
+          await this.request("closeProducer", {producerId: producer.id}).then(() => this.pendingProducerCloses.delete(producer.id), () => {});
+        }
         throw new FinchError("obsolete_capture", "Publication superseded");
       }
       if (this.pendingLocalTracks.get(source) === track) this.pendingLocalTracks.delete(source);
@@ -2530,6 +2533,8 @@ export class Call {
     this.publishing.delete(source);
     const retained=this.retained.get(source);this.retained.delete(source);
     retained?.stop();
+    const capturing = this.pendingLocalTracks.get(source);
+    if (this.pendingLocalTracks.delete(source)) { this.stopUnownedTrack(capturing); this.emitLocalTracks(); }
     const p = this.publications.get(source);
     if (!p) return;
     this.publications.delete(source);this.emitLocalTracks();
