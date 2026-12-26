@@ -135,10 +135,10 @@ for(const [name,received] of [['has not arrived',false],['has no picture yet',tr
 }
 
 type Share={id:string;closed:boolean;track:{readyState:string;stop():void};close():void};
-type PresenterInternals={applyRoomCodecs(codecs:string[],generation:number,reconcile:boolean):void;generation:number;publications:Map<string,Share>;desired:Set<string>;transports:object;screenSwitchFailures:number;retained:Map<string,unknown>;senderDemand:Map<string,{revision:number;layer:number}>;applySenderDemand(id:string):Promise<void>};
+type PresenterInternals={applyRoomCodecs(codecs:string[],generation:number,reconcile:boolean):void;generation:number;publications:Map<string,Share>;desired:Set<string>;transports:object;screenSwitchFailures:number;sourceTails:Map<string,Promise<void>>;pendingProducerCloses:Set<string>;reconcileInventory():Promise<void>;retained:Map<string,unknown>;senderDemand:Map<string,{revision:number;layer:number}>;applySenderDemand(id:string):Promise<void>};
 async function presenter(t:TestContext,failures:unknown[]){
  const call=new Call(),inner:PresenterInternals=call as never,requests:string[]=[],replaced:unknown[]=[];
- const handlers:(()=>void)[]=[],gate={wait:Promise.resolve()};
+ const handlers:(()=>void)[]=[],gate={wait:Promise.resolve()},link={lost:false};
  let made=0;
  const track={kind:'video',readyState:'live',stop(){track.readyState='ended';},dispatchEvent(){}};
  const share=(id:string,mimeType:string)=>({id,kind:'video',closed:false,track,appData:{},rtpParameters:{codecs:[{mimeType}],encodings:[{}]},on(_event:string,handler:()=>void){handlers.push(handler);},close(){this.closed=true;}});
@@ -156,12 +156,17 @@ async function presenter(t:TestContext,failures:unknown[]){
  Reflect.set(call,'state','joined');
  Reflect.set(call,'producerReplacement',true);
  t.mock.getter(inner.transports as never,'send' as never,(()=>send) as never);
- t.mock.method(call as never,'request' as never,(async(method:string,data?:{producerId:string})=>{requests.push(method+':'+data?.producerId);return {};}) as never);
- const orphans:string[]=[];
- t.mock.method(call as never,'sendSignalRequest' as never,(async(method:string,data?:{producerId?:string})=>{
-  if(method==='mediaInventory')return {producers:orphans.map(id=>({id})),consumers:[],transports:[]};
+ const orphans:(string|{id:string;source:string})[]=[];
+ const answer=(method:string,data?:{producerId?:string})=>{
   requests.push(method+':'+data?.producerId);
+  const closed=method==='closeProducer'?orphans.findIndex(row=>(typeof row==='string'?row:row.id)===data?.producerId):-1;
+  if(closed>=0)orphans.splice(closed,1);
   return {};
+ };
+ t.mock.method(call as never,'request' as never,(async(method:string,data?:{producerId:string})=>{if(link.lost&&method==='closeProducer')throw new Error('connection_closed');return answer(method,data);}) as never);
+ t.mock.method(call as never,'sendSignalRequest' as never,(async(method:string,data?:{producerId?:string})=>{
+  if(method==='mediaInventory')return {producers:orphans.map(row=>typeof row==='string'?{id:row}:row),consumers:[],transports:[]};
+  return answer(method,data);
  }) as never);
  const errors:unknown[]=[];
  call.onError=error=>errors.push(error);
@@ -169,7 +174,7 @@ async function presenter(t:TestContext,failures:unknown[]){
  const original=share('av1','video/AV1');
  inner.publications.set('screen',original as never);
  const change=()=>inner.applyRoomCodecs(['video/VP9','video/VP8'],inner.generation,true);
- return {call,inner,track,original,requests,replaced,errors,change,handlers,gate,orphans};
+ return {call,inner,track,original,requests,replaced,errors,change,handlers,gate,link,orphans};
 }
 
 test('a share keeps going when its new codec cannot start, and tries again',async t=>{
@@ -288,4 +293,51 @@ test('a capture that ends while the new stream is starting ends the old one at o
  await wait(50);
  assert.equal(f.inner.publications.size,0);
  assert.deepEqual(f.requests.slice(3),['closeProducer:vp9-2']);
+});
+
+test('a share whose switch was accepted but not answered recovers while the camera is starting',async t=>{
+ const f=await presenter(t,[new AuthorizationError('scope_mismatch','Producer cannot be replaced')]);
+ Reflect.set(f.call,'socket',{readyState:1,close(){}});
+ f.inner.sourceTails.set('camera',new Promise(()=>{}));
+ f.orphans.push({id:'av1',source:'screen'},{id:'accepted',source:'screen'},{id:'starting',source:'camera'});
+ f.change();
+ await wait(50);
+ assert.equal(f.inner.publications.get('screen')?.id,'vp9-1');
+ assert.deepEqual(f.requests,['produce','closeProducer:accepted','closeProducer:av1','produce']);
+});
+
+test('a replaced share whose close was lost is closed at the next inventory check',async t=>{
+ const f=await presenter(t,[]);
+ Reflect.set(f.call,'socket',{readyState:1,close(){}});
+ Reflect.set(f.call,'resumeKey','key');
+ f.link.lost=true;
+ f.change();
+ await wait(20);
+ await f.call.unpublish('screen').catch(()=>{});
+ await wait(80);
+ assert.deepEqual([...f.inner.pendingProducerCloses].sort(),['av1','vp9-1']);
+ f.link.lost=false;
+ f.orphans.push({id:'av1',source:'screen'});
+ await f.inner.reconcileInventory.call(f.call);
+ assert.equal(f.requests.at(-1),'closeProducer:av1');
+ assert.equal(f.inner.pendingProducerCloses.size,0);
+});
+
+test('a leftover share is closed when the next share starts, although the camera is still starting',async t=>{
+ const f=await presenter(t,[]);
+ Reflect.set(f.call,'socket',{readyState:1,close(){}});
+ f.inner.publications.clear();
+ f.inner.retained.set('screen',f.track);
+ f.inner.sourceTails.set('camera',new Promise(()=>{}));
+ f.orphans.push({id:'accepted',source:'screen'},{id:'starting',source:'camera'});
+ let open=()=>{};
+ f.gate.wait=new Promise<void>(resolve=>{open=resolve;});
+ const publishing=f.call.publish('screen');
+ await wait(20);
+ await f.inner.reconcileInventory.call(f.call);
+ assert.deepEqual(f.requests,['produce']);
+ open();
+ await publishing;
+ await wait(20);
+ assert.deepEqual(f.requests,['produce','closeProducer:accepted']);
 });

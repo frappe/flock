@@ -2097,7 +2097,7 @@ export async function start(
                         else await c.setPreferredLayers(forwardedLayers(c, layer));
                       }
                     }
-                    if(c.closed||t.transport.closed||!room.peers.has(peer)||!room.peers.has(source)||!source.producers.has(b.producerId)||source.producers.get(b.producerId)!.closed)throw new AuthError('scope_mismatch','Subscription obsolete');
+                    if(c.closed||t.transport.closed||!room.peers.has(peer)||!room.peers.has(source)||!source.producers.has(b.producerId)||source.producers.get(b.producerId)!.closed||(!peer.producerReplacement&&replacementFor(source,b.producerId)))throw new AuthError('scope_mismatch','Subscription obsolete');
                     if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed');
                   }catch(error){c.close();throw error;}
                   peer.consumers.set(c.id, c);
@@ -2193,7 +2193,7 @@ export async function start(
                 case "mediaInventory":
                   return {
                     transports:[...peer.transports].map(([id,t])=>({id,direction:t.direction})),
-                    producers:[...peer.producers.values()].map(p=>({id:p.id,kind:p.kind})),
+                    producers:[...peer.producers.values()].map(p=>({id:p.id,kind:p.kind,source:p.appData.source})),
                     consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused,closed:c.closed,preferredLayers:c.preferredLayers,currentLayers:c.currentLayers})),
                   };
                 case "closeConsumer": {

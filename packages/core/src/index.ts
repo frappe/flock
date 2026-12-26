@@ -240,7 +240,7 @@ type RosterSnapshotPage = {
   cursor: number;
 };
 type MediaInventory = {
-  producers: {id: string}[];
+  producers: {id: string; source?: Source}[];
   consumers: {id: string; producerId: string}[];
   transports?: {id: string}[];
 };
@@ -659,7 +659,13 @@ export class Call {
       this.emitLocalTracks();
     });
     this.sourceTails.set(source,work);
-    return work.finally(()=>{if(this.sourceTails.get(source)===work)this.sourceTails.delete(source);});
+    return work.finally(()=>this.endSourceTail(source,work));
+  }
+  private endSourceTail(source: Source, tail: Promise<void>) {
+    if (this.sourceTails.get(source) === tail) this.sourceTails.delete(source);
+    if (!this.deferredPhantomReconcile || this.resumingSignal) return;
+    this.deferredPhantomReconcile = false;
+    void this.reconcileInventory(this.recoveryEpoch).catch(() => {});
   }
   private previews = new Map<"mic" | "camera", MediaStreamTrack>();
   private previewIntents = new Map<"mic" | "camera", symbol>();
@@ -1471,11 +1477,12 @@ export class Call {
     if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
     const ownedProducer = (producerId: string) =>
       (protectedProducers.has(producerId) && !this.pendingProducerCloses.has(producerId)) || this.outgoingScreen?.id === producerId || [...this.publications.values()].some(p => p.id === producerId);
-    const liveProducers = new Set<string>(inventory.producers.map(p => p.id));
-    for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers])) {
+    const liveProducers = new Map(inventory.producers.map(p => [p.id, p.source]));
+    for (const producerId of new Set([...this.pendingProducerCloses, ...liveProducers.keys()])) {
       if ((!allowDuringResume && this.resumingSignal) || epoch !== this.recoveryEpoch) return;
       if (!ownedProducer(producerId) && liveProducers.has(producerId)) {
-        if (this.pendingProducerCloses.has(producerId) || this.sourceTails.size === 0) {
+        const source = liveProducers.get(producerId);
+        if (this.pendingProducerCloses.has(producerId) || (source ? !this.sourceTails.has(source) : this.sourceTails.size === 0)) {
           try {
             await this.sendSignalRequest("closeProducer", {producerId}, timeoutMs);
             this.pendingProducerCloses.delete(producerId);
@@ -2461,11 +2468,7 @@ export class Call {
       throw e;
     } finally {
       release();
-      if (this.sourceTails.get(source) === tail) this.sourceTails.delete(source);
-      if (this.deferredPhantomReconcile && this.sourceTails.size === 0 && !this.resumingSignal) {
-        this.deferredPhantomReconcile = false;
-        void this.reconcileInventory(this.recoveryEpoch).catch(() => {});
-      }
+      this.endSourceTail(source, tail);
     }
   }
   async replaceInput(source: "mic" | "camera", deviceId: string): Promise<MediaStreamTrack> {
@@ -2537,7 +2540,7 @@ export class Call {
       for(const captured of stream.getTracks())this.stopUnownedTrack(captured);
       this.stopUnownedTrack(old);
       throw error;
-    }finally{release();if(this.sourceTails.get(source)===tail)this.sourceTails.delete(source);}
+    }finally{release();this.endSourceTail(source,tail);}
   }
   publishCamera() {
     return this.publish("camera");
@@ -2578,7 +2581,7 @@ export class Call {
     }
   }
   mediaInventory(): Promise<{
-    producers: {id:string;kind:string}[];
+    producers: {id:string;kind:string;source?:Source}[];
     consumers: {id:string;producerId:string;paused:boolean;preferredLayers?:{spatialLayer:number;temporalLayer?:number};currentLayers?:{spatialLayer:number;temporalLayer?:number}}[];
     transports: {id:string;direction:string}[];
   }> { return this.request("mediaInventory"); }
