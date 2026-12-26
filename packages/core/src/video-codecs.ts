@@ -51,7 +51,7 @@ export function selectVideoPublishPlan(input: {
   const encodings: types.RtpEncodingParameters[] = SVC_VIDEO_CODEC.test(chosen)
     ? [{maxBitrate: input.source === 'camera' ? 1_500_000 : 4_000_000, ...svcLayer(input.source === 'camera' ? 'L3T3_KEY' : input.screenSimulcast ? 'L2T2_KEY' : chosen === 'video/AV1' ? 'L1T1' : 'L1T3')}]
     : input.source === 'camera'
-      ? [{scaleResolutionDownBy: 4, maxBitrate: 80_000, maxFramerate: 15, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 2, maxBitrate: 500_000, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 1, maxBitrate: 1_800_000, ...svcLayer('L1T3')}]
+      ? [{scaleResolutionDownBy: 4, maxBitrate: 80_000, maxFramerate: 15, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 2, maxBitrate: 500_000, maxFramerate: 30, ...svcLayer('L1T3')}, {scaleResolutionDownBy: 1, maxBitrate: 1_800_000, maxFramerate: 30, ...svcLayer('L1T3')}]
       : input.screenSimulcast
         ? [{scaleResolutionDownBy: 2, maxBitrate: 1_000_000, ...svcLayer('L1T2')}, {scaleResolutionDownBy: 1, maxBitrate: 4_000_000, ...svcLayer('L1T2')}]
         : [{maxBitrate: 4_000_000}];

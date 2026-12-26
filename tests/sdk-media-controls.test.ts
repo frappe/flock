@@ -138,7 +138,7 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
   Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {userAgentData: {brands: [{brand: 'Chromium'}]}}});
   try { assert.equal(receivableCapabilities(receive, 'Chrome111'), receive); } finally { Object.defineProperty(globalThis, 'navigator', seenNav); }
   const gallery = selectVideoPublishPlan({source: 'camera', preference: 'vp8', sendCaps, handlerName: 'Chrome111'});
-  assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,undefined],[1_800_000,undefined]]);
+  assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,30],[1_800_000,30]]);
   assert.deepEqual(['camera:L3T3_KEY', 'screen:L2T2_KEY', 'screen:L3T3_KEY'].map(s => { const [source, scalabilityMode] = s.split(':'); return isSpatialSvcProducer({kind: 'video', appData: {source}, rtpParameters: {encodings: [{scalabilityMode}]}} as never); }), [true, false, false]);
   const applied: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}> = []; let rejectMode = false;
   const svcProducer = {kind: 'video', rtpParameters: {encodings: [{scalabilityMode: 'L3T3_KEY'}]}, rtpSender: {getParameters: () => ({encodings: [{active: true, scalabilityMode: 'L3T3_KEY'}]}), setParameters: async (p: {encodings: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}>}) => { if (rejectMode && p.encodings[0]!.scalabilityMode !== 'L3T3_KEY') throw new Error('mode rejected'); applied.push({...p.encodings[0]!}); }}};
