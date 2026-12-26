@@ -23,7 +23,18 @@ def forward():
     max_body = 256 * 1024
     if request.content_length is not None and request.content_length > max_body:
         raise HTTPException(response=Response('{"code":"invalid_request"}', 413, content_type='application/json'))
-    body = request.get_data()
+    cached = getattr(request, '_cached_data', None)
+    if cached is not None:
+        body = cached
+    else:
+        chunks, total = [], 0
+        while total <= max_body:
+            chunk = request.stream.read(max_body + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        body = b''.join(chunks)
     if len(body) > max_body:
         raise HTTPException(response=Response('{"code":"invalid_request"}', 413, content_type='application/json'))
     try:

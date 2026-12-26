@@ -158,20 +158,20 @@ def check_join(project, session, subject, endpoint, *, turn_requested=True, poli
     ) >= limits['max_turn_allocations']:
         raise ControlError('project_turn_limit')
     if limits['monthly_budget_minutes'] > 0:
-        recent_cutoff = now - timedelta(minutes=10)
-        reconnecting = bool(frappe.db.sql(
-            "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status='released' AND expires_at > %s LIMIT 1",
-            (project, session, subject, endpoint, recent_cutoff),
-        )) and not bool(frappe.db.sql(
-            "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status IN ('intended','active') AND expires_at > %s LIMIT 1",
-            (project, session, subject, endpoint, now),
-        ))
-        if reconnecting:
-            return
         status = budget_status(project, limits)
         if status['exceeded']:
-            raise ControlError('project_budget_exceeded')
-        if status['alerted'] and status['alert_percent'] < 100:
+            site_now = frappe.utils.now_datetime()
+            row = frappe.db.sql(
+                "SELECT COUNT(*), MAX(modified) FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status='released' AND modified > %s",
+                (project, session, subject, endpoint, site_now - timedelta(hours=1)),
+            )[0]
+            active = frappe.db.sql(
+                "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status IN ('intended','active') AND expires_at > %s LIMIT 1",
+                (project, session, subject, endpoint, now),
+            )
+            if not (0 < int(row[0] or 0) <= 3 and row[1] and row[1] > site_now - timedelta(minutes=2) and not active):
+                raise ControlError('project_budget_exceeded')
+        elif status['alerted'] and status['alert_percent'] < 100:
             _emit_milestone(project, status, 'threshold')
 
 

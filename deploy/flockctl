@@ -887,7 +887,7 @@ PY
     fi
     if ! grep -q '^User=flock-turn$' "$previous/deploy/systemd/flock-turn.service" 2>/dev/null; then
       systemctl stop flock-recording.service flock-gateway.service 2>/dev/null || true
-      if has media && [[ -d "$STATE/gateway" ]]; then
+      if [[ "$ROLE" != tern && -d "$STATE/gateway" ]]; then
         python3 -I - "$STATE" <<'PY'
 import os, re, stat, subprocess, sys
 state = sys.argv[1]
@@ -931,6 +931,7 @@ for fn in (listing.stdout or '').splitlines():
     reader.stdout.close()
     if writer.wait() != 0 or reader.wait() != 0:
         sys.exit(f'flockctl: failed restoring metering spool {fn}')
+    subprocess.run(['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c', 'import os,sys; r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW); g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r); os.unlink(sys.argv[2],dir_fd=g)', state, fn], check=True)
 PY
       fi
       if has control && [[ -d "$STATE/recordings" ]]; then
@@ -991,11 +992,13 @@ for rel in (listing.stdout or '').splitlines():
     reader.stdout.close()
     if writer.wait() != 0 or reader.wait() != 0:
         sys.exit(f'flockctl: failed restoring recording {cap}/{fn}')
+    subprocess.run(['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c', 'import os,sys; r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW); rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r); c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec); os.unlink(sys.argv[3],dir_fd=c)', state, cap, fn], check=True)
 PY
       fi
       chown root:flock "$STATE"
       [[ ! -d "$STATE/turn" ]] || chown -hR flock:flock "$STATE/turn"
       [[ ! -d "$ETC/tls" ]] || chown -hR root:flock "$ETC/tls"
+      [[ ! -f "$ETC/renew-hook" ]] || sed -i 's/-g flock-tls /-g flock /g; s/-u flock-turn /-u flock /g' "$ETC/renew-hook"
       [[ ! -f "$ETC/node-secret" ]] || { chown root:flock "$ETC/node-secret" && chmod 640 "$ETC/node-secret"; }
       [[ ! -f "$ETC/turn-secret" ]] || { chown root:flock "$ETC/turn-secret" && chmod 640 "$ETC/turn-secret"; }
       [[ ! -f "$ETC/stt-key" ]] || { chown root:flock "$ETC/stt-key" && chmod 640 "$ETC/stt-key"; }

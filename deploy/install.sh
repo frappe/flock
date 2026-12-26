@@ -332,10 +332,11 @@ configure_workers() {
   worker_units | xargs systemctl enable --quiet
 }
 sync_service_secrets() {
-  ! has media || systemctl stop flock-gateway.service 2>/dev/null || true
+  [[ "$role" == tern ]] || systemctl stop flock-gateway.service 2>/dev/null || true
   chown root:flock-services "$STATE"
   chmod 750 "$STATE"
   [[ ! -d "$ETC/tls" ]] || chown -hR root:flock-tls "$ETC/tls"
+  [[ ! -f "$ETC/renew-hook" ]] || sed -i 's/-g flock /-g flock-tls /g; s/-u flock /-u flock-turn /g' "$ETC/renew-hook"
   if [[ -n "${STT_URL:-}" && -f "${STT_API_KEY_FILE:-}" ]]; then
     share_secret "$STT_API_KEY_FILE" flock-speech
     runuser -u flock-speech -- test -r "$STT_API_KEY_FILE" || die "the flock-speech user cannot read $STT_API_KEY_FILE"
@@ -362,7 +363,7 @@ sync_service_secrets() {
     chown -hR flock-turn:flock-turn "$STATE/turn"
     chmod 750 "$STATE/turn"
   fi
-  if has media; then
+  if [[ "$role" != tern ]]; then
     python3 -I - "$STATE" <<'PY'
 import os, re, stat, subprocess, sys
 state = sys.argv[1]
@@ -828,14 +829,18 @@ EOF
 }
 
 request_certificate() {
-  local domain domain_args=()
+  local domain domain_args=() tls_grp=flock-tls turn_user=flock-turn
+  if [[ -d "$ETC/tls" && "$(stat -c %G "$ETC/tls" 2>/dev/null || true)" == flock ]]; then
+    tls_grp=flock
+    turn_user=flock
+  fi
   cat >"$ETC/renew-hook" <<EOF
 #!/bin/sh
 set -e
-install -o root -g flock-tls -m 640 /etc/letsencrypt/live/flock/fullchain.pem $ETC/tls/cert.pem
-install -o root -g flock-tls -m 640 /etc/letsencrypt/live/flock/privkey.pem $ETC/tls/key.pem
+install -o root -g $tls_grp -m 640 /etc/letsencrypt/live/flock/fullchain.pem $ETC/tls/cert.pem
+install -o root -g $tls_grp -m 640 /etc/letsencrypt/live/flock/privkey.pem $ETC/tls/key.pem
 systemctl reload nginx || true
-pkill -USR2 -u flock-turn -x turnserver || true
+pkill -USR2 -u $turn_user -x turnserver || true
 EOF
   chmod 755 "$ETC/renew-hook"
   for domain in "${certificate_domains[@]}"; do domain_args+=(-d "$domain"); done
