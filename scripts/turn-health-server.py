@@ -6,6 +6,8 @@ health file or /proc, so this server applies the same checks here and answers
 how much longer the current heartbeat stays valid. Replies are signed with the
 TURN shared secret and bound to the caller's nonce, so a stale or forged reply
 cannot extend readiness (ADR 0035).
+
+The same port serves /metrics to this host itself, for the Datum agent (ADR 0066).
 """
 import argparse
 import hashlib
@@ -83,6 +85,32 @@ def alive(process):
     return fields[0] not in ('Z', 'X') and fields[19] == started
 
 
+def sessions(health_file):
+    try:
+        count = json.loads(health_file.read_text(encoding='ascii')).get('sessions')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return count if type(count) is int else None
+
+
+def from_this_host(connection, client):
+    """A host reaches only its own addresses from that same address."""
+    try:
+        with socket.socket(connection.family, socket.SOCK_DGRAM) as probe:
+            probe.connect(client)
+            return probe.getsockname()[0] == client[0]
+    except OSError:
+        return False
+
+
+def metrics(health_file):
+    ready = assess(health_file)['status'] == 'ready'
+    lines = ['# TYPE flock_tern_ready gauge', f'flock_tern_ready {int(ready)}']
+    if ready and (count := sessions(health_file)) is not None:
+        lines += ['# TYPE flock_tern_sessions gauge', f'flock_tern_sessions {count}']
+    return '\n'.join(lines) + '\n'
+
+
 def assess(health_file):
     """Ready state and remaining validity of the local supervisor heartbeat."""
     try:
@@ -133,6 +161,14 @@ def handler(secret_file, health_file):
                     self.send_error(403)
                     return
             url = urlsplit(self.path)
+            if url.path == '/metrics' and from_this_host(self.connection, self.client_address):
+                body = metrics(health_file).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/plain; version=0.0.4')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             nonce = parse_qs(url.query).get('nonce', [''])[0]
             if url.path != '/turn-health' or not NONCE.fullmatch(nonce):
                 self.send_error(404)

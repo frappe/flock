@@ -3,7 +3,7 @@ import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/core/src/index.js';
 import {TransportLifecycle} from '../packages/core/src/transport-lifecycle.js';
-import {applySvcSenderDemand, isSpatialSvcProducer, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
+import {applySvcSenderDemand, applyVideoSenderDemand, isSpatialSvcProducer, receivableCapabilities, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
 class FakeTrack extends EventTarget {
   readyState = 'live'; enabled = true; stops = 0; contentHint = '';
   constructor(readonly kind: 'audio' | 'video', readonly deviceId = 'dev-1') { super(); }
@@ -125,16 +125,25 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
     ['camera', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L3T3_KEY']], ['camera', 'auto', undefined, undefined, 'Chrome111', false, ['video/VP8', undefined, 3, 'L1T3']],
     ['camera', 'vp8', all, sendCaps, 'Chrome111', false, ['video/VP8', 96, 3, 'L1T3']], ['camera', 'av1', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L3T3_KEY']],
     ['camera', 'auto', all, sendCaps, 'Safari12', false, ['video/H264', 101, 3, undefined]], ['camera', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP8', 96, 3, undefined]],
-    ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
+    ['screen', 'auto', all, sendCaps, 'Chrome111', false, ['video/AV1', 102, 1, 'L1T1']], ['screen', 'auto', ['video/VP8', 'video/VP9'], sendCaps, 'Chrome111', false, ['video/VP9', 99, 1, 'L1T3']], ['screen', 'auto', all, sendCaps, 'Firefox120', false, ['video/VP9', 99, 1, undefined]], ['screen', 'auto', all, sendCaps, 'Chrome111', true, ['video/VP9', 99, 1, 'L2T2_KEY']],
     ['screen', 'auto', all, sendCaps, 'Firefox120', true, ['video/VP8', 96, 2, undefined]], ['camera', 'auto', ['video/H264'], sendCaps, 'Chrome111', false, ['video/H264', 101, 3, 'L1T3']],
-  ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
+  ] as const) { const p = selectVideoPublishPlan({source, preference, roomVideoCodecs, sendCaps: caps, handlerName, screenSimulcast, av1Screen: handlerName === 'Chrome111'}); assert.deepEqual([p.mimeType, p.codec?.preferredPayloadType, p.encodings.length, p.encodings[0]?.scalabilityMode], expected); }
+  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111', av1Screen: true, transformed: true}).mimeType, 'video/VP9');
+  assert.equal(selectVideoPublishPlan({source: 'screen', preference: 'auto', roomVideoCodecs: all, sendCaps, handlerName: 'Chrome111'}).mimeType, 'video/VP9', 'a browser that only looks like Chrome shares as VP9');
+  const receive = {codecs: [cap('video/VP9', 99), cap('video/rtx', 100, {apt: 99}), cap('video/AV1', 102), cap('video/rtx', 103, {apt: 102})]};
+  const offered = (handler?: string) => receivableCapabilities(receive, handler).codecs?.map(c => c.preferredPayloadType);
+  assert.equal(receivableCapabilities(receive, 'Firefox120'), receive);
+  for (const handler of ['Safari12', 'Chrome111', undefined]) assert.deepEqual(offered(handler), [99, 100], 'only Firefox and real Chromium offer AV1');
+  const seenNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {userAgentData: {brands: [{brand: 'Chromium'}]}}});
+  try { assert.equal(receivableCapabilities(receive, 'Chrome111'), receive); } finally { Object.defineProperty(globalThis, 'navigator', seenNav); }
   const gallery = selectVideoPublishPlan({source: 'camera', preference: 'vp8', sendCaps, handlerName: 'Chrome111'});
-  assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,undefined],[1_800_000,undefined]]);
+  assert.deepEqual(gallery.encodings.map(e => [e.maxBitrate,e.maxFramerate]), [[80_000,15],[500_000,30],[1_800_000,30]]);
   assert.deepEqual(['camera:L3T3_KEY', 'screen:L2T2_KEY', 'screen:L3T3_KEY'].map(s => { const [source, scalabilityMode] = s.split(':'); return isSpatialSvcProducer({kind: 'video', appData: {source}, rtpParameters: {encodings: [{scalabilityMode}]}} as never); }), [true, false, false]);
   const applied: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}> = []; let rejectMode = false;
   const svcProducer = {kind: 'video', rtpParameters: {encodings: [{scalabilityMode: 'L3T3_KEY'}]}, rtpSender: {getParameters: () => ({encodings: [{active: true, scalabilityMode: 'L3T3_KEY'}]}), setParameters: async (p: {encodings: Array<{scalabilityMode?: string; scaleResolutionDownBy?: number; maxBitrate?: number}>}) => { if (rejectMode && p.encodings[0]!.scalabilityMode !== 'L3T3_KEY') throw new Error('mode rejected'); applied.push({...p.encodings[0]!}); }}};
   await applySvcSenderDemand(svcProducer as never, 0); rejectMode = true; await applySvcSenderDemand(svcProducer as never, 1);
-  assert.deepEqual(applied, [{active: true, scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000}, {active: true, scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 500_000}]);
+  assert.deepEqual(applied, [{active: true, scalabilityMode: 'L1T3', scaleResolutionDownBy: 4, maxBitrate: 120_000}, {active: true, scalabilityMode: 'L3T3_KEY', scaleResolutionDownBy: 2, maxBitrate: 400_000}]);
   const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!, prevMs = Object.getOwnPropertyDescriptor(globalThis, 'MediaStream');
   let gumCalls = 0, prodSeq = 0, failProduce = false, holdProduce: (() => void) | undefined;
   const gumConstraints: MediaStreamConstraints[] = [], produced: Array<{codec?: {mimeType?: string}; encodings?: unknown[]; contentHint: string}> = [], closedProducers: string[] = [], degradationPrefs: Array<string | undefined> = [], roomCodecEvents: Array<readonly string[]> = [];
@@ -373,4 +382,79 @@ test('wave 4 fail-closed RTP hooks, processorFailureMode fail, and signaling URL
   await internals(muteRaceCall).transports.prepare({rtpCapabilities: {}}, new Set(['publish_audio']), {iceServers: []}, internals(muteRaceCall).generation);
   await muteRaceCall.publish('mic');
   assert.equal(internals(muteRaceCall).publications.get('mic')!.track.enabled, false);
+});
+
+type DemandInternals = {
+ publications:Map<string,{id:string}>;
+ senderDemand:Map<string,{revision:number;layer:number}>;
+ applySenderDemand(id:string):Promise<void>;
+ republishRetained(source:string,producer:{id:string}):Promise<void>;
+};
+function fakeCamera(id: string, layers: number) {
+ const parameters={encodings:Array.from({length:layers},()=>({active:true}))};
+ const state={writes:0,failures:0,negotiated:0};
+ const track=new FakeTrack('video',`track-${id}`);
+ const sender={getParameters:()=>structuredClone(parameters),setParameters:async(next:typeof parameters)=>{if(state.failures>0){state.failures--;throw new Error('InvalidStateError');}state.writes++;parameters.encodings=next.encodings;}};
+ const producer={id,kind:'video',paused:false,closed:false,track,appData:{source:'camera'},rtpSender:sender,rtpParameters:{encodings:Array.from({length:layers},()=>({}))},close(){producer.closed=true;},
+  // SAFETY: a new producer has no layer limit until one is set.
+  maxSpatialLayer:undefined as number|undefined,
+  async setMaxSpatialLayer(layer:number){const next=sender.getParameters();next.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});await sender.setParameters(next);producer.maxSpatialLayer=layer;state.negotiated++;}};
+ return {producer,state,active:()=>parameters.encodings.map(encoding=>encoding.active)};
+}
+
+test('sender demand picks layers for simulcast and turns a single encoding on or off',async()=>{
+ const simulcast=fakeCamera('three',3),pair=fakeCamera('two',2),single=fakeCamera('one',1);
+ for(const [camera,layer,expected] of [
+  [simulcast,-1,[false,false,false]],[simulcast,0,[true,false,false]],[simulcast,2,[true,true,true]],
+  [pair,-1,[false,false]],[pair,0,[true,false]],[pair,2,[true,true]],[single,-1,[false]],[single,0,[true]],
+ ] as const){await applyVideoSenderDemand(camera.producer as never,layer);assert.deepEqual(camera.active(),expected);}
+ const writes=simulcast.state.writes;
+ await applyVideoSenderDemand(simulcast.producer as never,2);
+ assert.equal(simulcast.state.writes,writes,'an unchanged state writes nothing');
+ assert.deepEqual([simulcast.state.negotiated,pair.state.negotiated,single.state.negotiated],[3,3,0],'simulcast layers go through the negotiated limit');
+ await simulcast.producer.rtpSender.setParameters({encodings:[{active:false},{active:false},{active:false}]});
+ await applyVideoSenderDemand(simulcast.producer as never,2);
+ assert.deepEqual(simulcast.active(),[true,true,true],'layers that drifted from the limit are set again');
+ single.state.failures=1;
+ await assert.rejects(applyVideoSenderDemand(single.producer as never,-1));
+});
+
+test('a camera the browser refuses to pause or restart is retried and never replaced',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const call=new Call(),{producer,state,active}=fakeCamera('camera',3),replaced:string[]=[];
+ const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+ const demanding:DemandInternals=call as never;
+ demanding.publications.set('camera',producer);
+ demanding.republishRetained=async(_source,old)=>{replaced.push(old.id);};
+ const apply=async(layer:number)=>{demanding.senderDemand.set('camera',{revision:1,layer});void demanding.applySenderDemand('camera');await flush();};
+ state.failures=1;
+ await apply(-1);
+ assert.deepEqual(active(),[true,true,true]);
+ t.mock.timers.tick(250);await flush();
+ assert.deepEqual(active(),[false,false,false],'a failed pause is tried again');
+ state.failures=2;
+ await apply(0);
+ t.mock.timers.tick(250);await flush();
+ assert.deepEqual(active(),[false,false,false]);
+ t.mock.timers.tick(1000);await flush();
+ assert.deepEqual(active(),[true,false,false],'a failed restart is tried again');
+ state.failures=Infinity;
+ await apply(2);
+ for(const wait of [250,1000,4000,10000,10000]){t.mock.timers.tick(wait);await flush();}
+ assert.deepEqual(active(),[true,false,false],'a refused change leaves the working layers alone');
+ assert.deepEqual(replaced,[],'replacing a silent camera is left to health repair');
+ state.failures=0;
+ t.mock.timers.tick(10000);await flush();
+ assert.deepEqual(active(),[true,true,true]);
+ state.failures=1;
+ demanding.senderDemand.set('camera',{revision:2,layer:0});
+ void demanding.applySenderDemand('camera');
+ demanding.senderDemand.set('camera',{revision:3,layer:-1});
+ void demanding.applySenderDemand('camera');
+ await flush();
+ assert.deepEqual(active(),[false,false,false]);
+ const writes=state.writes;
+ demanding.senderDemand.set('camera',{revision:4,layer:2});
+ t.mock.timers.tick(20000);await flush();
+ assert.equal(state.writes,writes,'a newer change cancels the older retry');
 });

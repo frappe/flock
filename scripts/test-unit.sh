@@ -18,11 +18,17 @@ exec tsx --test --test-reporter=tap \
   tests/caption-speech-limit.test.ts \
   tests/caption-vad.test.ts \
   tests/connection-diagnostics.test.ts \
+  tests/control-health.test.ts \
+  tests/datum-agent.test.ts \
+  tests/datum-role.test.ts \
   tests/execution-pool-sim.test.ts \
   tests/framework-ssr.test.ts \
   tests/framework.test.ts \
+  tests/health-feed.test.ts \
   tests/initial-sdk-demand.test.ts \
   tests/join-budget-joined.test.ts \
+  tests/joins.test.ts \
+  tests/journal.test.ts \
   tests/known-intermittent.test.ts \
   tests/input-ownership.test.ts \
   tests/media-codecs-transport.test.ts \
@@ -38,6 +44,7 @@ exec tsx --test --test-reporter=tap \
   tests/problem-report.test.ts \
   tests/recording-capture.test.ts \
   tests/recording-finalize.test.ts \
+  tests/recording-layers.test.ts \
   tests/recording-receiver.test.ts \
   tests/relay-outage-sdk.test.ts \
   tests/renewal-continuity.test.ts \
@@ -45,6 +52,7 @@ exec tsx --test --test-reporter=tap \
   tests/room-data.test.ts \
   tests/roster-gap-pagination.test.ts \
   tests/roster-resync-storm.test.ts \
+  tests/screen-replacement.test.ts \
   tests/sdk-media-controls.test.ts \
   tests/sdk-resilience.test.ts \
   tests/selection-levels.test.ts \
@@ -56,11 +64,14 @@ exec tsx --test --test-reporter=tap \
   tests/subscription-race.test.ts \
   tests/signaling-continuity.test.ts \
   tests/stack-health.test.ts \
+  tests/signal-compression.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \
+  tests/thumbnail-layers.test.ts \
   tests/transcription-capture.test.ts \
   tests/transport-lifecycle.test.ts \
   tests/turn.test.ts \
   tests/uplink-probe.test.ts \
   tests/video-layer-recovery.test.ts \
+  tests/video-start-floor.test.ts \
   tests/webhooks.test.ts

@@ -3,9 +3,12 @@ import { constants } from 'node:fs';
 import { open, readlink, realpath } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join, relative, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { generateRouterRtpCapabilities } from 'mediasoup/ortc';
 import { AuthError } from './auth.js';
+import { acceptsGzip } from './http-encoding.js';
 import { routerCodecs } from './execution.js';
 import { repoRoot } from './paths.js';
 import type { openStore } from './store.js';
@@ -78,22 +81,58 @@ async function sendRecording(res: ServerResponse, capture: string, artifact: Art
   await pipeline(stream, res).catch(() => {});
 }
 
-let capabilities: { body: string; etag: string } | undefined;
+function sendTagged(req: IncomingMessage, res: ServerResponse, body: string | Buffer, etag: string, encoding?: string) {
+  res.setHeader('ETag', etag);
+  if (etagMatches(req.headers['if-none-match'], etag)) {
+    res.statusCode = 304;
+    res.end();
+    return;
+  }
+  if (encoding) res.setHeader('Content-Encoding', encoding);
+  res.end(body);
+}
+
+const etagOf = (body: string, suffix = '') => `"${createHash('sha256').update(body).digest('base64url')}${suffix}"`;
+
+let capabilities: { body: string; etag: string; compressed: Buffer; compressedEtag: string } | undefined;
 export function serveCapabilities(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET' || req.url !== '/v1/rtp-capabilities') return false;
   if (!capabilities) {
     const body = JSON.stringify(generateRouterRtpCapabilities(routerCodecs));
-    capabilities = { body, etag: `"${createHash('sha256').update(body).digest('base64url')}"` };
+    capabilities = { body, etag: etagOf(body), compressed: gzipSync(body, { level: 9 }), compressedEtag: etagOf(body, '-gzip') };
   }
-  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('ETag', capabilities.etag);
-  if (etagMatches(req.headers['if-none-match'], capabilities.etag)) {
-    res.statusCode = 304;
-    res.end();
-  } else res.end(capabilities.body);
+  res.setHeader('Cache-Control', 'public, max-age=3600').setHeader('Vary', 'Accept-Encoding');
+  if (acceptsGzip(req.headers['accept-encoding'])) sendTagged(req, res, capabilities.compressed, capabilities.compressedEtag, 'gzip');
+  else sendTagged(req, res, capabilities.body, capabilities.etag);
   return true;
 }
 
+const CONTROL_HEALTH_TTL_MS = 5000;
+const CONTROL_HEALTH_TIMEOUT_MS = 8000;
+
+function controlHealth(store: Store) {
+  let checked: { result: Promise<boolean>; until: number } | undefined;
+  async function check() {
+    const stop = new AbortController();
+    try {
+      const answer = store.call<{ status?: string }>('health', {}).then(({ status }) => status === 'ok', () => false);
+      return await Promise.race([answer, delay(CONTROL_HEALTH_TIMEOUT_MS, false, { signal: stop.signal })]);
+    } finally {
+      stop.abort();
+    }
+  }
+  return () => {
+    if (!checked || performance.now() >= checked.until) {
+      const current = { result: check(), until: Infinity };
+      checked = current;
+      void current.result.then(() => { current.until = performance.now() + CONTROL_HEALTH_TTL_MS; });
+    }
+    return checked.result;
+  };
+}
+
 export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
+  const controlAnswers = controlHealth(store);
   async function post(req: IncomingMessage, res: ServerResponse, path: string) {
     const authorization = { backend_authorization: req.headers.authorization };
     const method = BACKEND_POSTS.get(path);
@@ -134,6 +173,19 @@ export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
     if (req.method === 'POST') return post(req, res, path);
     if (req.method !== 'GET') return false;
+    if (path === '/v1/health') {
+      const healthy = await controlAnswers();
+      if (!healthy) res.statusCode = 503;
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify({ status: healthy ? 'ok' : 'unavailable' }));
+      return true;
+    }
+    if (path === '/v1/beacon/resources') {
+      const body = JSON.stringify(await store.call('beacon-resources', { beacon_authorization: req.headers.authorization }));
+      res.setHeader('Cache-Control', 'no-store');
+      sendTagged(req, res, body, etagOf(body));
+      return true;
+    }
     const authorization = { backend_authorization: req.headers.authorization };
     const operation = path.match(/^\/v1\/operations\/([^/]+)$/);
     const room = path.match(/^\/v1\/projects\/([^/]+)\/rooms\/([^/]+)$/);

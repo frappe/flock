@@ -74,6 +74,7 @@ type Active={
  stopped?:number;
  lost?:boolean;
  touching:boolean;
+ sentNames:Set<string>;
  opus?:boolean;
 };
 
@@ -97,7 +98,7 @@ export class TranscriptionCapture {
   if(this.active)throw new AuthError('capture_busy','Transcription capture is already active');
   if(outputs!==undefined&&(!outputs||typeof outputs.video!=='boolean'||typeof outputs.transcription!=='boolean'||!(outputs.video||outputs.transcription)))
    throw new AuthError('invalid_capture_request','Select at least one capture output');
-  const run:Active={id:randomUUID().replaceAll('-',''),outputs,started:performance.now(),tracks:new Map(),flushes:new Set(),touching:false};
+  const run:Active={id:randomUUID().replaceAll('-',''),outputs,started:performance.now(),tracks:new Map(),flushes:new Set(),touching:false,sentNames:new Set()};
   this.active=run;
   try{
    const body={title:actor.title,names:outputs?.transcription===false?[]:this.options.names(),
@@ -110,6 +111,7 @@ export class TranscriptionCapture {
    }
    const {audio,...state}=started;
    run.state=state;
+   for(const name of body.names)run.sentNames.add(name);
    run.opus=audio==='opus'&&!!this.options.encode;
   }catch(error){
    if(this.active===run)this.active=undefined;
@@ -225,7 +227,9 @@ export class TranscriptionCapture {
   this.reconcile();
   if(run.touching)return;
   run.touching=true;
-  void this.call(run,'touch',{names:run.outputs?.transcription===false?[]:this.options.names()}).then(state=>{
+  const names=run.outputs?.transcription===false?[]:this.options.names().filter(name=>!run.sentNames.has(name));
+  void this.call(run,'touch',names.length?{names}:{}).then(state=>{
+   for(const name of names)run.sentNames.add(name);
    if(this.active===run&&!run.closing&&state.video_interrupted&&!run.state?.video_interrupted){
     run.state={...state,...(run.outputs&&{outputs:run.outputs})};
     this.publish(run.state);

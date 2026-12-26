@@ -17,6 +17,9 @@ serve_speech() {
   on "$1" 'systemd-run --quiet --unit=speech-stand-in --working-directory="$1" \
     "$2/node" node_modules/tsx/dist/cli.mjs tests/scripts/speech-stand-in.ts 9100' "$2" "$3"
 }
+serve_datum() {
+  on "$1" 'systemd-run --quiet --unit=datum-stand-in python3 /root/flock/tests/scripts/datum-stand-in.py 9200 /root'
+}
 create() {
   lxc launch "ubuntu:$2" "$1" -c limits.kernel.nofile=1048576
   for _ in {1..60}; do
@@ -60,7 +63,7 @@ install_control_with_pilot() {
     pilot -b flock get-app file:///srv/flock.git --branch under-test
     pilot -b flock setup production --admin-domain admin.flock.test
     pilot -b flock new-site control.flock.test --admin-password "Aa1!$(openssl rand -hex 16)"'
-  as_frappe "pilot -b flock frappe --site control.flock.test set-config -p flock '{\"PRIVATE_IP\":\"$control\",\"FLOCK_RECORDING\":1,\"STT_URL\":\"http://127.0.0.1:9100\",\"STT_API_KEY\":\"local-caption-fixture\",\"FLOCK_RECORDING_MIN_FREE_BYTES\":1,\"FLOCK_TRANSCRIPTION_MIN_FREE_BYTES\":1}'"
+  as_frappe "pilot -b flock frappe --site control.flock.test set-config -p flock '{\"PRIVATE_IP\":\"$control\",\"FLOCK_RECORDING\":1,\"STT_URL\":\"http://127.0.0.1:9100\",\"STT_API_KEY\":\"local-caption-fixture\",\"FLOCK_DATUM_URL\":\"http://127.0.0.1:9200\",\"FLOCK_DATUM_REGION\":\"test\",\"FLOCK_CENTRAL_URL\":\"http://127.0.0.1:9200\",\"FLOCK_CENTRAL_TOKEN\":\"stand-in\",\"FLOCK_RECORDING_MIN_FREE_BYTES\":1,\"FLOCK_TRANSCRIPTION_MIN_FREE_BYTES\":1}'"
   as_frappe 'pilot -b flock install-app control.flock.test flock_control
     unit=$(systemctl --user list-unit-files --no-legend "*flock_control-recorder*" | awk "{print \$1; exit}")
     mkdir -p ~/.config/systemd/user/"$unit".d
@@ -81,8 +84,14 @@ if [[ "$control_from" == installer ]]; then
   setting control NODE_EXTRA_CA_CERTS /etc/ssl/media-1.pem
   setting control FLOCK_RECORDING_MIN_FREE_BYTES 1
   setting control FLOCK_TRANSCRIPTION_MIN_FREE_BYTES 1
-  on control 'umask 077; printf local-caption-fixture >/etc/flock/stt-key'
+  setting control FLOCK_DATUM_URL http://127.0.0.1:9200
+  setting control FLOCK_DATUM_REGION test
+  setting control FLOCK_CENTRAL_URL http://127.0.0.1:9200
+  on control 'umask 077; printf local-caption-fixture >/etc/flock/stt-key; echo stand-in >/etc/flock/central-token'
 fi
+serve_datum control
+setting media FLOCK_DATUM_AGENT 1
+serve_datum media
 setting tern PUBLIC_IP "$(address tern inet)"
 setting tern PRIVATE_IP "$tern"
 setting tern TURN_ALLOWED_PEER_IPS "$(address media inet)"
@@ -112,6 +121,21 @@ if installer media; then echo 'The Media Node installed without its secrets' >&2
 if [[ "$control_from" == pilot ]]; then flock_on_pilot node secret media-1; else on control 'flockctl node secret media-1'; fi | jq -r .secret | on media 'umask 077; cat >/etc/flock/node-secret'
 on tern 'cat /etc/flock/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
 installer media
+
+setting tern FLOCK_DATUM_AGENT 1
+setting tern CONTROL_URL "http://[$control]:8020"
+if installer tern; then echo 'The Tern Node turned on its agent without a secret' >&2; exit 1; fi
+if [[ "$control_from" == pilot ]]; then flock_on_pilot tern secret tern-1; else on control 'flockctl tern secret tern-1'; fi | jq -r .secret | on tern 'umask 022; cat >/etc/flock/tern-secret'
+serve_datum tern
+installer tern
+test "$(on tern 'stat -c "%a %U" /etc/flock/tern-secret')" = '600 root'
+on tern 'old=/opt/flock/releases/before-datum
+  mkdir -p "$old/deploy/systemd"; touch "$old/.complete" "$old/deploy/tern.env.example" "$old/deploy/systemd/flock-datum-agent.timer"
+  before=$(readlink /opt/flock/previous || true); ln -sfn "$old" /opt/flock/previous
+  if flockctl rollback 2>/tmp/rollback; then exit 1; fi
+  grep "Remove FLOCK_DATUM_AGENT" /tmp/rollback
+  systemctl is-active flock-datum-agent.timer
+  rm -r "$old" /opt/flock/previous; [[ -z "$before" ]] || ln -s "$before" /opt/flock/previous'
 
 for role in "${roles[@]}"; do
   on "$role" 'flockctl status; flockctl wait; test -z "$(systemctl list-units --plain --no-legend --state=failed "flock*")"'
@@ -178,10 +202,32 @@ else
   lxc config device add control api proxy listen=tcp:127.0.0.1:18880 connect=tcp:127.0.0.1:7880
   api=http://127.0.0.1:18880
 fi
+on media 'timeout 120 bash -c "until grep -q flock_workers_available /root/seen.jsonl; do sleep 2; done"'
+test "$(on media 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:media-1
+on tern 'timeout 120 bash -c "until grep -q flock_tern_sessions /root/seen.jsonl && grep -q system_boot_time_seconds /root/seen.jsonl; do sleep 2; done"'
+test "$(on tern 'cat /root/seen.jsonl' | jq -r .machine | sort -u)" = flock:tern:tern-1
+on tern 'jq -se "[.[].samples[]? | select(.metric == \"flock_tern_ready\") | .value] | last == 1" /root/seen.jsonl'
+if on media 'curl -fsS --globoff "http://[$1]:3480/metrics"' "$tern"; then echo 'Tern showed its metrics to another host' >&2; exit 1; fi
+if [[ "$control_from" == pilot ]]; then beacon=$(flock_on_pilot beacon-token | jq -r .token); else beacon=$(on control 'flockctl beacon-token' | jq -r .token); fi
+beacon=(curl -fsS -H "Authorization: token $beacon" "$api/v1/beacon/resources")
+"${beacon[@]}" -D "$archive.headers" | jq -e '[.resources[] | [.resource_id, .status]] == [["flock:control", "Active"], ["flock:media-1", "Active"], ["flock:tern:tern-1", "Active"]]'
+etag=$(sed -n 's/^etag: *//Ip' "$archive.headers" | tr -d '\r')
+test "$("${beacon[@]}" -H "If-None-Match: $etag" -o /dev/null -w '%{http_code}')" = 304
+if [[ "$control_from" == installer ]] && on control 'flockctl beacon-token show'; then echo 'flockctl replaced a token it was asked to show' >&2; exit 1; fi
+"${beacon[@]}" -o /dev/null
+test "$(curl -fsS "$api/v1/health")" = '{"status":"ok"}'
 node node_modules/tsx/dist/cli.mjs tests/scripts/split-call.ts "$api" "$archive.credential" "MAP media-1.example.com $(address media inet)"
 
 for role in "${roles[@]}"; do
   installer "$role"
   on "$role" 'systemctl restart flock.target; flockctl wait'
 done
+if [[ "$control_from" == installer ]]; then
+  health() { timeout 60 bash -c 'until test "$(curl -s -o /dev/null -w "%{http_code}" "$1")" = "$2"; do sleep 1; done' _ "$api/v1/health" "$1"; }
+  on control 'systemctl stop flock-control'
+  health 503
+  curl -fsS "$api/health" >/dev/null
+  on control 'systemctl start flock-control; flockctl wait'
+  health 200
+fi
 echo 'Separate hosts test passed'

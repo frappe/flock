@@ -6,6 +6,7 @@ This runbook maps gateway `/health` states and Prometheus `/metrics` gauges to o
 
 - `GET /health` — JSON health snapshot. Returns HTTP `200` for `ok` and `degraded`, HTTP `503` for `authority_unavailable`. On worker observation timeout, `workers` is `null` (distinct from an empty array). `eventLoopLagMs.{p50,p99,max}` reflects a rolling 10 s window (`loopDelay.reset()`), while `eventLoopLagMs.lifetimeMax` records the process lifetime high-water mark.
 - `GET /health/ready` — Readiness probe for load balancers. Returns HTTP `200` when `authorityAvailable == true` and `liveWorkers > 0`; returns HTTP `503` when the authority supervisor is unavailable or every execution worker slot is dead.
+- `GET /v1/health` — Public. `200` with `{"status":"ok"}` when the gateway reaches Control and Control reaches its database, otherwise `503` with `{"status":"unavailable"}`. The answer is up to 5 seconds old. A Media Node answers `404`. Use it for monitoring from outside.
 - `GET /metrics` — Prometheus text exposition (`text/plain; version=0.0.4`). Restricted to loopback callers unless `FLOCK_METRICS_ALLOW_REMOTE=1`.
 
 ## `/health` Status Matrix
@@ -30,7 +31,7 @@ With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degrad
 - **`turnAvailable == false` (`turn.status == "unavailable"`)**:
   - Relay-only participants cannot connect. Check coturn (`./scripts/dev.sh status` or Tern health endpoint) and TURN credential/listener configuration.
 - **`metering.rejected != null`**:
-  - Head-of-line metering checkpoint was rejected by Control. Do not delete the SQLite spool. Follow the exact `quarantineCommand` emitted in `/health` (`scripts/quarantine-checkpoint.py`) after inspecting the rejected checkpoint.
+  - Head-of-line metering checkpoint was rejected by Control. Do not delete the SQLite spool. Follow the exact `quarantineCommand` emitted in `/health` (`scripts/quarantine-checkpoint.py`) after inspecting the rejected checkpoint. The gateway retries it at growing gaps, so delivery resumes within 30 s of the quarantine.
 - **`flock_metering_pending` rising steadily**:
   - Control `/internal/v1/usage-checkpoints` is slow or unreachable. Check Control gunicorn worker pool (`CONTROL_WORKERS`, default 6), MariaDB slow query log, and network connectivity between gateway and Control.
 - **`flock_transcription_healthy_workers == 0` / `flock_recording_healthy_workers == 0` while jobs queued**:
@@ -38,6 +39,46 @@ With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degrad
 - **`flock_recording_gc_quarantined > 0` (`flock_recording_gc_error_rows > 0`)**:
   - A recording row failed attempt/artifact cleanup 5 consecutive ticks (`MAX_GC_FAILURES`) due to a non-contention error (corrupt JSON metadata, filesystem permission error, or unremovable artifact directory) and was moved to `attempt_gc = 2` or `cleaned = 2` so it cannot starve other recordings.
   - Inspect quarantined rows (`SELECT capture, run, outcome, cleaned, attempt_gc, gc_failures, retained, source_bytes FROM jb_recording WHERE attempt_gc = 2 OR cleaned = 2`), check the corresponding directory under `$FLOCK_DATA_DIR/recordings/<capture>` and Control stderr logs (`Recording attempt GC error` / `Recording cleanup error`), fix or remove the bad files/metadata, then release quarantine (`UPDATE jb_recording SET attempt_gc = IF(attempt_gc = 2, 0, attempt_gc), cleaned = IF(cleaned = 2, 0, cleaned), gc_failures = 0 WHERE run = '<run>'`) so the next `recording-maintain` tick completes cleanup and reclaims quota.
+
+## Joins and Media Quality
+
+- **`flock_joins_total{result}`** counts join requests since the gateway started. Alert on `failed`. Each one also logs `join_failed` with its `code`:
+  - `control_unavailable`: Control did not answer. Check `flockctl logs control`.
+  - `metering_unavailable`: the metering spool is down. Check `flock_metering_spool_alive`.
+  - `replacement_unavailable`, `fence_required`, `lease_expired`, `media_capacity`: no media Worker could take the call. Check `flock_workers_available`.
+  - `internal_error`: a bug. Read `message`.
+  - `refused` (expired grant, full room, ban), `retry` (busy room) and `abandoned` (the client left first) are not gateway faults. A sudden rise in `retry` or `abandoned` means joins are slow.
+- **`flock_publications_degraded` / `flock_publications_active`** is the share of sending streams that lose packets on the way to the gateway. One is a person's network. Many at once is the host's network or CPU.
+- **`flock_turn_available == 0`**: TURN is configured but not answering. It is `1` when TURN is not configured.
+
+## Metrics from Control
+
+Control posts these to Datum itself every minute, so they are not on `/metrics`.
+
+- **`flock_node_up{node,status} == 0`** with `status="active"`: the Media Node sent no heartbeat for 15 seconds, or was stopped without being drained. Calls move to other nodes. Check the gateway on that node.
+- **`flock_recordings_finished_last_hour{outcome="failed"}`**: a recording gave up after its retries. Check `flockctl logs recording`.
+- **`flock_transcripts_finished_last_hour{outcome="failed"}`**: the speech gateway recognised nothing. Check `flockctl logs transcription` and the gateway's key and credit. `no_audio` means nobody spoke.
+- **`flock_scheduled_jobs_failed_last_hour{job}`**: read the job's Scheduled Job Log on the Control site.
+- **`flock_backup_age_seconds`** over a day and a half: the nightly backup failed. Check `journalctl -u flock-backup`. Before the first backup, it is the time since installation. Pilot reports its own backups.
+- **No metrics from `flock:control`**: Control is down, or its telemetry is. Look for `telemetry_push_failed` in `journalctl -u flock-telemetry`, or in the scheduler's log on a Pilot bench.
+
+## The Datum Agent
+
+With `FLOCK_DATUM_AGENT=1`, Vector sends the host's metrics, journal warnings and the gateway metrics listed in `deploy/datum-role.yaml`.
+
+- **A host sends nothing**: run `sudo flockctl datum-agent`. It says why Control gave no token. `telemetry_disabled` means that Control has no `FLOCK_DATUM_URL`, and `telemetry_unavailable` that Central refused or did not answer. Otherwise read `journalctl -u vector`.
+- **Only `flock_*` is missing**: the gateway does not answer on `/metrics`. Check `flockctl status`.
+- **`datum_agent_dropped_events_total`** grows: Vector lost data. `reason` is `cap` for more than 1,000 log lines a minute from one service.
+
+### Tern Nodes
+
+- **`flock_tern_ready == 0`**: the relay does not run, or its session scanner stalled. Read `sudo flockctl logs turn`.
+- **`flock_tern_sessions`** counts the relay sessions in use. Tern allows 12,000, or one for each relay port if there are fewer.
+- **A Tern Node sends nothing**: run `sudo flockctl datum-agent` on it. `invalid_node_credentials` means that `/etc/flock/tern-secret` was replaced or retired, and `invalid_fleet_credentials` that Control needs an upgrade.
+
+## Log Severity
+
+Under systemd, errors, warnings and other lines have journal priorities 3, 4 and 6. Read only problems with `journalctl -u flock-gateway -p warning`.
 
 ## Connection Log Events
 

@@ -231,6 +231,7 @@ def _open(_node, _b):
 _CHECKS = {
     'health': _health,
     'node-heartbeat': _heartbeat,
+    'datum-token': _heartbeat,
     'lease': _lease,
     'retire': _retire,
     'pending': _polled,

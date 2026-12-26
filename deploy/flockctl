@@ -27,8 +27,14 @@ Usage: flockctl <command>
                                update or clear a media node's pinned URLs or worker cap
   node drain|activate|retire <name>
                                stop or resume giving a media node new sessions
+  tern list                    show the Tern Nodes that have a secret
+  tern secret <name>           give a Tern Node its own secret for the Datum agent, replacing any earlier one
+  tern retire <name>           stop that secret and tell Beacon that the Tern Node is gone
   migrate                      apply control database migrations
   retention                    prune expired metering data per retention policy
+  telemetry                    send Control's metrics and errors to Datum
+  datum-agent [remove]         install Datum's agent on this host or renew its token, or stop it
+  beacon-token                 make the token that Beacon lists this Flock's machines with, replacing any earlier one
   backup                       write an encrypted database and state backup
   binlog-archive [--flush]     encrypt and archive closed MariaDB binary logs
   restore <file> [--binlog-dir DIR] [--allow-unauthenticated-legacy]
@@ -40,7 +46,7 @@ Usage: flockctl <command>
   rollback                     switch back to the previous release
   logs [service]               follow logs (gateway, captions, transcription, recording, control, turn, turn-health, mariadb, redis)
 
-On a host with one role, project, node, database and backup commands work only on Control.
+On a host with one role, project, node, tern, beacon-token, database and backup commands work only on Control.
 EOF
   exit 2
 }
@@ -322,16 +328,25 @@ provision() {
     "$STATE/control/env/bin/python" -m flock_control.provisioning "$@") || { echo "flockctl: $out" >&2; exit 1; }
   printf '%s\n' "$out"
 }
-control_healthy() {
-  local url=http://127.0.0.1:8020 body='{}'
+call_control() {
+  local endpoint=$1 timeout_s=30 url=http://127.0.0.1:8020 body='{}' arg
+  shift
+  while (($#)); do
+    arg=$1
+    shift
+    case "$arg" in
+      --max-time) timeout_s=${1:-30}; shift ;;
+      --fail) ;;
+    esac
+  done
   if [[ "$ROLE" == media ]]; then
     url=${CONTROL_URL:-}
     body="{\"node\":\"${FLOCK_NODE_ID:-}\"}"
-    [[ -r "$ETC/node-secret" && ! -L "$ETC/node-secret" ]] || return 1
-    python3 -I - "$ETC" "node-secret" "$url/internal/v1/health" "$body" <<'PY' >/dev/null 2>&1
+    [[ -r "$ETC/node-secret" && ! -L "$ETC/node-secret" ]] || { [[ "$endpoint" == health ]] || echo "flockctl: $ETC/node-secret is missing" >&2; return 1; }
+    python3 -I - "$ETC" "node-secret" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
 import os, re, stat, sys
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPHandler, HTTPSHandler, OpenerDirector, Request
+from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -355,20 +370,67 @@ opener = OpenerDirector()
 opener.add_handler(HTTPHandler())
 opener.add_handler(HTTPSHandler())
 opener.add_handler(NoRedirect())
+opener.add_handler(HTTPErrorProcessor())
+opener.add_handler(HTTPDefaultErrorHandler())
 req = Request(
     sys.argv[3],
     data=sys.argv[4].encode('utf-8'),
     headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'},
     method='POST',
 )
-with opener.open(req, timeout=5) as res:
+with opener.open(req, timeout=float(sys.argv[5])) as res:
+    data = res.read(1048576)
+    sys.stdout.buffer.write(data)
+    sys.exit(0 if 200 <= res.status < 300 else 1)
+PY
+  elif [[ "$ROLE" == tern ]]; then
+    url=${CONTROL_URL:-}
+    [[ -r "$ETC/tern-secret" && ! -L "$ETC/tern-secret" ]] || { [[ "$endpoint" == health ]] || echo "flockctl: $ETC/tern-secret is missing" >&2; return 1; }
+    python3 -I - "$ETC" "tern-secret" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
+import os, re, stat, sys
+from urllib.parse import urlsplit
+from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+dir_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    fd = os.open(sys.argv[2], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, 'r', encoding='utf-8') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            sys.exit(1)
+        token = f.read(4096).strip()
+finally:
+    os.close(dir_fd)
+if not re.fullmatch(r'[A-Za-z0-9._-]{16,512}', token):
+    sys.exit(1)
+parsed = urlsplit(sys.argv[3])
+if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+    sys.exit(1)
+opener = OpenerDirector()
+opener.add_handler(HTTPHandler())
+opener.add_handler(HTTPSHandler())
+opener.add_handler(NoRedirect())
+opener.add_handler(HTTPErrorProcessor())
+opener.add_handler(HTTPDefaultErrorHandler())
+req = Request(
+    sys.argv[3],
+    data=sys.argv[4].encode('utf-8'),
+    headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'},
+    method='POST',
+)
+with opener.open(req, timeout=float(sys.argv[5])) as res:
+    data = res.read(1048576)
+    sys.stdout.buffer.write(data)
     sys.exit(0 if 200 <= res.status < 300 else 1)
 PY
   else
-    timeout 10 runuser -u flock -- python3 -I - "$STATE" "data/fleet-secret" "$url/internal/v1/health" "$body" <<'PY' >/dev/null 2>&1
+    timeout $((timeout_s + 5)) runuser -u flock -- python3 -I - "$STATE" "data/fleet-secret" "$url/internal/v1/$endpoint" "$body" "$timeout_s" <<'PY'
 import os, re, stat, sys
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPHandler, HTTPSHandler, OpenerDirector, Request
+from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -397,27 +459,36 @@ opener = OpenerDirector()
 opener.add_handler(HTTPHandler())
 opener.add_handler(HTTPSHandler())
 opener.add_handler(NoRedirect())
+opener.add_handler(HTTPErrorProcessor())
+opener.add_handler(HTTPDefaultErrorHandler())
 req = Request(
     sys.argv[3],
     data=sys.argv[4].encode('utf-8'),
     headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'},
     method='POST',
 )
-with opener.open(req, timeout=5) as res:
+with opener.open(req, timeout=float(sys.argv[5])) as res:
+    data = res.read(1048576)
+    sys.stdout.buffer.write(data)
     sys.exit(0 if 200 <= res.status < 300 else 1)
 PY
   fi
 }
+control_healthy() { call_control health --fail --max-time 5 >/dev/null 2>&1; }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
 relay_ready() { curl -sS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" 2>/dev/null | grep '"turnAvailable":true' >/dev/null; }
-turn_healthy() {
-  local host=${PRIVATE_IP:-} nonce url
+turn_url() {
+  local host=${PRIVATE_IP:-}
   [[ "$host" != *:* ]] || host="[$host]"
+  echo "http://$host:${TURN_HEALTH_PORT:-3480}"
+}
+turn_healthy() {
+  local nonce url
   nonce=$(openssl rand -hex 16)
-  url="http://$host:${TURN_HEALTH_PORT:-3480}/turn-health?nonce=$nonce"
+  url="$(turn_url)/turn-health?nonce=$nonce"
   python3 -I - "$url" <<'PY' >/dev/null 2>&1
 import os, sys
-from urllib.request import Request, OpenerDirector, HTTPHandler, HTTPErrorProcessor
+from urllib.request import Request, OpenerDirector, HTTPHandler, HTTPErrorProcessor, HTTPDefaultErrorHandler
 headers = {}
 token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
 if token:
@@ -425,6 +496,7 @@ if token:
 opener = OpenerDirector()
 opener.add_handler(HTTPHandler())
 opener.add_handler(HTTPErrorProcessor())
+opener.add_handler(HTTPDefaultErrorHandler())
 with opener.open(Request(sys.argv[1], headers=headers), timeout=5) as res:
     body = res.read(4096)
     sys.exit(0 if res.status == 200 and b'"ready"' in body else 1)
@@ -452,6 +524,10 @@ try:
 finally:
     os.close(cur)
 PY
+}
+release_has_datum_agent() {
+  [[ -f "$1/deploy/systemd/flock-datum-agent.timer" ]] || return 1
+  [[ "$ROLE" != tern ]] || grep -q FLOCK_DATUM_AGENT "$1/deploy/tern.env.example"
 }
 release_has_role() {
   [[ "$ROLE" == all || -f "$1/deploy/$ROLE.env.example" ]] ||
@@ -488,7 +564,7 @@ PY
 }
 
 case "${1:-}" in
-  project|node|migrate|retention|backup|binlog-archive|restore)
+  project|node|tern|migrate|retention|telemetry|beacon-token|backup|binlog-archive|restore)
     has control || { echo "flockctl: run '$1' on the Control host; this one runs $ROLE" >&2; exit 1; }
     ;;
 esac
@@ -507,6 +583,7 @@ case "${1:-}" in
       done
     fi
     [[ "${FLOCK_RECORDING:-0}" != 1 ]] || ! has control || printf '%-16s %s\n' flock-recording "$(systemctl is-active flock-recording 2>/dev/null || true)"
+    [[ "${FLOCK_DATUM_AGENT:-0}" != 1 ]] || printf '%-16s %s\n' datum-agent "$(systemctl is-active vector 2>/dev/null || true)"
     if [[ "$ROLE" == tern ]]; then
       if turn_healthy; then echo 'turn             healthy'; else echo 'turn             not answering'; fi
       exit 0
@@ -566,11 +643,50 @@ PY
     esac
     frappe_cli
     ;;
+  tern)
+    case "${2:-}" in
+      list) cli_args=(execute flock_control.authority.tern_nodes.listing) ;;
+      secret|retire)
+        [[ "${3:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
+        declare -A tern_call=([secret]=issue_secret [retire]=retire)
+        cli_args=(execute "flock_control.authority.tern_nodes.${tern_call[$2]}" --kwargs "{\"node\":\"$3\"}")
+        ;;
+      *) usage ;;
+    esac
+    frappe_cli
+    ;;
   migrate)
     run_migrate
     ;;
   retention)
     cli_args=(execute flock_control.metering.retention.run); frappe_cli
+    ;;
+  telemetry)
+    newest=$(find "$BACKUP_DIR" -maxdepth 1 -name 'flock-backup-*.tar.gz.enc' -printf '%T@\n' | sort -rn | head -n 1) || true
+    newest=${newest:-$(stat -c %Y "$BACKUP_KEY")}
+    cli_args=(execute flock_control.telemetry.publish --kwargs "{\"backup_at\":$newest}")
+    frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}"
+    ;;
+  beacon-token)
+    [[ -z "${2:-}" ]] || usage
+    cli_args=(execute flock_control.beacon.issue_token); frappe_cli
+    ;;
+  datum-agent)
+    [[ -z "${2:-}" || "$2" == remove ]] || usage
+    if [[ "${2:-}" == remove ]]; then
+      answer=""
+    elif has control; then
+      cli_args=(execute flock_control.telemetry.control_token)
+      answer=$(frappe_cli FLOCK_CENTRAL_TOKEN_FILE="${FLOCK_CENTRAL_TOKEN_FILE:-$ETC/central-token}") ||
+        { printf '%s\n' "$answer" >&2; exit 1; }
+    elif [[ "$ROLE" == tern ]]; then
+      answer=$(call_control tern-datum-token --max-time 30)
+      FLOCK_METRICS_URL=$(turn_url)/metrics
+      export FLOCK_METRICS_URL
+    else
+      answer=$(call_control datum-token --max-time 30)
+    fi
+    FLOCK_PREFIX=$PREFIX FLOCK_ETC=$ETC "$PREFIX/current/deploy/datum-agent.sh" ${2:+"$2"} <<<"$answer"
     ;;
   backup)
     require_backup_key
@@ -943,10 +1059,19 @@ PY
     previous=$(readlink "$PREFIX/previous" 2>/dev/null) || { echo 'No previous release' >&2; exit 1; }
     [[ -f "$previous/.complete" ]] || { echo "$previous is not a complete release" >&2; exit 1; }
     release_has_role "$previous"
+    if [[ "$ROLE" == tern && "${FLOCK_DATUM_AGENT:-0}" == 1 ]] && ! release_has_datum_agent "$previous"; then
+      echo "The previous release cannot run the Datum agent on a Tern Node. Remove FLOCK_DATUM_AGENT from $ETC/flock.env, then roll back" >&2
+      exit 1
+    fi
     for kind in captions transcription; do
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
+    ! has control || [[ -f "$previous/deploy/systemd/flock-telemetry.timer" ]] || systemctl disable --quiet --now flock-telemetry.timer
+    if ! release_has_datum_agent "$previous"; then
+      "$0" datum-agent remove ||
+        echo 'Warning: the Datum agent did not stop; check systemctl status flock-datum-agent.timer vector' >&2
+    fi
     if ! grep -q '^User=flock-turn$' "$previous/deploy/systemd/flock-turn.service" 2>/dev/null; then
       systemctl stop flock-recording.service 2>/dev/null || true
       if has control && [[ -d "$STATE/recordings" ]]; then

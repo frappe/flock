@@ -1,3 +1,4 @@
+import {hasSuccessor,succeedIn} from './successors.js';
 import type {TranscriptionState} from './index.js';
 import {CAPTIONS_OFF,type CaptionsState} from './captions.js';
 import {
@@ -423,7 +424,7 @@ export function attachTrack(
   onBlocked?: (blocked: boolean) => void,
 ): () => void {
   playbackOwners.get(element)?.();
-  const stream = new MediaStream([track]);
+  const kept = succeedIn(element, track), stream = kept ?? new MediaStream([track]);
   let detached = false, pending = false, blocked = false;
   const current = () => !detached && element.srcObject === stream && track.readyState !== 'ended';
   const play = async () => {
@@ -449,12 +450,14 @@ export function attachTrack(
     trackElements.get(track)?.delete(element);
     release();
     track.removeEventListener?.('ended', detach);
-    if (playbackOwners.get(element) === detach) playbackOwners.delete(element);
-    if (element.srcObject === stream) { element.pause(); element.srcObject = null; }
+    if (playbackOwners.get(element) !== detach) return;
+    playbackOwners.delete(element);
+    const clear = () => { if (element.srcObject === stream && !playbackOwners.has(element)) { element.pause(); element.srcObject = null; } };
+    if (hasSuccessor(track)) queueMicrotask(clear); else clear();
   };
   const elements=trackElements.get(track)??new Set();elements.add(element);trackElements.set(track,elements);
   const sink=trackSinks.get(track);if(sink&&'setSinkId' in element)void element.setSinkId(sink).catch(onError);
-  element.srcObject = stream;
+  if (!kept) element.srcObject = stream;
   playbackOwners.set(element, detach);
   track.addEventListener?.('ended', detach, {once:true});
   onBlocked?.(false);

@@ -17,7 +17,7 @@ import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
 import {ExecutionPool,opusPtime,type ExecutionShard} from './execution.js';
 import {AudioSelection, ORDINARY_AUDIO_ROOM_SIZE} from "./selection.js";
-import {ReceiverDemand,PublisherDemand} from "./demand.js";
+import {NOBODY_WATCHING,ReceiverDemand,PublisherDemand,forwardedLayers} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer} from "./udp.js";
@@ -25,15 +25,21 @@ import { existsSync } from "node:fs";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
-import {CloseCauses, MediaGapDetector, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
+import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
+import {tagJournalPriorities, writesToJournal} from "./journal.js";
+import {JoinCounter} from "./joins.js";
 import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
 import {decodeRawData} from "./ws-data.js";
+import {carriesSecret, compressFrame, signalDeflate} from "./signal-compression.js";
+import {capabilitiesUnlessKnown} from "./caps-fingerprint.js";
+import {HealthFeed, summarizeIngress} from "./health-feed.js";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
 import { firefoxCameraKeyFrameDelayMs, supports332Receive, VideoAllocation } from './video-layer-recovery.js';
+import { VideoStartFloor } from './video-start-floor.js';
 import { openStore } from "./store.js";
 import {renewParticipantConnection} from "./renewal.js";
 import {
@@ -83,8 +89,10 @@ export function formatWorkerMetrics(workers: readonly WorkerMetricSample[]): str
   return out;
 }
 
+const replacementOverlapMs = 4_000;
 const receive332 = supports332Receive(mediasoup.version);
 const INLINE_ROSTER_LIMIT = 64;
+const RECONCILE_EVERY_MS = 2900;
 const captionMaxSpeakers = (() => {
   const raw = process.env.FLOCK_CAPTION_MAX_SPEAKERS?.trim();
   const n = raw ? Number(raw) : NaN;
@@ -101,7 +109,7 @@ type Peer = {
   ws: WebSocket;
   signaling?: SignalingContinuity;
   grant: Grant;
-  transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation }>;
+  transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation; startFloor?: VideoStartFloor }>;
   transportSlots: Set<string>;
   producers: Map<string, mediasoup.types.Producer>;
   consumers: Map<string, mediasoup.types.Consumer>;
@@ -111,7 +119,10 @@ type Peer = {
   captionOutputOverloaded?:boolean;
   announced?:boolean;
   defaultVideos?:Set<string>;
-  receiveVideoCodecs?:Set<string>; codecNegotiation?:boolean;
+  receiveVideoCodecs?:Set<string>; codecNegotiation?:boolean; producerReplacement?:boolean;
+  receiveCapabilities?:mediasoup.types.RtpCapabilities;
+  health?:HealthFeed;
+  demandPause:boolean;
   rpcRates: Map<string, { at: number; count: number }>;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
@@ -171,8 +182,10 @@ type JoinReply = {
   iceServers: ReturnType<ReturnType<typeof turnAuthority>['credentials']>['iceServers'];
   relayUnavailable?: boolean;
   execution: { shard: string; generation: string };
-  rtpCapabilities: mediasoup.types.RtpCapabilities;
+  rtpCapabilities?: mediasoup.types.RtpCapabilities;
   roomVideoCodecs: string[];
+  storesReceiveCapabilities: true;
+  producerReplacement?: 1;
   separateReceiveKinds?: boolean;
   producers: { id: string; kind: mediasoup.types.MediaKind; source: unknown; connection: string; expected: boolean; paused: boolean }[];
   expires_in: number;
@@ -188,7 +201,7 @@ type RenewReply = {
   connection: string;
   iceServers: ReturnType<ReturnType<typeof turnAuthority>['credentials']>['iceServers'];
   relayUnavailable?: boolean;
-  rtpCapabilities: mediasoup.types.RtpCapabilities;
+  rtpCapabilities?: mediasoup.types.RtpCapabilities;
   roomVideoCodecs: string[];
   separateReceiveKinds?: boolean;
   participants: { connection: string; subject: string; local: boolean }[];
@@ -450,13 +463,14 @@ export async function start(
   const resumable = new Map<string, {peer: Peer; room: Room}>();
   const socketSignaling = new WeakMap<WebSocket, SignalingContinuity>();
   const closeCauses = new CloseCauses<WebSocket>();
+  const joins = new JoinCounter();
   const connectionLog = (event: string, peer: Peer, reason?: string, fields?: DiagnosticFields) =>
     console.info(JSON.stringify({event, connection: peer.grant.connection, reason, ...fields}));
-  const send = (ws: WebSocket, message: SignalMessage) => {
+  const send = (ws: WebSocket, message: SignalMessage, compress = true) => {
     const signaling = socketSignaling.get(ws);
     if (!signaling && ws.readyState !== WebSocket.OPEN) return;
     const encoded = signaling && 'event' in message ? signaling.record(message) : JSON.stringify(message);
-    sendFrame(ws, encoded);
+    sendFrame(ws, encoded, compress);
   };
   const sendBroadcast = (ws: WebSocket, prepared: PreEncodedBroadcast) => {
     const signaling = socketSignaling.get(ws);
@@ -467,10 +481,16 @@ export async function start(
     const prepared = prepareBroadcast({ event: "producerClosed", data: { id } });
     for (const other of room.peers) if (other !== skip && other.announced) sendBroadcast(other.ws, prepared);
   };
-  function sendFrame(ws: WebSocket, encoded: string) {
+  const closeOwnProducer = (room: Room, peer: Peer, p: mediasoup.types.Producer) => {
+    broadcastProducerClosed(room, p.id, peer);
+    p.close();
+    peer.signaling?.invalidateResultId("produce", p.id);
+    unregisterProducer(room, peer, p.id, p);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
+  };
+  function sendFrame(ws: WebSocket, encoded: string, compress = true) {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {closeCauses.record(ws,"slow_consumer_buffer");ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
-    ws.send(encoded);
+    ws.send(encoded, {compress: compress && compressFrame(encoded)});
   };
   const dailyEligible=(p:Peer)=>(p.ws.readyState===WebSocket.OPEN || !!p.signaling) && p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
   const dailyBroadcast=(room:Room,event:string,data:unknown)=>{
@@ -501,6 +521,7 @@ export async function start(
     room.rosterTimer.unref?.();
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection,paused:producer.paused});
+  const replacementFor=(owner:Peer,id:string)=>[...owner.producers.values()].find(p=>!p.closed&&p.appData.replaces===id);
   const videoDefaults=(room:Room,peer:Peer)=>{
     const stage=room.stageSent;
     if(stage.active){
@@ -594,7 +615,7 @@ export async function start(
   const publicationsFor=(room:Room,peer:Peer)=>{
     const list:JoinReply['producers']=[];
     for(const [pid,entry] of room.producersById){
-      if(entry.peer===peer||!liveProducer(room,pid,entry)||entry.producer.closed)continue;
+      if(entry.peer===peer||!liveProducer(room,pid,entry)||entry.producer.closed||replacementFor(entry.peer,pid))continue;
       list.push({...describePublication(entry.producer,entry.peer),expected:selected(room,peer,entry.producer.id,entry.producer.kind)});
     }
     return list;
@@ -621,7 +642,7 @@ export async function start(
       }
       if(recorderLayer!==undefined)maximum.set(id,Math.max(maximum.get(id)??0,recorderLayer));
       if(isScreen&&(multipleSubscribers||(firstSubscriber!==undefined&&firstSubscriber!==owner)))maximum.set(id,2);
-      room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
+      room.publisherDemand.update(id,maximum.get(id)??(owner.demandPause?NOBODY_WATCHING:0),(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
     }
   }
   function reconcileRoomCodecs(room:Room){
@@ -796,6 +817,7 @@ export async function start(
   const enforced = new Map<string,string>();
   let authorityTail:Promise<void> = Promise.resolve();
   let pollQueued = false;
+  let reconciledAt = -Infinity;
   const pollOnce = async () => {
     try {
       const renewedRooms=new Set<Room>();
@@ -809,6 +831,7 @@ export async function start(
       for(const pending of attachments.values())if(!sessions.some(row=>row.project===pending.project&&row.session===pending.session))sessions.push({project:pending.project,room:pending.room,session:pending.session});
       for(const cached of roomDataSessions.values())if(!sessions.some(s=>s.session===cached.session))sessions.push({project:cached.project,room:cached.room,session:cached.session});
       for(const {project,room,session} of lobbySessions.values())if(sessions.length<MAX_PENDING_SESSIONS&&!sessions.some(s=>s.session===session))sessions.push({project,room,session});
+      if(!sessions.length)return;
       const rows=await store.call<PendingAuthorityRow[]>('pending',{sessions});
       for(const row of rows){
         if(row.payload.session&&['end_session','end_room'].includes(row.payload.reason))roomDataSessions.delete(row.payload.session);
@@ -858,7 +881,9 @@ export async function start(
           await store.call('receipt',{id:row.id,project:row.payload.project,generation:shard.generation});enforced.delete(key);
         }
       }
+      if(performance.now()-reconciledAt<RECONCILE_EVERY_MS)return;
       await store.call("reconcile", {sessions});
+      reconciledAt=performance.now();
     } catch (e) { console.error("Authority delivery pending", errorMessage(e)); }
   };
   const serializeAuthority = <T>(run: () => Promise<T>): Promise<T> => {
@@ -951,6 +976,7 @@ export async function start(
         const workers = await withTimeout(workerObservations(), 1500, 'metrics.workers').catch(() => []);
         const liveWorkers = workers.filter(worker => worker.available).length;
         const peersCount = [...rooms.values()].reduce((n, r) => n + r.peers.size, 0);
+        const publications = publicationQuality([...rooms.values()].flatMap(room => [...room.peers].flatMap(p => [...p.producers.values()])));
         const rss = process.memoryUsage().rss;
         const mh = readMeterHealth();
         const lines = [
@@ -960,16 +986,16 @@ export async function start(
           '# HELP flock_degraded 1 when the media authority, every worker slot, or the metering spool is unavailable',
           '# TYPE flock_degraded gauge',
           `flock_degraded ${!pool.authorityAvailable || liveWorkers === 0 || !mh.spoolAlive ? 1 : 0}`,
-          '# HELP flock_event_loop_lag_ms Windowed (10s) Gateway Node event-loop delay quantiles in milliseconds',
-          '# TYPE flock_event_loop_lag_ms gauge',
-          `flock_event_loop_lag_ms{quantile="0.5"} ${p50}`,
-          `flock_event_loop_lag_ms{quantile="0.99"} ${p99}`,
-          '# HELP flock_event_loop_lag_max_ms Windowed (10s) maximum observed Node event-loop delay in milliseconds',
-          '# TYPE flock_event_loop_lag_max_ms gauge',
-          `flock_event_loop_lag_max_ms ${max}`,
-          '# HELP flock_event_loop_lag_lifetime_max_ms Lifetime high-water Node event-loop delay in milliseconds',
-          '# TYPE flock_event_loop_lag_lifetime_max_ms gauge',
-          `flock_event_loop_lag_lifetime_max_ms ${lifetimeMax}`,
+          '# HELP flock_event_loop_lag_seconds Windowed (10s) Gateway Node event-loop delay quantiles in seconds',
+          '# TYPE flock_event_loop_lag_seconds gauge',
+          `flock_event_loop_lag_seconds{quantile="0.5"} ${p50 / 1000}`,
+          `flock_event_loop_lag_seconds{quantile="0.99"} ${p99 / 1000}`,
+          '# HELP flock_event_loop_lag_max_seconds Windowed (10s) maximum observed Node event-loop delay in seconds',
+          '# TYPE flock_event_loop_lag_max_seconds gauge',
+          `flock_event_loop_lag_max_seconds ${max / 1000}`,
+          '# HELP flock_event_loop_lag_lifetime_max_seconds Lifetime high-water Node event-loop delay in seconds',
+          '# TYPE flock_event_loop_lag_lifetime_max_seconds gauge',
+          `flock_event_loop_lag_lifetime_max_seconds ${lifetimeMax / 1000}`,
           '# HELP flock_event_loop_lag_alarm 1 when event-loop p99 lag exceeds 100ms',
           '# TYPE flock_event_loop_lag_alarm gauge',
           `flock_event_loop_lag_alarm ${alarm ? 1 : 0}`,
@@ -982,6 +1008,16 @@ export async function start(
           '# HELP flock_peers_active Active participant connections hosted on this gateway',
           '# TYPE flock_peers_active gauge',
           `flock_peers_active ${peersCount}`,
+          ...joins.lines(),
+          '# HELP flock_publications_active Unmuted published streams that are sending media',
+          '# TYPE flock_publications_active gauge',
+          `flock_publications_active ${publications.active}`,
+          '# HELP flock_publications_degraded Active published streams losing packets on the way to the gateway',
+          '# TYPE flock_publications_degraded gauge',
+          `flock_publications_degraded ${publications.degraded}`,
+          '# HELP flock_turn_available 0 when TURN is configured but not answering',
+          '# TYPE flock_turn_available gauge',
+          `flock_turn_available ${turn.health().status === 'unavailable' ? 0 : 1}`,
           '# HELP flock_workers_total Configured mediasoup execution worker slots',
           '# TYPE flock_workers_total gauge',
           `flock_workers_total ${workers.length}`,
@@ -1027,19 +1063,7 @@ export async function start(
   });
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
-  const wssOptions: ConstructorParameters<typeof WebSocketServer>[0] = {
-    noServer: true,
-    maxPayload: 65536,
-  };
-  if (process.env.FLOCK_WS_DEFLATE === "1") {
-    wssOptions.perMessageDeflate = {
-      threshold: 256,
-      zlibDeflateOptions: { level: 1 },
-      clientNoContextTakeover: true,
-      serverNoContextTakeover: true,
-    };
-  }
-  const wss = new WebSocketServer(wssOptions);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 65536 });
   const socketAlive = new WeakMap<WebSocket, boolean>();
   const wsPingTimer = wsPingMs > 0 ? setInterval(() => {
     for (const client of wss.clients) {
@@ -1083,6 +1107,7 @@ export async function start(
       socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
       return;
     }
+    wss.options.perMessageDeflate = req.headers['x-flock-recorder-run'] === undefined && signalDeflate(req.headers['sec-websocket-extensions']);
     wss.handleUpgrade(req, socket, head, ws => {
       socketIp.set(ws, ip);
       unauthSockets.add(ws);
@@ -1359,7 +1384,8 @@ export async function start(
       targetPeer.transportSlots.add(slot);
       watchTransport(t, logMedia);
       const gaps = direction === 'send' ? new MediaGapDetector(logMedia) : undefined;
-      const mediaExpected = () => [...targetPeer.producers.values()].some(p => !p.closed && !p.paused && p.appData.source !== 'screen');
+      const unwatched = (id: string) => rooms.get(roomKey(targetPeer.grant.project, targetPeer.grant.room))?.publisherDemand.paused(id) ?? false;
+      const mediaExpected = () => [...targetPeer.producers.values()].some(p => !p.closed && !p.paused && p.appData.source !== 'screen' && !unwatched(p.id));
       meter.track(t, {project:targetPeer.grant.project,connection:targetPeer.grant.connection,execution_generation:targetPeer.shard.generation,jti:targetPeer.grant.jti,exp:targetPeer.grant.exp},
         gaps && (stats => gaps.observe(stats.rtpBytesReceived, mediaExpected(), performance.now())));
       targetPeer.transports.set(t.id, {
@@ -1368,6 +1394,7 @@ export async function start(
         receiveKind,
         allocation: direction === 'recv' && receiveKind !== 'audio' ?
           VideoAllocation.create(t, receive332) : undefined,
+        startFloor: direction === 'recv' && receiveKind !== 'audio' && receive332 ? new VideoStartFloor(t) : undefined,
       });
       return {
         id: t.id,
@@ -1394,6 +1421,7 @@ export async function start(
           try {
             const m = JSON.parse(decodeRawData(raw));
             id = m.id;
+            if (typeof m.method !== 'string') throw new Error('Unknown method');
             method = m.method;
             opId = typeof m.opId === 'string' && m.opId.length > 0 && m.opId.length <= 128 ? m.opId : undefined;
             const b = m.data ?? {};
@@ -1459,7 +1487,7 @@ export async function start(
                 readRoster = rosterReader(room.roster, target.grant.connection);
                 socketSignaling.set(ws, signaling);
                 previousSocket.close(4008, 'signal_replaced');
-                send(ws, {id, result: {connection: target.grant.connection}});
+                send(ws, {id, result: {connection: target.grant.connection}}, !carriesSecret(method));
                 connectionLog("signaling_recovery_end", target, "resumed");
                 for (const frame of replay) sendFrame(ws, frame);
                 return;
@@ -1605,13 +1633,13 @@ export async function start(
                   transportSlots: new Set(),
                   producers: new Map(),
                   consumers: new Map(),
-                  codecNegotiation, receiveVideoCodecs,
+                  codecNegotiation, receiveVideoCodecs, producerReplacement:b.producerReplacement===1,
+                  receiveCapabilities: hasRecvCaps ? b.recvRtpCapabilities : undefined,
+                  demandPause: b.demandPause === 1,
                   rpcRates: new Map(),
                 };
                 releaseUnauth(ws);
-                room.daily.attach(g);
-                const raisedHands = room.daily.snapshot().hands;
-                if (raisedHands.length > 0) dailyBroadcast(room,'hands',raisedHands);
+                if (room.daily.attach(g)) dailyBroadcast(room,'hands',room.daily.snapshot().hands);
                 room.captionTitle ||= g.caption_title??'';
                 room.peers.add(peer);room.peersByConnection.set(peer.grant.connection,peer);reconcileAudio(room);reconcileVideo(room);reconcileRoomCodecs(room);recomputeStage(room);
                 notifyParticipants(room,peer);
@@ -1631,8 +1659,9 @@ export async function start(
                   memberCount:room.peers.size,
                   ...relay,
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
-                  rtpCapabilities: peer.shard.router.rtpCapabilities,
+                  rtpCapabilities: capabilitiesUnlessKnown(peer.shard.router.rtpCapabilities, b.knownRtpCapabilities),
                   roomVideoCodecs: [...room.videoCodecs],
+                  storesReceiveCapabilities: true,
                   producers: [],
                   expires_in: grantExpiresIn(g.exp),
                   actions: g.actions,
@@ -1642,6 +1671,7 @@ export async function start(
                 if (initialRoster) joinResult.roster = initialRoster;
                 if (options.testParticipantLimit) joinResult.scaleTiming = scaleTiming;
                 joinResult.separateReceiveKinds = true;
+                joinResult.producerReplacement = 1;
                 if (b.signalingContinuity === 1) {
                   const signaling = peer.signaling = new SignalingContinuity();
                   resumable.set(signaling.key, {peer, room});
@@ -1854,7 +1884,8 @@ export async function start(
                       : m.method==='closePoll'
                         ? room.daily.closePoll(peer.grant,b)
                         : room.daily.pinChat(peer.grant,b);
-                  dailyBroadcast(room,'dailyActivity',room.daily.snapshot());
+                  const {polls,pinned}=room.daily.snapshot();
+                  dailyBroadcast(room,'dailyActivity',m.method==='pinChat'?{pinned}:{polls});
                   return dailyResult;
                 }
                 case "dailySnapshot":
@@ -1908,7 +1939,7 @@ export async function start(
                   peer.signaling?.clearReplies();
                   peer.defaultVideos=defaultRecord(room,peer);
                   const renewResult:RenewReply = {renewed:true,expires_in:grantExpiresIn(g.exp),actions:g.actions,connection:g.connection,
-                    ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,roomVideoCodecs:[...room.videoCodecs],
+                    ...relay,rtpCapabilities:capabilitiesUnlessKnown(peer.shard.router.rtpCapabilities,b.knownRtpCapabilities),roomVideoCodecs:[...room.videoCodecs],
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:room.stageSent,
                     memberCount:room.peers.size,
                     producers:publicationsFor(room,peer),
@@ -1968,7 +1999,12 @@ export async function start(
                   if (b.kind === "video" && b.source !== "screen") requireAction("publish_screen");
                   if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
                   const t = ownTransport();
-                  if (t.direction !== "send" || peer.producers.size >= 3)
+                  const publishing = peer;
+                  const replaced = b.source === "screen" && b.kind === "video" && typeof b.replaces === "string" ? peer.producers.get(b.replaces) : undefined;
+                  if (b.replaces !== undefined && (!replaced || replaced.closed || replaced.appData.source !== "screen" || replacementFor(peer, replaced.id)))
+                    throw new AuthError("scope_mismatch", "Producer cannot be replaced");
+                  const lasting = [...peer.producers.values()].filter(p => p !== replaced && !replacementFor(publishing, p.id)).length;
+                  if (t.direction !== "send" || lasting >= 3 || peer.producers.size >= 4)
                     throw new Error("Publication limit or wrong transport");
                   const firefoxCamera = receive332 && peer.firefox && b.kind === 'video' && b.source !== 'screen' &&
                     Array.isArray(b.rtpParameters?.encodings) && b.rtpParameters.encodings.length > 1;
@@ -1977,7 +2013,7 @@ export async function start(
                     keyFrameRequestDelay: firefoxCamera ? firefoxCameraKeyFrameDelayMs : undefined,
                     rtpParameters: b.rtpParameters,
                     paused: b.paused === true,
-                    appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
+                    appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera',replaces:replaced?.id},
                   });
                   const assertOwned = () => {
                     if (!room!.peers.has(peer!) || peer!.transports.get(t.transport.id) !== t || t.transport.closed || p.closed)
@@ -2004,8 +2040,17 @@ export async function start(
                   const pub=describePublication(p,peer);
                   let expectedTrue:PreEncodedBroadcast|undefined;
                   let expectedFalse:PreEncodedBroadcast|undefined;
+                  let replacing:PreEncodedBroadcast|undefined;
                   for (const other of room.peers)
                     if (other !== peer && other.announced) {
+                      if (replaced && other.producerReplacement) {
+                        sendBroadcast(other.ws, replacing ??= prepareBroadcast({event:"producer",data:{...pub,expected:true,replaces:replaced.id}}));
+                        continue;
+                      }
+                      if (replaced) {
+                        send(other.ws, {event:"producerClosed",data:{id:replaced.id}});
+                        for (const c of other.consumers.values()) if (c.producerId === replaced.id) c.close();
+                      }
                       const prepared = selected(room,other,p.id,p.kind)
                         ? (expectedTrue ??= prepareBroadcast({event:"producer",data:{...pub,expected:true}}))
                         : (expectedFalse ??= prepareBroadcast({event:"producer",data:{...pub,expected:false}}));
@@ -2013,11 +2058,15 @@ export async function start(
                     }
                   announceStage?.();
                   reconcileVideo(room);
+                  if (replaced) setTimeout(() => {
+                    if (!p.closed && !replaced.closed && publisher.producers.get(replaced.id) === replaced) closeOwnProducer(publicationRoom, publisher, replaced);
+                  }, replacementOverlapMs).unref();
                   return { id: p.id };
                 }
                 case "setReceiveCapabilities": {
                   checkRpcRate(peer, "setReceiveCapabilities", 10);
                   if (!hasRtpCodecs(b.rtpCapabilities)) throw new AuthError("invalid_request", "Missing rtpCapabilities");
+                  peer.receiveCapabilities = b.rtpCapabilities;
                   peer.codecNegotiation = true; peer.receiveVideoCodecs = supportedVideoCodecs(peer.shard.router.rtpCapabilities, b.rtpCapabilities);
                   reconcileRoomCodecs(room); return { roomVideoCodecs: [...room.videoCodecs] };
                 }
@@ -2047,7 +2096,7 @@ export async function start(
                         const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);
                         if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer)){
                           const allocation = peer.transports.get(String(c.appData.transportId))?.allocation;
-                          layerUpdates.push(allocation ? allocation.setPreference(c, layer) : c.setPreferredLayers(layer));
+                          layerUpdates.push(allocation ? allocation.setPreference(c, forwardedLayers(c, layer)) : c.setPreferredLayers(forwardedLayers(c, layer)));
                         }
                       }
                     }
@@ -2063,6 +2112,8 @@ export async function start(
                 }
                 case "consume": {
                   requireAction("subscribe");
+                  const rtpCapabilities = b.rtpCapabilities ?? peer.receiveCapabilities;
+                  if (!rtpCapabilities) throw new AuthError('capabilities_required', 'Send receive capabilities first');
                   const t = ownTransport();
                   const entry = liveProducer(room, b.producerId);
                   const source = entry && entry.peer !== peer ? entry.peer : undefined;
@@ -2084,11 +2135,14 @@ export async function start(
                   const pipe=await room.pipes.acquire({shard:source.shard,producer:origin,authority:()=>source.authority},peer.shard,randomUUID());
                   let c:mediasoup.types.Consumer|undefined;
                   try{
-                    if(!peer.receiveVideoCodecs&&hasRtpCodecs(b.rtpCapabilities)){
-                      const matched=supportedVideoCodecs(peer.shard.router.rtpCapabilities,b.rtpCapabilities);if(matched){peer.receiveVideoCodecs=matched;reconcileRoomCodecs(room);}
+                    if(!peer.receiveVideoCodecs&&hasRtpCodecs(rtpCapabilities)){
+                      const matched=supportedVideoCodecs(peer.shard.router.rtpCapabilities,rtpCapabilities);if(matched){peer.receiveVideoCodecs=matched;reconcileRoomCodecs(room);}
                     }
-                    if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities}))throw new AuthError('scope_mismatch','Incompatible receiver');
-                    c=await t.transport.consume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
+                    if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities})){
+                      if(source.codecNegotiation&&origin.kind==='video'&&!origin.rtpParameters.codecs.some(codec=>room!.videoCodecs.includes(codec.mimeType)))throw new AuthError('policy_paused','Publisher is changing codec');
+                      throw new AuthError('scope_mismatch','Incompatible receiver');
+                    }
+                    c=await t.transport.consume({producerId:b.producerId,rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
                     consumerOrigins.set(c,source);
                     c.observer.once('close',pipe.release);
                     if (stallTrace) await stallTrace.watch(c, peer.shard.worker.pid);
@@ -2098,8 +2152,8 @@ export async function start(
                     if (c.kind === 'video') {
                       const layer = peer.demand.layer(c.producerId);
                       if (layer) {
-                        if (t.allocation) await t.allocation.setPreference(c, layer);
-                        else await c.setPreferredLayers(layer);
+                        if (t.allocation) await t.allocation.setPreference(c, forwardedLayers(c, layer));
+                        else await c.setPreferredLayers(forwardedLayers(c, layer));
                       }
                     }
                     if(c.closed||t.transport.closed||!room.peers.has(peer)||!room.peers.has(source)||!source.producers.has(b.producerId)||source.producers.get(b.producerId)!.closed)throw new AuthError('scope_mismatch','Subscription obsolete');
@@ -2110,6 +2164,7 @@ export async function start(
                   c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});
                   c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
                   const receiverRoom = room;
+                  t.startFloor?.watch(c);
                   t.allocation?.register(c, () =>
                     receiver.consumers.get(c.id) === c && receiver.transports.get(t.transport.id) === t &&
                     c.appData.ready === true && !c.appData.testPaused &&
@@ -2170,11 +2225,17 @@ export async function start(
                   };
                   for(const producer of peer.producers.values()){if(producerTasks.length>=128)break;pushProducer(peer,producer);}
                   if(peer.grant.actions.includes("subscribe"))
-                    for(const [pid,entry] of room.producersById){if(producerTasks.length>=128)break;if(entry.peer!==peer&&liveProducer(room,pid,entry))pushProducer(entry.peer,entry.producer);}
+                    for(const [pid,entry] of room.producersById){if(producerTasks.length>=128)break;if(entry.peer!==peer&&liveProducer(room,pid,entry)&&(!replacementFor(entry.peer,pid)||[...peer.consumers.values()].some(c=>c.producerId===pid)))pushProducer(entry.peer,entry.producer);}
                   const consumerTasks:Promise<MediaEvidenceConsumer>[]=[];
                   for(const c of peer.consumers.values()){
                     if(consumerTasks.length>=128)break;
                     consumerTasks.push((async()=>{const entry:MediaEvidenceConsumer={id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused};if(!healthOnly)entry.stats=fullEvidence?await statsCache.readUncached(c):await statsCache.read(c,true);return entry;})());
+                  }
+                  if(healthOnly&&typeof b.since==='number'){
+                    const currentRoom=room;
+                    const rows=(await Promise.all(producerTasks)).map(({stats,...row})=>({...row,
+                      ...summarizeIngress(stats,row.connection===peer!.grant.connection&&!row.paused&&!currentRoom.publisherDemand.paused(row.id))}));
+                    return (peer.health??=new HealthFeed()).next(b.since,peer.grant.connection,rows,await Promise.all(consumerTasks));
                   }
                   const evidence:MediaEvidenceReply={
                     observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,
@@ -2256,10 +2317,7 @@ export async function start(
                   const p = peer.producers.get(b.producerId);
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
-                  broadcastProducerClosed(room, p.id, peer);
-                  p.close();
-                  peer.signaling?.invalidateResultId("produce", p.id);
-                  unregisterProducer(room, peer, p.id, p);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
+                  closeOwnProducer(room, peer, p);
                   return {};
                 }
                 case "leaving":
@@ -2279,8 +2337,10 @@ export async function start(
               opSignaling.clearInflight(opId, opPromise);
               opResolve?.(result);
             }
-            send(ws, { id, result });
+            send(ws, { id, result }, !carriesSecret(method));
+            if (method === "join") joins.joined();
           } catch (e) {
+            if (method === "join") joins.rejected(e, ws.readyState === WebSocket.OPEN);
             if (opId && opSignaling && opPromise) {
               opSignaling.clearInflight(opId, opPromise);
               opReject?.(e);
@@ -2293,7 +2353,7 @@ export async function start(
             send(ws, {
               id,
               error: errorPayload,
-            });
+            }, !carriesSecret(method));
           }
         })
         .catch(() => {closeCauses.record(ws,"internal_error");ws.close(1011);}).finally(()=>{queued--;});
@@ -2396,6 +2456,7 @@ if (
       startOptions.testNativeLeaseMs = Number(process.env.FLOCK_TEST_NATIVE_LEASE_MS);
     }
   }
+  if (writesToJournal()) tagJournalPriorities();
   const mode = process.env.FLOCK_GATEWAY_MODE || 'all';
   if (mode !== 'all' && mode !== 'api' && mode !== 'media') throw new Error('FLOCK_GATEWAY_MODE must be all, api or media');
   if (mode === 'media' && !process.env.FLOCK_SIGNALING_URL?.trim()) throw new Error('A media gateway needs FLOCK_SIGNALING_URL');

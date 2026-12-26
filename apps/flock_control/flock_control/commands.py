@@ -51,6 +51,44 @@ def node(action, name, signaling_url, recording_url, max_workers):
         frappe.destroy()
 
 
+@flock.command('tern')
+@click.argument('action', type=click.Choice(['list', 'secret', 'retire']))
+@click.argument('name', required=False)
+def tern(action, name):
+    """List Tern Nodes, give one the secret it gets its Datum token with, or retire one."""
+    import frappe
+
+    from flock_control import pilot
+    from flock_control.authority import tern_nodes
+    if (action == 'list') == bool(name):
+        raise click.UsageError('Give a node name, except with list')
+    pilot.prepare(pilot.find_site())
+    try:
+        if action == 'list':
+            result = tern_nodes.listing()
+        else:
+            result = {'secret': tern_nodes.issue_secret, 'retire': tern_nodes.retire}[action](name)
+        frappe.db.commit()
+        click.echo(json.dumps(result, indent=1))
+    finally:
+        frappe.destroy()
+
+
+@flock.command('beacon-token')
+def beacon_token():
+    """Replace the token that Beacon reads the list of machines with."""
+    import frappe
+
+    from flock_control import beacon, pilot
+    pilot.prepare(pilot.find_site())
+    try:
+        result = beacon.issue_token()
+        frappe.db.commit()
+        click.echo(json.dumps(result))
+    finally:
+        frappe.destroy()
+
+
 @flock.command('provision', context_settings={'ignore_unknown_options': True, 'help_option_names': []})
 @click.argument('arguments', nargs=-1, type=click.UNPROCESSED)
 def provision(arguments):

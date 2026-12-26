@@ -29,7 +29,8 @@ def forward():
     try:
         upstream = requests.request(
             request.method, f'http://127.0.0.1:{port}{path}' + (f'?{query}' if query else ''),
-            data=body, headers={name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers},
+            data=body, headers={'Accept-Encoding': request.headers.get('Accept-Encoding', 'identity'),
+                     **{name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers}},
             stream=True, allow_redirects=False, timeout=(2, 30))
     except requests.RequestException:
         raise HTTPException(response=Response('{"code":"control_unavailable"}', 503, content_type='application/json')) from None

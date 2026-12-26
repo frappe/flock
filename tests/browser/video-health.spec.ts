@@ -1,3 +1,4 @@
+import {askForFullHealthReports} from './full-health';
 import {test,expect} from '@playwright/test';
 import {open} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
@@ -16,7 +17,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  await observeReceiveEpochs(context);
  const a=await context.newPage(),b=await context.newPage();let hideSourceStats=false,hideIngress=false;const layers:any[]=[];
- await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'a',...m.data});if((hideSourceStats||hideIngress)&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
+ await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();if(mode==='encoder'||mode==='missing')askForFullHealthReports(socket,server);server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'a',...m.data});if((hideSourceStats||hideIngress)&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
  await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'b',...m.data});socket.send(raw);});});
  const turnLog=forcedRelay?await open(turnProtocolLog!,'r'):undefined;
  try{
@@ -28,6 +29,12 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
    RTCRtpSender.prototype.getStats=async function(){if(w.hideSourceStats&&this.track?.kind==='video')return new Map() as any;const report=await stats.call(this);return w.counterOffset&&this.track?.kind==='video'?new Map([...report].map(([id,r]:[string,any])=>[id,r.type==='outbound-rtp'?{...r,packetsSent:r.packetsSent+1000000}:r])):report;};
    const replace=RTCRtpSender.prototype.replaceTrack;
    RTCRtpSender.prototype.replaceTrack=function(track){if(mode==='never'&&track)w.blockVideo=false;const owner=owners.get(this);return replace.call(this,w.blockVideo&&track?.kind==='video'&&(mode==='permanent'||(owner!==undefined&&impaired.has(owner)))?null:track);};
+   const setParameters=RTCRtpSender.prototype.setParameters;
+   if(firefox)RTCRtpSender.prototype.setParameters=function(parameters,...rest){
+    const owner=owners.get(this);
+    if(w.blockVideo&&this.track?.kind==='video'&&(mode==='permanent'||(owner!==undefined&&impaired.has(owner))))parameters={...parameters,encodings:parameters.encodings.map(e=>({...e,active:false}))};
+    return setParameters.call(this,parameters,...rest);
+   };
    const local:(description?:RTCLocalSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setLocalDescription;
    RTCPeerConnection.prototype.setLocalDescription=async function(this:RTCPeerConnection,description?:RTCLocalSessionDescriptionInit){
     await local.call(this,description);

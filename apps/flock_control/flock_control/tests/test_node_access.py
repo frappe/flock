@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import frappe
 import pytest
 
+from flock_control import api
 from flock_control.authority import node_access, nodes
 from flock_control.authority.operations import digest
 
@@ -106,6 +107,36 @@ def test_a_replaced_or_unknown_secret_is_refused(fleet):
         assert beat(fleet, fleet.one, secret=wrong) == 'invalid_node_credentials'
 
 
+def test_a_tern_node_gets_its_own_datum_token_and_nothing_else(fleet, monkeypatch):
+    from flock_control import telemetry
+    from flock_control.authority import tern_nodes
+    asked = []
+    monkeypatch.setattr(telemetry, '_machine_token', lambda machine: asked.append(machine) or dict(token='jwt'))
+    name = f'tern-{uuid.uuid4().hex[:8]}'
+    old = database(lambda: tern_nodes.issue_secret(name))['secret']
+    new = database(lambda: tern_nodes.issue_secret(name))['secret']
+    try:
+        assert fleet.call(old, 'tern-datum-token', {}) == 'invalid_node_credentials'
+        assert fleet.call(new, 'tern-datum-token', {}) == dict(token='jwt')
+        assert fleet.call(new, 'tern-datum-token', dict(node='another')) == dict(token='jwt')
+        assert asked == [f'tern:{name}'] * 2
+        assert fleet.call(new, 'tern-datum-token', []) == 'invalid_request'
+        for action in (*api._INTERNAL_ROUTES, 'recording-status', 'processing-claim', 'provisioning-describe', 'transcription-start'):
+            if action != 'tern-datum-token':
+                assert fleet.call(new, action, dict(node=name)) == 'node_action_denied', action
+        assert fleet.call(fleet.secrets[fleet.one], 'tern-datum-token', dict(node=name)) == 'node_action_denied'
+        assert database(lambda: tern_nodes.retire(name)) == dict(node=name, status='Retired')
+        assert fleet.call(new, 'tern-datum-token', {}) == 'invalid_node_credentials'
+        assert dict(name=name, status='Retired') in database(tern_nodes.listing)
+        again = database(lambda: tern_nodes.issue_secret(name))['secret']
+        assert fleet.call(again, 'tern-datum-token', {}) == dict(token='jwt')
+        assert len(asked) == 3
+        database(lambda: frappe.db.set_value('Tern Node', name, 'status', 'Retired'))
+        assert fleet.call(again, 'tern-datum-token', {}) == 'invalid_node_credentials'
+    finally:
+        database(lambda: frappe.db.delete('Tern Node', dict(name=name)))
+
+
 def test_node_secrets_need_placement(fleet, monkeypatch):
     assert beat(fleet, fleet.one) == {'status': 'Active'}
     monkeypatch.delenv('FLOCK_MEDIA_NODES')
@@ -142,7 +173,7 @@ def test_a_node_cannot_act_as_another_node(running):
 
 @pytest.mark.parametrize('action', ['issue-grant', 'end-session', 'moderate', 'room-manage', 'webhook-claim', 'usage-evidence', 'usage-seal',
                                     'usage-checkpoint', 'recording-usage', 'transcription-usage-ack', 'transcription-maintain',
-                                    'provisioning-create', 'operation', 'room', 'activate', 'transcription-claim', 'recording-claim'])
+                                    'provisioning-create', 'operation', 'room', 'activate', 'beacon-resources', 'transcription-claim', 'recording-claim'])
 def test_fleet_work_is_closed_to_nodes(fleet, action):
     assert fleet.call(fleet.secrets[fleet.one], action, {}) == 'node_action_denied'
 

@@ -6,7 +6,7 @@ export function supports332Receive(version: string): boolean {
 }
 
 const settleMs = 450;
-const svcStartMs = 80;
+const coldStartMs = 80;
 const cooldownMs = 1000;
 export const firefoxCameraKeyFrameDelayMs = 250;
 
@@ -22,6 +22,7 @@ type Observation = {
   canForward: () => boolean;
   scores?: readonly number[];
   forwarded: boolean;
+  cold: boolean;
   upshift?: number;
   idle?: IdleCandidate;
   fallback?: {
@@ -81,7 +82,10 @@ export class VideoAllocation {
   register(consumer: Consumer, canForward: () => boolean, ingress?: SimulcastIngress) {
     if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
 
-    const observation: Observation = { canForward, forwarded: false };
+    const observation: Observation = {
+      canForward, forwarded: false,
+      cold: consumer.type === 'svc' || !consumer.score.producerScores.some(score => score > 0),
+    };
     this.observations.set(consumer.id, observation);
     const demand = consumer.preferredLayers;
     if (ingress && demand && consumer.type === 'simulcast') {
@@ -123,9 +127,10 @@ export class VideoAllocation {
     const preferred = consumer.preferredLayers?.spatialLayer;
     if (consumer.type === 'simulcast' && preferred !== undefined) {
       this.trackUpshift(consumer, observation, preferred);
-    } else if (consumer.type === 'svc' && !observation.forwarded &&
+    }
+    if (observation.cold && !observation.forwarded &&
       this.eligible(consumer, observation) && observation.scores.some(score => score > 0)) {
-      this.enqueueIdle(consumer, observation, { due: this.clock.now() + svcStartMs, followUp: false });
+      this.enqueueIdle(consumer, observation, { due: this.clock.now() + coldStartMs, followUp: false });
     }
     if (observation.fallback) this.dispatchFallback(consumer, observation);
   }
@@ -228,8 +233,9 @@ export class VideoAllocation {
 
   private scoreChanged(consumer: Consumer, observation: Observation) {
     const previous = observation.scores;
-    if (!previous) return;
     const scores = consumer.score.producerScores;
+    if (!scores.some(score => score > 0)) observation.cold = true;
+    if (!previous) return;
     observation.scores = scores;
     if (!this.eligible(consumer, observation) || observation.fallback?.suspendedLayer !== undefined ||
       !scores.some(score => score > 0)) {
@@ -239,9 +245,9 @@ export class VideoAllocation {
     }
 
     const current = consumer.currentLayers?.spatialLayer ?? -1;
-    if (current === -1 && !previous.some(score => score > 0) && (observation.forwarded || consumer.type === 'svc')) {
+    if (current === -1 && !previous.some(score => score > 0) && (observation.forwarded || observation.cold)) {
       this.enqueueIdle(consumer, observation, {
-        due: this.clock.now() + (observation.forwarded ? settleMs : svcStartMs),
+        due: this.clock.now() + (observation.forwarded ? settleMs : coldStartMs),
         followUp: false,
       });
     }
