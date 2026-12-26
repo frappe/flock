@@ -368,6 +368,8 @@ export class Call {
   private producerReplacement = false;
   private outgoingScreen?: types.Producer;
   private screenSwitchFailures = 0;
+  private screenSwitchRetry?: ReturnType<typeof setTimeout>;
+  private forgetScreenRetries() { clearTimeout(this.screenSwitchRetry); this.screenSwitchRetry = undefined; this.screenSwitchFailures = 0; }
   private successions = new Map<string, {id: string; closed: boolean; expired: boolean}>();
   private codecSwitches = new Set<"camera" | "screen">();
   get roomVideoCodecs(): readonly string[] { return Object.freeze([...(this.negotiatedVideoCodecs ?? [])]); }
@@ -379,7 +381,7 @@ export class Call {
   private applyRoomCodecs(codecs: unknown, generation: number, reconcile: boolean) {
     if (generation !== this.generation || !Array.isArray(codecs)) return;
     const next = codecs.filter((c): c is string => typeof c === "string"), prev = this.negotiatedVideoCodecs; this.negotiatedVideoCodecs = next;
-    if (!prev || prev.length !== next.length || prev.some((c, i) => c !== next[i])) { this.roomCodecsVersion++; this.onRoomCodecs?.(this.roomVideoCodecs); }
+    if (!prev || prev.length !== next.length || prev.some((c, i) => c !== next[i])) { this.roomCodecsVersion++; this.forgetScreenRetries(); this.onRoomCodecs?.(this.roomVideoCodecs); }
     if (reconcile) this.reconcileActiveVideoCodecs(generation);
   }
   private receiveCapabilities() { return this.transports.rtpCapabilities && receivableCapabilities(this.transports.rtpCapabilities, this.detectedHandlerName); }
@@ -404,8 +406,8 @@ export class Call {
     this.onTrackClosed?.(id);
     for(const [old,next] of this.successions)if(next.id===id){this.successions.delete(old);if(next.closed)this.forgetProducer(old);}
   }
-  private awaitSuccessor(old: string, id: string) {
-    const next={id,closed:false,expired:false};
+  private awaitSuccessor(old: string, id: string, closed = false) {
+    const next={id,closed,expired:false};
     this.successions.set(old,next);
     unrefTimer(setTimeout(()=>{
       if(this.successions.get(old)!==next)return;
@@ -439,17 +441,25 @@ export class Call {
   }
   private async replaceScreen(p: types.Producer, track: MediaStreamTrack, generation: number) {
     this.retained.set("screen", track); this.publications.delete("screen");
-    this.outgoingScreen = p;
+    this.outgoingScreen = p; clearTimeout(this.screenSwitchRetry);
     try {
       await this.republishSource("screen");
-      this.screenSwitchFailures = 0;
+      this.forgetScreenRetries();
       const until = performance.now() + SCREEN_OVERLAP_MS;
       const replacement = this.publications.get("screen");
       while (generation === this.generation && this.outgoingScreen === p && !p.closed && replacement && this.isVideoProducerAllowed(replacement) && performance.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
     } catch (error) {
       if (!this.keepScreen(p, track, generation)) throw error;
-      if (error instanceof AuthorizationError && error.code === "scope_mismatch") { await this.republishRetained("screen", p, track, generation); return; }
-      if (this.screenSwitchFailures < SCREEN_SWITCH_RETRIES) unrefTimer(setTimeout(() => this.reconcileActiveVideoCodecs(generation), 1_000 * 2 ** this.screenSwitchFailures++));
+      if (error instanceof AuthorizationError && error.code === "scope_mismatch") {
+        this.forgetScreenRetries();
+        await this.republishRetained("screen", p, track, generation);
+        void this.reconcileInventory(this.recoveryEpoch).catch(() => {});
+        return;
+      }
+      if (this.screenSwitchFailures < SCREEN_SWITCH_RETRIES) {
+        this.screenSwitchRetry = setTimeout(() => this.reconcileActiveVideoCodecs(generation), 1_000 * 2 ** this.screenSwitchFailures++);
+        unrefTimer(this.screenSwitchRetry);
+      }
       throw error;
     } finally {
       if (this.outgoingScreen === p) await this.closeOutgoingScreen();
@@ -998,6 +1008,7 @@ export class Call {
       await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport(this.transports.receiveSlot(c.kind),generation));
       return this.consumers.get(producer.id);
     }
+    if(this.successions.has(producer.id))return;
     await this.closeHealthConsumer(producer.id,c);
     if(generation!==this.generation || this.tombstones.has(producer.id))return;
     this.subscribe(producer.id,producer.connection,producer.kind);await this.subscriptions;
@@ -1239,7 +1250,13 @@ export class Call {
       } else if (m.event === "producer") {
         const {id,replaces}=m.data;
         if(replaces!==undefined&&!this.tombstones.has(id)){
-          if(this.consumers.has(replaces))this.awaitSuccessor(replaces,id);
+          const waiting=this.successorOf(replaces);
+          if(waiting){
+            const unseen=this.consumers.get(replaces);
+            this.awaitSuccessor(waiting[0],id,waiting[1].closed);
+            this.forgetProducer(replaces);
+            if(unseen)void this.request("closeConsumer",{consumerId:unseen.id}).catch(()=>{});
+          }else if(this.consumers.has(replaces))this.awaitSuccessor(replaces,id);
           else this.forgetProducer(replaces);
         }
         this.registerPublications([m.data]);
@@ -2343,9 +2360,10 @@ export class Call {
       }
       this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
-        if (this.publications.get(source) !== producer) return;
+        if (this.publications.get(source) !== producer && this.outgoingScreen !== producer) return;
         void (source==='screen'?this.unpublish(source):this.replaceInput(source,'')).catch((e) => this.reportError(e));
       });
+      if (source === "screen" && track.readyState === "ended" && this.publications.get(source) === producer) await this.unpublish(source);
       return track;
     } catch (e) {
       if (this.pendingLocalTracks.get(source) === track) { this.pendingLocalTracks.delete(source); this.emitLocalTracks(); }
@@ -2446,7 +2464,7 @@ export class Call {
   }
   async unpublish(source: Source) {
     this.desired.delete(source);
-    if (source === "screen") { this.screenSimulcastActive = false; this.screenSwitchFailures = 0; void this.closeOutgoingScreen(); }
+    if (source === "screen") { this.screenSimulcastActive = false; this.forgetScreenRetries(); void this.closeOutgoingScreen(); }
     if(source!=='screen'){this.muted.delete(source);this.dirtyMute.delete(source);this.muteVersion.delete(source);this.muteTail.delete(source);const preview=this.previews.get(source);this.previewIntents.delete(source);this.previews.delete(source);this.releaseProcessing(source);preview?.stop();if(preview)this.emitLocalTracks();}
     this.sourceIntents.delete(source);
     this.publishing.delete(source);
@@ -2707,7 +2725,7 @@ export class Call {
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     this.setActiveSpeakers([]);
-    this.outgoingScreen?.close();this.outgoingScreen=undefined;this.screenSwitchFailures=0;this.successions.clear();
+    this.outgoingScreen?.close();this.outgoingScreen=undefined;this.forgetScreenRetries();this.successions.clear();
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();this.serverDemandRevision=0;

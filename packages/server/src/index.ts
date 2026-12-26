@@ -1811,7 +1811,10 @@ export async function start(
                         sendBroadcast(other.ws, replacing ??= prepareBroadcast({event:"producer",data:{...pub,expected:true,replaces:replaced.id}}));
                         continue;
                       }
-                      if (replaced) send(other.ws, {event:"producerClosed",data:{id:replaced.id}});
+                      if (replaced) {
+                        send(other.ws, {event:"producerClosed",data:{id:replaced.id}});
+                        for (const c of other.consumers.values()) if (c.producerId === replaced.id) c.close();
+                      }
                       const prepared = selected(room,other,p.id,p.kind)
                         ? (expectedTrue ??= prepareBroadcast({event:"producer",data:{...pub,expected:true}}))
                         : (expectedFalse ??= prepareBroadcast({event:"producer",data:{...pub,expected:false}}));
