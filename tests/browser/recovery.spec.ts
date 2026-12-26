@@ -314,7 +314,7 @@ test(`a first microphone is heard after an outage that loses the ${method} ${par
   expect(signal).toEqual({faults: 0, grants: 1});
 });
 
-test('a first microphone turned on during an outage fails at once and is released', async ({page, context, browserName}) => {
+test('a first microphone turned on during an outage fails at once without opening it', async ({page, context, browserName}) => {
   if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
   let online = true, disconnect!: () => void;
   await watchCapture(page);
@@ -331,7 +331,7 @@ test('a first microphone turned on during an outage fails at once and is release
     const outcome = await (window as any).finch.publishMic().then(() => 'published', (error: any) => error.code);
     return {outcome, quick: performance.now() - began < 3000, tracks: (window as any).captured.map((track: MediaStreamTrack) => track.readyState)};
   });
-  expect(result).toEqual({outcome: 'not_connected', quick: true, tracks: ['ended']});
+  expect(result).toEqual({outcome: 'not_connected', quick: true, tracks: []});
   online = true;
   await expect.poll(() => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length).catch(() => -1), {timeout: 15_000}).toBe(0);
   await page.evaluate(() => (window as any).finch.publishMic());
@@ -353,6 +353,12 @@ test(`turning a microphone off during an outage releases it when ${method} was u
     return {before, after: (window as any).captured.map((track: MediaStreamTrack) => track.readyState), shown: Object.keys(call.localTracks()), online: call.socket.readyState === WebSocket.OPEN};
   });
   expect(released).toEqual({before: ['live'], after: ['ended'], shown: [], online: false});
+  const again = await page.evaluate(async () => {
+    const call = (window as any).finch, online = call.socket.readyState === WebSocket.OPEN;
+    const outcome = await call.publishMic().then(() => 'published', (error: any) => error.code);
+    return {online, outcome, stillOffline: call.socket.readyState !== WebSocket.OPEN, opened: (window as any).captured.length};
+  });
+  expect(again).toEqual({online: false, outcome: 'not_connected', stillOffline: true, opened: 1});
   expect(await page.evaluate(() => (window as any).publishing)).toBe('obsolete_capture');
   const producers = () => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length).catch(() => -1);
   await expect.poll(producers, {timeout: 15_000}).toBe(0);

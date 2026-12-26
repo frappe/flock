@@ -2342,6 +2342,7 @@ export class Call {
     if (this.publications.has(source))
       return this.publications.get(source)!.track!;
     if (!this.transports.send) throw new AuthorizationError("action_denied", "Publication is not authorized");
+    if (this.resumingSignal && !this.replayingSignal && !this.retained.has(source)) throw new FinchError("not_connected", "Connect first");
     const deviceId = typeof deviceIdOrOpts === "string" ? deviceIdOrOpts : undefined;
     const screenOpts = typeof deviceIdOrOpts === "object" ? deviceIdOrOpts : undefined;
     const generation = this.generation, send = this.transports.send;
