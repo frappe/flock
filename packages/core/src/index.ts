@@ -635,7 +635,7 @@ export class Call {
       committed=true;
       output.track.addEventListener('ended',()=>onError(new Error('Processor output ended')),{once:true});
       return output.track;
-    }catch(cause){if(cause instanceof FinchError && cause.code==='obsolete_capture')throw cause;this.onProcessorError?.({code:'processor_failed',source,cause});this.processing.set(source,{raw,track:raw});return raw;}
+    }catch(cause){if(cause instanceof FinchError && cause.code==='obsolete_capture')throw cause;this.onProcessorError?.({code:'processor_failed',source,cause});if(generation===this.generation && current())this.processing.set(source,{raw,track:raw});return raw;}
   }
   setProcessor(source:LocalInput,processor:MediaProcessor|undefined):Promise<void> {
     const previous=this.sourceTails.get(source)??Promise.resolve();
@@ -646,11 +646,20 @@ export class Call {
       if(processor)this.processors.set(source,processor);else this.processors.delete(source);
       if(!raw)return;
       this.processing.delete(source);
-      const track=processor?await this.processInput(source,raw,()=>generation===this.generation && (producer?this.publications.get(source)===producer:this.previews.get(source)===preview)):raw;
-      const candidate=this.processing.get(source);
-      if(generation!==this.generation || (producer && this.publications.get(source)!==producer) || (!producer && this.previews.get(source)!==preview)){
-        this.releaseProcessing(source,false);if(old && generation===this.generation)this.processing.set(source,old);throw new FinchError('obsolete_capture','Processor activation cancelled');
+      const current=()=>generation===this.generation && (producer?this.publications.get(source)===producer:this.previews.get(source)===preview);
+      let track=raw;
+      try{
+        if(processor)track=await this.processInput(source,raw,current);
+        if(!current())throw new FinchError('obsolete_capture','Processor activation cancelled');
+      }catch(error){
+        if(this.processing.get(source)?.raw===raw)this.releaseProcessing(source,false);
+        if(old && generation===this.generation){
+          if(old.track.readyState!=='live'){this.disposeProcessor(source,old);old.raw.stop();}
+          else if(!this.processing.has(source))this.processing.set(source,old);
+        }
+        throw error;
       }
+      const candidate=this.processing.get(source);
       try{if(producer)await producer.replaceTrack({track});else this.previews.set(source,track);}
       catch(error){this.releaseProcessing(source,false);if(old)this.processing.set(source,old);throw error;}
       if(producer)this.releaseActivityMeters(producer.id);
@@ -658,8 +667,9 @@ export class Call {
       if(!candidate)this.processing.delete(source);
       this.emitLocalTracks();
     });
-    this.sourceTails.set(source,work);
-    return work.finally(()=>this.endSourceTail(source,work));
+    const tail=work.catch(()=>{});
+    this.sourceTails.set(source,tail);
+    return work.finally(()=>this.endSourceTail(source,tail));
   }
   private endSourceTail(source: Source, tail: Promise<void>) {
     if (this.sourceTails.get(source) === tail) this.sourceTails.delete(source);
