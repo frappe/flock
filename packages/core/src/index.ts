@@ -1429,6 +1429,7 @@ export class Call {
           this.scheduleRenewal(this.authorityDeadline, wasRenewing ? 1 : undefined);
           return;
         } catch (error) {
+          this.replayingSignal = false;
           this.suspendPendingForResume(error instanceof Error ? error : new FinchError("connection_closed", "Signaling interrupted"));
           socket?.close();
           if (error instanceof FinchError && error.code === "resume_unavailable") break;
@@ -1555,9 +1556,10 @@ export class Call {
     });
   }
   private request<T = unknown>(method: string, data: unknown = {},timeoutMs?:number): Promise<T> {
-    const subscribing = method === 'consume' || method === 'connectTransport' || method === 'resume';
-    if (this.resumingSignal && !(this.replayingSignal && subscribing)){
-      if (subscribing && this.resumeKey && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    const replayable = method === 'consume' || method === 'connectTransport' || method === 'resume' || method === 'produce';
+    if (this.resumingSignal && !(this.replayingSignal && replayable && this.socket?.readyState === WebSocket.OPEN)){
+      const publishing = method === 'produce' || (typeof data === 'object' && data !== null && 'transportId' in data && data.transportId === this.transports.send?.id);
+      if (replayable && !publishing && this.resumeKey && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
         return new Promise<T>((resolve, reject) => {
           // SAFETY: Server JSON-RPC response payload for this request id matches the caller's expected method reply shape.
           this.deferredIdempotent.push({method, data, timeoutMs: timeoutMs ?? this.options.requestTimeoutMs ?? 10000, opId: crypto.randomUUID(), resolve: value => resolve(value as T), reject});
@@ -1565,7 +1567,7 @@ export class Call {
       }
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
-    const idempotent = this.resumeKey && (subscribing || method === 'produce' || method === 'createTransport' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
+    const idempotent = this.resumeKey && (replayable || method === 'createTransport' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
     const opId = idempotent && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined;
     return this.sendSignalRequest<T>(method, data, timeoutMs??this.options.requestTimeoutMs??10000, opId);
   }

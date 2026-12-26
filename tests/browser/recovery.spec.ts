@@ -230,19 +230,16 @@ test('a subscription that loses its connection during join is replayed after the
   expect(failures).toEqual([]);
 });
 
-for (const lost of ['the consume reply', 'the connectTransport request', 'the connectTransport reply', 'the resume request', 'the resume reply', 'the connection again during replay'] as const)
-test(`a new subscription is heard after an outage that loses ${lost}`, async ({page, context, browserName}) => {
-  if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
-  const viewer = await context.newPage(), room = 'subscribe-outage-' + crypto.randomUUID();
-  const again = lost === 'the connection again during replay';
-  const [, method, part] = again ? ['', 'connectTransport', 'request'] : lost.split(' ');
-  let faults = again ? 2 : 1, offlineUntil = 0;
-  await viewer.routeWebSocket('**/signal', socket => {
+async function losingSignal(page: Page, {method, part, faults = 1}: {method: string; part: string; faults?: number}) {
+  const state = {faults, grants: 0};
+  let offlineUntil = 0;
+  page.on('request', request => { if (request.url().endsWith('/join-token')) state.grants++; });
+  await page.routeWebSocket('**/signal', socket => {
     if (Date.now() < offlineUntil) { void socket.close({code: 1001, reason: 'Still offline'}); return; }
     const remote = socket.connectToServer();
     let watched: number | undefined, dead = false;
     const drop = () => {
-      faults--;
+      state.faults--;
       dead = true;
       offlineUntil = Date.now() + 1500;
       void socket.close({code: 1001, reason: 'Temporary disconnect'});
@@ -255,25 +252,86 @@ test(`a new subscription is heard after an outage that loses ${lost}`, async ({p
     socket.onMessage(raw => {
       if (dead) return;
       const request = JSON.parse(String(raw));
-      if (faults && request.method === method) {
+      if (state.faults && request.method === method) {
         if (part === 'request') { drop(); return; }
         watched = request.id;
       }
       remote.send(raw);
     });
   });
-  for (const [participant, subject] of [[page, 'publisher'], [viewer, 'viewer']] as const) {
-    await participant.goto('http://127.0.0.1:7881?recovery=1');
-    await participant.locator('#room').fill(room);
-    await participant.locator('#subject').fill(subject);
-    await participant.locator('#join').click();
-    if (participant === page) {
-      await expect(page.locator('#status')).toHaveText('joined');
-      await page.locator('#mic').click();
-      await expect.poll(() => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
-    }
-  }
+  return state;
+}
+
+async function joinRoom(page: Page, room: string, subject: string) {
+  await page.goto('http://127.0.0.1:7881?recovery=1');
+  await page.locator('#room').fill(room);
+  await page.locator('#subject').fill(subject);
+  await page.locator('#join').click();
+}
+
+const hears = (page: Page) => page.evaluate(async () => (await (window as any).finch.inboundStats()).some((row: any) => row.packetsReceived > 0));
+
+for (const [method, part, faults] of [
+  ['consume', 'request', 1], ['consume', 'reply', 1], ['connectTransport', 'request', 1], ['connectTransport', 'reply', 1],
+  ['resume', 'request', 1], ['resume', 'reply', 1], ['connectTransport', 'request', 2],
+] as const)
+test(`a new subscription is heard after an outage that loses the ${method} ${part}${faults > 1 ? ' twice' : ''}`, async ({page, context, browserName}) => {
+  if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
+  const viewer = await context.newPage(), room = 'subscribe-outage-' + crypto.randomUUID();
+  const signal = await losingSignal(viewer, {method, part, faults});
+  await joinRoom(page, room, 'publisher');
+  await expect(page.locator('#status')).toHaveText('joined');
+  await page.locator('#mic').click();
+  await expect.poll(() => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
+  await joinRoom(viewer, room, 'viewer');
   await expect(viewer.locator('#remote audio')).toHaveCount(1, {timeout: 15_000});
-  expect(faults).toBe(0);
-  await expect.poll(() => viewer.evaluate(async () => (await (window as any).finch.inboundStats()).some((row: any) => row.packetsReceived > 0))).toBe(true);
+  await expect.poll(() => hears(viewer)).toBe(true);
+  expect(signal).toEqual({faults: 0, grants: 1});
+});
+
+for (const [method, part] of [['connectTransport', 'request'], ['connectTransport', 'reply'], ['produce', 'request'], ['produce', 'reply']] as const)
+test(`a first microphone is heard after an outage that loses the ${method} ${part}`, async ({page, context, browserName}) => {
+  if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
+  const listener = await context.newPage(), room = 'publish-outage-' + crypto.randomUUID();
+  const signal = await losingSignal(page, {method, part});
+  await joinRoom(page, room, 'publisher');
+  await expect(page.locator('#status')).toHaveText('joined');
+  await joinRoom(listener, room, 'listener');
+  await expect(listener.locator('#status')).toHaveText('joined');
+  await page.locator('#mic').click();
+  await expect(listener.locator('#remote audio')).toHaveCount(1, {timeout: 15_000});
+  await expect.poll(() => hears(listener)).toBe(true);
+  expect(signal).toEqual({faults: 0, grants: 1});
+});
+
+test('a first microphone turned on during an outage fails at once and is released', async ({page, context, browserName}) => {
+  if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
+  let online = true, disconnect!: () => void;
+  await page.addInitScript(() => {
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    (window as any).captured = [];
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      const stream = await capture(constraints);
+      (window as any).captured.push(...stream.getTracks());
+      return stream;
+    };
+  });
+  await page.routeWebSocket('**/signal', socket => {
+    if (!online) { void socket.close({code: 1001, reason: 'Still offline'}); return; }
+    socket.connectToServer();
+    disconnect = () => { online = false; void socket.close({code: 1001, reason: 'Temporary disconnect'}); };
+  });
+  await joinRoom(page, 'offline-mic-' + crypto.randomUUID(), 'publisher');
+  await expect(page.locator('#status')).toHaveText('joined');
+  disconnect();
+  const result = await page.evaluate(async () => {
+    const began = performance.now();
+    const outcome = await (window as any).finch.publishMic().then(() => 'published', (error: any) => error.code);
+    return {outcome, quick: performance.now() - began < 3000, tracks: (window as any).captured.map((track: MediaStreamTrack) => track.readyState)};
+  });
+  expect(result).toEqual({outcome: 'not_connected', quick: true, tracks: ['ended']});
+  online = true;
+  await expect.poll(() => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length).catch(() => -1), {timeout: 15_000}).toBe(0);
+  await page.evaluate(() => (window as any).finch.publishMic());
+  expect(await page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
 });
