@@ -285,11 +285,17 @@ try:
     tmp_name = f".{parts[-1]}.tmp.{os.getpid()}"
     fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=cur)
     try:
-        while chunk := sys.stdin.buffer.read(65536):
-            os.write(fd, chunk)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        with os.fdopen(fd, "wb") as out:
+            while chunk := sys.stdin.buffer.read(65536):
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+    except BaseException:
+        try:
+            os.unlink(tmp_name, dir_fd=cur)
+        except OSError:
+            pass
+        raise
     os.replace(tmp_name, parts[-1], src_dir_fd=cur, dst_dir_fd=cur)
 finally:
     os.close(cur)
@@ -895,6 +901,67 @@ PY
     done
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
     if ! grep -q '^User=flock-turn$' "$previous/deploy/systemd/flock-turn.service" 2>/dev/null; then
+      systemctl stop flock-recording.service 2>/dev/null || true
+      if has control && [[ -d "$STATE/recordings" ]]; then
+        python3 -I - "$STATE" <<'PY'
+import os, re, stat, subprocess, sys
+state = sys.argv[1]
+listing = subprocess.run(
+    ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+     'import os,re,stat,sys\n'
+     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+     'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+     'for cap in sorted(os.listdir(rec)):\n'
+     ' if not re.fullmatch(r"[0-9a-f]{16,64}",cap): continue\n'
+     ' if not stat.S_ISDIR(os.lstat(cap,dir_fd=rec).st_mode): continue\n'
+     ' cfd=os.open(cap,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+     ' for fn in sorted(os.listdir(cfd)):\n'
+     '  if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}",fn): continue\n'
+     '  if stat.S_ISREG(os.lstat(fn,dir_fd=cfd).st_mode): print(cap+"/"+fn)\n'
+     ' os.close(cfd)\n',
+     state],
+    capture_output=True, text=True, check=False,
+)
+for rel in (listing.stdout or '').splitlines():
+    cap, fn = rel.split('/', 1)
+    reader = subprocess.Popen(
+        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+         'import os,stat,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'f=os.open(sys.argv[3],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)\n'
+         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
+         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
+         state, cap, fn],
+        stdout=subprocess.PIPE,
+    )
+    writer = subprocess.Popen(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'try: os.mkdir("recordings",0o700,dir_fd=d)\n'
+         'except FileExistsError: pass\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+         'try: os.mkdir(sys.argv[2],0o700,dir_fd=rec)\n'
+         'except FileExistsError: pass\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'tmp=f".{sys.argv[3]}.rb.{os.getpid()}"\n'
+         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=c)\n'
+         'with os.fdopen(fd,"wb") as out:\n'
+         ' while b:=sys.stdin.buffer.read(65536): out.write(b)\n'
+         ' out.flush(); os.fsync(out.fileno())\n'
+         'os.replace(tmp,sys.argv[3],src_dir_fd=c,dst_dir_fd=c)\n',
+         state, cap, fn],
+        stdin=reader.stdout,
+    )
+    assert reader.stdout is not None
+    reader.stdout.close()
+    if writer.wait() != 0 or reader.wait() != 0:
+        sys.exit(f'flockctl: failed restoring recording {cap}/{fn}')
+PY
+      fi
       chown root:flock "$STATE"
       [[ ! -d "$STATE/turn" ]] || chown -hR flock:flock "$STATE/turn"
       [[ ! -d "$ETC/tls" ]] || chown -hR root:flock "$ETC/tls"

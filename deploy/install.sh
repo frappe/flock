@@ -286,6 +286,9 @@ configure_workers() {
   worker_units | xargs systemctl enable --quiet
 }
 sync_service_secrets() {
+  chown root:flock-services "$STATE"
+  chmod 750 "$STATE"
+  [[ ! -d "$ETC/tls" ]] || chown -hR root:flock-tls "$ETC/tls"
   if [[ "$role" == media ]]; then
     share_secret "$ETC/node-secret" flock-media
     share_secret "$ETC/turn-secret" flock-turn
@@ -348,11 +351,14 @@ for rel in (listing.stdout or '').splitlines():
          'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
          'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
          'f=os.open(sys.argv[3],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)\n'
-         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
+         'st=os.fstat(f)\n'
+         'assert stat.S_ISREG(st.st_mode)\n'
+         'print(st.st_size,file=sys.stderr,flush=True)\n'
          'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
          state, cap, fn],
-        stdout=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
+    tmp_name = f'.{fn}.migrate.{os.getpid()}'
     writer = subprocess.Popen(
         ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
          'import os,sys\n'
@@ -363,24 +369,51 @@ for rel in (listing.stdout or '').splitlines():
          'except FileExistsError: pass\n'
          'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
          'os.fchmod(c,0o2770)\n'
-         'tmp=f".{sys.argv[3]}.migrate.{os.getpid()}"\n'
-         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o660,dir_fd=c)\n'
+         'fd=os.open(sys.argv[3],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o660,dir_fd=c)\n'
+         'written=0\n'
          'try:\n'
-         ' while b:=sys.stdin.buffer.read(65536): os.write(fd,b)\n'
-         ' os.fchmod(fd,0o660)\n'
-         ' os.fsync(fd)\n'
-         'finally:\n'
-         ' os.close(fd)\n'
-         'os.replace(tmp,sys.argv[3],src_dir_fd=c,dst_dir_fd=c)\n',
-         state, cap, fn],
-        stdin=reader.stdout,
+         ' with os.fdopen(fd,"wb") as out:\n'
+         '  while b:=sys.stdin.buffer.read(65536):\n'
+         '   out.write(b)\n'
+         '   written+=len(b)\n'
+         '  out.flush()\n'
+         '  os.fchmod(out.fileno(),0o660)\n'
+         '  os.fsync(out.fileno())\n'
+         ' print(written,file=sys.stderr,flush=True)\n'
+         'except BaseException:\n'
+         ' try: os.unlink(sys.argv[3],dir_fd=c)\n'
+         ' except OSError: pass\n'
+         ' raise\n',
+         state, cap, tmp_name],
+        stdin=reader.stdout, stderr=subprocess.PIPE,
     )
     assert reader.stdout is not None
     reader.stdout.close()
-    w_rc = writer.wait()
-    r_rc = reader.wait()
-    if r_rc != 0 or w_rc != 0:
+    _, w_err = writer.communicate()
+    _, r_err = reader.communicate()
+    if reader.returncode != 0 or writer.returncode != 0 or r_err.strip() != w_err.strip():
+        subprocess.run(
+            ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+             'import os,sys\n'
+             'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+             'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+             'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+             'try: os.unlink(sys.argv[3],dir_fd=c)\n'
+             'except OSError: pass\n',
+             state, cap, tmp_name],
+            check=False,
+        )
         sys.exit(f'flock install: failed migrating recording {cap}/{fn}')
+    subprocess.run(
+        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
+         'import os,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'os.replace(sys.argv[3],sys.argv[4],src_dir_fd=c,dst_dir_fd=c)\n',
+         state, cap, tmp_name, fn],
+        check=True,
+    )
     subprocess.run(
         ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
          'import os,sys\n'
