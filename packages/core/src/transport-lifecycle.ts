@@ -35,6 +35,7 @@ type RepairBudgetState = {
   consecutive: number;
 };
 
+type ProducePayload = {transportId: string; kind: types.MediaKind; rtpParameters: types.RtpParameters; source: unknown; paused?: true; replaces?: string};
 export class TransportLifecycle {
   ice: Ice = {iceServers: []};
   private device?: Device;
@@ -268,7 +269,9 @@ export class TransportLifecycle {
       const retryBaseMs = this.adapters.produceRetryBaseMs ?? 250;
       transport.on('produce', ({kind, rtpParameters, appData}, ok, fail) => {
         if (!isCurrent(generation)) return fail(new Error('Obsolete transport'));
-        const payload = appData.paused === true ? {transportId: id, kind, rtpParameters, source: appData.source, paused: true} : {transportId: id, kind, rtpParameters, source: appData.source};
+        const payload: ProducePayload = {transportId: id, kind, rtpParameters, source: appData.source};
+        if (appData.paused === true) payload.paused = true;
+        if (typeof appData.replaces === 'string') payload.replaces = appData.replaces;
         void (async () => {
           const deadline = this.now() + retryDeadlineMs;
           for (let attempt = 0; ; attempt++) {

@@ -51,6 +51,7 @@ exec tsx --test --test-reporter=tap \
   tests/room-data.test.ts \
   tests/roster-gap-pagination.test.ts \
   tests/roster-resync-storm.test.ts \
+  tests/screen-replacement.test.ts \
   tests/sdk-media-controls.test.ts \
   tests/sdk-resilience.test.ts \
   tests/selection-levels.test.ts \
@@ -64,6 +65,7 @@ exec tsx --test --test-reporter=tap \
   tests/stack-health.test.ts \
   tests/stack-reporter.test.ts \
   tests/stall-trace.test.ts \
+  tests/thumbnail-layers.test.ts \
   tests/transcription-capture.test.ts \
   tests/transport-lifecycle.test.ts \
   tests/turn.test.ts \

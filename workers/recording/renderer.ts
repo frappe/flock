@@ -199,7 +199,7 @@ function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame)
   drawTile(member,video,left,top,width,height,highlight);
  };
  if(shares.length){
-  const share=shares[0];
+  const share=shares.find(p=>p.connection===shares[0].connection&&(videos.get(p.id)?.readyState??0)>=2)??shares[0];
   const owner=members.find(m=>m.connection===share.connection);
   tile(0,{connection:share.connection,name:(owner?.name??'Participant')+' · Screen share'},videos.get(share.id),12,12,978,696,false);
  }else if(state.contentShare&&all)drawContentShare(state.contentShare);

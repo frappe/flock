@@ -89,7 +89,7 @@ No capture happens until you call one of these methods.
 | Callback | Arguments | Notes |
 | --- | --- | --- |
 | `onTrack` | `(track, producerId, connection?)` | A remote track is ready to play. Attach it to an `<audio>`/`<video>` element |
-| `onTrackClosed` | `(producerId)` | Remove the element |
+| `onTrackClosed` | `(producerId)` | Remove the element. When a screen share changes codec, `onTrack` comes first with the new `producerId`; attach that track to the same element to avoid a blank |
 | `onPublications` | `(RemotePublication[])` | Everything announced in the room: `{id, kind, source?, connection?}` |
 | `onParticipants` | `(Participant[])` | `{connection, subject, name?, role?, local?}` |
 | `onParticipantDelta` | `({cursor, participant?, removed?, reset?})` | Incremental roster changes for large rooms |

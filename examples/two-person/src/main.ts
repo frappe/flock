@@ -80,7 +80,19 @@ call.onStateChange = (state) => {
     $video("local").srcObject = null;
   }
 };
-call.onTrack = (track, id) => {
+call.onTrack = (track, id, connection) => {
+  const publications = call.getPublications();
+  const replaced = publications.find((p) => p.id === id)?.source === "screen"
+    ? publications.find((p) => p.source === "screen" && p.connection === connection && p.id !== id && detachments.has(p.id))
+    : undefined;
+  const kept = replaced && document.getElementById(replaced.id);
+  if (kept instanceof HTMLVideoElement) {
+    detachments.get(replaced!.id)?.();
+    detachments.delete(replaced!.id);
+    kept.id = id;
+    detachments.set(id, attachTrack(kept, track, () => status("Click the page to enable remote audio")));
+    return;
+  }
   detachments.get(id)?.();
   detachments.delete(id);
   const el = document.createElement(track.kind === "video" ? "video" : "audio");
