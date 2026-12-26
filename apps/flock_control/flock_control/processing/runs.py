@@ -275,11 +275,12 @@ def cancel(body):
 
 
 def _authorize(row, body, now, *, detached=False):
+    credential = _value(body, 'credential', r'[a-f0-9]{64}')
     if (not row or row.state != 'running' or row.attempt != body.get('attempt')
             or (not detached and row.owner_until <= now)):
         raise ControlError('processing_fenced')
     attempt = _attempt(row)
-    if attempt.lease_until <= now or not _verify_credential(attempt, body):
+    if attempt.lease_until <= now or not hmac.compare_digest(attempt.credential_hash, _hash(credential)):
         raise ControlError('processing_fenced')
     if not detached:
         state = frappe.db.get_value('Session', row.session, ['status', 'e2ee_required'], as_dict=True)

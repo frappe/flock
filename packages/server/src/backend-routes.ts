@@ -131,6 +131,12 @@ function controlHealth(store: Store) {
   };
 }
 
+const DYNAMIC_ROUTES: readonly [RegExp, string, number, 'backend_authorization' | 'provisioner_authorization', boolean][] = [
+  [/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|limits|ping)$/, 'provisioning-', 4096, 'provisioner_authorization', true],
+  [/^\/v1\/recording\/(artifact|ack|delete|delivery-status|content-share)$/, 'recording-', 8192, 'backend_authorization', false],
+  [/^\/v1\/transcription\/(artifact|ack)$/, 'transcription-', 2048, 'backend_authorization', false],
+];
+
 export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
   const controlAnswers = controlHealth(store);
   async function post(req: IncomingMessage, res: ServerResponse, path: string) {
@@ -142,17 +148,13 @@ export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
       res.end(JSON.stringify(result));
       return true;
     }
-    const dynamicRoutes: readonly [RegExp, string, number, 'backend_authorization' | 'provisioner_authorization'][] = [
-      [/^\/v1\/provisioning\/(bootstrap|rotate|describe|revoke|suspend|resume|archive|limits|ping)$/, 'provisioning-', 4096, 'provisioner_authorization'],
-      [/^\/v1\/recording\/(artifact|ack|delete|delivery-status|content-share)$/, 'recording-', 8192, 'backend_authorization'],
-      [/^\/v1\/transcription\/(artifact|ack)$/, 'transcription-', 2048, 'backend_authorization'],
-    ];
-    for (const [pattern, prefix, limit, authKey] of dynamicRoutes) {
+    for (const [pattern, prefix, limit, authKey, earlyNoStore] of DYNAMIC_ROUTES) {
       const match = path.match(pattern);
       if (!match) continue;
-      res.setHeader('Cache-Control', 'no-store');
+      if (earlyNoStore) res.setHeader('Cache-Control', 'no-store');
       const request = await readJson(req, limit);
       const result = await store.call<Artifact>(prefix + match[1], { [authKey]: req.headers.authorization, request });
+      if (!earlyNoStore) res.setHeader('Cache-Control', 'no-store');
       if (prefix === 'recording-' && match[1] === 'artifact') await sendRecording(res, request.capture, result);
       else res.end(JSON.stringify(result));
       return true;

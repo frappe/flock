@@ -219,7 +219,8 @@ def reconcile_candidates(b):
     now = datetime.now(UTC).replace(tzinfo=None)
     selected = b.get('sessions')
     if selected is not None and (not isinstance(selected,list) or len(selected)>1024): raise ControlError('invalid_request')
-    if b.get('webhooks') or selected is None:
+    unique_scopes = list(dict.fromkeys((name(r.get('project')), name(r.get('session'))) for r in selected)) if selected is not None else None
+    if b.get('webhooks') or unique_scopes is None:
         Intent = frappe.qb.DocType('Connection Intent')
         cond = (Intent.status.isin(['intended', 'active'])) & (Intent.expires_at <= now)
         if b.get('webhooks'):
@@ -236,7 +237,6 @@ def reconcile_candidates(b):
             .run(as_dict=True)
         )
     else:
-        unique_scopes = list(dict.fromkeys((name(r.get('project')), name(r.get('session'))) for r in selected))
         rows = frappe.db.sql(*_scoped_reconcile_sql(now, unique_scopes, RECONCILE_BATCH_LIMIT), as_dict=True) if unique_scopes else []
     candidates = []
     for item in rows[:RECONCILE_BATCH_LIMIT]:

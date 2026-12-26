@@ -22,11 +22,14 @@ class CodedError extends Error {
     message: string,
   ) {
     super(message);
-    this.name = new.target.name;
   }
 }
-export class AuthorizationError extends CodedError {}
-export class FinchError extends CodedError {}
+export class AuthorizationError extends CodedError {
+  override readonly name = "AuthorizationError";
+}
+export class FinchError extends CodedError {
+  override readonly name = "FinchError";
+}
 export type ActiveSpeaker = { readonly connection: string; readonly producerId: string };
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
@@ -70,7 +73,8 @@ function errorName(error: unknown): string | undefined {
     ? error.name
     : undefined;
 }
-const EMPTY_DAILY: DailyState = Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null});
+const EMPTY_LIST: readonly never[] = Object.freeze([]);
+const EMPTY_DAILY: DailyState = Object.freeze({messages:EMPTY_LIST,hands:EMPTY_LIST,reactions:EMPTY_LIST,polls:EMPTY_LIST,pinned:null});
 const REPORT_STAT_TYPES = ['inbound-rtp','outbound-rtp','remote-inbound-rtp'];
 const REPORT_STAT_FIELDS = ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'] as const;
 function extractReportStats(rows: StatsRow[]) {

@@ -220,7 +220,7 @@ def _locked_site_project(site_uuid, environment, lock_timeout):
     with _serialized(identity, lock_timeout):
         project = frappe.db.get_value('Site Project', identity, 'project')
         if not project:
-            raise ControlError('not_found')
+            raise ControlError('mapping_not_found')
         lock(project)
         yield project
 

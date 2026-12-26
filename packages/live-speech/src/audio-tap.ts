@@ -15,6 +15,7 @@ export type PcmFrame={pcm:Buffer;sample:number;rate:24000};
 type Sink={write:(frame:PcmFrame)=>Promise<void>|void;failed:()=>void;queue:PcmFrame[];bytes:number;busy:boolean;active:boolean};
 export class AudioTap {
  private static active=0;
+ readonly startedAt=performance.timeOrigin+performance.now();
  private socket?:ReturnType<typeof createSocket>;
  private port?:number;
  private decoder?:ChildProcess;

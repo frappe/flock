@@ -457,8 +457,8 @@ export function selectCandidatePair(stats: RTCStatsReport | readonly StatsRow[])
   const get = (id?: string): StatsRow | undefined =>
     id ? ('get' in stats ? stats.get(id) : rows.find(r => r.id === id)) : undefined;
   const transport = rows.find(r => r.type === 'transport' && r.selectedCandidatePairId);
-  const pair = transport ? get(transport.selectedCandidatePairId)
-    : rows.find(r => r.type === 'candidate-pair' && r.selected === true)
+  const pair = (transport ? get(transport.selectedCandidatePairId) : undefined)
+    ?? rows.find(r => r.type === 'candidate-pair' && r.selected === true)
     ?? rows.find(r => r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded');
   return { pair, local: get(pair?.localCandidateId), remote: get(pair?.remoteCandidateId) };
 }

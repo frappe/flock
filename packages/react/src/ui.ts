@@ -1,7 +1,6 @@
 import { createContext, createElement as h, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  defaultStrings,
-  labels,
+  defaultStrings as baseDefaultStrings,
   resolveParticipantTile,
   type Strings,
 } from "@frappe/finch/ui-helpers";
@@ -17,7 +16,9 @@ import {
   type Source,
 } from "./index.js";
 
-export { defaultStrings, type Strings };
+export const defaultStrings: Strings = { ...baseDefaultStrings };
+export type { Strings };
+const labels = (strings?: Partial<Strings>) => ({ ...defaultStrings, ...strings });
 export type { AdaptiveDeliveryOptions } from "./index.js";
 const AdaptiveContext = createContext<AdaptiveDeliveryController | null | undefined>(undefined);
 

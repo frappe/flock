@@ -1,7 +1,6 @@
 import { computed, defineComponent, h, inject, provide, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type PropType } from "vue";
 import {
-  defaultStrings,
-  labels,
+  defaultStrings as baseDefaultStrings,
   resolveParticipantTile,
   type Strings,
 } from "@frappe/finch/ui-helpers";
@@ -17,7 +16,9 @@ import {
   type Source,
 } from "./index.js";
 
-export { defaultStrings, type Strings };
+export const defaultStrings: Strings = { ...baseDefaultStrings };
+export type { Strings };
+const labels = (strings?: Partial<Strings>) => ({ ...defaultStrings, ...strings });
 export type { AdaptiveDeliveryOptions } from "./index.js";
 const adaptiveKey: InjectionKey<ComputedRef<AdaptiveDeliveryController | null | undefined>> = Symbol("flock-adaptive");
 

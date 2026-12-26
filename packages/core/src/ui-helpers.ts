@@ -37,8 +37,6 @@ export const defaultStrings: Strings = {
     })[code] ?? message,
 };
 
-export const labels = (strings?: Partial<Strings>) => ({ ...defaultStrings, ...strings });
-
 export function resolveParticipantTile(
   snapshot: MeetingSnapshot,
   participant: Participant,

@@ -76,8 +76,9 @@ export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealt
   | "visibleCameraLimit"
   | "sharedStage"
 > & { preloadMedia?: Call["preloadMedia"] };
-const EMPTY_DAILY: DailyState = Object.freeze({messages: [], hands: [], reactions: [], polls: [], pinned: null});
-const CLOSED_BASE_PATCH = {
+const EMPTY_LIST: readonly never[] = Object.freeze([]);
+const EMPTY_DAILY: DailyState = Object.freeze({messages: EMPTY_LIST, hands: EMPTY_LIST, reactions: EMPTY_LIST, polls: EMPTY_LIST, pinned: null});
+const closedBasePatch = () => ({
   daily: EMPTY_DAILY,
   unreadChat: 0,
   activeSpeakers: EMPTY_ACTIVE_SPEAKERS,
@@ -88,7 +89,7 @@ const CLOSED_BASE_PATCH = {
   mutedSources: {},
   remoteTracks: [],
   sharedStage: undefined,
-};
+});
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
@@ -182,7 +183,7 @@ export class MeetingSession {
       else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
-          ...CLOSED_BASE_PATCH,
+          ...closedBasePatch(),
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
           sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
@@ -386,7 +387,7 @@ export class MeetingSession {
     this.delivery.onLeave();
     this.bindDeviceChange(false);
     this.activation++;
-    this.update({...CLOSED_BASE_PATCH, recovery: undefined, mediaHealth: []});
+    this.update({...closedBasePatch(), recovery: undefined, mediaHealth: []});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());

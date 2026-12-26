@@ -3,9 +3,9 @@
 Vendored from https://github.com/dmmulroy/anti-slop at
 `13909c9e07590f5a85d93c62712259fe14a883f7` (MIT).
 
-The generic plugin source is copied unchanged. Upstream test files and the
-Effect plugin are omitted; Suite does not depend on Effect. Keep LICENSE and
-vendor/eslint-stylistic/{LICENSE,UPSTREAM.md} with the source on updates.
+The selected generic rules are vendored from upstream; disabled rules, upstream
+test files, `vendor/eslint-stylistic/`, and the Effect plugin are omitted. Keep
+`LICENSE` with the source on updates.
 
 Suite owns rule selection in the root `.oxlintrc.json`. Run
 `pnpm lint:anti-slop` to inspect all diagnostics. Every selected anti-slop rule

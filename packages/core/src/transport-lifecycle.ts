@@ -163,6 +163,10 @@ export class TransportLifecycle {
     if (!old && !this.allocatedSlots.has(slot)) return;
     const state = this.budgetFor(slot);
     const now = this.now();
+    if (state.blocked) {
+      if (now - state.lastAt < this.cooldownMs(state)) return;
+      state.blocked = false;
+    }
     if (!this.canConsumeBudget(state, now)) return;
     const prevLastAt = state.lastAt;
     const prevConsecutive = state.consecutive;
