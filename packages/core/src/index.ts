@@ -25,10 +25,10 @@ class CodedError extends Error {
   }
 }
 export class AuthorizationError extends CodedError {
-  override readonly name = "AuthorizationError";
+  override name: string = "AuthorizationError";
 }
 export class FinchError extends CodedError {
-  override readonly name = "FinchError";
+  override name: string = "FinchError";
 }
 export type ActiveSpeaker = { readonly connection: string; readonly producerId: string };
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
@@ -1991,10 +1991,13 @@ export class Call {
       if (!transport) continue;
       if (transport === audio && hasReceivePair) continue;
       const stats = await transport.getStats();
-      const {local, remote} = selectCandidatePair(stats);
-      if (local && remote) {
-        result.push({direction:transport.direction,local,remote});
-        if (transport.direction === 'recv') hasReceivePair = true;
+      const {pair} = selectCandidatePair(stats);
+      if (pair?.localCandidateId && pair.remoteCandidateId) {
+        const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+        if (local && remote) {
+          result.push({direction:transport.direction,local,remote});
+          if (transport.direction === 'recv') hasReceivePair = true;
+        }
       }
     }
     return result;
@@ -2650,7 +2653,7 @@ export class Call {
       return {...row,delta};
     });
     const paths=await Promise.all(this.transports.all().filter((t):t is types.Transport=>!!t).map(async t=>{
-      const {local, remote}=selectCandidatePair(await this.health.readStats(t));
+      const {local, remote}=selectCandidatePair(await this.health.readStats(t), true);
       return {id:t.id,direction:t.direction,state:t.connectionState,localClass:local?.candidateType??null,remoteClass:remote?.candidateType??null,protocol:local?.protocol??null};
     }));
     let diagnosticEvidence=this.health.lastEvidence;

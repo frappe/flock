@@ -186,7 +186,7 @@ export class MeetingSession {
           ...closedBasePatch(),
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
-          sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
+          visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
         });
         return;
       }

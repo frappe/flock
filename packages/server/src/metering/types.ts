@@ -47,7 +47,8 @@ export async function runFlushBatch(
 ) {
   let keep = false;
   while ((keep = keepGoing())) {
-    const next = await nextBatch();
+    const pending = nextBatch();
+    const next = pending instanceof Promise ? await pending : pending;
     if (!next) break;
     const { ids, checkpoints } = next;
     const started = performance.now();
@@ -56,7 +57,8 @@ export async function runFlushBatch(
     if (!Array.isArray(result.results) || result.results.length > ids.length || result.results.some(r => r.accepted !== true)) {
       throw Error('usage_not_accepted');
     }
-    await ackBatch(ids, result.results.length, requestMs, result.error?.code);
+    const ack = ackBatch(ids, result.results.length, requestMs, result.error?.code);
+    if (ack instanceof Promise) await ack;
     if (result.error) throw Error(result.error.code);
     if (result.results.length !== ids.length) throw Error('usage_not_accepted');
   }
@@ -68,9 +70,11 @@ export async function runRetire(
   commit: (candidates: RetirementCursor[], retired: RetirementCursor[]) => void | Promise<void>,
   confirm: (sources: RetirementCursor[]) => Promise<{ retired: RetirementCursor[] }>,
 ) {
-  const candidates = await getCandidates();
+  const pending = getCandidates();
+  const candidates = pending instanceof Promise ? await pending : pending;
   if (!candidates.length) return;
   const result = await confirm(candidates);
   if (!Array.isArray(result.retired)) throw Error('invalid_retirement_receipt');
-  await commit(candidates, result.retired);
+  const committed = commit(candidates, result.retired);
+  if (committed instanceof Promise) await committed;
 }

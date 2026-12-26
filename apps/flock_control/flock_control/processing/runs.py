@@ -213,8 +213,9 @@ def _claim_attempt(row, now):
                 url=json.loads(row.configuration)['gateway_url'])
 
 
-def _verify_credential(attempt, body):
-    credential = _value(body, 'credential', r'[a-f0-9]{64}')
+def _verify_credential(attempt, body, credential=None):
+    if credential is None:
+        credential = _value(body, 'credential', r'[a-f0-9]{64}')
     return hmac.compare_digest(attempt.credential_hash, _hash(credential))
 
 
