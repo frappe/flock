@@ -233,8 +233,9 @@ export class VideoAllocation {
 
   private scoreChanged(consumer: Consumer, observation: Observation) {
     const previous = observation.scores;
-    if (!previous) return;
     const scores = consumer.score.producerScores;
+    if (!scores.some(score => score > 0)) observation.cold = true;
+    if (!previous) return;
     observation.scores = scores;
     if (!this.eligible(consumer, observation) || observation.fallback?.suspendedLayer !== undefined ||
       !scores.some(score => score > 0)) {
