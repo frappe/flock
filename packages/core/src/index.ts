@@ -1388,6 +1388,7 @@ export class Call {
         if (epoch !== this.recoveryEpoch || !remaining()) break;
         let socket: WebSocket | undefined;
         this.replayingSignal = false;
+        this.suspendPendingForResume(new FinchError("connection_closed", "Signaling interrupted"));
         try {
           socket = this.socket = new WebSocket(this.signalingUrl!);
           this.bindSignalMessages(socket);
@@ -1396,6 +1397,7 @@ export class Call {
           await this.sendSignalRequest("resumeSignal", {key, cursor: this.signalCursor}, Math.min(5_000, remaining()));
           if (epoch !== this.recoveryEpoch) return;
           const onReplayClose = () => {
+            if (this.socket !== socket) return;
             this.replayingSignal = false;
             this.suspendPendingForResume(new FinchError("connection_closed", "Signaling interrupted during replay"));
           };
@@ -1403,9 +1405,9 @@ export class Call {
           const protectedProducers = new Set<string>();
           const protectedConsumers = new Set<string>();
           const protectedTransports = new Set<string>();
+          this.replayingSignal = true;
           const replayed = this.deferredIdempotent.splice(0);
           if (replayed.length) {
-            this.replayingSignal = true;
             if (!this.receiveCapsSent && replayed.some(item => item.method === "consume")) {
               void this.sendSignalRequest("setReceiveCapabilities", {rtpCapabilities: this.receiveCapabilities()}, Math.min(5_000, remaining())).catch(() => {});
             }
@@ -1553,10 +1555,17 @@ export class Call {
     });
   }
   private request<T = unknown>(method: string, data: unknown = {},timeoutMs?:number): Promise<T> {
-    if (this.resumingSignal && !(this.replayingSignal && (method === 'connectTransport' || method === 'resume'))){
+    const subscribing = method === 'consume' || method === 'connectTransport' || method === 'resume';
+    if (this.resumingSignal && !(this.replayingSignal && subscribing)){
+      if (subscribing && this.resumeKey && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return new Promise<T>((resolve, reject) => {
+          // SAFETY: Server JSON-RPC response payload for this request id matches the caller's expected method reply shape.
+          this.deferredIdempotent.push({method, data, timeoutMs: timeoutMs ?? this.options.requestTimeoutMs ?? 10000, opId: crypto.randomUUID(), resolve: value => resolve(value as T), reject});
+        });
+      }
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
-    const idempotent = this.resumeKey && (method === 'produce' || method === 'createTransport' || method === 'consume' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
+    const idempotent = this.resumeKey && (subscribing || method === 'produce' || method === 'createTransport' || method === 'closeProducer' || method === 'closeTransport' || method === 'closeConsumer');
     const opId = idempotent && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined;
     return this.sendSignalRequest<T>(method, data, timeoutMs??this.options.requestTimeoutMs??10000, opId);
   }
@@ -2829,7 +2838,7 @@ export class Call {
       clearTimeout(pending.timer);
       if (pending.requeue) {
         pending.requeue();
-      } else if (pending.opId && (pending.method === 'produce' || pending.method === 'createTransport' || pending.method === 'consume')) {
+      } else if (pending.opId && (pending.method === 'produce' || pending.method === 'createTransport' || pending.method === 'consume' || pending.method === 'connectTransport' || pending.method === 'resume')) {
         this.deferredIdempotent.push({
           method: pending.method,
           data: pending.data,
