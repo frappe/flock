@@ -117,7 +117,7 @@ case "$role" in
     is_node_url "${TURN_HEALTH_URL:-}" /turn-health ||
       die 'TURN_HEALTH_URL must be https, or http with a private address and a port, for example http://[fd00::2]:3480/turn-health'
     grep -Eqxs 'flnd_[a-f0-9]{64}' "$ETC/node-secret" || die "put the secret from 'flockctl node secret <name>' on the Control host in $ETC/node-secret"
-    grep -qs '[^[:space:]]' "$ETC/turn-secret" || die "copy the Tern Node's $STATE/data/turn-secret to $ETC/turn-secret"
+    grep -qs '[^[:space:]]' "$ETC/turn-secret" || die "copy the Tern Node's $ETC/turn-secret to $ETC/turn-secret"
     [[ -z "${FLOCK_DOMAIN:-}" ]] || certificate_domains=("$FLOCK_DOMAIN")
     FLOCK_RECORDING=0
     ;;
@@ -196,11 +196,11 @@ EOF
   elif [[ "$role" == media ]]; then
     override flock-gateway <<EOF
 [Service]
-SupplementaryGroups=flock-recording flock-turn flock-media
+SupplementaryGroups=flock-services flock-recording flock-turn flock-media
 EOF
     override flock-captions@ <<EOF
 [Service]
-SupplementaryGroups=flock-media
+SupplementaryGroups=flock-services flock-media
 EOF
   fi
   systemctl daemon-reload
@@ -268,8 +268,9 @@ configure_workers() {
     grp=flock-speech
     [[ "$pool" != recording ]] || grp=flock-recording
     if [[ ! -s "$keys/$pool" ]]; then
-      if [[ -f "$STATE/data/processing-workers/$pool" && ! -L "$STATE/data/processing-workers/$pool" ]]; then
+      if runuser -u flock -- test -f "$STATE/data/processing-workers/$pool" && ! runuser -u flock -- test -L "$STATE/data/processing-workers/$pool"; then
         (umask 077; runuser -u flock -- cat "$STATE/data/processing-workers/$pool" >"$keys/$pool.tmp")
+        runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool"
       else
         (umask 077; openssl rand -hex 32 >"$keys/$pool.tmp")
       fi
@@ -279,9 +280,87 @@ configure_workers() {
     else
       chown "root:$grp" "$keys/$pool"
       chmod 640 "$keys/$pool"
+      runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool" || true
     fi
   done
   worker_units | xargs systemctl enable --quiet
+}
+sync_service_secrets() {
+  if has tern; then
+    if [[ ! -s "$ETC/turn-secret" ]]; then
+      if runuser -u flock -- test -f "$STATE/data/turn-secret" && ! runuser -u flock -- test -L "$STATE/data/turn-secret"; then
+        (umask 077; runuser -u flock -- cat "$STATE/data/turn-secret" >"$ETC/turn-secret.tmp")
+      else
+        (umask 077; openssl rand -hex 32 >"$ETC/turn-secret.tmp")
+      fi
+      chown root:flock-turn "$ETC/turn-secret.tmp"
+      chmod 640 "$ETC/turn-secret.tmp"
+      mv -f "$ETC/turn-secret.tmp" "$ETC/turn-secret"
+    else
+      chown root:flock-turn "$ETC/turn-secret"
+      chmod 640 "$ETC/turn-secret"
+    fi
+    runuser -u flock -- rm -f "$STATE/data/turn-secret" || true
+    chown -hR flock-turn:flock-turn "$STATE/turn"
+    chmod 750 "$STATE/turn"
+  fi
+  if has control; then
+    if runuser -u flock -- test -f "$STATE/data/fleet-secret" && ! runuser -u flock -- test -L "$STATE/data/fleet-secret"; then
+      (umask 077; runuser -u flock -- cat "$STATE/data/fleet-secret" >"$ETC/fleet-secret.tmp")
+      chown root:flock-fleet "$ETC/fleet-secret.tmp"
+      chmod 640 "$ETC/fleet-secret.tmp"
+      mv -f "$ETC/fleet-secret.tmp" "$ETC/fleet-secret"
+    fi
+    if runuser -u flock -- test -d "$STATE/data/recordings" && ! runuser -u flock -- test -L "$STATE/data/recordings"; then
+      python3 -I - "$STATE" <<'PY'
+import os, pwd, re, stat, subprocess, sys
+rec_pw = pwd.getpwnam('flock-recording')
+dst_root = os.path.join(sys.argv[1], 'recordings')
+listing = subprocess.run(
+    ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+     'import os,re,stat,sys\n'
+     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+     'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+     'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+     'for cap in sorted(os.listdir(rec)):\n'
+     ' if not re.fullmatch(r"[0-9a-f]{16,64}",cap): continue\n'
+     ' if not stat.S_ISDIR(os.lstat(cap,dir_fd=rec).st_mode): continue\n'
+     ' cfd=os.open(cap,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+     ' for fn in sorted(os.listdir(cfd)):\n'
+     '  if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}",fn): continue\n'
+     '  if stat.S_ISREG(os.lstat(fn,dir_fd=cfd).st_mode): print(cap+"/"+fn)\n'
+     ' os.close(cfd)\n',
+     sys.argv[1]],
+    capture_output=True, text=True, check=False,
+)
+for rel in (listing.stdout or '').splitlines():
+    cap, fn = rel.split('/', 1)
+    cap_dir = os.path.join(dst_root, cap)
+    os.makedirs(cap_dir, mode=0o2770, exist_ok=True)
+    os.chown(cap_dir, rec_pw.pw_uid, rec_pw.pw_gid)
+    dst = os.path.join(cap_dir, fn)
+    if os.path.exists(dst):
+        continue
+    data = subprocess.run(
+        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
+         'import os,stat,sys\n'
+         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
+         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
+         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
+         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
+         'f=os.open(sys.argv[3],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)\n'
+         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
+         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
+         sys.argv[1], cap, fn],
+        capture_output=True, check=True,
+    ).stdout
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660)
+    with os.fdopen(fd, 'wb') as out:
+        out.write(data)
+    os.chown(dst, rec_pw.pw_uid, rec_pw.pw_gid)
+PY
+    fi
+  fi
 }
 current_log() { journalctl -u "$1" "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$1")"; }
 check_registration() {
@@ -301,15 +380,17 @@ check_workers() {
   done
 }
 restart_changed_database() {
-  if cmp -s "$ETC/mariadb.cnf" "$STATE/run/mariadb.cnf" && cmp -s /etc/systemd/system/flock-mariadb.service "$STATE/run/flock-mariadb.service"; then
+  if cmp -s "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied" && cmp -s /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"; then
     return 0
   fi
   log 'Restarting MariaDB with its new settings'
   systemctl restart flock-mariadb.service
-  install -m 644 /etc/systemd/system/flock-mariadb.service "$STATE/run/flock-mariadb.service"
+  install -m 644 "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied"
+  install -m 644 /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"
   wait_for_database
 }
 restart_app() {
+  sync_service_secrets
   configure_workers
   case "$role" in
     all)
@@ -378,32 +459,18 @@ DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-r
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 ! has control || [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
-for svc_user in flock flock-recording flock-speech flock-turn; do
+for svc_user in flock flock-gateway flock-recording flock-speech flock-turn; do
   id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
 done
-for svc_group in flock-tls flock-media; do
+for svc_group in flock-services flock-fleet flock-tls flock-media; do
   getent group "$svc_group" >/dev/null 2>&1 || groupadd --system "$svc_group"
 done
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
-install -d -o root -g root -m 755 "$STATE"
+install -d -o root -g flock-services -m 750 "$STATE"
 install -d -o root -g flock-tls -m 750 "$ETC/tls"
 install -d -o flock -g flock -m 700 "$STATE/data" "$STATE/run"
-install -d -o flock-turn -g flock-turn -m 750 "$STATE/turn"
-if has tern; then
-  if [[ ! -s "$STATE/turn/turn-secret" ]]; then
-    if [[ -f "$STATE/data/turn-secret" && ! -L "$STATE/data/turn-secret" ]]; then
-      (umask 077; runuser -u flock -- cat "$STATE/data/turn-secret" >"$STATE/turn/turn-secret.tmp")
-    else
-      (umask 077; openssl rand -hex 32 >"$STATE/turn/turn-secret.tmp")
-    fi
-    chown flock-turn:flock-turn "$STATE/turn/turn-secret.tmp"
-    chmod 640 "$STATE/turn/turn-secret.tmp"
-    mv -f "$STATE/turn/turn-secret.tmp" "$STATE/turn/turn-secret"
-  else
-    chown flock-turn:flock-turn "$STATE/turn/turn-secret"
-    chmod 640 "$STATE/turn/turn-secret"
-  fi
-fi
+install -d -o flock-gateway -g flock-gateway -m 700 "$STATE/gateway"
+[[ -d "$STATE/turn" ]] || install -d -o flock-turn -g flock-turn -m 750 "$STATE/turn"
 if has control; then
   install -d -o root -g flock -m 750 "$STATE/control"
   install -d -o flock -g flock -m 700 "$STATE/mariadb" "$STATE/mariadb-binlog" "$STATE/credentials" "$STATE/control/sites" "$STATE/control/logs"
@@ -417,7 +484,7 @@ if has control; then
 fi
 if [[ "$role" == media ]]; then
   share_secret "$ETC/node-secret" flock-media
-  share_secret "$ETC/turn-secret" flock
+  share_secret "$ETC/turn-secret" flock-turn
 fi
 
 fetch() {
@@ -727,6 +794,8 @@ setup_control_site() {
       --auth-root-authentication-method=normal >"$stage/db-init.log" 2>&1 || { tail -n 40 "$stage/db-init.log" >&2; exit 1; }
   fi
   systemctl enable --now flock-mariadb.service flock-redis.service >/dev/null
+  install -m 644 "$ETC/mariadb.cnf" "$ETC/.mariadb.cnf.applied"
+  install -m 644 /etc/systemd/system/flock-mariadb.service "$ETC/.mariadb.service.applied"
   wait_for_database
   if [[ ! -f "$ETC/mariadb-root-password" ]]; then
     (umask 077; openssl rand -hex 32 >"$ETC/mariadb-root-password.new")
@@ -791,7 +860,7 @@ systemctl enable flock.target >/dev/null
 ! has control || systemctl enable --now flock-backup.timer flock-binlog-archive.timer flock-retention.timer >/dev/null
 echo
 echo "Flock $version is running."
-[[ "$role" != tern ]] || { echo "Copy $STATE/turn/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }
+[[ "$role" != tern ]] || { echo "Copy $ETC/turn-secret to $ETC/turn-secret on each Media Node"; exit 0; }
 if [[ -n "${FLOCK_DOMAIN:-}" ]]; then echo "Gateway: https://$FLOCK_DOMAIN"; else echo "Gateway: http://127.0.0.1:${SERVER_PORT:-7880} (put a TLS proxy in front)"; fi
 case "$role" in
   control) echo 'Add a Media Node with: flockctl node secret <name>' ;;

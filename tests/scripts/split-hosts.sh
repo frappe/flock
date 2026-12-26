@@ -110,7 +110,7 @@ grep 'CONTROL_URL must be https' "$archive.port"
 setting media CONTROL_URL "http://[$control]:8020"
 if installer media; then echo 'The Media Node installed without its secrets' >&2; exit 1; fi
 if [[ "$control_from" == pilot ]]; then flock_on_pilot node secret media-1; else on control 'flockctl node secret media-1'; fi | jq -r .secret | on media 'umask 077; cat >/etc/flock/node-secret'
-on tern 'cat /var/lib/flock/data/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
+on tern 'cat /etc/flock/turn-secret' | on media 'umask 077; cat >/etc/flock/turn-secret'
 installer media
 
 for role in "${roles[@]}"; do

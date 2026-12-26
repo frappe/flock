@@ -44,10 +44,10 @@ EOF
 if [[ "${1:-}" == run ]]; then
   cd "$PREFIX/current"
   [[ "$ROLE" == control ]] || : "${PUBLIC_IP:?set PUBLIC_IP in /etc/flock/flock.env}"
-  python=$STATE/control/env/bin/python
+  python=$PREFIX/current/.control/env/bin/python
   has control || python=$PREFIX/vendor/python3
   [[ "$ROLE" != tern ]] || export TURN_TLS_PORT=${TURN_TLS_PORT:-443}
-  export FLOCK_DATA_DIR=$STATE/data FLOCK_PROFILE=public TURN_CONFIG_FILE=$STATE/turn/turnserver.conf
+  export FLOCK_DATA_DIR=${FLOCK_DATA_DIR:-$STATE/data} FLOCK_PROFILE=public TURN_CONFIG_FILE=$STATE/turn/turnserver.conf
   if [[ -s "$ETC/tls/cert.pem" ]]; then
     export TURN_CERT_FILE=$ETC/tls/cert.pem TURN_KEY_FILE=$ETC/tls/key.pem
   fi
@@ -65,7 +65,7 @@ if [[ "${1:-}" == run ]]; then
         turn_host=${FLOCK_TURN_DOMAIN:-}
         export FLOCK_GATEWAY_MODE=media FLOCK_MEDIA_NODES=1 FLOCK_NODE_SECRET_FILE=$ETC/node-secret TURN_SECRET_FILE=$ETC/turn-secret
       else
-        export TURN_SECRET_FILE=${TURN_SECRET_FILE:-$STATE/turn/turn-secret}
+        export TURN_SECRET_FILE=${TURN_SECRET_FILE:-$ETC/turn-secret}
       fi
       urls="turn:$turn_host:$turn_port?transport=udp,turn:$turn_host:$turn_port?transport=tcp"
       if [[ -n "${FLOCK_TURN_DOMAIN:-}" ]]; then
@@ -89,7 +89,7 @@ if [[ "${1:-}" == run ]]; then
       ;;
     transcription)
       export FLOCK_TRANSCRIPTION_KEY_FILE=$ETC/worker-keys/transcription STT_API_KEY_FILE=${STT_API_KEY_FILE:-$ETC/stt-key}
-      exec "$STATE/control/env/bin/python" workers/transcription/worker.py
+      exec "$python" workers/transcription/worker.py
       ;;
     recording)
       export FLOCK_RECORDINGS_DIR=$STATE/recordings FLOCK_RECORDING_KEY_FILE=$ETC/worker-keys/recording
@@ -98,7 +98,7 @@ if [[ "${1:-}" == run ]]; then
       exec node_modules/.bin/tsx workers/recording/worker.ts
       ;;
     turn-config)
-      export TURN_SECRET_FILE=${TURN_SECRET_FILE:-$STATE/turn/turn-secret} TURN_CLI_PASSWORD_FILE=${TURN_CLI_PASSWORD_FILE:-$STATE/turn/turn-cli-password}
+      export TURN_SECRET_FILE=${TURN_SECRET_FILE:-$ETC/turn-secret} TURN_CLI_PASSWORD_FILE=${TURN_CLI_PASSWORD_FILE:-$STATE/turn/turn-cli-password}
       exec node scripts/configure-turn.mjs
       ;;
     turn)
@@ -107,7 +107,7 @@ if [[ "${1:-}" == run ]]; then
       ;;
     turn-health)
       exec "$python" scripts/turn-health-server.py "${PRIVATE_IP:?set PRIVATE_IP in /etc/flock/flock.env}" "${TURN_HEALTH_PORT:-3480}" \
-        "${TURN_SECRET_FILE:-$STATE/turn/turn-secret}" "$TURN_HEALTH_FILE"
+        "${TURN_SECRET_FILE:-$ETC/turn-secret}" "$TURN_HEALTH_FILE"
       ;;
     *) echo 'Usage: flockctl run gateway|captions|transcription|recording|turn-config|turn|turn-health' >&2; exit 2 ;;
   esac
@@ -160,12 +160,22 @@ try:
     while chunk := os.read(ct_fd, 65536):
         mac.update(chunk)
     os.lseek(ct_fd, 0, os.SEEK_SET)
-    out_fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(out_fd, 'wb') as fout:
-        fout.write(b'FLOCKAE1')
-        fout.write(mac.digest())
-        while chunk := os.read(ct_fd, 65536):
-            fout.write(chunk)
+    out_fd = -1
+    out_ok = False
+    try:
+        out_fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(out_fd, 'wb') as fout:
+            out_fd = -1
+            fout.write(b'FLOCKAE1')
+            fout.write(mac.digest())
+            while chunk := os.read(ct_fd, 65536):
+                fout.write(chunk)
+        out_ok = True
+    finally:
+        if out_fd >= 0:
+            os.close(out_fd)
+        if not out_ok and os.path.exists(sys.argv[3]):
+            os.unlink(sys.argv[3])
 finally:
     if r_fd >= 0:
         os.close(r_fd)
@@ -256,12 +266,12 @@ PY
 }
 safe_write_flock_rel() {
   local src=$1 rel=$2
-  runuser -u flock -- python3 -I - "$STATE" "$rel" <"$src" <<'PY'
-import os, stat, sys
+  runuser -u flock -- python3 -I -c '
+import os, sys
 root_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-parts = [p for p in sys.argv[2].split('/') if p]
-if not parts or any(p in ('.', '..') for p in parts):
-    sys.exit('flockctl: invalid relative path')
+parts = [p for p in sys.argv[2].split("/") if p]
+if not parts or any(p in (".", "..") for p in parts):
+    sys.exit("flockctl: invalid relative path")
 cur = root_fd
 try:
     for part in parts[:-1]:
@@ -272,7 +282,7 @@ try:
         nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
         os.close(cur)
         cur = nxt
-    tmp_name = f'.{parts[-1]}.tmp.{os.getpid()}'
+    tmp_name = f".{parts[-1]}.tmp.{os.getpid()}"
     fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=cur)
     try:
         while chunk := sys.stdin.buffer.read(65536):
@@ -283,7 +293,7 @@ try:
     os.replace(tmp_name, parts[-1], src_dir_fd=cur, dst_dir_fd=cur)
 finally:
     os.close(cur)
-PY
+' "$STATE" "$rel" <"$src"
 }
 upload_backup_artifact() {
   [[ -z "${FLOCK_BACKUP_UPLOAD_CMD:-}" ]] || sh -c "$FLOCK_BACKUP_UPLOAD_CMD" _ "$1" "$2"
@@ -568,8 +578,9 @@ manifest = {
 open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(manifest, indent=2) + '\n')
 PY
     out=$BACKUP_DIR/flock-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.enc
-    (umask 077; tar -C "$stage" -czf "$stage/archive.tar.gz" control-sites data credentials-identity db.sql manifest.json && encrypt_file "$stage/archive.tar.gz" "$out.tmp" backup)
-    mv -f "$out.tmp" "$out"
+    out_tmp=$out.$$.tmp
+    (umask 077; tar -C "$stage" -czf "$stage/archive.tar.gz" control-sites data credentials-identity db.sql manifest.json && encrypt_file "$stage/archive.tar.gz" "$out_tmp" backup)
+    mv -f "$out_tmp" "$out"
     upload_backup_artifact "$out" "$(basename "$out")"
     find "$BACKUP_DIR" -maxdepth 1 -name 'flock-backup-*.tar.gz.enc' -mtime +"$BACKUP_RETENTION_DAYS" -delete
     echo "$out"
@@ -617,10 +628,11 @@ PY
       [[ -n "$name" ]] || continue
       out=$BACKUP_DIR/binlogs/$name.gz.enc
       [[ ! -f "$out" ]] || continue
+      out_tmp=$out.$$.tmp
       safe_copy_flock_rel "mariadb-binlog/$name" "$stage/$name"
-      (umask 077; gzip -c "$stage/$name" >"$stage/$name.gz" && encrypt_file "$stage/$name.gz" "$out.tmp" "binlog:$name")
+      (umask 077; gzip -c "$stage/$name" >"$stage/$name.gz" && encrypt_file "$stage/$name.gz" "$out_tmp" "binlog:$name")
       rm -f -- "$stage/$name" "$stage/$name.gz"
-      mv -f "$out.tmp" "$out"
+      mv -f "$out_tmp" "$out"
       upload_backup_artifact "$out" "binlogs/$name.gz.enc"
     done <"$stage/binlogs.list"
     find "$BACKUP_DIR/binlogs" -maxdepth 1 -name 'mariadb-bin.*.gz.enc' -mtime +"$BACKUP_RETENTION_DAYS" -delete
@@ -708,7 +720,8 @@ PY
     [[ "$binlog_pos" =~ ^[0-9]+$ ]] || { echo "flockctl: invalid binlog_pos" >&2; exit 1; }
 
     binlog_files=()
-    if [[ -n "$binlog_dir" && -n "$binlog_file" ]]; then
+    if [[ -n "$binlog_dir" ]]; then
+      [[ -n "$binlog_file" ]] || { echo 'flockctl: --binlog-dir requested but backup manifest has no binlog_file' >&2; exit 1; }
       mkdir -p "$stage/binlogs"
       python3 -I - "$binlog_dir" "$binlog_file" <<'PY' >"$stage/restore-binlogs.list"
 import os, re, sys
@@ -721,13 +734,14 @@ for entry in sorted(os.listdir(sys.argv[1])):
         continue
     names.append((int(base.split('.')[1]), base, os.path.join(sys.argv[1], entry)))
 names.sort()
-if names:
-    start_seq = int(sys.argv[2].split('.')[1])
-    if names[0][0] != start_seq:
-        sys.exit(f'flockctl: missing starting binlog {sys.argv[2]}')
-    for prev, cur in zip(names, names[1:]):
-        if cur[0] != prev[0] + 1:
-            sys.exit(f'flockctl: binlog sequence gap between {prev[1]} and {cur[1]}')
+if not names:
+    sys.exit(f'flockctl: no matching binlog archives found in {sys.argv[1]} starting at {sys.argv[2]}')
+start_seq = int(sys.argv[2].split('.')[1])
+if names[0][0] != start_seq:
+    sys.exit(f'flockctl: missing starting binlog {sys.argv[2]}')
+for prev, cur in zip(names, names[1:]):
+    if cur[0] != prev[0] + 1:
+        sys.exit(f'flockctl: binlog sequence gap between {prev[1]} and {cur[1]}')
 for _, base, path in names:
     print(f'{base}\t{path}')
 PY
@@ -745,9 +759,9 @@ PY
     for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && break; sleep .2; done
     db_root mariadb-admin ping >/dev/null
 
-    python3 -I - "$db_name" "$db_password" <<'PY' | db_root mariadb --sandbox
-import sys
-name, pwd = sys.argv[1], sys.argv[2]
+    RESTORE_DB_PASS="$db_password" python3 -I - "$db_name" <<'PY' | db_root mariadb --sandbox
+import os, sys
+name, pwd = sys.argv[1], os.environ['RESTORE_DB_PASS']
 if any(ord(ch) < 32 for ch in pwd):
     sys.exit('flockctl: invalid db_password')
 pwd = pwd.replace('\\', '\\\\').replace("'", "\\'")
@@ -773,6 +787,9 @@ PY
     for item in fleet-secret provisioners.json metering-operators.json; do
       [[ ! -f "$stage/extract/data/$item" || -L "$stage/extract/data/$item" ]] || safe_write_flock_rel "$stage/extract/data/$item" "data/$item"
     done
+    if [[ -f "$stage/extract/data/fleet-secret" && ! -L "$stage/extract/data/fleet-secret" ]]; then
+      install -o root -g flock-fleet -m 640 "$stage/extract/data/fleet-secret" "$ETC/fleet-secret"
+    fi
     runuser -u flock -- python3 -I - "$STATE" <<'PY'
 import os, shutil, stat, sys
 root_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -877,6 +894,11 @@ PY
       [[ -f "$previous/deploy/systemd/flock-$kind@.service" ]] || systemctl stop "flock-$kind@*.service"
     done
     ! has control || [[ -f "$previous/deploy/systemd/flock-recording.service" ]] || systemctl stop flock-recording.service
+    if ! grep -q '^User=flock-turn$' "$previous/deploy/systemd/flock-turn.service" 2>/dev/null; then
+      [[ ! -d "$STATE/turn" ]] || chown -hR flock:flock "$STATE/turn"
+      [[ ! -d "$ETC/tls" ]] || chown -hR root:flock "$ETC/tls"
+      [[ ! -f "$ETC/turn-secret" || -e "$STATE/data/turn-secret" ]] || safe_write_flock_rel "$ETC/turn-secret" "data/turn-secret"
+    fi
     "$previous/deploy/install.sh" --activate "$previous"
     ;;
   logs)

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 from contextlib import suppress
 from datetime import datetime, UTC
 from pathlib import Path
@@ -54,8 +55,53 @@ def _realm():
     return digest([realm])
 
 
-def _media(row, attempt):
-    return _root() / row.capture / (attempt + '.mp4')
+_SAFE_HEX_RE = re.compile(r'^[0-9a-f]{16,64}$')
+
+
+def _open_capture_dir(capture_id):
+    if not isinstance(capture_id, str) or not _SAFE_HEX_RE.fullmatch(capture_id):
+        return None
+    root = _root()
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        return os.open(capture_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+    except OSError:
+        return None
+    finally:
+        os.close(root_fd)
+
+
+def _regular_file_size(dir_fd, filename):
+    try:
+        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return 0
+    try:
+        st = os.fstat(fd)
+        return st.st_size if stat.S_ISREG(st.st_mode) else 0
+    finally:
+        os.close(fd)
+
+
+def _sum_regular_files(capture_id):
+    dir_fd = _open_capture_dir(capture_id)
+    if dir_fd is None:
+        return 0
+    try:
+        total = 0
+        for name in os.listdir(dir_fd):
+            try:
+                st = os.lstat(name, dir_fd=dir_fd)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                total += st.st_size
+        return total
+    finally:
+        os.close(dir_fd)
 
 
 def _row(run):
@@ -129,8 +175,7 @@ def admit(row, source, body, now):
 
 def _outcome(run, output, row, now, state, artifact=None):
     retained = artifact['bytes'] if artifact else 0
-    directory = _root() / output.capture
-    source_bytes = sum(path.stat().st_size for path in directory.iterdir() if path.is_file()) - retained if directory.exists() else 0
+    source_bytes = max(0, _sum_regular_files(output.capture) - retained)
     frappe.db.sql('update jb_recording set outcome=%s,artifact=%s,retained=%s,source_bytes=%s where run=%s',
                   (state, json.dumps(artifact) if artifact else None, retained, source_bytes, run.id))
     frappe.db.sql('update jb_processing_run set state=%s,retry_at=%s where id=%s', (state, now, run.id))
@@ -221,8 +266,13 @@ def _worker(action, body, now):
     if duration:
         if output.began is None:
             raise ControlError('invalid_recording_result')
-        path = _media(output, run.attempt)
-        size = path.stat().st_size if path.is_file() else 0
+        dir_fd = _open_capture_dir(output.capture)
+        size = 0
+        if dir_fd is not None:
+            try:
+                size = _regular_file_size(dir_fd, run.attempt + '.mp4')
+            finally:
+                os.close(dir_fd)
         if not 0 < size <= output.allowance:
             raise ControlError('invalid_recording_result')
         gaps = body.get('gaps', [])
@@ -272,15 +322,34 @@ def _maintain(now):
         .run(as_dict=True)
     ):
         try:
-            directory = _root() / output.capture
             keep = json.loads(output.artifact)['attempt'] + '.mp4'
             source_bytes = output.source_bytes or 0
-            if directory.is_dir():
-                for path in directory.iterdir():
-                    if path.is_file() and path.name != keep and _ATTEMPT_MEDIA_RE.match(path.name):
-                        path.unlink(missing_ok=True)
-                total_bytes = sum(path.stat().st_size for path in directory.iterdir() if path.is_file())
-                source_bytes = max(0, total_bytes - (output.retained or 0))
+            dir_fd = _open_capture_dir(output.capture)
+            if dir_fd is not None:
+                try:
+                    for name in os.listdir(dir_fd):
+                        if name == keep or not _ATTEMPT_MEDIA_RE.match(name):
+                            continue
+                        try:
+                            st = os.lstat(name, dir_fd=dir_fd)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(st.st_mode):
+                            try:
+                                os.unlink(name, dir_fd=dir_fd)
+                            except FileNotFoundError:
+                                pass
+                    total_bytes = 0
+                    for name in os.listdir(dir_fd):
+                        try:
+                            st = os.lstat(name, dir_fd=dir_fd)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(st.st_mode):
+                            total_bytes += st.st_size
+                    source_bytes = max(0, total_bytes - (output.retained or 0))
+                finally:
+                    os.close(dir_fd)
             frappe.qb.update(Record).set(Record.attempt_gc, 1).set(Record.gc_failures, 0).set(Record.gc_next_at, 0).set(Record.source_bytes, source_bytes).where(Record.run == output.run).run()
         except Exception as exc:
             if is_retryable_db_error(exc):
@@ -301,24 +370,33 @@ def _maintain(now):
         .run(as_dict=True)
     ):
         try:
-            directory = _root() / output.capture
             keep = json.loads(output.artifact)['attempt'] + '.mp4' if output.artifact and not output.deleted else None
-            if directory.is_dir():
-                for path in directory.iterdir():
-                    if path.name != keep and path.is_file():
-                        path.unlink(missing_ok=True)
-                if not keep:
-                    try:
-                        directory.rmdir()
-                    except FileNotFoundError:
-                        pass
-                    except OSError as exc:
-                        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-                            raise
+            dir_fd = _open_capture_dir(output.capture)
+            if dir_fd is not None:
+                try:
+                    for name in os.listdir(dir_fd):
+                        if name == keep:
+                            continue
                         try:
-                            shutil.rmtree(directory)
-                        except FileNotFoundError:
-                            pass
+                            st = os.lstat(name, dir_fd=dir_fd)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                            try:
+                                os.unlink(name, dir_fd=dir_fd)
+                            except FileNotFoundError:
+                                pass
+                finally:
+                    os.close(dir_fd)
+                if not keep:
+                    root_fd = os.open(_root(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        os.rmdir(output.capture, dir_fd=root_fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                            raise
+                    finally:
+                        os.close(root_fd)
             frappe.qb.update(Record).set(Record.cleaned, 1).set(Record.gc_failures, 0).set(Record.gc_next_at, 0).set(Record.source_bytes, 0).set(Record.retained, Case().when(Record.deleted == 1, 0).else_(Record.retained)).where(Record.run == output.run).run()
         except Exception as exc:
             if is_retryable_db_error(exc):

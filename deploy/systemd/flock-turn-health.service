@@ -8,6 +8,7 @@ Wants=network-online.target
 [Service]
 User=flock-turn
 Group=flock-turn
+SupplementaryGroups=flock-services
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -20,8 +21,8 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
-InaccessiblePaths=-@STATE@/data -@STATE@/recordings -@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/credentials -@STATE@/control -@STATE@/run -@ETC@/tls -@ETC@/stt-key -@ETC@/worker-keys -@ETC@/node-secret -@STATE@/turn/turn-cli-password -@STATE@/turn/turnserver.conf
-Environment=TURN_HEALTH_FILE=@STATE@/turn/health.json TURN_SECRET_FILE=@STATE@/turn/turn-secret FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@
+InaccessiblePaths=-@STATE@/data -@STATE@/gateway -@STATE@/recordings -@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/credentials -@STATE@/control -@STATE@/run -@ETC@/tls -@ETC@/stt-key -@ETC@/worker-keys -@ETC@/node-secret -@ETC@/fleet-secret -@STATE@/turn/turn-cli-password -@STATE@/turn/turnserver.conf
+Environment=TURN_HEALTH_FILE=@STATE@/turn/health.json TURN_SECRET_FILE=@ETC@/turn-secret FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@
 EnvironmentFile=@ETC@/flock.env
 ExecStart=@PREFIX@/current/deploy/flockctl run turn-health
 Restart=always

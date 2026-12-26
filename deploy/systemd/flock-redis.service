@@ -6,6 +6,7 @@ After=network.target
 [Service]
 User=flock
 Group=flock
+SupplementaryGroups=flock-services
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict

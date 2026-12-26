@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -45,16 +46,23 @@ async function sendRecording(res: ServerResponse, capture: string, artifact: Art
     throw new AuthError('invalid_request', 'Invalid recording identifier');
   }
   const root = resolve(process.env.FLOCK_RECORDINGS_DIR ?? resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot, '.dev/data'), 'recordings'));
-  const path = resolve(root, capture, artifact.attempt + '.mp4');
+  const dir = resolve(root, capture);
+  const path = resolve(dir, artifact.attempt + '.mp4');
   const rel = relative(root, path);
   if (!rel || rel.startsWith('..') || rel.includes('..')) {
     throw new AuthError('invalid_request', 'Invalid recording path');
   }
-  const stream = createReadStream(path);
-  await new Promise<void>((opened, reject) => {
-    stream.once('open', () => opened());
-    stream.once('error', reject);
-  });
+  const dirStat = await lstat(dir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    throw new AuthError('not_found', 'Recording directory invalid');
+  }
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fileStat = await handle.stat();
+  if (!fileStat.isFile()) {
+    await handle.close();
+    throw new AuthError('not_found', 'Recording artifact invalid');
+  }
+  const stream = createReadStream('', { fd: handle.fd, autoClose: true });
   res.setHeader('Content-Type', 'video/mp4');
   res.setHeader('Content-Disposition', 'attachment; filename="Recording.mp4"');
   res.setHeader('Content-Length', artifact.bytes);

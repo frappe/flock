@@ -8,6 +8,7 @@ After=flock-control.service flock-gateway.service
 [Service]
 User=flock-recording
 Group=flock-recording
+SupplementaryGroups=flock-services
 UMask=0007
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -21,7 +22,7 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
 ReadWritePaths=@STATE@/recordings
-InaccessiblePaths=-@STATE@/data -@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/credentials -@STATE@/control -@STATE@/turn -@STATE@/run -@ETC@/tls -@ETC@/stt-key -@ETC@/node-secret -@ETC@/turn-secret
+InaccessiblePaths=-@STATE@/data -@STATE@/gateway -@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/credentials -@STATE@/control -@STATE@/turn -@STATE@/run -@ETC@/tls -@ETC@/stt-key -@ETC@/node-secret -@ETC@/turn-secret -@ETC@/fleet-secret
 Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin NODE_ENV=production FLOCK_PREFIX=@PREFIX@ FLOCK_STATE=@STATE@ FLOCK_ETC=@ETC@ CONTROL_URL=http://127.0.0.1:8020
 EnvironmentFile=@ETC@/flock.env
 ExecStart=@PREFIX@/current/deploy/flockctl run recording

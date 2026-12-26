@@ -13,7 +13,7 @@ const retryableMethods = new Set([
 
 export function openStore() {
   const dir = process.env.FLOCK_DATA_DIR ?? resolve(repoRoot,'.dev/data');
-  const secretFile = process.env.FLOCK_NODE_SECRET_FILE || resolve(dir, 'fleet-secret');
+  const secretFile = process.env.FLOCK_NODE_SECRET_FILE || process.env.FLOCK_FLEET_SECRET_FILE || resolve(dir, 'fleet-secret');
   const readSecret = () => readFileSync(secretFile, 'utf8').trim();
   let secret = readSecret();
   if (!secret) throw new Error(`${secretFile} is empty`);
