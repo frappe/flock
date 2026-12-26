@@ -452,8 +452,8 @@ export class Call {
       if (!this.keepScreen(p, track, generation)) throw error;
       if (error instanceof AuthorizationError && error.code === "scope_mismatch") {
         this.forgetScreenRetries();
-        await this.republishRetained("screen", p, track, generation);
-        void this.reconcileInventory(this.recoveryEpoch).catch(() => {});
+        await this.reconcileInventory(this.recoveryEpoch).catch(() => {});
+        if (generation === this.generation && this.state === "joined" && this.publications.get("screen") === p && this.desired.has("screen") && track.readyState === "live") await this.republishRetained("screen", p, track, generation);
         return;
       }
       if (this.screenSwitchFailures < SCREEN_SWITCH_RETRIES) {

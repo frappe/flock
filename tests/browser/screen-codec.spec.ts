@@ -2,7 +2,7 @@ import {expect, test, type BrowserContext, type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {demoOrigin} from './stack-urls';
 
-type Signal = {id?: string; method?: string; data?: {replaces?: string}};
+type Signal = {id?: string; method?: string; data?: {replaces?: string; producerId?: string; producerReplacement?: number}};
 const shareScreen = () => {
   navigator.mediaDevices.getDisplayMedia = async () => {
     const canvas = document.createElement('canvas');
@@ -65,7 +65,7 @@ const joinCall = async (context: BrowserContext, room: string, subject: string, 
     socket.onMessage(raw => {
       const message: Signal = JSON.parse(String(raw));
       if (refuse(message)) socket.send(JSON.stringify({id: message.id, error: {code: 'refused', message: 'Refused by the test'}}));
-      else server.send(raw);
+      else server.send(JSON.stringify(message));
     });
     server.onMessage(raw => socket.send(raw));
   });
@@ -103,16 +103,18 @@ test('the gateway ends a replaced share that its presenter leaves open, and late
   try {
     const presenter = await joinCall(context, room, 'presenter', {refuse: message => message.method === 'closeProducer'});
     const viewer = await joinCall(context, room, 'viewer');
+    const older = await joinCall(context, room, 'older', {refuse: message => { delete message.data?.producerReplacement; return false; }});
     await presenter.locator('#screen').click();
-    await keepsPlaying(viewer);
+    await Promise.all([keepsPlaying(viewer), keepsPlaying(older)]);
     const original = await receivedShare(viewer);
     await joinCall(context, room, 'other', {av1: false});
     await expect.poll(() => sentCodec(presenter), {timeout: 15_000}).toBe('video/VP9');
+    await expect.poll(() => receivedShare(older), {intervals: [50]}).not.toBe(original);
+    const seen = [await shareCount(older)];
     const late = await joinCall(context, room, 'late');
-    const seen: number[][] = [];
-    for (const until = Date.now() + 5_000; Date.now() < until;) { seen.push(await shareCount(late)); await late.waitForTimeout(100); }
+    for (const until = Date.now() + 5_000; Date.now() < until;) { seen.push(await shareCount(late), await shareCount(older)); await late.waitForTimeout(100); }
     expect(seen.every(([shares, consumers]) => shares <= 1 && consumers <= 1), JSON.stringify(seen)).toBe(true);
-    await Promise.all([keepsPlaying(viewer), keepsPlaying(late)]);
+    await Promise.all([keepsPlaying(viewer), keepsPlaying(older), keepsPlaying(late)]);
     expect(await receivedShare(viewer)).not.toBe(original);
     await expect.poll(() => presenter.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
   } finally { await context.close(); }
@@ -137,5 +139,29 @@ test('a screen share stays up when its new codec cannot start, then changes on a
     await expect.poll(() => receivedShare(viewer), {timeout: 10_000}).not.toBe(original);
     await Promise.all([keepsPlaying(viewer), keepsPlaying(late)]);
     expect(await viewer.evaluate(() => (window as any).picture.missing)).toBe(0);
+  } finally { await context.close(); }
+});
+
+test('a camera can restart while a screen share changes codec', async ({browser}) => {
+  const context = await browser.newContext(), room = 'screen-codec-' + randomUUID();
+  try {
+    let replaced: string | undefined;
+    const presenter = await joinCall(context, room, 'presenter', {refuse: message => message.method === 'closeProducer' && message.data?.producerId === replaced});
+    const viewer = await joinCall(context, room, 'viewer');
+    const publish = (source: string) => presenter.evaluate(async name => { await (window as any).finch.publish(name); }, source);
+    const live = () => presenter.evaluate(async () => (await (window as any).finch.mediaInventory()).producers.length);
+    await publish('mic');
+    await publish('camera');
+    await publish('screen');
+    await expect.poll(() => receivedShare(viewer)).toBeTruthy();
+    replaced = await receivedShare(viewer);
+    await joinCall(context, room, 'other', {av1: false});
+    await expect.poll(live, {timeout: 15_000, intervals: [50]}).toBe(4);
+    await presenter.evaluate(() => (window as any).finch.unpublish('camera'));
+    expect(await live()).toBe(3);
+    await publish('camera');
+    expect(await live()).toBe(4);
+    await expect.poll(live, {timeout: 10_000}).toBe(3);
+    await keepsPlaying(viewer);
   } finally { await context.close(); }
 });

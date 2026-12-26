@@ -1765,10 +1765,12 @@ export async function start(
                   if (b.kind === "video" && b.source !== "screen") requireAction("publish_screen");
                   if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
                   const t = ownTransport();
+                  const publishing = peer;
                   const replaced = b.source === "screen" && b.kind === "video" && typeof b.replaces === "string" ? peer.producers.get(b.replaces) : undefined;
                   if (b.replaces !== undefined && (!replaced || replaced.closed || replaced.appData.source !== "screen" || replacementFor(peer, replaced.id)))
                     throw new AuthError("scope_mismatch", "Producer cannot be replaced");
-                  if (t.direction !== "send" || peer.producers.size >= (replaced ? 4 : 3))
+                  const lasting = [...peer.producers.values()].filter(p => p !== replaced && !replacementFor(publishing, p.id)).length;
+                  if (t.direction !== "send" || lasting >= 3 || peer.producers.size >= 4)
                     throw new Error("Publication limit or wrong transport");
                   const firefoxCamera = receive332 && peer.firefox && b.kind === 'video' && b.source !== 'screen' &&
                     Array.isArray(b.rtpParameters?.encodings) && b.rtpParameters.encodings.length > 1;
