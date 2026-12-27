@@ -23,4 +23,19 @@ We rejected:
 
 - **2560×1600**: AV1 took about 1.8 times as long to encode as 1920×1200, and viewers got 7.7 frames a second while text scrolled.
 - **`contentHint: "motion"` with `degradationPreference: "balanced"`** for smoother shares: Chromium shrank the picture to 576×360 and still sent only 11 to 17 frames a second. Shares keep `"detail"` and `"maintain-resolution"`, so on a slow connection they lose frames before sharpness.
-- **30 frames a second for every share**: it costs more CPU and bandwidth for documents that barely move.
+- **30 frames a second for every share**: moving pictures improved and typing did not change, but scrolling dense text got worse. See below.
+
+## Why 30 is not the default
+
+We captured a real 1920×1200 Chromium tab that scrolled dense text for 1.5 s and then stopped, and compared what a viewer decoded with the original:
+
+| Link and codec | Rate | Frames shown a second while scrolling | Typical delay | Viewer sees the final page after | Sharpness 3 s after stopping (PSNR) |
+|---|---|---|---|---|---|
+| No limit, AV1 | 10 fps | 6.8 | 0.3 s | 1.0 s | 38.4 dB |
+| No limit, AV1 | 30 fps | 10.4 | 1.6 s | 2.0 s | 29.6 dB |
+| 1.2 Mbit/s, AV1 | 10 fps | 2.2 | 1.8 s | 3.5 s | not caught up |
+| 1.2 Mbit/s, AV1 | 30 fps | 2.9 | 2.3 s | 5.5 s | not caught up |
+
+Each row is one 30-second run, with about three scrolls. A second AV1 run at 30 without a limit gave nearly the same numbers. VP9 also took longer to catch up at 30. This text is a hard case: ordinary pages have more empty space.
+
+At 30 the frames compete for the same bitrate, so they queue and each one is blurrier. Moving shapes on an unlimited link did reach 26 to 30 frames a second with little added delay. Making 30 the default would need the SDK to lower the rate when frames start to queue.
