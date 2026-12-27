@@ -30,6 +30,6 @@
     "access": "public"
   },
   "dependencies": {
-    "mediasoup-client": "^3.26.0"
+    "mediasoup-client": "^3.29.2"
   }
 }

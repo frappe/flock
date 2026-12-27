@@ -38,7 +38,7 @@ Vocabulary (Project, Room, Media Session, Subject, Grant, Participant Connection
 | `@frappe/finch-react` | React 19 bindings (`MeetingProvider`, `useMeeting`, `useTrack`) and optional UI (`/ui`, `/style.css`) |
 | `@frappe/finch-vue` | Vue 3.5 bindings (`createMeetingPlugin`, `provideMeeting`, `useMeeting`, `useTrack`) and optional UI (`/ui`, `/style.css`) |
 
-All packages are licensed MIT and share one version. They are ES modules for browsers. `@frappe/finch` depends on `mediasoup-client` `^3.26.0`. [ADR 0048](../adr/0048-sdk-npm-names.md) explains the names.
+All packages are licensed MIT and share one version. They are ES modules for browsers. `@frappe/finch` depends on `mediasoup-client` `^3.29.2`. [ADR 0048](../adr/0048-sdk-npm-names.md) explains the names.
 
 Every change to the SDK on `main` publishes all three packages as `0.2.0-alpha.<n>` under the npm tag `alpha`. Install the same version of each:
 

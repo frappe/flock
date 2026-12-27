@@ -88,7 +88,7 @@ createServer(async (req, res) => {
 
 ```js
 export default {
-  // @frappe/finch loads mediasoup-client (CommonJS) lazily. Pre-bundle it for the dev server.
+  // @frappe/finch loads mediasoup-client, which has CommonJS dependencies, lazily. Pre-bundle it for the dev server.
   optimizeDeps: { include: ["mediasoup-client"] },
   server: {
     port: 5173,

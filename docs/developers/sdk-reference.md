@@ -261,7 +261,7 @@ For custom grids, `session.createAdaptiveDelivery(options)` returns a controller
 
 ## Bundlers
 
-The packages are standard ES modules and work with any bundler. `@frappe/finch` loads `mediasoup-client` (CommonJS) with a dynamic import when you first join. The Vite **dev server** does not pre-bundle it automatically, and `join` then fails with `Device is not a constructor`. Add it to `optimizeDeps`:
+The packages are standard ES modules and work with any bundler. `@frappe/finch` loads `mediasoup-client`, which has CommonJS dependencies, with a dynamic import when you first join. The Vite **dev server** does not pre-bundle it automatically, and `join` then fails with `Device is not a constructor`. Add it to `optimizeDeps`:
 
 ```js
 // vite.config.js
