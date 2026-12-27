@@ -19,7 +19,7 @@ async function scriptSend(c:any,id:string,action='publish_audio'){
  await c.transports.prepare({rtpCapabilities:{}},new Set([action]),{iceServers:[]},c.generation);
 }
 
-test('screen publishing favors display detail and caps capture at 1080p',async(t)=>{
+for(const motion of [false,true])test(`screen publishing favors display detail and caps capture at 1920x1200, motion ${motion}`,async(t)=>{
  const track=Object.assign(new Track(),{kind:'video',contentHint:''});
  let constraints:DisplayMediaStreamOptions|undefined;
  const navigator=Object.getOwnPropertyDescriptor(globalThis,'navigator')!;
@@ -37,12 +37,12 @@ test('screen publishing favors display detail and caps capture at 1080p',async(t
  });
  call.state='joined';
  await scriptSend(call,'display','publish_screen');
- assert.equal(await call.publishScreen(),track);
+ assert.equal(await call.publishScreen(motion?{motion}:undefined),track);
  assert.equal(track.contentHint,'detail');
  assert.deepEqual(constraints,{video:{
   width:{ideal:1920,max:1920},
-  height:{ideal:1080,max:1080},
-  frameRate:{ideal:10,max:20},
+  height:{ideal:1200,max:1200},
+  frameRate:motion?{ideal:30,max:30}:{ideal:10,max:20},
  }});
 });
 for(const transfer of ['renewal-retained','renewal-published','repair-retained','repair-published','leave','unpublish'])test(`resolved AwaitQueue replacement respects ${transfer} ownership`,async()=>{

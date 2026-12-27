@@ -269,7 +269,7 @@ function isInboundRtpStat(value: unknown): value is InboundRtpStat {
     'packetsReceived' in value && typeof value.packetsReceived === 'number' &&
     'bytesReceived' in value && typeof value.bytesReceived === 'number';
 }
-type ScreenPublishOptions = {simulcast?: boolean};
+export type ScreenPublishOptions = {simulcast?: boolean; motion?: boolean};
 const cameraVideoConstraints = (deviceId?: string, exact = true): MediaTrackConstraints => {
   const c: MediaTrackConstraints = {width: {ideal: 1280, max: 1280}, height: {ideal: 720, max: 720}, frameRate: {ideal: 30, max: 30}};
   if (deviceId) c.deviceId = exact ? {exact: deviceId} : {ideal: deviceId};
@@ -387,7 +387,7 @@ export class Call {
   private receiveCapsSent = false;
   private serverStoresCaps = false;
   private receiveCapsStored = false;
-  private screenSimulcastActive = false;
+  private screenOptions?: ScreenPublishOptions;
   private producerReplacement = false;
   private outgoingScreen?: types.Producer;
   private screenSwitchFailures = 0;
@@ -396,7 +396,7 @@ export class Call {
   private successions = new Map<string, {id: string; closed: boolean; expired: boolean}>();
   private codecSwitches = new Set<"camera" | "screen">();
   get roomVideoCodecs(): readonly string[] { return Object.freeze([...(this.negotiatedVideoCodecs ?? [])]); }
-  private republishSource(source: Source) { return source === "screen" ? this.publish("screen", this.screenSimulcastActive ? {simulcast: true} : undefined) : this.publish(source); }
+  private republishSource(source: Source) { return source === "screen" ? this.publish("screen", this.screenOptions) : this.publish(source); }
   private isVideoProducerAllowed(p: types.Producer): boolean {
     const mime = this.negotiatedVideoCodecs ? producerVideoMimeType(p)?.toLowerCase() : undefined;
     return !mime || this.negotiatedVideoCodecs!.some(c => c.toLowerCase() === mime);
@@ -2379,7 +2379,7 @@ export class Call {
     const targetDevice = source === "screen" ? undefined : (deviceId || (retained ? undefined : await this.readStoredDevice(source)));
     const stream = retained ? new MediaStream([retained])
       : source === "screen"
-        ? await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:10,max:20}}})
+        ? await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1200,max:1200},frameRate:screenOpts?.motion?{ideal:30,max:30}:{ideal:10,max:20}}})
         : await navigator.mediaDevices.getUserMedia({
             video: source === "camera" ? cameraVideoConstraints(targetDevice, exact) : false,
             audio: source === "mic" ? (targetDevice ? {deviceId: exact ? {exact: targetDevice} : {ideal: targetDevice}} : true) : false,
@@ -2406,7 +2406,7 @@ export class Call {
       if (!current()) throw new FinchError("obsolete_capture", "Publication superseded");
       const muted = source !== "screen" && this.muted.has(source);
       if (muted) track.enabled = false;
-      if (source === "screen") this.screenSimulcastActive = Boolean(screenOpts?.simulcast);
+      if (source === "screen") this.screenOptions = screenOpts;
       const codecsVersionAtPlan = this.roomCodecsVersion;
       const produceOpts: types.ProducerOptions = {track, stopTracks: false, appData: muted ? {source, paused: true} : {source}};
       if (source === "mic") produceOpts.codecOptions = {opusPtime: Math.min(this.options.audioPtime ?? this.gatewayPtime, this.gatewayPtime)};
@@ -2563,7 +2563,7 @@ export class Call {
   }
   async unpublish(source: Source) {
     this.desired.delete(source);
-    if (source === "screen") { this.screenSimulcastActive = false; this.forgetScreenRetries(); void this.closeOutgoingScreen(); }
+    if (source === "screen") { this.screenOptions = undefined; this.forgetScreenRetries(); void this.closeOutgoingScreen(); }
     if(source!=='screen'){this.muted.delete(source);this.dirtyMute.delete(source);this.muteVersion.delete(source);this.muteTail.delete(source);const preview=this.previews.get(source);this.previewIntents.delete(source);this.previews.delete(source);this.releaseProcessing(source);preview?.stop();if(preview)this.emitLocalTracks();}
     this.sourceIntents.delete(source);
     this.publishing.delete(source);
@@ -2772,7 +2772,7 @@ export class Call {
       if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired))
         return signal.reason instanceof AuthorizationError ? signal.reason : new FinchError("obsolete_activation", "Join superseded");
       this.clearMuteState();
-      this.screenSimulcastActive = false;
+      this.screenOptions = undefined;
       this.clearDemandState();
       this.socket?.close(); this.dispose();
       this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
@@ -2865,7 +2865,7 @@ export class Call {
     this.publications.clear();this.emitLocalTracks();this.onMediaHealth?.([]);
     this.consumers.clear();
     this.transports.dispose();
-    this.negotiatedVideoCodecs = undefined; this.roomCodecsVersion = 0; this.receiveCapsSent = false; this.codecSwitches.clear(); if (!this.recovering) this.screenSimulcastActive = false;
+    this.negotiatedVideoCodecs = undefined; this.roomCodecsVersion = 0; this.receiveCapsSent = false; this.codecSwitches.clear(); if (!this.recovering) this.screenOptions = undefined;
     this.buffered = [];
     this.rejectPending(reason ?? new FinchError("connection_closed", "Connection closed"));
     this.change("closed");

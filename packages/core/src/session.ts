@@ -7,7 +7,7 @@ import {
   type AdaptiveDeliveryOptions,
 } from "./adaptive-delivery.js";
 export type { AdaptiveDeliveryController, AdaptiveDeliveryOptions } from "./adaptive-delivery.js";
-import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, FinchError, type ActiveSpeaker, type CallOptions, type ConnectionQualitySnapshot, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
+import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, FinchError, type ActiveSpeaker, type CallOptions, type ConnectionQualitySnapshot, type ScreenPublishOptions, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
 const EMPTY_ACTIVE_SPEAKERS: readonly ActiveSpeaker[] = Object.freeze([]);
 const UNKNOWN_CONNECTION_QUALITY: ConnectionQualitySnapshot = Object.freeze({ quality: "unknown", score: 0 });
 export interface Participant {
@@ -344,7 +344,7 @@ export class MeetingSession {
       }
     });
   }
-  async setSource(source: Source, enabled: boolean, deviceId?: string) {
+  async setSource(source: Source, enabled: boolean, options?: string | ScreenPublishOptions) {
     return this.action(async () => {
       if (!enabled) {
         await this.call.unpublish(source);
@@ -356,7 +356,7 @@ export class MeetingSession {
         return;
       }
       const activation=this.activation;
-      const track = await this.call.publish(source, deviceId);
+      const track = await (source === "screen" ? this.call.publish(source, typeof options === "object" ? options : undefined) : this.call.publish(source, typeof options === "string" ? options : undefined));
       if(activation!==this.activation)throw new FinchError("activation_cancelled","Capture was cancelled");
       track.addEventListener(
         "ended",

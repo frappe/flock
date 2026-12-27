@@ -37,6 +37,19 @@ test("session exposes immutable connection and typed closure state from one core
   stop();
   await session.leave();
 });
+test("setSource passes screen options and device ids to publish", async () => {
+  const published: unknown[][] = [];
+  const session = new MeetingSession({
+    state: "joined",
+    async publish(...args: unknown[]) {
+      published.push(args);
+      return new EventTarget();
+    },
+  } as any);
+  await session.setSource("screen", true, { motion: true });
+  await session.setSource("camera", true, "webcam");
+  assert.deepEqual(published, [["screen", { motion: true }], ["camera", "webcam"]]);
+});
 test("local capture, remote publication removal and closure reconcile the public snapshot", async () => {
   const track = Object.assign(new EventTarget(), { kind: "video" });
   const call: any = {

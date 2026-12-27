@@ -12,7 +12,7 @@ class FakeTrack extends EventTarget {
 }
 type FakeProducer = {id: string; kind: 'audio' | 'video'; track: FakeTrack; paused: boolean; closed: boolean; rtpParameters: {codecs?: Array<{mimeType: string}>; encodings?: Array<{scalabilityMode?: string}>}; rtpSender?: {getParameters(): RTCRtpSendParameters; setParameters(p: RTCRtpSendParameters): Promise<void>}; pause(): void; resume(): void; close(): void; replaceTrack(o: {track: FakeTrack}): Promise<void>; on(): void};
 type CallInternals = {
-  generation: number; recovering: boolean; screenSimulcastActive: boolean; dirtyMute: Set<string>; publications: Map<string, FakeProducer>; retained: Map<string, FakeTrack>; codecSwitches: Set<string>; subscriptions: Promise<void>;
+  generation: number; recovering: boolean; screenOptions?: {simulcast?: boolean; motion?: boolean}; dirtyMute: Set<string>; publications: Map<string, FakeProducer>; retained: Map<string, FakeTrack>; codecSwitches: Set<string>; subscriptions: Promise<void>;
   subscribe(id: string, connection: string, kind: string): void; registerPublications(rows: unknown[], replace?: boolean): void; reconcileInventory(...args: unknown[]): Promise<void>; dispose(reason?: Error): void;
   applyRoomCodecs(codecs: unknown, generation: number, reconcile: boolean): void;
   createMediaDevice: () => Promise<{load(): Promise<void>; createSendTransport(): unknown; sendRtpCapabilities?: unknown}>; transports: {prepare: (...args: unknown[]) => Promise<void>; receive: () => unknown; rtpCapabilities: unknown};
@@ -177,8 +177,8 @@ test('selectVideoPublishPlan policy, H1/L2, applySvcSenderDemand, live downgrade
   await wait(() => produced.length > screenStart && internals(call).codecSwitches.size === 0);
   const screenPub = internals(call).publications.get('screen');
   assert.deepEqual([screenPub?.rtpParameters.codecs?.[0]?.mimeType, screenPub?.rtpParameters.encodings?.length], ['video/VP8', 2]);
-  internals(call).recovering = true; internals(call).dispose(); assert.equal(internals(call).screenSimulcastActive, true);
-  internals(call).recovering = false; internals(call).dispose(); assert.equal(internals(call).screenSimulcastActive, false);
+  internals(call).recovering = true; internals(call).dispose(); assert.deepEqual(internals(call).screenOptions, {simulcast: true});
+  internals(call).recovering = false; internals(call).dispose(); assert.equal(internals(call).screenOptions, undefined);
   const sync = new Call(); const rpcs: Array<[string, Record<string, unknown>]> = [];
   Reflect.set(sync, 'state', 'connected'); t.mock.method(sync, 'preloadMedia', (async () => {}) as never);
   internals(sync).createMediaDevice = async () => ({load: async () => {}, createSendTransport: () => ({}), createRecvTransport: () => Object.assign(new EventEmitter(), {id: 'recv', direction: 'recv', closed: false, observer: new EventEmitter(), close() {}}), rtpCapabilities: {codecs: [{mimeType: 'video/VP9'}]}} as never);

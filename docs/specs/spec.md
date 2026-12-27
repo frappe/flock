@@ -74,7 +74,7 @@ Hosted baseline: dedicated media VMs, separately operated TURN pool, at least tw
 | 100 participants / session | Initial test workload, not demonstrated capacity |
 | 25 simultaneous camera publishers | Publication envelope to qualify |
 | Up to nine received cameras / participant plus one screen share | Target subscription profile; audio remains available under resource policy |
-| Adaptive camera up to 720p, screen up to 1080p | Profile targets, not guaranteed delivered resolutions |
+| Adaptive camera up to 720p, screen up to 1920×1200 | Profile targets, not guaranteed delivered resolutions |
 | Eight-hour endurance run | Test duration, not a normal call-duration cap |
 | Direct IPv4 UDP plus TURN UDP/TCP/TLS443 | Required connectivity cases; qualify IPv6 additionally |
 | 24-hour planned drain | Operator maintenance bound, not a meeting limit; warnings at ten minutes and one minute |
