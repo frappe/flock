@@ -39,7 +39,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
-import { firefoxCameraKeyFrameDelayMs, supports332Receive, VideoAllocation } from './video-layer-recovery.js';
+import { firefoxCameraKeyFrameDelayMs, needsLayerRecovery, VideoAllocation } from './video-layer-recovery.js';
 import { VideoStartFloor } from './video-start-floor.js';
 import { openStore } from "./store.js";
 import {renewParticipantConnection} from "./renewal.js";
@@ -91,7 +91,7 @@ export function formatWorkerMetrics(workers: readonly WorkerMetricSample[]): str
 }
 
 const replacementOverlapMs = 4_000;
-const receive332 = supports332Receive(mediasoup.version);
+const layerRecovery = needsLayerRecovery(mediasoup.version);
 const INLINE_ROSTER_LIMIT = 64;
 const RECONCILE_EVERY_MS = 2900;
 const captionMaxSpeakers = (() => {
@@ -1329,8 +1329,8 @@ export async function start(
         direction,
         receiveKind,
         allocation: direction === 'recv' && receiveKind !== 'audio' ?
-          VideoAllocation.create(t, receive332) : undefined,
-        startFloor: direction === 'recv' && receiveKind !== 'audio' && receive332 ? new VideoStartFloor(t) : undefined,
+          VideoAllocation.create(t, layerRecovery) : undefined,
+        startFloor: direction === 'recv' && receiveKind !== 'audio' && layerRecovery ? new VideoStartFloor(t) : undefined,
       });
       return {
         id: t.id,
@@ -1947,7 +1947,7 @@ export async function start(
                   const lasting = [...peer.producers.values()].filter(p => p !== replaced && !replacementFor(publishing, p.id)).length;
                   if (t.direction !== "send" || lasting >= 3 || peer.producers.size >= 4)
                     throw new Error("Publication limit or wrong transport");
-                  const firefoxCamera = receive332 && peer.firefox && b.kind === 'video' && b.source !== 'screen' &&
+                  const firefoxCamera = layerRecovery && peer.firefox && b.kind === 'video' && b.source !== 'screen' &&
                     Array.isArray(b.rtpParameters?.encodings) && b.rtpParameters.encodings.length > 1;
                   const p = await t.transport.produce({
                     kind: b.kind,
@@ -2229,7 +2229,7 @@ export async function start(
                     c.appData.ready = true;
                     if (c.closed || activePeer.consumers.get(c.id) !== c) throw new AuthError("consumer_closed", "Consumer closed during readiness");
                     activePeer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
-                    if (unblocked && c.kind === "video" && !c.currentLayers && !(receive332 && c.type === "svc")) {
+                    if (unblocked && c.kind === "video" && !c.currentLayers && !(layerRecovery && c.type === "svc")) {
                       const timer = setTimeout(() => { if (!c.closed && !c.paused && !c.currentLayers) void c.requestKeyFrame().catch(() => {}); }, 100);
                       timer.unref?.();
                       c.once("layerschange", () => clearTimeout(timer));

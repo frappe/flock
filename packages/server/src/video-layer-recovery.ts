@@ -1,8 +1,8 @@
 import type { Consumer, ConsumerLayers, Producer, WebRtcTransport } from 'mediasoup/types';
 import { SimulcastIngress } from './simulcast-ingress.js';
 
-export function supports332Receive(version: string): boolean {
-  return /^3\.32\.[1-9]\d*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
+export function needsLayerRecovery(version: string): boolean {
+  return /^3\.34\.[1-9]\d*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 }
 
 const settleMs = 450;
