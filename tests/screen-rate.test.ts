@@ -14,10 +14,10 @@ function setup(t: TestContext, share: Share, reportsDelay = true) {
     failWrites: 0,
     changes: [] as { at: number; fps?: number }[],
     producer: { closed: false, rtpSender: {
-      getStats: async () => new Map([['out', {
-        type: 'outbound-rtp', packetsSent: sent.packets, framesEncoded: Math.floor(sent.frames),
-        ...(reportsDelay ? { totalPacketSendDelay: sent.delay } : {}),
-      }]]),
+      getStats: async () => {
+        const stat = { type: 'outbound-rtp', packetsSent: sent.packets, framesEncoded: Math.floor(sent.frames) };
+        return new Map([['out', reportsDelay ? { ...stat, totalPacketSendDelay: sent.delay } : stat]]);
+      },
       getParameters: () => ({ encodings: structuredClone(encodings) }),
       setParameters: async (parameters: { encodings: { maxFramerate?: number }[] }) => {
         if (state.failWrites-- > 0) throw new Error('busy');
