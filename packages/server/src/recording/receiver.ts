@@ -5,7 +5,7 @@ import {decodeRawData} from '../ws-data.js';
 import {AuthError} from '../auth.js';
 import {bootMs, deadlines, streamDeadlines} from '../authority/native.js';
 import type {ExecutionShard} from '../execution.js';
-import {VideoAllocation,supports332Receive} from '../video-layer-recovery.js';
+import {VideoAllocation,needsLayerRecovery} from '../video-layer-recovery.js';
 
 type Publication={
  producer:types.Producer;
@@ -160,7 +160,7 @@ export function acceptRecorder(
       await deadlines(transport,expires,source.shard.lease);
       current();
      }catch(error){transport.close();throw error;}
-     transports.set(transport.id,{transport,shard:source.shard,allocation:VideoAllocation.create(transport,supports332Receive(version))});
+     transports.set(transport.id,{transport,shard:source.shard,allocation:VideoAllocation.create(transport,needsLayerRecovery(version))});
      transport.observer.on('close',()=>transports.delete(transport!.id));
     }
     const address=recorderIceAddress(undefined,undefined,undefined,hooks?.signalUrl);

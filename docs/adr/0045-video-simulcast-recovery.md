@@ -1,6 +1,6 @@
 # Recover stalled simulcast layers with silent-layer fallback and bounded hysteresis
 
-With unmodified stock mediasoup 3.32.1 ([ADR 0027](0027-mediasoup-fork.md)), a sender can stall an upper simulcast layer (especially Firefox camera encodings) or delay enhancement-layer restoration after keyframe loss without the Worker automatically stepping down or settling within short turnarounds.
+With unmodified stock mediasoup 3.32.1 and 3.34.1 ([ADR 0027](0027-mediasoup-fork.md)), a sender can stall an upper simulcast layer (especially Firefox camera encodings) or delay enhancement-layer restoration after keyframe loss without the Worker automatically stepping down or settling within short turnarounds.
 
 ## Silent-layer fallback and receive-side settling
 

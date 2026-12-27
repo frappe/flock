@@ -59,9 +59,9 @@ Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its
 
 The SDK workspace is compiled and **npm packed** to `artifacts/frappe-finch-0.2.0-alpha.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`, which builds and stages `npm ci` inside `.dev/example-install/` without mutating tracked `package-lock.json` files. After updating SDK packages or dependencies (`mediasoup-client`), explicitly refresh the examples' locked dependencies (`npm --prefix examples/two-person install --force ./artifacts/frappe-finch-0.2.0-alpha.0.tgz`, and similarly for `examples/react-meeting` / `examples/vue-meeting`) and commit updated lockfiles.
 
-The Linux x64 install verifies the locked upstream mediasoup 3.32.1 npm
+The Linux x64 install verifies the locked upstream mediasoup 3.34.1 npm
 bindings and the official kernel-6 Linux x64 Worker. For an offline install,
-cache the release archive in `.dev/mediasoup-release/3.32.1` or set
+cache the release archive in `.dev/mediasoup-release/3.34.1` or set
 `FLOCK_MEDIASOUP_RELEASE_DIR` to its containing directory. The gateway
 supervisor uses Linux pidfds and requires Python 3.13 or later.
 See [ADR 0027](adr/0027-mediasoup-fork.md) for the release policy.
