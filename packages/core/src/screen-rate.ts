@@ -5,8 +5,8 @@ const STEPS = [10, 15, 20, 30] as const;
 const TOP = STEPS.length - 1;
 const TOP_CHECK_MS = 250;
 const CHECK_MS = 500;
-const QUEUED_MS = 50;
-const CLEAR_MS = 15;
+const SEND_DELAY = {high: 0.05, clear: 0.015};
+const RESENT = {high: 0.15, clear: 0.05};
 const MOVING_FPS = 5;
 const NEXT_STEP_MS = 2000;
 const FIRST_RETRY_MS = 3000;
@@ -15,7 +15,7 @@ const SETTLED_MS = 20_000;
 const TRIAL_MS = 3000;
 const DRAIN_MS = 1000;
 
-type Sample = {packets: number; delay: number; frames: number};
+type Sample = {packets: number; congestion: number; frames: number; limits: typeof SEND_DELAY};
 
 class ScreenRate {
   private step: number = TOP;
@@ -36,11 +36,11 @@ class ScreenRate {
     if (this.sinceChangeMs > TRIAL_MS) this.climbing = false;
     const packets = previous ? sample.packets - previous.packets : 0;
     if (!previous || packets <= 0) return this.fps;
-    const queuedMs = 1000 * (sample.delay - previous.delay) / packets;
+    const congestion = (sample.congestion - previous.congestion) / packets;
     const moving = 1000 * (sample.frames - previous.frames) / elapsedMs >= MOVING_FPS;
-    if (queuedMs > CLEAR_MS) this.clearMs = 0;
+    if (congestion > sample.limits.clear) this.clearMs = 0;
     else if (moving) this.clearMs += elapsedMs;
-    if (queuedMs > QUEUED_MS && this.step > 0 && (this.climbing || this.step === TOP || this.sinceChangeMs > DRAIN_MS)) {
+    if (congestion > sample.limits.high && this.step > 0 && (this.climbing || this.step === TOP || this.sinceChangeMs > DRAIN_MS)) {
       return this.climbing ? STEPS[this.step - 1] : STEPS[0];
     }
     if (this.step === TOP) {
@@ -68,17 +68,18 @@ class ScreenRate {
 }
 
 async function read(sender: RTCRtpSender): Promise<Sample | 'unsupported' | undefined> {
-  const total: Sample = {packets: 0, delay: 0, frames: 0};
-  let found = false;
+  let total: Sample | undefined;
   for (const stat of (await sender.getStats()).values()) {
     if (stat.type !== 'outbound-rtp') continue;
-    if (typeof stat.totalPacketSendDelay !== 'number') return 'unsupported';
-    found = true;
+    const reportsDelay = typeof stat.totalPacketSendDelay === 'number';
+    const congestion = reportsDelay ? stat.totalPacketSendDelay : stat.retransmittedPacketsSent;
+    if (typeof congestion !== 'number') return 'unsupported';
+    total ??= {packets: 0, congestion: 0, frames: 0, limits: reportsDelay ? SEND_DELAY : RESENT};
     total.packets += stat.packetsSent ?? 0;
-    total.delay += stat.totalPacketSendDelay;
+    total.congestion += congestion;
     total.frames = Math.max(total.frames, stat.framesEncoded ?? 0);
   }
-  return found ? total : undefined;
+  return total;
 }
 
 async function limit(sender: RTCRtpSender, fps: number): Promise<void> {
