@@ -101,6 +101,8 @@ test('a gateway trusts a separate TURN host only within its signed, nonce-bound 
     } finally { clearInterval(beat); }
     assert.ok(await until(()=>!turn.available(),2500),'a stalled scanner lapses within the remote heartbeat window');
     const metrics=async()=>(await fetch(`http://[::1]:${port}/metrics`)).text();
+    const hostLapse=Date.now()+1000;
+    while(!/^flock_tern_ready 0$/m.test(await metrics())&&Date.now()<hostLapse)await setTimeout(25);
     assert.doesNotMatch(await metrics(),/flock_tern_sessions/,'a relay that is not ready has no session count');
     assert.match(await metrics(),/^flock_tern_ready 0$/m);
     heartbeat('remote-two');

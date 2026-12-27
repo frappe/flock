@@ -14,6 +14,8 @@ import {HealthEvidence, type HealthReply} from "./health-evidence.js";
 import {fingerprintText} from "./caps-fingerprint.js";
 import {markSuccessor} from "./successors.js";
 import {probeUplink} from "./uplink-probe.js";
+import {adaptScreenRate} from "./screen-rate.js";
+import {unrefTimer} from "./timers.js";
 import {VIDEO_CODEC_PREFERENCES, applyVideoSenderDemand, isChromium, producerVideoMimeType, receivableCapabilities, selectVideoPublishPlan, type VideoCodecPreference} from "./video-codecs.js";
 export type {VideoCodecPreference} from "./video-codecs.js";
 class CodedError extends Error {
@@ -59,9 +61,6 @@ const closureCodes = new Map<string, string>([
 ]);
 function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
-}
-function unrefTimer(timer: unknown): void {
-  if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') timer.unref();
 }
 function errorCode(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
@@ -2379,7 +2378,7 @@ export class Call {
     const targetDevice = source === "screen" ? undefined : (deviceId || (retained ? undefined : await this.readStoredDevice(source)));
     const stream = retained ? new MediaStream([retained])
       : source === "screen"
-        ? await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:10,max:20}}})
+        ? await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1200,max:1200},frameRate:{ideal:30,max:30}}})
         : await navigator.mediaDevices.getUserMedia({
             video: source === "camera" ? cameraVideoConstraints(targetDevice, exact) : false,
             audio: source === "mic" ? (targetDevice ? {deviceId: exact ? {exact: targetDevice} : {ideal: targetDevice}} : true) : false,
@@ -2450,6 +2449,7 @@ export class Call {
       if (this.pendingLocalTracks.get(source) === track) this.pendingLocalTracks.delete(source);
       this.publications.set(source, producer);if(source!=='screen')this.previews.delete(source);if(this.retained.get(source)===track)this.retained.delete(source);
       if (source === 'camera') void probeUplink(producer, run => this.queueSenderChange(run).catch(() => {}));
+      if (source === 'screen') void adaptScreenRate(producer, run => this.queueSenderChange(run));
       if ((source === "camera" || source === "screen") && this.roomCodecsVersion !== codecsVersionAtPlan && !this.isVideoProducerAllowed(producer)) this.reconcileActiveVideoCodecs(generation);
       if (source !== "screen") {
         const nowMuted = this.muted.has(source);
