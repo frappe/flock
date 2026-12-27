@@ -8,7 +8,7 @@ export function needsLayerRecovery(version: string): boolean {
 const settleMs = 450;
 const coldStartMs = 80;
 const cooldownMs = 1000;
-export const firefoxCameraKeyFrameDelayMs = 250;
+export const videoKeyFrameDelayMs = 330;
 
 const systemClock = {
   now: () => performance.now(),
