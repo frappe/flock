@@ -1,8 +1,6 @@
 name: SDK publish
 
 on:
-  schedule:
-    - cron: '30 20 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -13,37 +11,9 @@ permissions:
   contents: read
 
 jobs:
-  changes:
-    name: Check for SDK changes
-    if: github.repository == 'frappe/flock' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      publish: ${{ steps.compare.outputs.publish }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Compare with the published alpha
-        id: compare
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          publish=true
-          if [ "$EVENT_NAME" = schedule ]; then
-            published="$(npm view @frappe/finch-vue@alpha gitHead)"
-            if [ -n "$published" ] && git diff --quiet "$published" HEAD -- \
-              packages/core packages/react packages/vue scripts/sdk.mjs tsconfig.json .node-version; then
-              publish=false
-            fi
-          fi
-          echo "publish=$publish" | tee -a "$GITHUB_OUTPUT"
-
   publish:
     name: Publish Finch alpha to npm
-    needs: changes
-    if: needs.changes.outputs.publish == 'true'
+    if: github.repository == 'frappe/flock' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
