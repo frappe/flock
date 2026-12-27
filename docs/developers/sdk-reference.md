@@ -73,7 +73,6 @@ All publishing requires state `joined` and the matching grant action.
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `publishMic()`, `publishCamera()`, `publishScreen()` | `Promise<MediaStreamTrack>` | Captures and publishes. Shortcuts for `publish("mic" \| "camera" \| "screen")` |
-| `publishScreen({ motion: true })` | `Promise<MediaStreamTrack>` | Shares the screen at up to 30 frames a second instead of 20, for video and animation. Uses more bandwidth and CPU. To change it during a share, unpublish and share again |
 | `publish(source, deviceId?)` | `Promise<MediaStreamTrack>` | Concurrent calls for the same source share one capture |
 | `unpublish(source)` | `Promise<void>` | Stops the track and the server Producer |
 | `replaceInput("mic" \| "camera", deviceId)` | `Promise<MediaStreamTrack>` | Switches device without republishing |
@@ -181,7 +180,7 @@ Methods mirror `Call`, with these differences:
 | Method | Notes |
 | --- | --- |
 | `join(url, grant)` | `connect` + `join` in one call |
-| `setSource(source, enabled, deviceId?)` | Publishes or unpublishes `"mic"`, `"camera"` or `"screen"`. For `"screen"`, pass `{ motion: true }` instead of a device id for a smoother share |
+| `setSource(source, enabled, deviceId?)` | Publishes or unpublishes `"mic"`, `"camera"` or `"screen"` |
 | `selectDevice(source, deviceId)` | Switches device; works before and during a call |
 | `selectSpeaker(deviceId)` | Audio output, where the browser supports `setSinkId` (`speakerSupported`) |
 | `reportError(error)` | Puts an error from your own code into the snapshot |

@@ -52,6 +52,7 @@ exec tsx --test --test-reporter=tap \
   tests/room-data.test.ts \
   tests/roster-gap-pagination.test.ts \
   tests/roster-resync-storm.test.ts \
+  tests/screen-rate.test.ts \
   tests/screen-replacement.test.ts \
   tests/sdk-media-controls.test.ts \
   tests/sdk-resilience.test.ts \
