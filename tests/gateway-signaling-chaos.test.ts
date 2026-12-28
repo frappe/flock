@@ -1,6 +1,8 @@
+import {twiceAtOnce} from './fixtures/replay.js';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
+import {readFileSync} from 'node:fs';
 import {createConnection, createServer as createTcpServer, type Socket} from 'node:net';
 import {test} from 'node:test';
 import {WebSocket} from 'ws';
@@ -406,4 +408,116 @@ test('lobbyWake fires for WebSocket decideLobby and REST /v1/rooms/manage withou
   } finally {
     await cleanup();
   }
+});
+
+test('paired signaling commands share a result and a single room mutation', {timeout: 30000}, async t => {
+  const {signal, sockets, mint, cleanup} = await chaos({rtcPort: 50841, kind: 'paired'});
+  const methods = new Set<string>();
+  const connect = async () => {
+    const client = connectWs(signal);
+    sockets.push(client.ws);
+    await client.ready;
+    return client;
+  };
+  const paired = (client: ReturnType<typeof connectWs>) => async (method: string, data: unknown = {}, opId = randomUUID()) => {
+    methods.add(method);
+    const [a,b] = await Promise.all(twiceAtOnce(t,()=>client.request(method,data,opId)));
+    assert.equal(a.error, undefined, method + ' first: ' + JSON.stringify(a.error));
+    assert.equal(b.error, undefined, method + ' replay: ' + JSON.stringify(b.error));
+    if (method !== 'mediaEvidence') assert.deepEqual(a.result, b.result, method);
+    return a.result;
+  };
+  try {
+    const host = await connect(), member = await connect();
+    const ask = paired(host), other = paired(member);
+    const actions = ['publish_video','publish_screen','subscribe','manage_data','send_data','read_data','use_captions','capture_transcription'];
+    const joined = await ask('join', {...await mint('host', {role:'host', meeting_type:'restricted', actions}), signalingContinuity:1});
+    const ticket = await mint('member', {role:'member'});
+    await other('enterLobby', ticket);
+    const {waiting} = await ask('lobbySnapshot');
+    await ask('decideLobby', {decision:'admit', entries:waiting, operation_id:randomUUID()});
+    const sub = await other('join', {...ticket, signalingContinuity:1});
+    await ask('setRole', {subject:'member', role:'cohost', operation_id:randomUUID()});
+    const page = await ask('rosterSnapshot', {limit:1});
+    await ask('rosterSnapshot', {next:page.next});
+    await ask('rosterDeltas', {cursor:page.cursor});
+    const chatId = randomUUID();
+    const chat = await ask('sendChat', {text:'once'}, chatId);
+    assert.equal((await host.request('sendChat', {text:'changed'}, chatId)).error?.code, 'opid_conflict');
+    await ask('pinChat', {message:chat.id});
+    const poll = await ask('createPoll', {question:'Which?',options:['A','B']});
+    await ask('votePoll', {poll:poll.id, option:0});
+    await ask('closePoll', {poll:poll.id});
+    await ask('setHand', {raised:true});
+    await ask('react', {emoji:'👍'});
+    const daily = await ask('dailySnapshot');
+    assert.equal(daily.messages.length, 1);
+    assert.equal(daily.polls.length, 1);
+    assert.deepEqual(daily.polls[0].tallies, [1,0]);
+    await other('dailySnapshot');
+    for (const event of ['chat','reaction','hands']) assert.equal(member.events.filter(e=>e.event===event).length,1,event);
+    await ask('roomDataConfigure',{channel:'chat',policy:{mode:'append',write:'all'}});
+    await ask('roomDataWrite',{channel:'chat',value:'once'});
+    assert.equal((await ask('roomDataSnapshot')).channels[0].entries.length,1);
+    assert.equal((await ask('roomDataReplay',{sequence:0})).sequence,2);
+    await ask('toggleCaptions',{enabled:false});
+    await ask('toggleCapture',{enabled:true,outputs:{video:false,transcription:true}});
+    await ask('toggleTranscription',{enabled:false});
+    const tx = await ask('createTransport',{direction:'send'});
+    await ask('restartIce',{transportId:tx.id});
+    await ask('connectTransport',{transportId:tx.id,dtlsParameters:tx.dtlsParameters});
+    const {id:producerId} = await ask('produce',{transportId:tx.id,kind:'video',source:'camera',rtpParameters:{
+      codecs:[{mimeType:'video/VP8',payloadType:96,clockRate:90000}],encodings:[{ssrc:88123}],rtcp:{cname:'pair'}}});
+    await ask('pauseProducer',{producerId});
+    await ask('resumeProducer',{producerId});
+    const rx = await other('createTransport',{direction:'recv'});
+    const rtpCapabilities = sub.rtpCapabilities;
+    await other('setReceiveCapabilities',{rtpCapabilities});
+    await other('setReceiverDemand',{revision:1,visible:[{producerId,spatialLayer:0,temporalLayer:0}],pins:[]});
+    const {id:consumerId} = await other('consume',{transportId:rx.id,producerId,rtpCapabilities});
+    await other('resume',{consumerId});
+    await other('requestKeyFrame',{consumerId});
+    await other('mediaEvidence');
+    assert.equal((await other('mediaInventory')).consumers.length,1);
+    await other('closeConsumer',{consumerId});
+    await ask('closeProducer',{producerId});
+    await ask('closeTransport',{transportId:tx.id});
+    await ask('renew',{token:(await mint('host',{role:'host',actions})).token});
+    const recovered = paired(await connect());
+    await recovered('resumeSignal',{key:joined.signalingResumeKey,cursor:0});
+    await recovered('moderateParticipant',{subject:'absent',kind:'ban_subject',operation_id:randomUUID()});
+    await recovered('leaving');
+    await recovered('leave');
+    const source = readFileSync(new URL('../packages/server/src/index.ts',import.meta.url),'utf8');
+    const commands = Array.from(source.matchAll(/case ['"]([a-zA-Z]+)['"]:/g), match=>match[1]).filter(name=>!name.startsWith('test'));
+    assert.deepEqual(methods,new Set([...commands,'join','enterLobby','resumeSignal']));
+  } finally { await cleanup(); }
+});
+
+test('two immediate gateway ping ticks leave a healthy socket connected', async t => {
+  const ticks = new Map<number, (()=>void)[]>();
+  const real = globalThis.setInterval;
+  t.mock.method(globalThis,'setInterval', (callback:()=>void, ms:number) => {
+    ticks.set(ms,[...ticks.get(ms)??[],callback]);
+    return real(callback,ms);
+  });
+  const {signal,sockets,mint,cleanup} = await chaos({rtcPort:50842,kind:'ticks'});
+  try {
+    const client=connectWs(signal);
+    sockets.push(client.ws);
+    await client.ready;
+    assert.ok((await client.request('join',await mint('timer'))).result);
+    const frame=JSON.stringify({id:500,method:'sendChat',data:{text:'repeat'}});
+    twiceAtOnce(t,()=>client.ws.send(frame));
+    assert.equal((await client.request('dailySnapshot')).result.messages.length,1);
+    await client.request('sendChat',{text:'repeat'});
+    assert.equal((await client.request('dailySnapshot')).result.messages.length,2);
+    const closed = once(client.ws,'close');
+    for(const ms of [200,250,500,1000,5000,10000,15000,30000]){
+      assert.ok(ticks.has(ms),String(ms));
+      for(const tick of ticks.get(ms)!) twiceAtOnce(t,tick);
+    }
+    const response = await Promise.race([client.request('mediaInventory'),closed.then(()=>null)]);
+    assert.ok(response?.result);
+  } finally {await cleanup();}
 });

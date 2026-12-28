@@ -1,3 +1,4 @@
+import {scheduleOnce} from '../timers.js';
 import {randomUUID} from 'node:crypto';
 import {createServer,type IncomingMessage} from 'node:http';
 import type {Duplex} from 'node:stream';
@@ -5,7 +6,7 @@ import type {types} from 'mediasoup';
 import {WebSocketServer,WebSocket,type RawData} from 'ws';
 import {
  captionStatuses,MAX_MESSAGE_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,privateUrl,
- type CaptionStatus,type RunView,type SpeechHints,type TrackMessage,type WorkerEvent,
+ type CaptionStatus,type CaptionText,type RunView,type SpeechHints,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
 import type {openStore} from '../store.js';
 import type {ProcessingMeter} from '../metering/processing.js';
@@ -22,7 +23,7 @@ type Track={
 };
 type Stream={
  track:Track;id:number;abort:AbortController;tap?:RtpTap;usage?:Usage;
- ready:boolean;received:boolean;total:number;startedAt:number;hints?:string;
+ status?:CaptionStatus;lastText?:CaptionText;ready:boolean;received:boolean;total:number;startedAt:number;hints?:string;
 };
 type Channel={socket:WebSocket;attempt:string;until:number;streams:Map<Track,Stream>;byId:Map<number,Stream>;next:number;eventAt:number;events:number;timer?:NodeJS.Timeout};
 
@@ -150,7 +151,7 @@ class LiveSpeechRun {
     if(code==='project_speech_limit')delay=5000;
     this.status(code==='processing_capacity'||code==='project_speech_limit'?'capacity':'unavailable');
    }finally{
-    if(this.active===active)active.timer=setTimeout(()=>this.poll(),delay).unref();
+    if(this.active===active)active.timer=scheduleOnce(()=>{if(this.active===active)this.poll();},delay).unref();
    }
   })();
  }
@@ -249,6 +250,8 @@ class LiveSpeechRun {
     break;
    case 'status':
     if(!captionStatuses.includes(event.status))return;
+    if(stream.status===event.status)return;
+    stream.status=event.status;
     stream.ready=event.status==='ready';
     track.events.status(event.status);
     break;
@@ -266,6 +269,9 @@ class LiveSpeechRun {
     const line=event.text;
     if(!stream.received||!stream.ready||!line||typeof line.id!=='string'||line.id.length>200||
        typeof line.text!=='string'||line.text.length>8192||typeof line.final!=='boolean')return;
+    const previous=stream.lastText;
+    if(previous?.id===line.id && previous.text===line.text && previous.final===line.final)return;
+    stream.lastText={id:line.id,text:line.text,final:line.final};
     track.events.text({id:channel.attempt+':'+line.id,text:line.text,final:line.final});
     break;
    }

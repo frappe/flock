@@ -1,14 +1,23 @@
+import {twiceAtOnce} from './fixtures/replay.js';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import test from 'node:test';
 import {setTimeout} from 'node:timers/promises';
 import type {types} from 'mediasoup';
 import {WebSocket,WebSocketServer} from 'ws';
+import {decodeRawData} from '../packages/server/src/ws-data.js';
 import {bootMs,createAuthorityWorker} from '../packages/server/src/authority/native.js';
 import type {ExecutionShard} from '../packages/server/src/execution.js';
 import {acceptRecorder,type RecorderHandle} from '../packages/server/src/recording/receiver.js';
 
-test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set layers on consume, and cleans up on release',async()=>{
+test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set layers on consume, and cleans up on release',async t=>{
+ let verify=0;
+ let refresh:(()=>void)|undefined;
+ const interval=globalThis.setInterval;
+ t.mock.method(globalThis,'setInterval',(fn:()=>void,ms:number)=>{
+  if(ms===650)refresh=fn;
+  return interval(fn,ms);
+ });
  const worker=await createAuthorityWorker();
  let server:WebSocketServer|undefined;
  let handle:RecorderHandle|undefined;
@@ -47,7 +56,10 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
   server.on('connection',ws=>{
    handle=acceptRecorder(
     ws,
-    async()=>({capture:'capture',project:'project',room:'authorized-room',session:'session',remaining_ms:30_000}),
+    async action=>{
+     if(action==='verify')verify++;
+     return {capture:'capture',project:'project',room:'authorized-room',session:'session',remaining_ms:30_000};
+    },
     ()=>({
      members:[{connection:'human',name:'Host'}],
      spotlight:null,
@@ -68,15 +80,27 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
   const socketClosed=once(socket,'close');
   let id=0;
   const ask=async(method:string,data:Record<string,unknown>={})=>{
-   const reply=Promise.race([
-    once(socket,'message').then(([raw])=>JSON.parse(String(raw))),
-    socketClosed.then(()=>{throw new Error('socket_closed_before_reply:'+method);}),
-   ]);
-   socket.send(JSON.stringify({id:++id,method,data}));
-   return await reply;
+   const frame=JSON.stringify({id:++id,method,data});
+   const replies:string[]=[];
+   const both=new Promise<void>(resolve=>{
+    const onMessage=(raw:WebSocket.RawData)=>{
+     replies.push(decodeRawData(raw));
+     if(replies.length===2){socket.off('message',onMessage);resolve();}
+    };
+    socket.on('message',onMessage);
+   });
+   twiceAtOnce(t,()=>socket.send(frame));
+   await Promise.race([both,socketClosed.then(()=>{throw new Error('socket_closed_before_reply:'+method);})]);
+   assert.equal(replies[0],replies[1],method);
+   return JSON.parse(replies[0]);
   };
   try{
    await once(socket,'open');
+   await ask('snapshot');
+   assert.ok(refresh);
+   const before=verify;
+   twiceAtOnce(t,refresh);
+   assert.equal(verify,before+1);
    const announced=process.env.RTC_ANNOUNCED_IP;
    process.env.RTC_ANNOUNCED_IP='203.0.113.10';
    const transportReply=await ask('transport',{publication:cam1.id});
@@ -84,6 +108,7 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
    assert.equal(transportReply.error,undefined);
    assert.deepEqual(new Set(transportReply.result.iceCandidates.map((candidate:{ip:string})=>candidate.ip)),new Set(['203.0.113.10']));
    const transportId:string=transportReply.result.id;
+   assert.equal((await ask('connect',{transport:transportId,dtlsParameters:transportReply.result.dtlsParameters})).error,undefined);
    const consume1=await ask('consume',{transport:transportId,publication:cam1.id,rtpCapabilities:router.rtpCapabilities});
    const consume2=await ask('consume',{transport:transportId,publication:cam2.id,rtpCapabilities:router.rtpCapabilities});
    assert.equal(consume1.error,undefined);

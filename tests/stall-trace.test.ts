@@ -1,3 +1,4 @@
+import {twiceAtOnce} from './fixtures/replay.js';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
@@ -63,4 +64,22 @@ test('stall tracing deduplicates repeated non-RTX packet observations by directi
     'rtp,out,consumer-1,42,115,111,1000,5,0,1,902',
     'rtp,out,consumer-1,42,120,111,1000,6,1,0,850',
   ]);
+});
+
+test('replaying a stall trace tick records one loop sample', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'flock-loop-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const file = join(dir,'trace.csv.gz');
+  let sample: (()=>void) | undefined;
+  const interval = globalThis.setInterval;
+  t.mock.method(globalThis,'setInterval',(fn:()=>void,ms:number)=>{
+    if(ms===100) sample=fn;
+    return interval(fn,ms);
+  });
+  const trace = openStallTrace({NODE_ENV:'test', FLOCK_STALL_TRACE:file})!;
+  assert.ok(sample);
+  twiceAtOnce(t,sample);
+  await trace.close();
+  const rows = gunzipSync(readFileSync(file)).toString('utf8').split('\n');
+  assert.equal(rows.filter(row=>row.startsWith('loop,')).length,1);
 });

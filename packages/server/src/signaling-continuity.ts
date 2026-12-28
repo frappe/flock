@@ -8,6 +8,11 @@ const maxReplyBytes = 512 * 1024;
 const replyTtlMs = 120_000;
 
 export const IDEMPOTENT_METHODS = new Set([
+  'toggleCapture', 'toggleTranscription', 'toggleCaptions',
+  'roomDataConfigure', 'roomDataWrite', 'moderateParticipant', 'decideLobby', 'setRole',
+  'createPoll', 'votePoll', 'closePoll', 'pinChat', 'setHand', 'react', 'sendChat',
+  'rosterSnapshot', 'renew', 'restartIce', 'setReceiveCapabilities', 'setReceiverDemand',
+  'requestKeyFrame', 'pauseProducer', 'resumeProducer', 'leaving',
   'createTransport',
   'produce',
   'consume',
@@ -50,6 +55,24 @@ function canonicalJson(value: unknown): string {
 
 export function opFingerprint(method: string, data: unknown): string {
   return method + ':' + createHash('sha256').update(canonicalJson(data ?? {})).digest('hex');
+}
+
+export class SocketReplay {
+  private last?: {key:string; fingerprint:string; result:unknown; at:number};
+
+  clear() { this.last = undefined; }
+
+  lookup(id:unknown, opId:string|undefined, method:string, data:unknown) {
+    const key = opId ? 'op:' + opId : typeof id === 'number' || typeof id === 'string' ? JSON.stringify(id) : undefined;
+    if (!key) return;
+    const fingerprint = opFingerprint(method, data);
+    const last = this.last;
+    if (last && last.key === key && performance.now() - last.at < 10000) {
+      if (last.fingerprint === fingerprint) return {result:last.result};
+      if (opId) return {conflict:true};
+    }
+    return {save:(result:unknown) => { this.last = {key, fingerprint, result, at:performance.now()}; }};
+  }
 }
 
 export class SignalingContinuity {

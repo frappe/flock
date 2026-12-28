@@ -1,3 +1,4 @@
+import {scheduleOnce} from './timers.js';
 import {AdmissionPacer} from './admission-pacer.js';
 import {openCaptureDecoder} from './transcription/decoder.js';
 import {opusEncoder} from './transcription/opus.js';
@@ -29,7 +30,7 @@ import { randomUUID } from "node:crypto";
 import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
 import {tagJournalPriorities, writesToJournal} from "./journal.js";
 import {JoinCounter} from "./joins.js";
-import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
+import {SocketReplay, IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
 import {decodeRawData} from "./ws-data.js";
 import {carriesSecret, compressFrame, signalDeflate} from "./signal-compression.js";
 import {capabilitiesUnlessKnown} from "./caps-fingerprint.js";
@@ -494,7 +495,7 @@ export async function start(
     }
     room.rosterPending.push(data);
     if (room.rosterTimer) return;
-    room.rosterTimer=setTimeout(()=>{
+    room.rosterTimer=scheduleOnce(()=>{
       room.rosterTimer=undefined;
       if (!room.peers.size) {room.rosterPending.length=0;return;}
       const recent=room.rosterPending.splice(0).slice(-32);
@@ -1000,12 +1001,15 @@ export async function start(
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 65536 });
-  const socketAlive = new WeakMap<WebSocket, boolean>();
+  const unansweredPing = new WeakMap<WebSocket, number>();
   const wsPingTimer = wsPingMs > 0 ? setInterval(() => {
     for (const client of wss.clients) {
       if (client.readyState !== WebSocket.OPEN) continue;
-      if (socketAlive.get(client) === false) { closeCauses.record(client, "ping_timeout"); client.terminate(); continue; }
-      socketAlive.set(client, false);
+      const sent = unansweredPing.get(client);
+      const now = performance.now();
+      if (sent !== undefined && now - sent < wsPingMs) continue;
+      if (sent !== undefined) { closeCauses.record(client, "ping_timeout"); client.terminate(); continue; }
+      unansweredPing.set(client, now);
       client.ping();
     }
   }, wsPingMs).unref() : undefined;
@@ -1201,9 +1205,8 @@ export async function start(
   const reservations = new Map<string,number>();
   wss.on("connection", (ws,req) => {
     const admissionAbort=new AbortController();
-    socketAlive.set(ws, true);
-    ws.on("pong", () => { socketAlive.set(ws, true); });
-    ws.on("message", () => { socketAlive.set(ws, true); });
+    ws.on("pong", () => { unansweredPing.delete(ws); });
+    ws.on("message", () => { unansweredPing.delete(ws); });
     const recorder=req.headers['x-flock-recorder-run'];
     if(recorder!==undefined){
       const attemptHeader=req.headers['x-flock-recorder-attempt'];
@@ -1294,6 +1297,7 @@ export async function start(
       });
       return;
     }
+    const socketReplay = new SocketReplay();
     let peer: Peer | undefined, room: Room | undefined;
     const authDeadline = setTimeout(
       () => ws.close(4001, "join timeout"),
@@ -1361,6 +1365,18 @@ export async function start(
             method = m.method;
             opId = typeof m.opId === 'string' && m.opId.length > 0 && m.opId.length <= 128 ? m.opId : undefined;
             const b = m.data ?? {};
+            const local = ['join','enterLobby','resumeSignal','leave'].includes(m.method) ||
+              ((!opId || !peer?.signaling) && IDEMPOTENT_METHODS.has(m.method));
+            if (!local) socketReplay.clear();
+            const replay = local ? socketReplay.lookup(id, opId, m.method, b) : undefined;
+            if (replay?.conflict) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
+            if (replay && 'result' in replay) {
+              pool.assertAuthority();
+              if (peer && m.method !== 'leave' && (!room?.peers.has(peer) || !dailyEligible(peer)))
+                throw new AuthError('authority_expired','Connection expired');
+              send(ws, {id,result:replay.result}, !carriesSecret(method));
+              return;
+            }
             if (m.method === "resumeSignal") {
               pool.assertAuthority();
               const ip = socketIp.get(ws) ?? '';
@@ -1402,8 +1418,8 @@ export async function start(
                 if (ws.readyState !== WebSocket.OPEN || resumable.get(b.key) !== previous ||
                     bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed)
                   throw new AuthError('resume_unavailable', 'Signaling cannot resume');
-                const replay = signaling.replay(b.cursor);
-                if (!replay) {
+                const frames = signaling.replay(b.cursor);
+                if (!frames) {
                   if (previousSocket.readyState !== WebSocket.OPEN) {
                     cleanup(target, previous.room, false, true, 'signal_replay_unavailable');
                   }
@@ -1423,9 +1439,10 @@ export async function start(
                 readRoster = rosterReader(room.roster, target.grant.connection);
                 socketSignaling.set(ws, signaling);
                 previousSocket.close(4008, 'signal_replaced');
+                replay?.save?.({connection: target.grant.connection});
                 send(ws, {id, result: {connection: target.grant.connection}}, !carriesSecret(method));
                 connectionLog("signaling_recovery_end", target, "resumed");
-                for (const frame of replay) sendFrame(ws, frame);
+                for (const frame of frames) sendFrame(ws, frame);
                 return;
               } finally {
                 signaling.rebinding = false;
@@ -2273,6 +2290,7 @@ export async function start(
             }
             })();
             announceJoin?.();
+            replay?.save?.(result);
             if (opId && opKey && opSignaling && opPromise) {
               opSignaling.setReply(opId, opKey, result);
               opSignaling.clearInflight(opId, opPromise);

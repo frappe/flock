@@ -1,3 +1,4 @@
+import {scheduleOnce} from './timers.js';
 import { lookup } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -113,7 +114,7 @@ export function deliverWebhooks(store: Pick<ReturnType<typeof openStore>, 'call'
   const busyMs = opts?.busyMs ?? 250, idleMs = opts?.idleMs ?? 500, housekeepingMs = opts?.housekeepingMs ?? 1000;
   let stopped = false, flight: Promise<void> | undefined, timer: ReturnType<typeof setTimeout> | undefined, lastHousekeeping = 0;
   const schedule = (ms: number) => {
-    if (!stopped) timer = setTimeout(() => { timer = undefined; if (!stopped && !flight) flight = tick().finally(() => { flight = undefined; }); }, ms).unref();
+    if (!stopped) timer = scheduleOnce(() => { timer = undefined; if (!stopped && !flight) flight = tick().finally(() => { flight = undefined; }); }, ms).unref();
   };
   const tick = async () => {
     let nextDelay = idleMs;

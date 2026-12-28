@@ -1,3 +1,4 @@
+import {twiceAtOnce} from './fixtures/replay.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -28,7 +29,7 @@ async function until<T>(check:()=>T|Promise<T>,timeout=6000):Promise<NonNullable
  throw Error('Processing condition timed out');
 }
 
-test('attempt credentials scope audio and observations across rooms, expiry and replacement',async()=>{
+test('attempt credentials scope audio and observations across rooms, expiry and replacement',async t=>{
  const store=openStore();
  const pool='node-'+randomUUID();
  const dir='.dev/data/processing-workers',keyPath=dir+'/'+pool,key=randomBytes(32).toString('hex');
@@ -69,7 +70,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
  const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
  const observations:{source_id:string;cumulative:string}[]=[];
  const meter=new ProcessingMeter({observeMany:rows=>{observations.push(...rows as typeof observations);},finish:()=>{}},'fixture');
- const lines:string[]=[];
+ const lines:CaptionText[]=[],statuses:CaptionStatus[]=[];
  let authorized=true;
  try{
   const router=await native.createRouter({mediaCodecs:[
@@ -93,7 +94,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
    const run=gateway.room({project:selected.project,room,session:selected.session});
    const track=(source:types.Producer)=>run.track({
     router,producer:source,authorized:active,hints,
-    events:{status:()=>{},text:line=>lines.push(line.text)},
+    events:{status:status=>statuses.push(status),text:line=>lines.push(line)},
     meter:()=>meter.open(()=>({project:selected.project,connection:'speaker',execution_generation:'fixture',jti:'fixture',exp:Date.now()/1000+600}),source.id),
    });
    track(producer);
@@ -122,7 +123,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
     if(binary)received.push({stream:data.readUInt32BE(0),ssrc:data.readUInt32BE(12)});
    };
    connection.ws.on('message',collect);
-   connection.ws.send(JSON.stringify({type:'receive',stream}));
+   twiceAtOnce(t,()=>connection.ws.send(JSON.stringify({type:'receive',stream})));
    await wait(150);
    audio.send(packet);
    const otherPacket=Buffer.from(packet);
@@ -136,13 +137,16 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
   await expectPackets(channel,firstTrack.stream);
   const send=(ws:WebSocket,event:Record<string,unknown>)=>ws.send(JSON.stringify(event));
   const caption=(stream:number,text:string)=>({type:'text',stream,text:{id:'item',text,final:true}});
-  send(channel.ws,{type:'status',stream:firstTrack.stream,status:'ready'});
+  twiceAtOnce(t,()=>send(channel.ws,{type:'status',stream:firstTrack.stream,status:'ready'}));
   send(channel.ws,caption(firstTrack.stream+1,'outside scope'));
-  send(channel.ws,{type:'samples',stream:firstTrack.stream,total:2400});
-  send(channel.ws,{type:'samples',stream:firstTrack.stream,total:2400});
-  send(channel.ws,caption(firstTrack.stream,'first'));
-  await until(()=>lines.includes('first'));
-  assert.deepEqual(lines,['first']);
+  twiceAtOnce(t,()=>send(channel.ws,{type:'samples',stream:firstTrack.stream,total:2400}));
+  const pong=once(channel.ws,'pong');
+  twiceAtOnce(t,()=>send(channel.ws,{type:'text',stream:firstTrack.stream,text:{id:'item',text:'first',final:false}}));
+  twiceAtOnce(t,()=>send(channel.ws,caption(firstTrack.stream,'first')));
+  channel.ws.ping();
+  await pong;
+  assert.equal(statuses.filter(s=>s==='ready').length,1);
+  assert.deepEqual(lines.map(line=>[line.text,line.final]),[['first',false],['first',true]]);
   authorized=false;
   send(channel.ws,caption(firstTrack.stream,'revoked'));
   await wait(100);
@@ -164,8 +168,8 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
   send(replacement.ws,{type:'samples',stream:track.stream,total:4800});
   send(replacement.ws,{type:'samples',stream:track.stream,total:4800});
   send(replacement.ws,caption(track.stream,'replacement'));
-  await until(()=>lines.includes('replacement'));
-  assert.deepEqual(lines,['first','replacement']);
+  await until(()=>lines.some(line=>line.text==='replacement'));
+  assert.deepEqual(lines.map(line=>line.text),['first','first','replacement']);
   await firstRoom.close();
   await meter.checkpoint();
   assert.deepEqual(observations.map(row=>row.cumulative).sort(),['2400','4800']);
