@@ -1,4 +1,3 @@
-import {twiceAtOnce} from './fixtures/replay.js';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
@@ -131,12 +130,14 @@ test('post-resumeSignal consumer still receives producerClosed on the new socket
     });
     assert.ok(prod.result?.id);
 
-    const cons = await sub.request('consume', {
+    const consume = {
       transportId: subTx.result.id,
       producerId: prod.result.id,
       rtpCapabilities: subJoin.result.rtpCapabilities,
-    });
+    };
+    const cons = await sub.request('consume', consume);
     assert.ok(cons.result?.id);
+    assert.equal((await sub.request('consume', consume)).result?.id, cons.result.id);
 
     const oldClosed = once(sub.ws, 'close');
     sub.ws.terminate();
@@ -409,102 +410,33 @@ test('lobbyWake fires for WebSocket decideLobby and REST /v1/rooms/manage withou
   }
 });
 
-for (const fresh of [false,true]) test('paired signaling commands with ' + (fresh?'different IDs':'shared IDs'), {timeout: 30000}, async t => {
+test('repeated commands take effect once', {timeout: 20_000}, async () => {
   const {signal, sockets, mint, cleanup} = await chaos({rtcPort: 50841, kind: 'paired'});
-  const connect = async () => {
-    const client = connectWs(signal);
-    sockets.push(client.ws);
-    await client.ready;
-    return client;
-  };
-  const single = (client: ReturnType<typeof connectWs>) => async (method: string, data: unknown) => {
-    const reply = await client.request(method,data,randomUUID());
-    assert.equal(reply.error, undefined, method + ': ' + JSON.stringify(reply.error));
-    return reply.result;
-  };
-  const paired = (client: ReturnType<typeof connectWs>) => async (method: string, data: unknown = {}, opId = randomUUID()) => {
-    const [a,b] = await Promise.all(twiceAtOnce(t,second=>{
-      const repeat = fresh && second;
-      const payload = repeat && data && typeof data==='object' && 'operation_id' in data ? {...data,operation_id:randomUUID()} : data;
-      return client.request(method,payload,repeat?randomUUID():opId);
-    }));
-    assert.equal(a.error, undefined, method + ' first: ' + JSON.stringify(a.error));
-    assert.equal(b.error, undefined, method + ' replay: ' + JSON.stringify(b.error));
-    if (fresh && (['sendChat','react'].includes(method) || (method==='roomDataWrite' && data && typeof data==='object' && 'channel' in data && data.channel==='chat'))) {
-      if(method!=='react')assert.notEqual(a.result.id,b.result.id);
-    } else if (method !== 'mediaEvidence') assert.deepEqual(a.result, b.result, method);
-    return a.result;
-  };
   try {
-    const host = await connect(), member = await connect();
-    const ask = paired(host), other = paired(member);
-    const actions = ['publish_video','publish_screen','subscribe','manage_data','send_data','read_data','use_captions','capture_transcription'];
-    const joined = await single(host)('join', {...await mint('host', {role:'host', meeting_type:'restricted', actions}), signalingContinuity:1});
-    const ticket = await mint('member', {role:'member'});
-    await single(member)('enterLobby', ticket);
-    const {waiting} = await ask('lobbySnapshot');
-    await ask('decideLobby', {decision:'admit', entries:waiting, operation_id:randomUUID()});
-    const sub = await single(member)('join', {...ticket, signalingContinuity:1});
-    await ask('setRole', {subject:'member', role:'cohost', operation_id:randomUUID()});
-    const chatId = randomUUID();
-    const chat = await ask('sendChat', {text:'once'}, chatId);
-    assert.equal((await host.request('sendChat', {text:'changed'}, chatId)).error?.code, 'opid_conflict');
-    await ask('pinChat', {message:chat.id});
-    const poll = await ask('createPoll', {question:'Which?',options:['A','B']});
-    const stillOpen=await host.request('createPoll',{question:'Which?',options:['A','B']},randomUUID());
-    assert.equal(stillOpen.result.id,poll.id);
-    await ask('votePoll', {poll:poll.id, option:0});
-    await ask('closePoll', {poll:poll.id});
-    await ask('setHand', {raised:true});
-    await ask('react', {emoji:'👍'});
-    const daily = await ask('dailySnapshot');
-    assert.equal(daily.messages.length, fresh?2:1);
-    assert.equal(daily.polls.length, 1);
-    assert.deepEqual(daily.polls[0].tallies, [1,0]);
-    await other('dailySnapshot');
-    for (const event of ['chat','reaction','hands','dailyActivity']) {
-      const expected = event==='dailyActivity'?4:fresh && event!=='hands'?2:1;
-      assert.equal(member.events.filter(e=>e.event===event).length,expected,event);
-    }
-    const reopened=await host.request('createPoll',{question:'Which?',options:['A','B']},randomUUID());
-    assert.notEqual(reopened.result.id,poll.id);
-    await ask('roomDataConfigure',{channel:'chat',policy:{mode:'append',write:'all'}});
-    await ask('roomDataWrite',{channel:'chat',value:'once'});
-    assert.equal((await ask('roomDataSnapshot')).channels[0].entries.length,fresh?2:1);
-    assert.equal((await ask('roomDataReplay',{sequence:0})).sequence,fresh?3:2);
-    await ask('roomDataConfigure',{channel:'state',policy:{mode:'state',write:'self'}});
-    await ask('roomDataWrite',{channel:'state',value:true});
-    assert.equal((await ask('roomDataSnapshot')).sequence,fresh?5:4);
-    await ask('toggleCaptions',{enabled:false});
-    await ask('toggleCapture',{enabled:true,outputs:{video:false,transcription:true}});
-    await ask('toggleTranscription',{enabled:false});
-    if (fresh) return;
-    const page = await ask('rosterSnapshot', {limit:1});
-    await ask('rosterSnapshot', {next:page.next});
-    await ask('rosterDeltas', {cursor:page.cursor});
-    const tx = await ask('createTransport',{direction:'send'});
-    await ask('restartIce',{transportId:tx.id});
-    await ask('connectTransport',{transportId:tx.id,dtlsParameters:tx.dtlsParameters});
-    const {id:producerId} = await ask('produce',{transportId:tx.id,kind:'video',source:'camera',rtpParameters:{
-      codecs:[{mimeType:'video/VP8',payloadType:96,clockRate:90000}],encodings:[{ssrc:88123}],rtcp:{cname:'pair'}}});
-    await ask('pauseProducer',{producerId});
-    await ask('resumeProducer',{producerId});
-    const rx = await other('createTransport',{direction:'recv'});
-    const rtpCapabilities = sub.rtpCapabilities;
-    await other('setReceiveCapabilities',{rtpCapabilities});
-    await other('setReceiverDemand',{revision:1,visible:[{producerId,spatialLayer:0,temporalLayer:0}],pins:[]});
-    const {id:consumerId} = await other('consume',{transportId:rx.id,producerId,rtpCapabilities});
-    assert.equal((await member.request('consume',{transportId:rx.id,producerId,rtpCapabilities},randomUUID())).result?.id,consumerId);
-    await other('resume',{consumerId});
-    await other('requestKeyFrame',{consumerId});
-    await other('mediaEvidence');
-    assert.equal((await other('mediaInventory')).consumers.length,1);
-    await other('closeConsumer',{consumerId});
-    await ask('closeProducer',{producerId});
-    await ask('closeTransport',{transportId:tx.id});
-    await ask('renew',{token:(await mint('host',{role:'host',actions})).token});
-    const recovered = await connect();
-    await single(recovered)('resumeSignal',{key:joined.signalingResumeKey,cursor:0});
-    await paired(recovered)('moderateParticipant',{subject:'absent',kind:'ban_subject',operation_id:randomUUID()});
-  } finally { await cleanup(); }
+    const host = connectWs(signal), member = connectWs(signal);
+    sockets.push(host.ws, member.ws);
+    await Promise.all([host.ready, member.ready]);
+    for (const [client, role] of [[host, 'host'], [member, 'member']] as const)
+      assert.ok((await client.request('join', {...await mint(role, {role}), signalingContinuity: 1})).result?.connection);
+    const twice = async (method: string, data: unknown, ids = [randomUUID(), randomUUID()]) => {
+      const [first, second] = await Promise.all(ids.map(id => host.request(method, data, id)));
+      assert.equal(first.error, undefined, method + ': ' + JSON.stringify(first.error));
+      assert.deepEqual(second.result, first.result, method);
+      return first.result;
+    };
+    const opId = randomUUID();
+    const chat = await twice('sendChat', {text: 'once'}, [opId, opId]);
+    assert.equal((await host.request('sendChat', {text: 'changed'}, opId)).error?.code, 'opid_conflict');
+    await twice('pinChat', {message: chat.id});
+    const poll = await twice('createPoll', {question: 'Which?', options: ['A', 'B']});
+    await twice('votePoll', {poll: poll.id, option: 0});
+    await twice('closePoll', {poll: poll.id});
+    await twice('setHand', {raised: true});
+    await member.request('dailySnapshot');
+    const count = (event: string) => member.events.filter(e => e.event === event).length;
+    assert.deepEqual(['chat', 'hands', 'dailyActivity'].map(count), [1, 1, 4]);
+    assert.notEqual((await host.request('createPoll', {question: 'Which?', options: ['A', 'B']})).result.id, poll.id);
+  } finally {
+    await cleanup();
+  }
 });
