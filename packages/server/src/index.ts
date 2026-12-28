@@ -39,7 +39,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
-import { needsLayerRecovery, VideoAllocation, videoKeyFrameDelayMs } from './video-layer-recovery.js';
+import { needsLayerRecovery, screenKeyFrameDelayMs, VideoAllocation, videoKeyFrameDelayMs } from './video-layer-recovery.js';
 import { VideoStartFloor } from './video-start-floor.js';
 import { openStore } from "./store.js";
 import {renewParticipantConnection} from "./renewal.js";
@@ -1951,7 +1951,7 @@ export async function start(
                     Array.isArray(b.rtpParameters?.encodings) && b.rtpParameters.encodings.length > 1;
                   const p = await t.transport.produce({
                     kind: b.kind,
-                    keyFrameRequestDelay: b.kind === 'video' ? videoKeyFrameDelayMs : undefined,
+                    keyFrameRequestDelay: b.kind !== 'video' ? undefined : b.source === 'screen' ? screenKeyFrameDelayMs : videoKeyFrameDelayMs,
                     rtpParameters: b.rtpParameters,
                     paused: b.paused === true,
                     appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera',replaces:replaced?.id},
