@@ -90,6 +90,7 @@ const closedBasePatch = () => ({
   remoteTracks: [],
   sharedStage: undefined,
 });
+type SessionGrant = Parameters<Call["join"]>[0];
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
@@ -279,7 +280,20 @@ export class MeetingSession {
   preloadMedia(...args: Parameters<Call["preloadMedia"]>) {
     return this.call.preloadMedia?.(...args);
   }
-  async join(url: string, grant: Parameters<Call["join"]>[0] | Promise<Parameters<Call["join"]>[0]>) {
+  private joining?: {url:string; grant:SessionGrant | Promise<SessionGrant>; work:Promise<void>};
+
+  join(url: string, grant: SessionGrant | Promise<SessionGrant>) {
+    const pending=this.joining;
+    if(pending?.url===url && (pending.grant===grant ||
+      ('token' in grant && 'token' in pending.grant && JSON.stringify(grant)===JSON.stringify(pending.grant))))return pending.work;
+    if(this.busy)return this.joinOnce(url,grant);
+    const work=this.joinOnce(url,grant);
+    this.joining={url,grant,work};
+    const clear=()=>{if(this.joining?.work===work)this.joining=undefined;};
+    void work.then(clear,clear);
+    return work;
+  }
+  private async joinOnce(url: string, grant: SessionGrant | Promise<SessionGrant>) {
     if (
       this.busy || this.snapshot.recovery === "recovering" ||
       (this.snapshot.state !== "idle" && this.snapshot.state !== "closed")
@@ -384,6 +398,7 @@ export class MeetingSession {
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
+    this.joining=undefined;
     this.delivery.onLeave();
     this.bindDeviceChange(false);
     this.activation++;
