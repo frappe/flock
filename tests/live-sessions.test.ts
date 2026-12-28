@@ -60,9 +60,7 @@ test('public lifecycle ends native owner, rejoins same room with distinct author
   const live=await join(grant);assert.ok(live.response.result,JSON.stringify(live.response));assert.equal(live.response.result.session,first.session);
   const closed=new Promise<string>(r=>live.ws.once('close',(_,reason)=>r(String(reason))));
   const end={room,session:first.session,operation_id:'end'};
-  const [ended,again]=await Promise.all([post('/v1/sessions/end',end),post('/v1/sessions/end',{...end,operation_id:'end-again'})]);
-  assert.equal(ended.httpStatus,200);
-  assert.deepEqual(again,ended);
+  assert.equal((await post('/v1/sessions/end',end)).httpStatus,200);
   assert.equal(await closed,'end_session');
   let second:any;
   for(let i=0;i<60;i++){

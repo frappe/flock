@@ -5,7 +5,7 @@ import type {types} from 'mediasoup';
 import {WebSocketServer,WebSocket,type RawData} from 'ws';
 import {
  captionStatuses,MAX_MESSAGE_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,privateUrl,
- type CaptionStatus,type CaptionText,type RunView,type SpeechHints,type TrackMessage,type WorkerEvent,
+ type CaptionStatus,type RunView,type SpeechHints,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
 import type {openStore} from '../store.js';
 import type {ProcessingMeter} from '../metering/processing.js';
@@ -22,7 +22,7 @@ type Track={
 };
 type Stream={
  track:Track;id:number;abort:AbortController;tap?:RtpTap;usage?:Usage;
- status?:CaptionStatus;lastText?:CaptionText;ready:boolean;received:boolean;total:number;startedAt:number;hints?:string;
+ ready:boolean;received:boolean;total:number;startedAt:number;hints?:string;
 };
 type Channel={socket:WebSocket;attempt:string;until:number;streams:Map<Track,Stream>;byId:Map<number,Stream>;next:number;eventAt:number;events:number;timer?:NodeJS.Timeout};
 
@@ -249,8 +249,6 @@ class LiveSpeechRun {
     break;
    case 'status':
     if(!captionStatuses.includes(event.status))return;
-    if(stream.status===event.status)return;
-    stream.status=event.status;
     stream.ready=event.status==='ready';
     track.events.status(event.status);
     break;
@@ -268,9 +266,6 @@ class LiveSpeechRun {
     const line=event.text;
     if(!stream.received||!stream.ready||!line||typeof line.id!=='string'||line.id.length>200||
        typeof line.text!=='string'||line.text.length>8192||typeof line.final!=='boolean')return;
-    const previous=stream.lastText;
-    if(previous?.id===line.id && previous.text===line.text && previous.final===line.final)return;
-    stream.lastText=line;
     track.events.text({id:channel.attempt+':'+line.id,text:line.text,final:line.final});
     break;
    }

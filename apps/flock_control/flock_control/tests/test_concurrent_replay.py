@@ -245,46 +245,25 @@ def test_room_lifecycle(race, session, fresh):
         enforcement.activate(dict(owner, connection=person['connection'], generation='other'))
     assert race('room', scope)['participants'] == 2
     race('room-policy', scope)
-    race('moderate', dict(scope, kind='spotlight', subject='member', operation_id='spot'), fresh=fresh)
-    assert frappe.db.count('Outbox', dict(project=project, topic='spotlight')) == 1
-    race('moderate', dict(scope, kind='close_endpoint', subject='visitor', endpoint='unused', operation_id='close'), fresh=fresh)
-    assert frappe.db.count('Outbox', dict(project=project, topic='close_endpoint')) == 1
     race('lobby-role', dict(actor, subject='member', role='cohost', operation_id='role'), fresh=fresh)
     assert frappe.db.count('Outbox', dict(project=project, topic='role_changed')) == 1
     assert frappe.db.count('Outbox', dict(project=project, topic='lobby_changed')) == 2
-    race('lobby-moderate', dict(actor, kind='remove_participant', subject='visitor', operation_id='kick'), fresh=fresh)
-    notices = frappe.db.count('Outbox', dict(project=project, topic='lobby_changed'))
-    race('lobby-moderate', dict(actor, kind='remove_participant', subject='visitor', operation_id='kick-again'))
-    assert frappe.db.count('Outbox', dict(project=project, topic='lobby_changed')) == notices
-    race('moderate', dict(scope, kind='ban_subject', subject='visitor', operation_id='ban'), fresh=fresh)
+    race('lobby-moderate', dict(actor, kind='remove_participant', subject='visitor', operation_id='kick'))
+    race('moderate', dict(scope, kind='ban_subject', subject='visitor', operation_id='ban'))
     assert race('pending', dict(sessions=[scope]))
     for topic in ('remove_participant', 'ban_subject'):
         assert frappe.db.count('Outbox', dict(project=project, topic=topic)) == 1
     assert race('operation', dict(operation_id='kick'))['enforcement']['delivered_at']
-    if fresh:
-        assert race('operation', dict(operation_id='kick-second')) == race('operation', dict(operation_id='kick'))
-    race('receipt', dict(owner, id=frappe.db.get_value('Outbox', dict(project=project, topic='ban_subject'), 'name')))
-    if fresh:
-        assert race('operation', dict(operation_id='ban-second')) == race('operation', dict(operation_id='ban'))
+    race('receipt', dict(owner, id=digest([project, 'ban'])))
     race('reconcile', dict(sessions=[scope]))
     _record_usage_ms(project, sid, host['connection'], 'owner', 60000)
     race(limits.emit_budget_alert, project, dict(monthly_budget_minutes=1, budget_alert_percent=80))
     race('release-connection', dict(actor, project=project, operation_id='release'), fresh=fresh)
     race('retire', owner)
-    race('end-session', dict(scope, operation_id='end'), fresh=fresh)
-    assert frappe.db.count('Outbox', dict(project=project, topic='end_session')) == 1
+    race('end-session', dict(scope, operation_id='end'))
     assert race('get-session', dict(scope, retire_idle=True))['status'] == 'ended'
-    race('moderate', dict(scope, kind='end_room', operation_id='end-room'), fresh=fresh)
-    assert frappe.db.count('Outbox', dict(project=project, topic='end_room')) == 1
     assert events(project) == Counter(room_started=1, room_ended=1, participant_joined=2, participant_left=2,
                                       lobby_waiting=3, lobby_left=1, lobby_admitted=1, lobby_denied=1, project_budget_alert=2)
-
-
-def test_moderation_before_a_session(race, session):
-    race('ensure-room', dict(room='empty', operation_id='room'))
-    for kind in ('ban_subject', 'end_room'):
-        race('moderate', dict(room='empty', kind=kind, subject='visitor', operation_id=kind), fresh=True)
-        assert frappe.db.count('Outbox', dict(project=session['project'], topic=kind)) == 1
 
 
 def test_heartbeat(race, monkeypatch):
@@ -305,8 +284,7 @@ def test_heartbeat(race, monkeypatch):
         frappe.db.commit()
 
 
-@pytest.mark.parametrize('fresh', [False, True])
-def test_usage(race, fresh):
+def test_usage(race):
     b = sample()
     b['window_start'] = b['window_end'] = str(datetime.now(UTC).replace(tzinfo=None))
     assert race('usage-checkpoint', b)['quantity'] == '100'
@@ -317,8 +295,8 @@ def test_usage(race, fresh):
     view = dict(project=b['project'], period=b['window_end'][:7], operation_id='view')
     sid = frappe.db.get_value('Connection Intent', b['connection'], 'session')
     assert race('usage-evidence', dict(project=b['project'], session=sid))['direct'] == '100'
-    assert race('usage-revision', view, fresh=fresh)['quantity'] == '100'
-    assert race('usage-seal', dict(view, operation_id='seal'), fresh=fresh)['sealed']
+    assert race('usage-revision', view)['quantity'] == '100'
+    assert race('usage-seal', dict(view, operation_id='seal'))['sealed']
     assert frappe.db.count('Usage Revision', dict(project=b['project'], period=view['period'])) == 2
     bad = invalid()
     race('usage-quarantine', dict(checkpoint=json.dumps(bad), reason='Confirmed reversed window'))

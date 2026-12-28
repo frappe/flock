@@ -30,7 +30,7 @@ def test_closed_endpoint_fences_unused_issued_grants_and_never_reopens():
     p,s=setup(); old=issue(p); second=issue(p)
     result=enforcement.moderate(p,command(s))
     assert enforcement.moderate(p,command(s))==result
-    enforcement.observe_closure(p,digest([p,'close']))
+    enforcement.observe_closure(p,'close')
     assert frappe.db.get_value('Outbox',digest([p,'close']),'delivered_at')
     for grant in [old,second]:
         with pytest.raises(ControlError,match='endpoint_closed'):
@@ -66,10 +66,10 @@ def test_release_alone_does_not_claim_native_stop_but_retirement_does():
     enforcement.lease(dict(project=p,session=s['session'],generation='owner',node_id='node',worker_id='worker'))
     enforcement.activate(dict(project=p,connection=c['connection'],generation='owner'))
     grants.release(dict(project=p,connection=c['connection']))
-    enforcement.moderate(p,command(s)); enforcement.observe_closure(p,digest([p,'close']))
+    enforcement.moderate(p,command(s)); enforcement.observe_closure(p,'close')
     assert not frappe.db.get_value('Outbox',digest([p,'close']),'delivered_at')
     enforcement.retire(dict(project=p,session=s['session'],generation='owner'))
-    enforcement.observe_closure(p,digest([p,'close']))
+    enforcement.observe_closure(p,'close')
     assert frappe.db.get_value('Outbox',digest([p,'close']),'delivered_at')
 
 def test_close_requires_current_explicit_session():

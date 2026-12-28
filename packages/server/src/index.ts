@@ -29,7 +29,7 @@ import { randomUUID } from "node:crypto";
 import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
 import {tagJournalPriorities, writesToJournal} from "./journal.js";
 import {JoinCounter} from "./joins.js";
-import {SocketReplay, IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
+import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
 import {decodeRawData} from "./ws-data.js";
 import {carriesSecret, compressFrame, signalDeflate} from "./signal-compression.js";
 import {capabilitiesUnlessKnown} from "./caps-fingerprint.js";
@@ -1294,7 +1294,6 @@ export async function start(
       });
       return;
     }
-    const socketReplay = new SocketReplay();
     let peer: Peer | undefined, room: Room | undefined;
     const authDeadline = setTimeout(
       () => ws.close(4001, "join timeout"),
@@ -1344,7 +1343,6 @@ export async function start(
       if ((peer && (peer.ws !== ws || peer.signaling?.rebinding)) || ws.readyState !== WebSocket.OPEN) return;
       const maxQueued = peer ? 64 : 8;
       if(++queued>maxQueued){closeCauses.record(ws,"slow_consumer_queue");ws.close(4008,"slow_consumer");return;}
-      const arrival = socketReplay.arrive();
       queue = queue
         .then(async () => {
           let id: unknown;
@@ -1363,18 +1361,6 @@ export async function start(
             method = m.method;
             opId = typeof m.opId === 'string' && m.opId.length > 0 && m.opId.length <= 128 ? m.opId : undefined;
             const b = m.data ?? {};
-            const local = ['join','resumeSignal','leave'].includes(m.method) ||
-              ((!opId || !peer?.signaling) && IDEMPOTENT_METHODS.has(m.method));
-            if (!local && !IDEMPOTENT_METHODS.has(m.method)) socketReplay.clear();
-            let replay = local ? socketReplay.lookup(arrival, id, opId, m.method, b) : undefined;
-            if (replay?.conflict) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
-            if (replay && 'result' in replay) {
-              pool.assertAuthority();
-              if (peer && m.method !== 'leave' && (!room?.peers.has(peer) || !dailyEligible(peer)))
-                throw new AuthError('authority_expired','Connection expired');
-              send(ws, {id,result:replay.result}, !carriesSecret(method));
-              return;
-            }
             if (m.method === "resumeSignal") {
               pool.assertAuthority();
               const ip = socketIp.get(ws) ?? '';
@@ -1416,8 +1402,8 @@ export async function start(
                 if (ws.readyState !== WebSocket.OPEN || resumable.get(b.key) !== previous ||
                     bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed)
                   throw new AuthError('resume_unavailable', 'Signaling cannot resume');
-                const frames = signaling.replay(b.cursor);
-                if (!frames) {
+                const replay = signaling.replay(b.cursor);
+                if (!replay) {
                   if (previousSocket.readyState !== WebSocket.OPEN) {
                     cleanup(target, previous.room, false, true, 'signal_replay_unavailable');
                   }
@@ -1437,10 +1423,9 @@ export async function start(
                 readRoster = rosterReader(room.roster, target.grant.connection);
                 socketSignaling.set(ws, signaling);
                 previousSocket.close(4008, 'signal_replaced');
-                replay?.save?.({connection: target.grant.connection});
                 send(ws, {id, result: {connection: target.grant.connection}}, !carriesSecret(method));
                 connectionLog("signaling_recovery_end", target, "resumed");
-                for (const frame of frames) sendFrame(ws, frame);
+                for (const frame of replay) sendFrame(ws, frame);
                 return;
               } finally {
                 signaling.rebinding = false;
@@ -1723,9 +1708,6 @@ export async function start(
                 });
                 void opPromise.catch(() => {});
                 opSignaling.setInflight(opId, opKey, opPromise);
-                replay = socketReplay.lookup(arrival, id, opId, m.method, b, opKey);
-                if (replay?.conflict) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
-                if (replay && 'result' in replay) return replay.result;
               }
               const ownTransport = () => {
                 const t = peer!.transports.get(b.transportId);
@@ -2295,7 +2277,6 @@ export async function start(
             }
             })();
             announceJoin?.();
-            replay?.save?.(result);
             if (opId && opKey && opSignaling && opPromise) {
               opSignaling.setReply(opId, opKey, result);
               opSignaling.clearInflight(opId, opPromise);

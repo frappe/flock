@@ -36,11 +36,6 @@
       "reqd": 1
     },
     {
-      "fieldname": "delivery_operation",
-      "label": "Shared Delivery Operation",
-      "fieldtype": "Data"
-    },
-    {
       "fieldname": "result",
       "label": "Result",
       "fieldtype": "JSON",

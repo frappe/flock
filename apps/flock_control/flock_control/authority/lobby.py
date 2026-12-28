@@ -255,10 +255,9 @@ def moderate(b):
     claims, state = actor(b)
     if role(claims,state) not in ('host','cohost') or state['roles'].get(b.get('subject')) in ('host','cohost'): raise ControlError('action_denied')
     if b.get('kind') not in ('remove_participant','ban_subject'): raise ControlError('invalid_request')
-    key = digest([claims['project'], b['operation_id']])
-    replayed = frappe.db.exists('Operation', key)
+    replayed = frappe.db.exists('Operation', digest([claims['project'], b['operation_id']]))
     result = enforcement.moderate(claims['project'],dict(kind=b['kind'],room=claims['room'],session=claims['session'],subject=b['subject'],operation_id=b['operation_id']))
-    if not replayed and not frappe.db.get_value('Operation', key, 'delivery_operation'):
+    if not replayed:
         with suppress(frappe.DuplicateEntryError): notify(claims, 'lobby_changed', b['operation_id'])
     return result
 

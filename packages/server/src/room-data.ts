@@ -13,7 +13,6 @@ export class RoomData {
  private entryBytes=new WeakMap<DataEntry,number>();
  private totalBytes=0;
  private deltas:DataDelta[]=[];
- private lastRemoval?:DataEntry;
  private rates=new Map<string,{at:number;count:number}>();
  private authorize(g:Grant,action:string){if(g.exp<=Date.now()/1000||!g.actions.includes(action))throw new AuthError('action_denied','Room data access denied');}
  private host(g:Grant){this.authorize(g,'manage_data');if(!['host','cohost'].includes(g.role??''))throw new AuthError('action_denied','Host or cohost required');}
@@ -75,11 +74,6 @@ export class RoomData {
   const existing=channel.entries[index];
   if(existing&&!b.remove&&existing.subject===g.subject&&existing.connection===g.connection&&existing.clientId===b.clientId&&isDeepStrictEqual(existing.value,b.value))
    return structuredClone(existing);
-  if(b.remove&&!existing){
-   const prior=this.lastRemoval;
-   if(prior&&prior.channel===b.channel&&prior.key===key&&prior.connection===g.connection)return structuredClone(prior);
-   return {sequence:this.sequence,id:randomUUID(),time:Date.now(),subject:g.subject,connection:g.connection,channel:b.channel,key,value:null};
-  }
   if(p.once&&index>=0)throw new AuthError('data_conflict','Subject has already written');
   if(p.mode==='state'&&index<0&&channel.entries.length>=(p.history??200)&&!b.remove)throw new AuthError('data_limit','State capacity reached');
   this.limit(g);
@@ -96,7 +90,6 @@ export class RoomData {
   }
   if(b.remove){
    if(index>=0){const [removed]=channel.entries.splice(index,1);if(removed)this.dropEntry(removed);}
-   this.lastRemoval=entry;
    this.record({deleted:{channel:b.channel,key:key!}});
   }else{
    if(index>=0){const [removed]=channel.entries.splice(index,1);if(removed)this.dropEntry(removed);}

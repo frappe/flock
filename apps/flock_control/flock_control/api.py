@@ -80,17 +80,15 @@ def _room(b):
 
 def _operation(b):
     project = grants.backend(b.get('backend_authorization'))
-    key = digest([project, b.get('operation_id')])
-    row = frappe.db.get_value('Operation', key, ['status', 'result', 'delivery_operation'], as_dict=True)
+    row = frappe.db.get_value('Operation', digest([project, b.get('operation_id')]), ['status', 'result'], as_dict=True)
     if not row:
         raise ControlError('not_found')
-    delivery = row.delivery_operation or key
-    enforcement.observe_closure(project, delivery)
+    enforcement.observe_closure(project, b.get('operation_id'))
     parsed = json.loads(row.result)
     if isinstance(parsed, dict):
         parsed.pop('encrypted_token', None)
         parsed.pop('token', None)
-    result = dict(status=row.status, result=parsed, enforcement=frappe.db.get_value('Outbox', dict(name=delivery, project=project), ['delivered_at', 'enforcement_receipt', 'assignment_receipts'], as_dict=True))
+    result = dict(status=row.status, result=parsed, enforcement=frappe.db.get_value('Outbox', digest([project, b.get('operation_id')]), ['delivered_at', 'enforcement_receipt', 'assignment_receipts'], as_dict=True))
     if result['enforcement'] and result['enforcement'].delivered_at:
         result['enforcement'].delivered_at = result['enforcement'].delivered_at.isoformat() + 'Z'
     return result

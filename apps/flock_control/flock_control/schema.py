@@ -46,7 +46,6 @@ def after_migrate():
         ('Outbox', ['delivered_at', 'topic']),
         ('Outbox', ['delivered_at', 'topic', 'session_id']),
         ('Outbox', ['project']),
-        ('Outbox', ['project', 'session_id', 'topic', 'creation']),
         ('Connection Intent', ['project', 'session', 'status', 'expires_at']),
         ('Connection Intent', ['project', 'status', 'expires_at']),
         ('Connection Intent', ['status', 'expires_at']),

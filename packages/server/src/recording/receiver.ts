@@ -1,7 +1,6 @@
 import {type WebSocket,type RawData} from 'ws';
 import {version,type types} from 'mediasoup';
 import type {ContentShare} from '@flock/processing-protocol';
-import {SocketReplay} from '../signaling-continuity.js';
 import {decodeRawData} from '../ws-data.js';
 import {AuthError} from '../auth.js';
 import {bootMs, deadlines, streamDeadlines} from '../authority/native.js';
@@ -256,25 +255,16 @@ export function acceptRecorder(
   }
  }
 
- const replies=new SocketReplay();
  let queue:Promise<void>=Promise.resolve(), pending=0;
  ws.on('message',(raw:RawData)=>{
   if(++pending>16){close();return;}
-  const arrival=replies.arrive();
   queue=queue.then(async()=>{
    let id:number|undefined;
    try{
     const message=JSON.parse(decodeRawData(raw));
     id=message.id;
     await admission;
-    const replay=replies.lookup(arrival,id,undefined,message.method,message.data);
-    if(replay && 'result' in replay){
-     current();
-     ws.send(JSON.stringify({id,result:replay.result}));
-     return;
-    }
     const result=await request(message.method,message.data??{});
-    replay?.save?.(result);
     if(!closed)ws.send(JSON.stringify({id,result}));
    }catch(error){
     if(!closed)ws.send(JSON.stringify({id,error:error instanceof AuthError?error.code:'recording_request_failed'}));

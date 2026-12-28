@@ -307,9 +307,7 @@ def revision(b, seal=False):
         if transcription_samples:
             result['commercial_units']['transcription_audio_seconds']=format(Decimal(transcription_samples)/Decimal(24000),'f')
         result['revision']=digest(result)
-        identity = digest(['usage_revision', project, period, result['revision']])
-        if not frappe.db.exists('Usage Revision', identity):
-            insert('Usage Revision', identity, project=project, period=period, sealed=int(seal), payload=canonical(result))
+        insert('Usage Revision',digest([project,period,b['operation_id']]),project=project,period=period,sealed=int(seal),payload=canonical(result))
         return result
     return execute(project,b['operation_id'],dict(kind='usage_seal' if seal else 'usage_revision',payload=b),None,apply)
 

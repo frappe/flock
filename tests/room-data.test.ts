@@ -81,7 +81,7 @@ test('presence-owned self state disappears on departure while ballots remain',()
  d.write(member,{channel:'hands',value:true});d.write(member,{channel:'votes',value:0});
  d.depart(member);assert.equal(d.snapshot(host).channels[0].entries.length,0);assert.equal(d.snapshot(host).channels[1].entries.length,1);
 });
-test('a repeated state write or removal changes the room once, and a reconnected writer takes over its entry',()=>{
+test('a repeated state write changes the room once, and a reconnected writer takes over its entry',()=>{
  const d=new RoomData();d.configure(host,'ready',{mode:'state',write:'self'});
  const first=d.write(member,{channel:'ready',value:true});
  assert.deepEqual(d.write(member,{channel:'ready',value:true}),first);
@@ -89,7 +89,4 @@ test('a repeated state write or removal changes the room once, and a reconnected
  assert.equal(moved.connection,'member-2');
  assert.equal(moved.sequence,first.sequence+1);
  assert.equal(d.snapshot(host).channels[0].entries[0].connection,'member-2');
- const removal={channel:'ready',value:null,remove:true};
- assert.deepEqual(d.write(member,removal),d.write(member,removal));
- assert.equal(d.revision,moved.sequence+1);
 });
