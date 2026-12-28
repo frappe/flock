@@ -80,6 +80,7 @@ function fixture() {
   });
   let readEvidence = async () => evidence();
   let waitForRecreation = async () => {};
+  let clock = 0;
   const health = new MediaHealth({
     isCurrent: candidate => candidate === generation,
     isJoined: () => true,
@@ -118,6 +119,7 @@ function fixture() {
       consumers.set(producer.id, replacement);
       return replacement;
     },
+    now: () => clock,
     finishSample: () => {},
     measure: (_id, _phase, work) => work(),
     observeStats: () => {},
@@ -149,6 +151,7 @@ function fixture() {
       health.demandChanged('remote-publication', value, consumers.get('remote-publication')?.id);
     },
     receiveEvidence: (read: typeof readEvidence) => {readEvidence = read;},
+    advance: (ms: number) => {clock += ms;},
     supersede: () => {generation++; health.reset();},
   };
 }
@@ -181,6 +184,24 @@ test('receiver demand changes reset confidence before bounded video repair and o
   ]);
   assert.equal(f.errors.length, 1);
   assert.match(f.errors[0].message, /Media recovery exhausted/);
+});
+
+test('an exhausted receiver is recreated every 15 s until video returns, with one reported error', async () => {
+  const f = fixture();
+  f.startReceiver();
+  await f.step(20);
+  assert.equal(f.health.snapshot()[0].state, 'exhausted');
+  const spent = f.wire.length;
+  f.advance(14_999);
+  await f.step(5);
+  assert.equal(f.wire.length, spent);
+  f.advance(1);
+  await f.step(8);
+  assert.deepEqual(f.wire.slice(spent), ['recreate_consumer']);
+  f.advance(15_000);
+  await f.step(8);
+  assert.deepEqual(f.wire.slice(spent), ['recreate_consumer', 'recreate_consumer']);
+  assert.equal(f.errors.length, 1);
 });
 
 test('sender Counter Origin changes and inactivity start fresh confidence before escalation', async () => {

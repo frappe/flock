@@ -68,7 +68,7 @@ These arrive on `onError` (or reject the pending method). Closures are `Authoriz
 | `request_timeout` | Finch | A signaling request got no reply within 10 seconds | Retry the action once. Check network health |
 | `reconnect_timeout` | Finch | Automatic recovery missed its deadline (`reconnectBudgetMs`) | Offer a manual rejoin |
 | `ice_refresh_failed` | Finch | No relay path was reselected after an ICE refresh | Offer a manual rejoin |
-| `media_recovery_exhausted` | Finch | Repeated media repair failed for a Producer or Consumer | Show the error. The SDK stops retrying that path |
+| `media_recovery_exhausted` | Finch | Repeated media repair failed for a Producer or Consumer | Show the error. For received media, the SDK tries again every 15 seconds. It stops retrying media you send |
 | `rate_limited` | Finch | Chat, reactions, hands, polls or room data sent too fast | Back off. See [Rate limits](#rate-limits) |
 | `message_too_large`, `invalid_message`, `invalid_poll`, `invalid_option`, `poll_closed`, `poll_limit`, `invalid_reaction`, `invalid_hand` | Finch | Invalid chat, poll, reaction or hand input | Fix the input. See [Limits](#limits) |
 | `invalid_data`, `data_limit`, `data_conflict`, `capacity_exceeded` | Finch | Invalid room data write or policy, a room data size limit, or a duplicate write | Fix the input, or reduce the stored data |
