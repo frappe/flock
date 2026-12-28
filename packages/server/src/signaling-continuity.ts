@@ -57,21 +57,34 @@ export function opFingerprint(method: string, data: unknown): string {
   return method + ':' + createHash('sha256').update(canonicalJson(data ?? {})).digest('hex');
 }
 
+const shareWhilePending = new Set([
+  'join','enterLobby','resumeSignal','leave','leaving','renew','rosterSnapshot',
+  'toggleCapture','toggleTranscription','toggleCaptions','restartIce','setReceiveCapabilities','setReceiverDemand',
+  'createTransport','connectTransport','closeTransport','produce','pauseProducer','resumeProducer','closeProducer',
+  'consume','resume','closeConsumer','requestKeyFrame',
+  'snapshot','transport','connect','release','setPreferredLayers',
+]);
+
 export class SocketReplay {
-  private last?: {key:string; fingerprint:string; result:unknown; at:number};
+  private received = 0;
+  private last?: {key:string; fingerprint:string; result:unknown; at:number; through:number};
+
+  arrive() { return ++this.received; }
 
   clear() { this.last = undefined; }
 
-  lookup(id:unknown, opId:string|undefined, method:string, data:unknown) {
+  lookup(arrival:number, id:unknown, opId:string|undefined, method:string, data:unknown, fingerprint = opFingerprint(method,data)) {
     const key = opId ? 'op:' + opId : typeof id === 'number' || typeof id === 'string' ? JSON.stringify(id) : undefined;
     if (!key) return;
-    const fingerprint = opFingerprint(method, data);
+
     const last = this.last;
     if (last && last.key === key && performance.now() - last.at < 10000) {
       if (last.fingerprint === fingerprint) return {result:last.result};
       if (opId) return {conflict:true};
     }
-    return {save:(result:unknown) => { this.last = {key, fingerprint, result, at:performance.now()}; }};
+    if (last && arrival <= last.through && last.fingerprint === fingerprint && shareWhilePending.has(method)) return {result:last.result};
+    this.last = undefined;
+    return {save:(result:unknown) => { this.last = {key, fingerprint, result, at:performance.now(), through:this.received}; }};
   }
 }
 

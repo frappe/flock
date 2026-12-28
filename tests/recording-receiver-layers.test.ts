@@ -10,7 +10,7 @@ import {bootMs,createAuthorityWorker} from '../packages/server/src/authority/nat
 import type {ExecutionShard} from '../packages/server/src/execution.js';
 import {acceptRecorder,type RecorderHandle} from '../packages/server/src/recording/receiver.js';
 
-test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set layers on consume, and cleans up on release',async t=>{
+for(const fresh of [false,true]) test('recorder setPreferredLayers updates and releases consumers with '+(fresh?'different IDs':'shared IDs'),async t=>{
  let verify=0;
  let refresh:(()=>void)|undefined;
  const interval=globalThis.setInterval;
@@ -80,7 +80,7 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
   const socketClosed=once(socket,'close');
   let id=0;
   const ask=async(method:string,data:Record<string,unknown>={})=>{
-   const frame=JSON.stringify({id:++id,method,data});
+   const firstId=id+1;
    const replies:string[]=[];
    const both=new Promise<void>(resolve=>{
     const onMessage=(raw:WebSocket.RawData)=>{
@@ -89,10 +89,15 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
     };
     socket.on('message',onMessage);
    });
-   twiceAtOnce(t,()=>socket.send(frame));
+   twiceAtOnce(t,()=>socket.send(JSON.stringify({id:fresh?++id:firstId,method,data})));
+   if(!fresh)id=firstId;
    await Promise.race([both,socketClosed.then(()=>{throw new Error('socket_closed_before_reply:'+method);})]);
-   assert.equal(replies[0],replies[1],method);
-   return JSON.parse(replies[0]);
+   const [a,b]=replies.map(raw=>JSON.parse(raw));
+   assert.equal(a.id,firstId);
+   assert.equal(b.id,id);
+   assert.equal(a.error,undefined,method);
+   assert.deepEqual(a.result,b.result,method);
+   return a;
   };
   try{
    await once(socket,'open');

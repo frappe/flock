@@ -260,13 +260,14 @@ export function acceptRecorder(
  let queue:Promise<void>=Promise.resolve(), pending=0;
  ws.on('message',(raw:RawData)=>{
   if(++pending>16){close();return;}
+  const arrival=replies.arrive();
   queue=queue.then(async()=>{
    let id:number|undefined;
    try{
     const message=JSON.parse(decodeRawData(raw));
     id=message.id;
     await admission;
-    const replay=replies.lookup(id,undefined,message.method,message.data);
+    const replay=replies.lookup(arrival,id,undefined,message.method,message.data);
     if(replay && 'result' in replay){
      current();
      ws.send(JSON.stringify({id,result:replay.result}));

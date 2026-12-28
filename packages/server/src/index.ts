@@ -1347,6 +1347,7 @@ export async function start(
       if ((peer && (peer.ws !== ws || peer.signaling?.rebinding)) || ws.readyState !== WebSocket.OPEN) return;
       const maxQueued = peer ? 64 : 8;
       if(++queued>maxQueued){closeCauses.record(ws,"slow_consumer_queue");ws.close(4008,"slow_consumer");return;}
+      const arrival = socketReplay.arrive();
       queue = queue
         .then(async () => {
           let id: unknown;
@@ -1367,8 +1368,8 @@ export async function start(
             const b = m.data ?? {};
             const local = ['join','enterLobby','resumeSignal','leave'].includes(m.method) ||
               ((!opId || !peer?.signaling) && IDEMPOTENT_METHODS.has(m.method));
-            if (!local) socketReplay.clear();
-            const replay = local ? socketReplay.lookup(id, opId, m.method, b) : undefined;
+            if (!local && !IDEMPOTENT_METHODS.has(m.method)) socketReplay.clear();
+            let replay = local ? socketReplay.lookup(arrival, id, opId, m.method, b) : undefined;
             if (replay?.conflict) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
             if (replay && 'result' in replay) {
               pool.assertAuthority();
@@ -1725,6 +1726,8 @@ export async function start(
                 });
                 void opPromise.catch(() => {});
                 opSignaling.setInflight(opId, opKey, opPromise);
+                replay = socketReplay.lookup(arrival, id, opId, m.method, b, opKey);
+                if (replay && 'result' in replay) return replay.result;
               }
               const ownTransport = () => {
                 const t = peer!.transports.get(b.transportId);
@@ -1784,6 +1787,7 @@ export async function start(
                     }
                   }
                   let dataResult: unknown;
+                  const revision=room.data.revision;
                   if(m.method==='roomDataConfigure'){
                     let evictKey:string|undefined;
                     if(!roomDataSessions.has(room.session)){
@@ -1808,7 +1812,7 @@ export async function start(
                   }
                   else if(m.method==='roomDataSnapshot')dataResult=room.data.snapshot(peer.grant);
                   else dataResult=room.data.replay(peer.grant,b.sequence);
-                  if(m.method==='roomDataConfigure'||m.method==='roomDataWrite')for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))sendBroadcast(target.ws,ROOM_DATA_CHANGED_BROADCAST);
+                  if(room.data.revision!==revision)for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))sendBroadcast(target.ws,ROOM_DATA_CHANGED_BROADCAST);
                   return dataResult;
                 }
                 case 'moderateParticipant': {
@@ -1835,6 +1839,7 @@ export async function start(
                 case 'createPoll': case 'votePoll': case 'closePoll': case 'pinChat': {
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
                   if(m.method!=='votePoll' && peer.grant.role_policy)await store.call('lobby-snapshot',{connection:peer.grant.connection});
+                  const revision=room.daily.activityRevision;
                   const dailyResult=m.method==='createPoll'
                     ? room.daily.createPoll(peer.grant,b)
                     : m.method==='votePoll'
@@ -1842,6 +1847,7 @@ export async function start(
                       : m.method==='closePoll'
                         ? room.daily.closePoll(peer.grant,b)
                         : room.daily.pinChat(peer.grant,b);
+                  if(revision===room.daily.activityRevision)return dailyResult;
                   const {polls,pinned}=room.daily.snapshot();
                   dailyBroadcast(room,'dailyActivity',m.method==='pinChat'?{pinned}:{polls});
                   return dailyResult;
@@ -1852,8 +1858,9 @@ export async function start(
                 case "setHand": {
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
                   if(peer.grant.role_policy && b.connection && b.connection!==peer.grant.connection){await store.call('lobby-snapshot',{connection:peer.grant.connection});}
+                  const revision=room.daily.activityRevision;
                   const hands=room.daily.hand(peer.grant.role_policy && b.connection && b.connection!==peer.grant.connection?{...peer.grant,actions:[...peer.grant.actions,'moderate_hands']}:peer.grant,b);
-                  dailyBroadcast(room,'hands',hands);
+                  if(revision!==room.daily.activityRevision)dailyBroadcast(room,'hands',hands);
                   return hands;
                 }
                 case "react": {
@@ -2079,12 +2086,12 @@ export async function start(
                   if(t.direction!=='recv'||!source||!origin||
                     (t.receiveKind && t.receiveKind!==origin.kind))throw new AuthError('scope_mismatch','Producer unavailable in this room');
                   if(!selected(room,peer,b.producerId,origin.kind))throw new AuthError('policy_paused','Source outside receiver demand');
-                  if (
-                    [...peer.consumers.values()].some(
-                      (c) => c.producerId === b.producerId,
-                    )
-                  )
-                    throw new Error("Already subscribed");
+                  const existing=[...peer.consumers.values()].find(c=>c.producerId===b.producerId);
+                  if(existing){
+                    if(existing.closed||existing.appData.transportId!==t.transport.id||
+                      existing.appData.request!==opFingerprint('consume',b))throw new Error("Already subscribed");
+                    return {id:existing.id,producerId:existing.producerId,kind:existing.kind,rtpParameters:existing.rtpParameters};
+                  }
                   if(origin.kind==='audio'&&[...peer.consumers.values()].filter(c=>c.kind==='audio').length>=3){
                     const warm=[...peer.consumers.values()].find(c=>c.kind==='audio'&&!selected(room!,peer!,c.producerId,'audio'));
                     if(!warm)throw new AuthError('policy_paused','No audio slot available');
@@ -2100,7 +2107,7 @@ export async function start(
                       if(source.codecNegotiation&&origin.kind==='video'&&!origin.rtpParameters.codecs.some(codec=>room!.videoCodecs.includes(codec.mimeType)))throw new AuthError('policy_paused','Publisher is changing codec');
                       throw new AuthError('scope_mismatch','Incompatible receiver');
                     }
-                    c=await t.transport.consume({producerId:b.producerId,rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
+                    c=await t.transport.consume({producerId:b.producerId,rtpCapabilities,paused:true,appData:{transportId:t.transport.id,request:opKey??opFingerprint('consume',b),remote:source.shard!==peer.shard,origin:source}});
                     consumerOrigins.set(c,source);
                     c.observer.once('close',pipe.release);
                     if (stallTrace) await stallTrace.watch(c, peer.shard.worker.pid);

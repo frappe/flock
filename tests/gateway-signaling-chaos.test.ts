@@ -410,7 +410,7 @@ test('lobbyWake fires for WebSocket decideLobby and REST /v1/rooms/manage withou
   }
 });
 
-test('paired signaling commands share a result and a single room mutation', {timeout: 30000}, async t => {
+for (const fresh of [false,true]) test('paired signaling commands with ' + (fresh?'different IDs':'shared IDs'), {timeout: 30000}, async t => {
   const {signal, sockets, mint, cleanup} = await chaos({rtcPort: 50841, kind: 'paired'});
   const methods = new Set<string>();
   const connect = async () => {
@@ -421,10 +421,18 @@ test('paired signaling commands share a result and a single room mutation', {tim
   };
   const paired = (client: ReturnType<typeof connectWs>) => async (method: string, data: unknown = {}, opId = randomUUID()) => {
     methods.add(method);
-    const [a,b] = await Promise.all(twiceAtOnce(t,()=>client.request(method,data,opId)));
+    let first = true;
+    const [a,b] = await Promise.all(twiceAtOnce(t,()=>{
+      const repeat = fresh && !first;
+      first = false;
+      const payload = repeat && data && typeof data==='object' && 'operation_id' in data ? {...data,operation_id:randomUUID()} : data;
+      return client.request(method,payload,repeat?randomUUID():opId);
+    }));
     assert.equal(a.error, undefined, method + ' first: ' + JSON.stringify(a.error));
     assert.equal(b.error, undefined, method + ' replay: ' + JSON.stringify(b.error));
-    if (method !== 'mediaEvidence') assert.deepEqual(a.result, b.result, method);
+    if (fresh && (['sendChat','react'].includes(method) || (method==='roomDataWrite' && data && typeof data==='object' && 'channel' in data && data.channel==='chat'))) {
+      if(method!=='react')assert.notEqual(a.result.id,b.result.id);
+    } else if (method !== 'mediaEvidence') assert.deepEqual(a.result, b.result, method);
     return a.result;
   };
   try {
@@ -446,20 +454,32 @@ test('paired signaling commands share a result and a single room mutation', {tim
     assert.equal((await host.request('sendChat', {text:'changed'}, chatId)).error?.code, 'opid_conflict');
     await ask('pinChat', {message:chat.id});
     const poll = await ask('createPoll', {question:'Which?',options:['A','B']});
+    const stillOpen=await host.request('createPoll',{question:'Which?',options:['A','B']},randomUUID());
+    assert.equal(stillOpen.result.id,poll.id);
     await ask('votePoll', {poll:poll.id, option:0});
     await ask('closePoll', {poll:poll.id});
     await ask('setHand', {raised:true});
     await ask('react', {emoji:'👍'});
     const daily = await ask('dailySnapshot');
-    assert.equal(daily.messages.length, 1);
+    assert.equal(daily.messages.length, fresh?2:1);
     assert.equal(daily.polls.length, 1);
     assert.deepEqual(daily.polls[0].tallies, [1,0]);
     await other('dailySnapshot');
-    for (const event of ['chat','reaction','hands']) assert.equal(member.events.filter(e=>e.event===event).length,1,event);
+    for (const event of ['chat','reaction','hands','dailyActivity']) {
+      const expected = event==='dailyActivity'?4:fresh && event!=='hands'?2:1;
+      assert.equal(member.events.filter(e=>e.event===event).length,expected,event);
+    }
+    const reopened=await host.request('createPoll',{question:'Which?',options:['A','B']},randomUUID());
+    assert.notEqual(reopened.result.id,poll.id);
     await ask('roomDataConfigure',{channel:'chat',policy:{mode:'append',write:'all'}});
     await ask('roomDataWrite',{channel:'chat',value:'once'});
-    assert.equal((await ask('roomDataSnapshot')).channels[0].entries.length,1);
-    assert.equal((await ask('roomDataReplay',{sequence:0})).sequence,2);
+    assert.equal((await ask('roomDataSnapshot')).channels[0].entries.length,fresh?2:1);
+    assert.equal((await ask('roomDataReplay',{sequence:0})).sequence,fresh?3:2);
+    await ask('roomDataConfigure',{channel:'state',policy:{mode:'state',write:'self'}});
+    await ask('roomDataWrite',{channel:'state',value:true});
+    assert.equal((await ask('roomDataSnapshot')).sequence,fresh?5:4);
+    await ask('roomDataWrite',{channel:'state',value:null,remove:true});
+    assert.equal((await ask('roomDataSnapshot')).sequence,fresh?6:5);
     await ask('toggleCaptions',{enabled:false});
     await ask('toggleCapture',{enabled:true,outputs:{video:false,transcription:true}});
     await ask('toggleTranscription',{enabled:false});
