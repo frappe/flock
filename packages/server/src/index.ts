@@ -1000,15 +1000,12 @@ export async function start(
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 65536 });
-  const unansweredPing = new WeakMap<WebSocket, number>();
+  const socketAlive = new WeakMap<WebSocket, boolean>();
   const wsPingTimer = wsPingMs > 0 ? setInterval(() => {
     for (const client of wss.clients) {
       if (client.readyState !== WebSocket.OPEN) continue;
-      const sent = unansweredPing.get(client);
-      const now = performance.now();
-      if (sent !== undefined && now - sent < wsPingMs) continue;
-      if (sent !== undefined) { closeCauses.record(client, "ping_timeout"); client.terminate(); continue; }
-      unansweredPing.set(client, now);
+      if (socketAlive.get(client) === false) { closeCauses.record(client, "ping_timeout"); client.terminate(); continue; }
+      socketAlive.set(client, false);
       client.ping();
     }
   }, wsPingMs).unref() : undefined;
@@ -1204,8 +1201,9 @@ export async function start(
   const reservations = new Map<string,number>();
   wss.on("connection", (ws,req) => {
     const admissionAbort=new AbortController();
-    ws.on("pong", () => { unansweredPing.delete(ws); });
-    ws.on("message", () => { unansweredPing.delete(ws); });
+    socketAlive.set(ws, true);
+    ws.on("pong", () => { socketAlive.set(ws, true); });
+    ws.on("message", () => { socketAlive.set(ws, true); });
     const recorder=req.headers['x-flock-recorder-run'];
     if(recorder!==undefined){
       const attemptHeader=req.headers['x-flock-recorder-attempt'];
