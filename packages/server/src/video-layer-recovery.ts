@@ -9,7 +9,6 @@ const settleMs = 450;
 const coldStartMs = 80;
 const cooldownMs = 1000;
 export const videoKeyFrameDelayMs = 330;
-export const screenKeyFrameDelayMs = 2000;
 
 const systemClock = {
   now: () => performance.now(),
