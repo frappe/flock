@@ -198,7 +198,6 @@ def decide(b):
         save(claims['project'],claims['room'],state)
         notify(claims, 'lobby_changed', b['operation_id'])
         return dict(accepted=True)
-    fence()
     return execute_fast(claims['project'], b['operation_id'], dict(kind='lobby_decision',payload=b), apply)
 
 def set_role(b):
