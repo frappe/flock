@@ -1,4 +1,3 @@
-import {scheduleOnce} from './timers.js';
 import type { Consumer, WebRtcTransport } from 'mediasoup/types';
 
 const floorBitrate = 200_000;
@@ -7,7 +6,7 @@ const deadlineMs = 10_000;
 
 const systemClock = {
   schedule(delay: number, run: () => void) {
-    const timer = scheduleOnce(run, delay).unref();
+    const timer = setTimeout(run, delay).unref();
     return () => clearTimeout(timer);
   },
 };

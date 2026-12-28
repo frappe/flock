@@ -1,4 +1,3 @@
-import {scheduleOnce} from './timers.js';
 import {readFileSync} from 'node:fs';
 import {once} from 'node:events';
 import {AuthError} from './auth.js';
@@ -66,7 +65,7 @@ async function createStaggeredAudioObserver(router:mediasoup.types.Router):Promi
  const listeners=new Set<VolumeListener>();
  const producers=new Set<string>();
  let secondary:mediasoup.types.AudioLevelObserver|undefined;
- const timer=scheduleOnce(()=>{
+ const timer=setTimeout(()=>{
   if(router.closed)return;
   void router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:AUDIO_OBSERVER_INTERVAL_MS}).then(obs=>{
    if(router.closed){obs.close();return;}

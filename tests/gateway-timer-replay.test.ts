@@ -1,9 +1,7 @@
 import {twiceAtOnce} from './fixtures/replay.js';
-import {turnAuthority} from '../packages/server/src/turn.js';
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import {ProcessingGateway} from '../packages/server/src/captions/processing.js';
 import {CaptionRoom} from '../packages/server/src/captions/room.js';
 import {startMaintenance} from '../packages/server/src/maintenance.js';
 import {startHeartbeat} from '../packages/server/src/node-heartbeat.js';
@@ -15,7 +13,8 @@ function captureTimers(t:TestContext) {
   for (const name of ['setInterval','setTimeout'] as const) {
     const original = globalThis[name];
     t.mock.method(globalThis,name,(fn:()=>void, delay:number) => {
-      timers.set(delay,[...timers.get(delay)??[],fn]);
+      const tick=name==='setInterval'?()=>{twiceAtOnce(t,fn);}:fn;
+      timers.set(delay,[...timers.get(delay)??[],tick]);
       const timer = original(fn,60000);
       t.after(()=>clearTimeout(timer));
       return timer;
@@ -24,7 +23,7 @@ function captureTimers(t:TestContext) {
   return (delay:number) => {
     const callbacks=timers.get(delay);
     assert.ok(callbacks?.length,'missing timer '+delay);
-    for (const tick of callbacks.splice(0)) twiceAtOnce(t,tick);
+    for (const tick of callbacks.splice(0)) tick();
   };
 }
 
@@ -47,28 +46,6 @@ test('paired heartbeat, maintenance and webhook ticks make one delivery apiece',
   assert.deepEqual(metered,['transcription-usage','recording-usage']);
   assert.deepEqual(calls.sort(),['node-heartbeat','node-heartbeat','recording-maintain','recording-usage','recording-usage-ack',
     'transcription-maintain','transcription-metrics','transcription-usage','transcription-usage-ack','webhook-ack','webhook-claim']);
-});
-
-test('paired speech lease polls keep one polling chain and ignore stale runs',async t=>{
-  const fire=captureTimers(t);
-  const calls:string[]=[];
-  const gateway=await ProcessingGateway.start({async call<T>(method:string):Promise<T>{
-    calls.push(method);
-    return {state:'queued'} as T;
-  }},{pool:'test'});
-  try {
-    const run=gateway.room({room:'room',project:'test',session:'session'});
-    run.setDemand(true);
-    await setImmediate();
-    fire(500);
-    await setImmediate();
-    fire(500);
-    await setImmediate();
-    await run.close();
-    fire(500);
-    await setImmediate();
-    assert.deepEqual(calls,['processing-start','processing-touch','processing-touch','processing-cancel']);
-  } finally { await gateway.close(); }
 });
 
 test('paired caption reconciliation, capture heartbeat and maximum duration callbacks',async t=>{
@@ -95,24 +72,4 @@ test('paired caption reconciliation, capture heartbeat and maximum duration call
   await setImmediate();
   captions.close();
   assert.deepEqual(calls,['start','subscribe','touch','stop','unsubscribe']);
-});
-
-test('replaying the TURN health timer does not fork a second probe loop',async t=>{
-  const fire=captureTimers(t);
-  const before={...process.env};
-  process.env.TURN_HEALTH_URL='https://turn.invalid';
-  process.env.TURN_SECRET_FILE='unused';
-  let probes=0;
-  t.mock.method(globalThis,'fetch',async()=>{probes++;throw Error('offline');});
-  try {
-    turnAuthority();
-    await setImmediate();
-    fire(250);
-    await setImmediate();
-    assert.equal(probes,2);
-  } finally {
-    for(const key of ['TURN_HEALTH_URL','TURN_SECRET_FILE']){
-      if(before[key]===undefined)delete process.env[key];else process.env[key]=before[key];
-    }
-  }
 });

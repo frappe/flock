@@ -128,9 +128,7 @@ def race(site, session, monkeypatch, tmp_path, exercised):
             except ControlError as error:
                 if not http:
                     frappe.db.rollback()
-                if mode in ('grant_replayed', 'credential_conflict') and error.code == mode:
-                    return None
-                if mode == 'fenced' and error.code == 'processing_fenced':
+                if error.code == mode:
                     return None
                 raise
             finally:
@@ -145,7 +143,7 @@ def race(site, session, monkeypatch, tmp_path, exercised):
         exercised.add(fn if http else f'{fn.__module__}.{fn.__name__}')
         if mode == 'both':
             return a, b
-        if mode in ('claim', 'fenced', 'grant_replayed', 'credential_conflict'):
+        if mode != 'same':
             assert (a is None) != (b is None)
             return a or b
         assert a == b, fn
@@ -405,7 +403,7 @@ def test_media_jobs(race, session, monkeypatch, tmp_path, retry):
     grant = dict(attempt, gateway=session['gateway'])
     card = dict(title='Plan', sharer_name='Ana', kind='document')
     race('recording-content-share', dict(session=session['session'], sequence=1, share=card))
-    race('recording-attach', grant, mode='fenced')
+    race('recording-attach', grant, mode='processing_fenced')
     assert race('recording-verify', grant)['content_share'] == card
     race('recording-ready', attempt)
     assert race('recording-status', body)['ready']

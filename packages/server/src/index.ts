@@ -1,4 +1,3 @@
-import {scheduleOnce} from './timers.js';
 import {AdmissionPacer} from './admission-pacer.js';
 import {openCaptureDecoder} from './transcription/decoder.js';
 import {opusEncoder} from './transcription/opus.js';
@@ -495,7 +494,7 @@ export async function start(
     }
     room.rosterPending.push(data);
     if (room.rosterTimer) return;
-    room.rosterTimer=scheduleOnce(()=>{
+    room.rosterTimer=setTimeout(()=>{
       room.rosterTimer=undefined;
       if (!room.peers.size) {room.rosterPending.length=0;return;}
       const recent=room.rosterPending.splice(0).slice(-32);

@@ -421,10 +421,8 @@ for (const fresh of [false,true]) test('paired signaling commands with ' + (fres
   };
   const paired = (client: ReturnType<typeof connectWs>) => async (method: string, data: unknown = {}, opId = randomUUID()) => {
     methods.add(method);
-    let first = true;
-    const [a,b] = await Promise.all(twiceAtOnce(t,()=>{
-      const repeat = fresh && !first;
-      first = false;
+    const [a,b] = await Promise.all(twiceAtOnce(t,second=>{
+      const repeat = fresh && second;
       const payload = repeat && data && typeof data==='object' && 'operation_id' in data ? {...data,operation_id:randomUUID()} : data;
       return client.request(method,payload,repeat?randomUUID():opId);
     }));

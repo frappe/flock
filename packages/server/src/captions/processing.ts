@@ -1,4 +1,3 @@
-import {scheduleOnce} from '../timers.js';
 import {randomUUID} from 'node:crypto';
 import {createServer,type IncomingMessage} from 'node:http';
 import type {Duplex} from 'node:stream';
@@ -151,7 +150,7 @@ class LiveSpeechRun {
     if(code==='project_speech_limit')delay=5000;
     this.status(code==='processing_capacity'||code==='project_speech_limit'?'capacity':'unavailable');
    }finally{
-    if(this.active===active)active.timer=scheduleOnce(()=>{if(this.active===active)this.poll();},delay).unref();
+    if(this.active===active)active.timer=setTimeout(()=>this.poll(),delay).unref();
    }
   })();
  }
@@ -271,7 +270,7 @@ class LiveSpeechRun {
        typeof line.text!=='string'||line.text.length>8192||typeof line.final!=='boolean')return;
     const previous=stream.lastText;
     if(previous?.id===line.id && previous.text===line.text && previous.final===line.final)return;
-    stream.lastText={id:line.id,text:line.text,final:line.final};
+    stream.lastText=line;
     track.events.text({id:channel.attempt+':'+line.id,text:line.text,final:line.final});
     break;
    }

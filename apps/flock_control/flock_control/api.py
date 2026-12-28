@@ -80,11 +80,12 @@ def _room(b):
 
 def _operation(b):
     project = grants.backend(b.get('backend_authorization'))
-    row = frappe.db.get_value('Operation', digest([project, b.get('operation_id')]), ['status', 'result', 'delivery_operation'], as_dict=True)
+    key = digest([project, b.get('operation_id')])
+    row = frappe.db.get_value('Operation', key, ['status', 'result', 'delivery_operation'], as_dict=True)
     if not row:
         raise ControlError('not_found')
-    delivery = row.delivery_operation or digest([project, b.get('operation_id')])
-    enforcement.observe_closure_key(project, delivery)
+    delivery = row.delivery_operation or key
+    enforcement.observe_closure(project, delivery)
     parsed = json.loads(row.result)
     if isinstance(parsed, dict):
         parsed.pop('encrypted_token', None)

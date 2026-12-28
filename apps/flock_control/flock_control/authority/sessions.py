@@ -178,10 +178,8 @@ def end(project, b):
         if not selected or selected['session'] != b.get('session'):
             raise ControlError('scope_mismatch')
         sid = selected['session']
-        if selected['status'] != 'active':
-            prior = prior_delivery(project, sid, 'end_session')
-            if prior:
-                return prior
+        if selected['status'] != 'active' and (prior := prior_delivery(project, sid, 'end_session')):
+            return prior
         if selected['status'] == 'active':
             frappe.db.set_value('Session', sid, 'status', 'ending')
         from .lobby import finish_waiters

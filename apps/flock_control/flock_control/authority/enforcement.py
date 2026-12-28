@@ -37,25 +37,19 @@ def moderate(project, b):
                     {'project': project, 'session': session, 'subject': subject,
                      'status': ['in', ['intended','active']]}, 'name')
                 if not held: raise ControlError('not_found')
-            if frappe.db.get_value('Room', rid, 'spotlight_subject') == subject:
-                prior = prior_delivery(project, session, kind, subject)
-                if prior:
-                    return prior
+            if frappe.db.get_value('Room', rid, 'spotlight_subject') == subject and (prior := prior_delivery(project, session, kind, subject)):
+                return prior
             frappe.db.set_value('Room',rid,'spotlight_subject',subject)
             return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=[],assignments={},unassigned=[])
         if kind == 'end_room':
-            if frappe.db.get_value('Room', rid, 'status') == 'ended':
-                prior = prior_delivery(project, session, kind)
-                if prior:
-                    return prior
+            if frappe.db.get_value('Room', rid, 'status') == 'ended' and (prior := prior_delivery(project, session, kind)):
+                return prior
             frappe.db.set_value('Room',rid,'status','ended')
             if selected and selected['status'] == 'active': frappe.db.set_value('Session',session,'status','ending')
         if kind == 'ban_subject':
             bans = json.loads(frappe.db.get_value('Room',rid,'banned_subjects') or '[]')
-            if subject in bans:
-                prior = prior_delivery(project, session, kind, subject)
-                if prior:
-                    return prior
+            if subject in bans and (prior := prior_delivery(project, session, kind, subject)):
+                return prior
             frappe.db.set_value('Room',rid,'banned_subjects',json.dumps(sorted({*bans, subject})))
         was_approved = False
         new_targets = set()
@@ -299,16 +293,12 @@ def retire(b):
     return dict(retired=True)
 
 
-def observe_closure(project, operation_id):
+def observe_closure(project, key):
     """Use durable native retirement proof, or a command with no native targets.
 
     Never infer enforcement from connection release, missing sockets or an ACK
     for a different generation. Non-retired owners still need native receipts.
     """
-    observe_closure_key(project, digest([project, operation_id]))
-
-
-def observe_closure_key(project, key):
     row = frappe.db.get_value('Outbox', dict(name=key, project=project), ['topic', 'delivered_at', 'payload', 'assignment_receipts'],
                               as_dict=True, for_update=True)
     if not row or row.topic not in ('close_endpoint', 'remove_participant') or row.delivered_at:

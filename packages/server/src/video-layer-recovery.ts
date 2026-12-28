@@ -1,4 +1,3 @@
-import {scheduleOnce} from './timers.js';
 import type { Consumer, ConsumerLayers, Producer, WebRtcTransport } from 'mediasoup/types';
 import { SimulcastIngress } from './simulcast-ingress.js';
 
@@ -14,7 +13,7 @@ export const videoKeyFrameDelayMs = 330;
 const systemClock = {
   now: () => performance.now(),
   schedule(delay: number, run: () => void) {
-    const timer = scheduleOnce(run, delay).unref();
+    const timer = setTimeout(run, delay).unref();
     return () => clearTimeout(timer);
   },
 };

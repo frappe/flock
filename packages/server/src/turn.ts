@@ -1,4 +1,3 @@
-import {scheduleOnce} from './timers.js';
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -86,7 +85,7 @@ export function turnAuthority() {
     }
   }
   if (remoteUrl && secretFile) {
-    const loop = () => void probe(remoteUrl, secretFile).finally(() => scheduleOnce(loop, remoteProbeMs).unref());
+    const loop = () => void probe(remoteUrl, secretFile).finally(() => setTimeout(loop, remoteProbeMs).unref());
     loop();
   }
   function health(): {status: "disabled" | "unavailable"} | {status: "ready"; generation: string} {
