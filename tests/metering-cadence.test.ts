@@ -5,6 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {metering} from '../packages/server/src/metering/gateway.js';
+import {relayPortRange} from '../scripts/turn-config.mjs';
 import type {MeteringCheckpoint, RetirementCursor} from '../packages/server/src/metering/types.js';
 type MeteringCall = Parameters<typeof metering>[0]['call'];
 type MeteringCallBody = {checkpoints?: MeteringCheckpoint[]; sources?: RetirementCursor[]};
@@ -124,7 +125,7 @@ test('one SFU egress counter follows the transport across direct and relay paths
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)+60});
   await sample(100);await sample(170);
-  transport.iceSelectedTuple.remotePort=20000;
+  transport.iceSelectedTuple.remotePort=relayPortRange({}).min;
   transport.emit('iceselectedtuplechange');
   await sample(220);await sample(300);
   transport.iceSelectedTuple.remotePort=51000;
