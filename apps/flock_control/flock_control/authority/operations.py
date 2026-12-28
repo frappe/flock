@@ -71,10 +71,28 @@ def _replay_or_conflict(rows, request_digest):
         raise ControlError('operation_conflict') from None
     return json.loads(rows[0].result)
 
+class SharedDelivery(dict):
+    def __init__(self, owner, payload):
+        super().__init__(payload)
+        self.owner = owner
+
+
+def prior_delivery(project, session, topic, subject=None, endpoint=None):
+    rows = frappe.db.sql("""select name, payload from `tabOutbox`
+        where project=%s and session_id=%s and topic=%s
+        and BINARY JSON_VALUE(payload,'$.subject') <=> %s and BINARY JSON_VALUE(payload,'$.endpoint') <=> %s
+        order by creation desc, name desc limit 1""", (project, session, topic, subject, endpoint), as_dict=True)
+    if rows:
+        return SharedDelivery(rows[0].name, json.loads(rows[0].payload))
+
+
 def _store_operation(project, identity, operation_id, request_digest, expected_resource_version, topic, result, *, ignore_links=False):
     insert('Operation', identity, ignore_links=ignore_links, project=project, operation_id=operation_id,
            request_digest=request_digest, expected_resource_version=expected_resource_version,
-           status='accepted', result=canonical(result))
+           status='accepted', result=canonical(result),
+           delivery_operation=result.owner if isinstance(result, SharedDelivery) else None)
+    if isinstance(result, SharedDelivery):
+        return
     _record_delivery(project, identity, topic, result, ignore_links=ignore_links)
 
 def execute_fast(project, operation_id, request, apply, fence=None, *, ignore_links=False):

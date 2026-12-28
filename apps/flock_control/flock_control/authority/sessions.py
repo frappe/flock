@@ -10,7 +10,7 @@ import unicodedata
 from datetime import UTC
 import frappe
 from frappe.utils import get_datetime
-from .operations import ControlError, digest, insert, execute_fast, lock_room, lock_session
+from .operations import ControlError, digest, insert, execute_fast, lock_room, lock_session, prior_delivery
 
 MAX_INCARNATION = 2147483647
 
@@ -178,6 +178,10 @@ def end(project, b):
         if not selected or selected['session'] != b.get('session'):
             raise ControlError('scope_mismatch')
         sid = selected['session']
+        if selected['status'] != 'active':
+            prior = prior_delivery(project, sid, 'end_session')
+            if prior:
+                return prior
         if selected['status'] == 'active':
             frappe.db.set_value('Session', sid, 'status', 'ending')
         from .lobby import finish_waiters

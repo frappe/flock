@@ -7,7 +7,7 @@ from datetime import datetime, UTC
 import frappe
 from frappe.utils import get_datetime
 from .delivery import ENFORCEMENT_TOPICS, NOTICE_TOPICS
-from .operations import ControlError, default_session_id, execute, execute_fast, digest, insert, lock_room, lock_session
+from .operations import ControlError, default_session_id, execute, execute_fast, digest, insert, lock_room, lock_session, prior_delivery
 from .grants import name, allowed
 from .webhooks import participant
 from . import sessions, endpoints, nodes, lobby
@@ -37,27 +37,49 @@ def moderate(project, b):
                     {'project': project, 'session': session, 'subject': subject,
                      'status': ['in', ['intended','active']]}, 'name')
                 if not held: raise ControlError('not_found')
+            if frappe.db.get_value('Room', rid, 'spotlight_subject') == subject:
+                prior = prior_delivery(project, session, kind, subject)
+                if prior:
+                    return prior
             frappe.db.set_value('Room',rid,'spotlight_subject',subject)
             return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=[],assignments={},unassigned=[])
         if kind == 'end_room':
+            if frappe.db.get_value('Room', rid, 'status') == 'ended':
+                prior = prior_delivery(project, session, kind)
+                if prior:
+                    return prior
             frappe.db.set_value('Room',rid,'status','ended')
             if selected and selected['status'] == 'active': frappe.db.set_value('Session',session,'status','ending')
         if kind == 'ban_subject':
             bans = json.loads(frappe.db.get_value('Room',rid,'banned_subjects') or '[]')
+            if subject in bans:
+                prior = prior_delivery(project, session, kind, subject)
+                if prior:
+                    return prior
             frappe.db.set_value('Room',rid,'banned_subjects',json.dumps(sorted({*bans, subject})))
+        was_approved = False
+        new_targets = set()
         if kind in ('close_endpoint','remove_participant'):
             if not selected or selected['status'] != 'active': raise ControlError('session_ended')
             targets = [endpoint] if endpoint else frappe.get_all('Grant', filters=dict(project=project, session=session, subject=subject), pluck='endpoint', limit_page_length=0)
-            for target in set(targets): endpoints.close(project, session, subject, target)
+            closed = set(frappe.get_all('Endpoint Closure', filters=dict(project=project, session=session, subject=subject), pluck='endpoint', limit_page_length=0))
+            new_targets = set(targets) - closed
+            for target in new_targets: endpoints.close(project, session, subject, target)
         if kind == 'remove_participant':
             admission = lobby.load(project, room)
-            admission['approved'] = [s for s in admission['approved'] if s != subject]
-            lobby.save(project, room, admission)
+            was_approved = subject in admission['approved']
+            if was_approved:
+                admission['approved'].remove(subject)
+                lobby.save(project, room, admission)
         filters = dict(project=project,session=session,status=['in',['intended','active']])
         if kind in ('close_endpoint','remove_participant'): filters.pop('status')
         if endpoint: filters['endpoint'] = endpoint
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
+        if kind in ('close_endpoint', 'remove_participant') and not new_targets and not was_approved:
+            prior = prior_delivery(project, session, kind, subject, endpoint)
+            if prior and set(prior['connections']) == set(connections):
+                return prior
         assignments = {}
         unassigned = []
         for cid in connections:
@@ -283,8 +305,11 @@ def observe_closure(project, operation_id):
     Never infer enforcement from connection release, missing sockets or an ACK
     for a different generation. Non-retired owners still need native receipts.
     """
-    key = digest([project, operation_id])
-    row = frappe.db.get_value('Outbox', key, ['topic', 'delivered_at', 'payload', 'assignment_receipts'],
+    observe_closure_key(project, digest([project, operation_id]))
+
+
+def observe_closure_key(project, key):
+    row = frappe.db.get_value('Outbox', dict(name=key, project=project), ['topic', 'delivered_at', 'payload', 'assignment_receipts'],
                               as_dict=True, for_update=True)
     if not row or row.topic not in ('close_endpoint', 'remove_participant') or row.delivered_at:
         return
