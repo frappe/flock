@@ -48,7 +48,7 @@ test('paired heartbeat, maintenance and webhook ticks make one delivery apiece',
     'transcription-maintain','transcription-metrics','transcription-usage','transcription-usage-ack','webhook-ack','webhook-claim']);
 });
 
-test('paired caption reconciliation, capture heartbeat and maximum duration callbacks',async t=>{
+test('paired caption reconciliation and capture heartbeats run once, and capture stops at its maximum duration',async t=>{
   const fire=captureTimers(t);
   const calls:string[]=[];
   const captions=new CaptionRoom({

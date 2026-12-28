@@ -1363,7 +1363,7 @@ export async function start(
             method = m.method;
             opId = typeof m.opId === 'string' && m.opId.length > 0 && m.opId.length <= 128 ? m.opId : undefined;
             const b = m.data ?? {};
-            const local = ['join','enterLobby','resumeSignal','leave'].includes(m.method) ||
+            const local = ['join','resumeSignal','leave'].includes(m.method) ||
               ((!opId || !peer?.signaling) && IDEMPOTENT_METHODS.has(m.method));
             if (!local && !IDEMPOTENT_METHODS.has(m.method)) socketReplay.clear();
             let replay = local ? socketReplay.lookup(arrival, id, opId, m.method, b) : undefined;
@@ -1724,6 +1724,7 @@ export async function start(
                 void opPromise.catch(() => {});
                 opSignaling.setInflight(opId, opKey, opPromise);
                 replay = socketReplay.lookup(arrival, id, opId, m.method, b, opKey);
+                if (replay?.conflict) throw new AuthError('opid_conflict', 'Operation ID reused with different parameters');
                 if (replay && 'result' in replay) return replay.result;
               }
               const ownTransport = () => {

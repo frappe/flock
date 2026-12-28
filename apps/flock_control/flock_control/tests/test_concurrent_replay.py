@@ -253,6 +253,9 @@ def test_room_lifecycle(race, session, fresh):
     assert frappe.db.count('Outbox', dict(project=project, topic='role_changed')) == 1
     assert frappe.db.count('Outbox', dict(project=project, topic='lobby_changed')) == 2
     race('lobby-moderate', dict(actor, kind='remove_participant', subject='visitor', operation_id='kick'), fresh=fresh)
+    notices = frappe.db.count('Outbox', dict(project=project, topic='lobby_changed'))
+    race('lobby-moderate', dict(actor, kind='remove_participant', subject='visitor', operation_id='kick-again'))
+    assert frappe.db.count('Outbox', dict(project=project, topic='lobby_changed')) == notices
     race('moderate', dict(scope, kind='ban_subject', subject='visitor', operation_id='ban'), fresh=fresh)
     assert race('pending', dict(sessions=[scope]))
     for topic in ('remove_participant', 'ban_subject'):
@@ -275,6 +278,13 @@ def test_room_lifecycle(race, session, fresh):
     assert frappe.db.count('Outbox', dict(project=project, topic='end_room')) == 1
     assert events(project) == Counter(room_started=1, room_ended=1, participant_joined=2, participant_left=2,
                                       lobby_waiting=3, lobby_left=1, lobby_admitted=1, lobby_denied=1, project_budget_alert=2)
+
+
+def test_moderation_before_a_session(race, session):
+    race('ensure-room', dict(room='empty', operation_id='room'))
+    for kind in ('ban_subject', 'end_room'):
+        race('moderate', dict(room='empty', kind=kind, subject='visitor', operation_id=kind), fresh=True)
+        assert frappe.db.count('Outbox', dict(project=session['project'], topic=kind)) == 1
 
 
 def test_heartbeat(race, monkeypatch):
@@ -336,7 +346,11 @@ def test_jobs(race, session, monkeypatch):
     sent = []
     monkeypatch.setattr(telemetry, 'enabled', lambda: True)
     monkeypatch.setattr(telemetry, '_settings', lambda: None)
-    monkeypatch.setattr(telemetry, '_send', lambda settings, path, payload: sent.append(path))
+
+    def send(settings, path, payload):
+        sent.append(path)
+        time.sleep(.2)
+    monkeypatch.setattr(telemetry, '_send', send)
     monkeypatch.setattr(telemetry, 'CURSOR', uuid4().hex)
     try:
         race(telemetry.publish)

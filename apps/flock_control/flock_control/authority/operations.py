@@ -77,11 +77,11 @@ class SharedDelivery(dict):
         self.owner = owner
 
 
-def prior_delivery(project, session, topic, subject=None, endpoint=None):
+def prior_delivery(project, room, session, topic, subject=None, endpoint=None):
     rows = frappe.db.sql("""select name, payload from `tabOutbox`
-        where project=%s and session_id=%s and topic=%s
+        where project=%s and session_id=%s and topic=%s and BINARY JSON_VALUE(payload,'$.session') <=> %s
         and BINARY JSON_VALUE(payload,'$.subject') <=> %s and BINARY JSON_VALUE(payload,'$.endpoint') <=> %s
-        order by creation desc, name desc limit 1""", (project, session, topic, subject, endpoint), as_dict=True)
+        order by creation desc, name desc limit 1""", (project, session or default_session_id(project, room), topic, session, subject, endpoint), as_dict=True)
     if rows:
         return SharedDelivery(rows[0].name, json.loads(rows[0].payload))
 

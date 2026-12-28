@@ -8,7 +8,7 @@ from contextlib import suppress
 import frappe
 from frappe.utils import get_datetime
 from . import sessions, endpoints
-from .operations import ControlError, digest, execute_fast, insert, SharedDelivery
+from .operations import ControlError, digest, execute_fast, insert
 
 ROLES = ('host', 'cohost', 'member', 'guest')
 WAITING_EXPIRY_GRACE_SECONDS = 3600
@@ -255,9 +255,10 @@ def moderate(b):
     claims, state = actor(b)
     if role(claims,state) not in ('host','cohost') or state['roles'].get(b.get('subject')) in ('host','cohost'): raise ControlError('action_denied')
     if b.get('kind') not in ('remove_participant','ban_subject'): raise ControlError('invalid_request')
-    replayed = frappe.db.exists('Operation', digest([claims['project'], b['operation_id']]))
+    key = digest([claims['project'], b['operation_id']])
+    replayed = frappe.db.exists('Operation', key)
     result = enforcement.moderate(claims['project'],dict(kind=b['kind'],room=claims['room'],session=claims['session'],subject=b['subject'],operation_id=b['operation_id']))
-    if not replayed and not isinstance(result, SharedDelivery):
+    if not replayed and not frappe.db.get_value('Operation', key, 'delivery_operation'):
         with suppress(frappe.DuplicateEntryError): notify(claims, 'lobby_changed', b['operation_id'])
     return result
 

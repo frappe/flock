@@ -493,6 +493,7 @@ for (const fresh of [false,true]) test('paired signaling commands with ' + (fres
     await other('setReceiveCapabilities',{rtpCapabilities});
     await other('setReceiverDemand',{revision:1,visible:[{producerId,spatialLayer:0,temporalLayer:0}],pins:[]});
     const {id:consumerId} = await other('consume',{transportId:rx.id,producerId,rtpCapabilities});
+    assert.equal((await member.request('consume',{transportId:rx.id,producerId,rtpCapabilities},randomUUID())).result?.id,consumerId);
     await other('resume',{consumerId});
     await other('requestKeyFrame',{consumerId});
     await other('mediaEvidence');

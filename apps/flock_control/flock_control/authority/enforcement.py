@@ -37,18 +37,18 @@ def moderate(project, b):
                     {'project': project, 'session': session, 'subject': subject,
                      'status': ['in', ['intended','active']]}, 'name')
                 if not held: raise ControlError('not_found')
-            if frappe.db.get_value('Room', rid, 'spotlight_subject') == subject and (prior := prior_delivery(project, session, kind, subject)):
+            if frappe.db.get_value('Room', rid, 'spotlight_subject') == subject and (prior := prior_delivery(project, room, session, kind, subject)):
                 return prior
             frappe.db.set_value('Room',rid,'spotlight_subject',subject)
             return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=[],assignments={},unassigned=[])
         if kind == 'end_room':
-            if frappe.db.get_value('Room', rid, 'status') == 'ended' and (prior := prior_delivery(project, session, kind)):
+            if frappe.db.get_value('Room', rid, 'status') == 'ended' and (prior := prior_delivery(project, room, session, kind)):
                 return prior
             frappe.db.set_value('Room',rid,'status','ended')
             if selected and selected['status'] == 'active': frappe.db.set_value('Session',session,'status','ending')
         if kind == 'ban_subject':
             bans = json.loads(frappe.db.get_value('Room',rid,'banned_subjects') or '[]')
-            if subject in bans and (prior := prior_delivery(project, session, kind, subject)):
+            if subject in bans and (prior := prior_delivery(project, room, session, kind, subject)):
                 return prior
             frappe.db.set_value('Room',rid,'banned_subjects',json.dumps(sorted({*bans, subject})))
         was_approved = False
@@ -71,7 +71,7 @@ def moderate(project, b):
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
         if kind in ('close_endpoint', 'remove_participant') and not new_targets and not was_approved:
-            prior = prior_delivery(project, session, kind, subject, endpoint)
+            prior = prior_delivery(project, room, session, kind, subject, endpoint)
             if prior and set(prior['connections']) == set(connections):
                 return prior
         assignments = {}

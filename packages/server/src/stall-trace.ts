@@ -34,7 +34,6 @@ export function openStallTrace(env = process.env) {
   let previous = now();
   const timer = setInterval(() => {
     const at = now();
-    if ((loadRows.length || droppedSamples) && at - previous < 1) return;
     if (loadRows.length < MAX_SAMPLES) loadRows.push(['loop', at, at - previous, delay.max / 1e6].join(','));
     else droppedSamples++;
     previous = at;

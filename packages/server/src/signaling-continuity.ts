@@ -58,7 +58,7 @@ export function opFingerprint(method: string, data: unknown): string {
 }
 
 const shareWhilePending = new Set([
-  'join','enterLobby','resumeSignal','leave','leaving','renew','rosterSnapshot',
+  'join','resumeSignal','leave','leaving','renew','rosterSnapshot',
   'toggleCapture','toggleTranscription','toggleCaptions','restartIce','setReceiveCapabilities','setReceiverDemand',
   'createTransport','connectTransport','closeTransport','produce','pauseProducer','resumeProducer','closeProducer',
   'consume','resume','closeConsumer','requestKeyFrame',
