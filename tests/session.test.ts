@@ -63,7 +63,7 @@ test("local capture, remote publication removal and closure reconcile the public
   assert.deepEqual(session.getSnapshot().localTracks, {});
   assert.equal(session.getSnapshot().state, "closed");
 });
-test("a pending join rejects another activation and an operation failure stays visible", async () => {
+test("a pending join shares identical clicks, rejects another activation and an operation failure stays visible", async () => {
   let connected: () => void = () => {};
   const call: any = {
     state: "idle",
@@ -83,8 +83,9 @@ test("a pending join rejects another activation and an operation failure stays v
     session: "s",
     incarnation: 1,
   });
+  assert.equal(session.join("ws://fake", {token:"t",project:"p",room:"r",session:"s",incarnation:1}), first);
   await assert.rejects(
-    session.join("ws://fake", { token: "t", project: "p", room: "r", session: "s", incarnation: 1 }),
+    session.join("ws://fake", { token: "other", project: "p", room: "r", session: "s", incarnation: 1 }),
     { code: "invalid_state" },
   );
   connected();

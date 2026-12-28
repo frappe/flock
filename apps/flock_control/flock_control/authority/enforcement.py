@@ -124,10 +124,17 @@ def activate(b):
     sessions.require_active(b['project'], room_id, identity.session)
     row=frappe.get_doc('Connection Intent',b['connection'],for_update=True)
     assignment=frappe.db.get_value('Execution Assignment',digest([b['project'],row.session,b['generation']]),['lease_expires_at','status'],as_dict=True)
-    if row.project!=b['project'] or row.status!='intended' or get_datetime(row.expires_at)<=datetime.now(UTC).replace(tzinfo=None) or not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at)<=datetime.now(UTC).replace(tzinfo=None): raise ControlError('authority_expired')
+    replay = row.status == 'active' and row.generation == b['generation']
+    now = datetime.now(UTC).replace(tzinfo=None)
+    if (row.project != b['project'] or (row.status != 'intended' and not replay)
+            or get_datetime(row.expires_at) <= now or not assignment or assignment.status == 'retired'
+            or get_datetime(assignment.lease_expires_at) <= now):
+        raise ControlError('authority_expired')
     grant=json.loads(frappe.db.get_value('Grant',row.grant,'claims'))
     endpoints.require_open(row.project, row.session, row.subject, row.endpoint)
     allowed(row.project,grant['room'],row.subject)
+    if replay:
+        return dict(active=True)
     frappe.db.set_value('Connection Intent',row.name,dict(status='active',generation=b['generation']))
     participant(grant,'participant_joined')
     return dict(active=True)
@@ -277,8 +284,9 @@ def observe_closure(project, operation_id):
     for a different generation. Non-retired owners still need native receipts.
     """
     key = digest([project, operation_id])
-    row = frappe.get_doc('Outbox', key, for_update=True)
-    if row.topic not in ('close_endpoint', 'remove_participant') or row.delivered_at:
+    row = frappe.db.get_value('Outbox', key, ['topic', 'delivered_at', 'payload', 'assignment_receipts'],
+                              as_dict=True, for_update=True)
+    if not row or row.topic not in ('close_endpoint', 'remove_participant') or row.delivered_at:
         return
     payload = json.loads(row.payload)
     receipts = json.loads(row.assignment_receipts or '{}')

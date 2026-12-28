@@ -177,6 +177,8 @@ def decide(b):
     if b.get('decision') not in ('admit','deny'): raise ControlError('invalid_request')
     entries = b.get('entries')
     if not isinstance(entries,list) or not 1 <= len(entries) <= 100: raise ControlError('invalid_request')
+    outcome = 'admitted' if b['decision'] == 'admit' else 'denied'
+    decision = digest([claims['connection'], outcome, entries])
     def fence():
         for target in entries:
             current=state['entries'].get(target.get('id'))
@@ -186,10 +188,14 @@ def decide(b):
             if not current or current['revision']!=target.get('revision') or current['status']!='waiting' or current['session']!=claims['session'] or current['expires']<=time.time(): raise ControlError('stale_lobby')
             endpoints.require_open(claims['project'],claims['session'],current['subject'],current['endpoint'])
     def apply():
+        if all((current := state['entries'].get(target.get('id'))) and current.get('decision') == decision
+               and current['session'] == claims['session'] and current['status'] == outcome for target in entries):
+            return dict(accepted=True)
         fence()
         for target in entries:
             current=state['entries'][target['id']]
-            current['status']='admitted' if b['decision']=='admit' else 'denied'
+            current['status'] = outcome
+            current['decision'] = decision
             current['revision']=uuid.uuid4().hex
             from .webhooks import participant
             participant(dict(current,project=claims['project'],room=claims['room']),'lobby_admitted' if b['decision']=='admit' else 'lobby_denied')
@@ -198,7 +204,6 @@ def decide(b):
         save(claims['project'],claims['room'],state)
         notify(claims, 'lobby_changed', b['operation_id'])
         return dict(accepted=True)
-    fence()
     return execute_fast(claims['project'], b['operation_id'], dict(kind='lobby_decision',payload=b), apply)
 
 def set_role(b):
@@ -207,6 +212,7 @@ def set_role(b):
     if role(claims,state)!='host' or selected not in ('member','cohost') or state['roles'].get(target) not in ('member','cohost'): raise ControlError('action_denied')
     if not frappe.db.exists('Connection Intent',dict(project=claims['project'],session=claims['session'],subject=target,status='active')): raise ControlError('not_found')
     def apply():
+        if state['roles'][target] == selected: return dict(subject=target, role=selected)
         state['roles'][target]=selected
         save(claims['project'],claims['room'],state)
         notify(claims, 'role_changed', b['operation_id'], target)
@@ -223,7 +229,8 @@ def approve(b):
     allowed(claims['project'], claims['room'], target)
     if target in state['denied']: raise ControlError('lobby_denied')
     def apply():
-        if target not in state['approved']: state['approved'].append(target)
+        if target in state['approved']: return dict(subject=target, approved=True)
+        state['approved'].append(target)
         save(claims['project'], claims['room'], state)
         notify(claims, 'lobby_changed', b['operation_id'])
         return dict(subject=target, approved=True)

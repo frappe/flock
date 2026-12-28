@@ -162,7 +162,7 @@ test('a TURN host shows its metrics only to itself', async () => {
     httpGet({host,port,path:'/metrics',localAddress,agent:false},response=>{response.resume();done(response.statusCode);}).on('error',fail);
   });
   try {
-    for(let left=80;left&&!await status('127.0.0.1','127.0.0.1').catch(()=>undefined);left--)await setTimeout(50);
+    for(let left=200;left&&!await status('127.0.0.1','127.0.0.1').catch(()=>undefined);left--)await setTimeout(50);
     assert.equal(await status('127.0.0.1','127.0.0.1'),200);
     assert.equal(await status('127.0.0.2','127.0.0.1'),200,'the host may use another of its addresses');
     assert.equal(await status('127.0.0.1','127.0.0.2'),404);

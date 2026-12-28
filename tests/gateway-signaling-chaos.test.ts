@@ -130,12 +130,14 @@ test('post-resumeSignal consumer still receives producerClosed on the new socket
     });
     assert.ok(prod.result?.id);
 
-    const cons = await sub.request('consume', {
+    const consume = {
       transportId: subTx.result.id,
       producerId: prod.result.id,
       rtpCapabilities: subJoin.result.rtpCapabilities,
-    });
+    };
+    const cons = await sub.request('consume', consume);
     assert.ok(cons.result?.id);
+    assert.equal((await sub.request('consume', consume)).result?.id, cons.result.id);
 
     const oldClosed = once(sub.ws, 'close');
     sub.ws.terminate();
@@ -403,6 +405,37 @@ test('lobbyWake fires for WebSocket decideLobby and REST /v1/rooms/manage withou
       'guest2 must receive lobbyWake on REST /v1/rooms/manage decide',
     );
     assert.equal(guest2.events.filter(e => e.event === 'lobbyChanged').length, 0, 'guest2 must never receive lobbyChanged');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('repeated commands take effect once', {timeout: 20_000}, async () => {
+  const {signal, sockets, mint, cleanup} = await chaos({rtcPort: 50841, kind: 'paired'});
+  try {
+    const host = connectWs(signal), member = connectWs(signal);
+    sockets.push(host.ws, member.ws);
+    await Promise.all([host.ready, member.ready]);
+    for (const [client, role] of [[host, 'host'], [member, 'member']] as const)
+      assert.ok((await client.request('join', {...await mint(role, {role}), signalingContinuity: 1})).result?.connection);
+    const twice = async (method: string, data: unknown, ids = [randomUUID(), randomUUID()]) => {
+      const [first, second] = await Promise.all(ids.map(id => host.request(method, data, id)));
+      assert.equal(first.error, undefined, method + ': ' + JSON.stringify(first.error));
+      assert.deepEqual(second.result, first.result, method);
+      return first.result;
+    };
+    const opId = randomUUID();
+    const chat = await twice('sendChat', {text: 'once'}, [opId, opId]);
+    assert.equal((await host.request('sendChat', {text: 'changed'}, opId)).error?.code, 'opid_conflict');
+    await twice('pinChat', {message: chat.id});
+    const poll = await twice('createPoll', {question: 'Which?', options: ['A', 'B']});
+    await twice('votePoll', {poll: poll.id, option: 0});
+    await twice('closePoll', {poll: poll.id});
+    await twice('setHand', {raised: true});
+    await member.request('dailySnapshot');
+    const count = (event: string) => member.events.filter(e => e.event === event).length;
+    assert.deepEqual(['chat', 'hands', 'dailyActivity'].map(count), [1, 1, 4]);
+    assert.notEqual((await host.request('createPoll', {question: 'Which?', options: ['A', 'B']})).result.id, poll.id);
   } finally {
     await cleanup();
   }

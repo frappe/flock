@@ -1,3 +1,4 @@
+import {PendingActions} from './pending-actions.js';
 export type CaptureOutputs={video:boolean;transcription:boolean};
 export type TranscriptionState={outputs?:CaptureOutputs;transcription_interrupted?:boolean;video_interrupted?:boolean;capture:string;state:'capturing'|'stopped';started_ms:number;max_ms:number;reason?:string};
 import {applyCaptionEvent,CAPTIONS_OFF,type CaptionEvent,type CaptionsState} from './captions.js';
@@ -293,14 +294,44 @@ function requireSync(hook: string, result: unknown): void {
   void Promise.resolve(result).catch(() => {});
   throw new TypeError(`${hook} must not be async`);
 }
+type ActionResults = {
+  connect: void;
+  join: void;
+  leave: void;
+  admitAll: unknown;
+  toggleTranscription: TranscriptionState | undefined;
+  toggleCapture: TranscriptionState | undefined;
+  toggleCaptions: {enabled:boolean};
+  decideLobby: unknown;
+  moderateParticipant: unknown;
+  setRole: unknown;
+  createPoll: Poll;
+  votePoll: Poll;
+  closePoll: Poll;
+  pinChat: ChatMessage | null;
+  sendChat: ChatMessage;
+  setHand: readonly RaisedHand[];
+};
+
 export class Call {
+  private readonly actionsInFlight=new PendingActions<ActionResults>();
+
+  private action<K extends keyof ActionResults>(method:K, data:unknown, target='', timeoutMs?:number){
+    return this.actionsInFlight.run(method,data,()=>{
+      const opId=globalThis.crypto?.randomUUID?.();
+      const payload=['setRole','decideLobby','moderateParticipant'].includes(method) && data && typeof data==='object'
+        ? {...data,operation_id:opId}:data;
+      return this.request<ActionResults[K]>(method,payload,timeoutMs,opId);
+    },target);
+  }
+
   transcription?:TranscriptionState;
   onTranscription?: (state:TranscriptionState|undefined)=>void;
   toggleTranscription(enabled:boolean):Promise<TranscriptionState|undefined>{
-    return this.request<TranscriptionState|undefined>('toggleTranscription',{enabled});
+    return this.action('toggleTranscription',{enabled});
   }
   toggleCapture(enabled:boolean,outputs?:CaptureOutputs):Promise<TranscriptionState|undefined>{
-    return this.request<TranscriptionState|undefined>('toggleCapture',{enabled,outputs},15000);
+    return this.action('toggleCapture',{enabled,outputs},'',15000);
   }
   private receiveTranscription(state:TranscriptionState|undefined){
     this.transcription=state;
@@ -309,7 +340,7 @@ export class Call {
   captions:CaptionsState=CAPTIONS_OFF;
   onCaption?: (event:CaptionEvent)=>void;
   onCaptions?: (state:CaptionsState)=>void;
-  toggleCaptions(enabled:boolean):Promise<{enabled:boolean}>{return this.request<{enabled:boolean}>('toggleCaptions',{enabled});}
+  toggleCaptions(enabled:boolean):Promise<{enabled:boolean}>{return this.action('toggleCaptions',{enabled});}
   private receiveCaption(event:CaptionEvent){
     const state=applyCaptionEvent(this.captions,event);
     if(state===this.captions)return;
@@ -323,10 +354,10 @@ export class Call {
   onAdmission?:(state:AdmissionState)=>void;
   private updateAdmission(state:AdmissionState){this.admission=Object.freeze({...state});this.onAdmission?.(this.admission);}
   async lobbySnapshot():Promise<LobbyState>{const state=await this.request<LobbyState>('lobbySnapshot');return Object.freeze({...state,waiting:Object.freeze(state.waiting.map(e=>Object.freeze({...e})))});}
-  decideLobby(decision:'admit'|'deny',entries:readonly LobbyEntry[]){return this.request('decideLobby',{decision,entries:entries.map(e=>({id:e.id,revision:e.revision})),operation_id:crypto.randomUUID()});}
-  moderateParticipant(subject:string,kind:'remove_participant'|'ban_subject'){return this.request('moderateParticipant',{subject,kind,operation_id:crypto.randomUUID()});}
-  async admitAll(){return this.decideLobby('admit',(await this.lobbySnapshot()).waiting);}
-  setRole(subject:string,role:'member'|'cohost'){return this.request('setRole',{subject,role,operation_id:crypto.randomUUID()});}
+  decideLobby(decision:'admit'|'deny',entries:readonly LobbyEntry[]){return this.action('decideLobby',{decision,entries:entries.map(e=>({id:e.id,revision:e.revision}))});}
+  moderateParticipant(subject:string,kind:'remove_participant'|'ban_subject'){return this.action('moderateParticipant',{subject,kind},subject);}
+  admitAll(){return this.actionsInFlight.run('admitAll',{},async()=>this.decideLobby('admit',(await this.lobbySnapshot()).waiting));}
+  setRole(subject:string,role:'member'|'cohost'){return this.action('setRole',{subject,role},subject);}
 
   daily:DailyState=EMPTY_DAILY;
   onDaily?: (state:DailyState)=>void;
@@ -341,13 +372,13 @@ export class Call {
     });
     this.onDaily?.(this.daily);
   }
-  createPoll(question:string,options:readonly string[]):Promise<Poll>{return this.request<Poll>('createPoll',{question,options});}
-  votePoll(poll:string,option:number):Promise<Poll>{return this.request<Poll>('votePoll',{poll,option});}
-  closePoll(poll:string):Promise<Poll>{return this.request<Poll>('closePoll',{poll});}
-  pinChat(message:string|null):Promise<ChatMessage|null>{return this.request<ChatMessage|null>('pinChat',{message});}
-  sendChat(text:string):Promise<ChatMessage>{return this.request<ChatMessage>('sendChat',{text});}
+  createPoll(question:string,options:readonly string[]):Promise<Poll>{return this.action('createPoll',{question,options});}
+  votePoll(poll:string,option:number):Promise<Poll>{return this.action('votePoll',{poll,option},poll);}
+  closePoll(poll:string):Promise<Poll>{return this.action('closePoll',{poll},poll);}
+  pinChat(message:string|null):Promise<ChatMessage|null>{return this.action('pinChat',{message});}
+  sendChat(text:string):Promise<ChatMessage>{return this.action('sendChat',{text});}
   setHand(raised:boolean,connection?:string):Promise<readonly RaisedHand[]>{
-    return this.request<readonly RaisedHand[]>('setHand',connection?{raised,connection}:{raised});
+    return this.action('setHand',connection?{raised,connection}:{raised},connection);
   }
   react(emoji:ReactionEmoji):Promise<Reaction>{return this.request<Reaction>('react',{emoji});}
   private receiveReaction(reaction:Reaction){
@@ -1206,7 +1237,10 @@ export class Call {
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     this.setActiveSpeakers([]);
   }
-  async connect(url: string) {
+  connect(url: string) {
+    return this.actionsInFlight.run('connect',url,()=>this.connectOnce(url));
+  }
+  private async connectOnce(url: string) {
     if (this.state !== "idle" && this.state !== "closed")
       throw new FinchError(
         "invalid_state",
@@ -1578,7 +1612,7 @@ export class Call {
       this.socket!.send(JSON.stringify({ id, method: item.method, opId: item.opId, data: item.data }));
     });
   }
-  private request<T = unknown>(method: string, data: unknown = {},timeoutMs?:number): Promise<T> {
+  private request<T = unknown>(method: string, data: unknown = {},timeoutMs?:number, actionId?:string): Promise<T> {
     const replayable = method === 'consume' || method === 'connectTransport' || method === 'resume' || method === 'produce' || method === 'closeProducer';
     if (this.resumingSignal && !(this.replayingSignal && replayable && this.socket?.readyState === WebSocket.OPEN)){
       const publishing = method === 'produce' || method === 'closeProducer' || (typeof data === 'object' && data !== null && 'transportId' in data && data.transportId === this.transports.send?.id);
@@ -1591,7 +1625,7 @@ export class Call {
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
     const idempotent = this.resumeKey && (replayable || method === 'createTransport' || method === 'closeTransport' || method === 'closeConsumer');
-    const opId = idempotent && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined;
+    const opId = actionId ?? (idempotent && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined);
     return this.sendSignalRequest<T>(method, data, timeoutMs??this.options.requestTimeoutMs??10000, opId);
   }
   private sendSignalRequest<T = unknown>(method: string, data: unknown, timeoutMs: number, opId?: string): Promise<T> {
@@ -1650,7 +1684,10 @@ export class Call {
   private lobbyWake?: () => void;
   private lobbyWakePending = false;
   setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
-  async join(options: JoinGrant & { initialReceiverDemand?:InitialDemand }) {
+  join(options: JoinGrant & { initialReceiverDemand?:InitialDemand }) {
+    return this.actionsInFlight.run('join',options,()=>this.joinOnce(options));
+  }
+  private async joinOnce(options: JoinGrant & { initialReceiverDemand?:InitialDemand }) {
     options={...options};
     if (this.state !== "connected")
       throw new FinchError("invalid_state", "Connect before joining");
@@ -2786,7 +2823,10 @@ export class Call {
       }
     }
   }
-  async leave() {
+  leave() {
+    return this.actionsInFlight.run('leave',{},()=>this.leaveOnce());
+  }
+  private async leaveOnce() {
     this.rebuildController?.abort();
     this.rebuildController = undefined;
     ++this.recoveryEpoch;
@@ -2813,6 +2853,7 @@ export class Call {
     if (!event.persisted && this.state === "joined") this.socket?.close(4008, "leave");
   };
   private dispose(reason?: Error) {
+    this.actionsInFlight.clear();
     this.gatewayPtime = 40;
     if (typeof window !== "undefined") {
       window.removeEventListener("beforeunload", this.announceLeaving);

@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import frappe
 import requests
+from redis.exceptions import RedisError
 from frappe.utils import get_system_timezone, now_datetime
 
 from flock_control.authority import nodes
@@ -66,6 +67,14 @@ def _token(settings, machine):
     key = _token_key(settings, machine)
     if saved := frappe.cache.get_value(key, expires=True):
         return saved
+    try:
+        with frappe.cache.lock(frappe.cache.make_key(key + ':refresh'), timeout=3 * TIMEOUT, blocking_timeout=TIMEOUT):
+            return frappe.cache.get_value(key, expires=True) or _fetch_token(settings, machine, key)
+    except RedisError as error:
+        raise requests.RequestException('Datum token refresh unavailable') from error
+
+
+def _fetch_token(settings, machine, key):
     response = requests.get(
         settings.FLOCK_CENTRAL_URL + TOKEN_ROUTE,
         params=dict(region=settings.FLOCK_DATUM_REGION, resource_id=f'flock:{machine}'),
@@ -174,11 +183,24 @@ def publish(backup_at=None):
     if not enabled():
         return
     settings = _settings()
-    for send in (lambda: _send(settings, '/v1/ingest', dict(samples=collect(backup_at))), lambda: _send_errors(settings)):
-        try:
-            send()
-        except requests.RequestException as error:
-            print(json.dumps(dict(event='telemetry_push_failed', error=type(error).__name__, message=str(error)[:200])), flush=True)
+    try:
+        _publish(settings, backup_at)
+    except RedisError as error:
+        print(json.dumps(dict(event='telemetry_push_failed', error=type(error).__name__)), flush=True)
+
+
+def _publish(settings, backup_at):
+    lock = frappe.cache.lock(frappe.cache.make_key('flock:telemetry:publish'), timeout=90)
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        for send in (lambda: _send(settings, '/v1/ingest', dict(samples=collect(backup_at))), lambda: _send_errors(settings)):
+            try:
+                send()
+            except requests.RequestException as error:
+                print(json.dumps(dict(event='telemetry_push_failed', error=type(error).__name__, message=str(error)[:200])), flush=True)
+    finally:
+        lock.release()
 
 
 def record_error(error):

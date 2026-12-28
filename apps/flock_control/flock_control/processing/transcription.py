@@ -72,11 +72,14 @@ def _gap(row, start, end, reason):
     if end <= start:
         return
     gaps = json.loads(row.gaps)
+    gap = dict(start_ms=start, end_ms=end, reason=reason)
+    if gap in gaps:
+        return
     if len(gaps) >= MAX_SEGMENTS:
         gaps = [dict(start_ms=0, end_ms=max(end, *(g['end_ms'] for g in gaps)),
                      reason='source_interrupted')]
     else:
-        gaps.append(dict(start_ms=start, end_ms=end, reason=reason))
+        gaps.append(gap)
     row.gaps = json.dumps(gaps)
     frappe.db.sql('update jb_capture set gaps=%s where id=%s', (row.gaps, row.id))
 
@@ -288,7 +291,7 @@ def _gateway(action, body, now, arrived):
     if not row or _run(row.id).gateway != _key(body, 'gateway'):
         raise ControlError('not_found')
     if row.ended is not None:
-        return _snap(row)
+        return _snap(row, row.stop_reason)
     run = _run(row.id)
     since = body.get('since_stop_ms', 0)
     if type(since) is not int or since < 0:
@@ -405,6 +408,8 @@ def _worker(action, body, now):
     row = _capture(run.id, 'job')
     if action == 'finish' and row.outcome:
         return dict(capture=row.id, state=row.outcome, artifact=run.id if row.artifact else None)
+    if action == 'finish' and run.state == 'retry_wait' and attempt.state == 'failed' and body.get('retry') is True:
+        return dict(capture=row.id, state='retry_wait')
     if run.state != 'running' or attempt.lease_until <= now:
         raise ControlError('processing_fenced')
     if action == 'heartbeat':

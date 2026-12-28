@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {randomUUID} from 'node:crypto';
 import {AuthError,type Grant} from './auth.js';
 export type DataValue = null|boolean|number|string|DataValue[]|{[key:string]:DataValue};
@@ -7,7 +8,8 @@ export type DataDelta={sequence:number;entry?:DataEntry;policy?:{channel:string;
 export type DataWrite={channel:string;value:DataValue;key?:string;clientId?:string;target?:string;remove?:boolean};
 export class RoomData {
  private sequence=0;
- private channels=new Map<string,{policy:DataPolicy;entries:DataEntry[]}>();
+ get revision(){return this.sequence;}
+ private channels=new Map<string,{configured:number;policy:DataPolicy;entries:DataEntry[]}>();
  private entryBytes=new WeakMap<DataEntry,number>();
  private totalBytes=0;
  private deltas:DataDelta[]=[];
@@ -24,6 +26,7 @@ export class RoomData {
   const policyFlags: readonly (keyof DataPolicy)[] = ['once','guestWrite','closed','presence'];
   if(!policy||Object.keys(policy).some(k=>!['mode','write','history','maxLength','values','once','guestWrite','closed','presence'].includes(k))||!['append','state'].includes(policy.mode)||!['all','host','self'].includes(policy.write)||!Number.isInteger(policy.history??200)||(policy.history??200)<1||(policy.history??200)>200||!Number.isInteger(policy.maxLength??2000)||(policy.maxLength??2000)<1||(policy.maxLength??2000)>8192||policyFlags.some(k=>k in policy&&typeof policy[k]!=='boolean')||policy.values!==undefined&&(!Array.isArray(policy.values)||policy.values.length>32)||Buffer.byteLength(JSON.stringify(policy))>8192)throw new AuthError('invalid_data','Invalid channel policy');
   const old=this.channels.get(channel);
+  if(old&&isDeepStrictEqual(old.policy,policy))return {sequence:old.configured,policy:{channel,value:structuredClone(policy)}};
   if(!old&&this.channels.size>=32)throw new AuthError('data_limit','Channel limit');
   if(old&&old.policy.mode!==policy.mode)throw new AuthError('invalid_data','Channel mode is immutable');
   if(Buffer.byteLength(JSON.stringify(Array.from(this.channels.entries()).flatMap(([name,c])=>name!==channel?[c.policy]:[])))+Buffer.byteLength(JSON.stringify(policy))>16384)throw new AuthError('data_limit','Room policy capacity reached');
@@ -31,7 +34,7 @@ export class RoomData {
   const keepLimit=policy.history??200;
   const trimmed=old?old.entries.slice(0,Math.max(0,old.entries.length-keepLimit)):[];
   for(const dropped of trimmed)this.dropEntry(dropped);
-  this.channels.set(channel,{policy:structuredClone(policy),entries:old?.entries.slice(-keepLimit)??[]});
+  this.channels.set(channel,{configured:this.sequence+1,policy:structuredClone(policy),entries:old?.entries.slice(-keepLimit)??[]});
   return this.record({policy:{channel,value:policy}});
  }
  private limit(g:Grant){
@@ -68,6 +71,9 @@ export class RoomData {
    if(prior){if(prior.channel!==b.channel||prior.target!==b.target||JSON.stringify(prior.value)!==JSON.stringify(b.value))throw new AuthError('data_conflict','Client ID reused with different content');return structuredClone(prior);}
   }
   const index=key===undefined?-1:channel.entries.findIndex(e=>e.key===key);
+  const existing=channel.entries[index];
+  if(existing&&!b.remove&&existing.subject===g.subject&&existing.connection===g.connection&&existing.clientId===b.clientId&&isDeepStrictEqual(existing.value,b.value))
+   return structuredClone(existing);
   if(p.once&&index>=0)throw new AuthError('data_conflict','Subject has already written');
   if(p.mode==='state'&&index<0&&channel.entries.length>=(p.history??200)&&!b.remove)throw new AuthError('data_limit','State capacity reached');
   this.limit(g);
