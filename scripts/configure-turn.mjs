@@ -1,6 +1,8 @@
 import { configureOwnedTurn, relayPortRange } from './turn-config.mjs';
 import { mkdirSync, existsSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { createSocket } from 'node:dgram';
+import { once } from 'node:events';
 import { dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 const relayPorts = relayPortRange();
@@ -27,18 +29,26 @@ const local = process.env.TURN_LISTEN_IP ?? (publicProfile ? (process.env.RTC_LI
 if (publicProfile && !process.env.PUBLIC_IP) throw new Error('PUBLIC_IP is required for public profile');
 const external = process.env.PUBLIC_IP ?? '127.0.0.1';
 const peers = process.env.TURN_ALLOWED_PEER_IPS?.split(',').filter(Boolean) ?? [publicProfile ? external : '127.0.0.1'];
+let relay = local;
+if (local === '0.0.0.0') {
+  const socket = createSocket('udp4');
+  socket.connect(9, external);
+  await once(socket, 'connect');
+  relay = socket.address().address;
+  socket.close();
+}
 const userQuota = (3 + 1) * 3;
 const totalQuota = Math.min(1000 * userQuota, relayPorts.max - relayPorts.min + 1);
 const lines = [
- `listening-ip=${local}`, `relay-ip=${local}`,
+ `listening-ip=${local}`, `relay-ip=${relay}`,
  `listening-port=${process.env.TURN_PORT ?? 3478}`,`tls-listening-port=${process.env.TURN_TLS_PORT ?? 5349}`,
  `min-port=${relayPorts.min}`,`max-port=${relayPorts.max}`,
- ...(publicProfile ? [`external-ip=${external}/${local}`] : []),
+ ...(publicProfile ? [`external-ip=${external}`] : []),
  'realm=flock.local','fingerprint','use-auth-secret',`static-auth-secret=${readFileSync(secret,'utf8').trim()}`,
  `cert=${cert}`,`pkey=${key}`,'no-multicast-peers','no-tcp-relay', 
  `user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=2','no-software-attribute',
  'log-file=stdout','simple-log',`pidfile=${config.replace(/\.conf$/, '')}.internal.pid`,
- ...peers.map(ip=>`allowed-peer-ip=${ip}`),
+ ...peers.flatMap(ip=>publicProfile&&ip===external?[ip,relay]:[ip]).map(ip=>`allowed-peer-ip=${ip}`),
  ...['0.0.0.0-255.255.255.255','::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'].map(r=>`denied-peer-ip=${r}`),
  ...(publicProfile ? [] : ['allow-loopback-peers']),
 ];
