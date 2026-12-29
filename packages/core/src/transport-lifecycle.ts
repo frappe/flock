@@ -156,7 +156,7 @@ export class TransportLifecycle {
     }
   }
 
-  async replace(slot: TransportSlot, generation: number, releaseMedia: () => void) {
+  async replace(slot: TransportSlot, generation: number, releaseMedia: (retired: types.Transport) => boolean | void) {
     if (!this.adapters.isCurrent(generation)) return;
     if (!this.device) return;
     const old = this.transports[slot];
@@ -176,10 +176,10 @@ export class TransportLifecycle {
     state.consecutive++;
 
     if (old) {
-      if (slot === 'send') releaseMedia();
+      if (slot === 'send') releaseMedia(old);
       delete this.transports[slot];
-      if (slot !== 'send') releaseMedia();
-      old.close();
+      const held = slot !== 'send' && releaseMedia(old);
+      if (!held) old.close();
       await this.adapters.request('closeTransport', {transportId: old.id}).catch(() => {});
     }
     const refund = () => {
