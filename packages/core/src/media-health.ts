@@ -78,6 +78,7 @@ type Path = {
   confirmed?: boolean;
   maxAttempts?: number;
   reported?: boolean;
+  exhaustedAt?: number;
   reset?: boolean;
   counterOrigin?: string;
   expectedActivity?: 'active' | 'unknown';
@@ -113,6 +114,7 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   exhausted(): void;
 };
 
+const exhaustedRetryMs = 15_000;
 const senderRepairs = ['replace_track', 'restart_send_ice', 'republish', 'replace_send_transport'] as const;
 
 export class MediaHealth<Source, P extends Sender, C extends Receiver> {
@@ -307,9 +309,10 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         const path = this.observeHealth(consumer.id, count, eligible, 'receiver', adapters.receiveSlot(consumer.kind));
 
         path.maxAttempts = consumer.kind === 'video' ? 3 : 4;
-        if (path.flat < (path.confirmed ? 2 : 6) || path.attempts >= path.maxAttempts || consumers.get(producer.id) !== consumer) continue;
-        this.beginRepair(path);
-        const action = consumer.kind === 'video' && path.attempts === 1 ? 'request_keyframe'
+        const spent = path.attempts >= path.maxAttempts;
+        if (path.flat < (path.confirmed ? 2 : 6) || (spent && !this.retryDue(path)) || consumers.get(producer.id) !== consumer) continue;
+        if (!spent) this.beginRepair(path);
+        const action = spent ? 'recreate_consumer' : consumer.kind === 'video' && path.attempts === 1 ? 'request_keyframe'
           : path.attempts === path.maxAttempts ? 'replace_recv_transport' : 'recreate_consumer';
         adapters.record(consumer.id, action);
         const replacement = await adapters.repairReceiver(action, producer, consumer, generation);
@@ -356,6 +359,14 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     path.attempts++;
   }
 
+  private retryDue(path: Path) {
+    const now = this.adapters.now?.() ?? Date.now();
+    if (path.exhaustedAt === undefined || now - path.exhaustedAt < exhaustedRetryMs) return false;
+    path.exhaustedAt = now;
+    path.flat = 0;
+    return true;
+  }
+
   private carryPath(id: string, path: Path) {
     this.paths.set(id, {...path, packets: undefined, since: this.adapters.now?.() ?? Date.now()});
   }
@@ -387,7 +398,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     if(path.flat>=(path.confirmed?2:6) && path.attempts>=(path.maxAttempts??4)){
       path.state="exhausted";
       if(!path.reported){
-        path.reported=true;
+        path.reported=true;path.exhaustedAt=now;
         this.adapters.record(id,"exhausted");this.adapters.exhausted();
       }
     }
