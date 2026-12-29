@@ -114,14 +114,11 @@ if [[ "${1:-}" == run ]]; then
       exec "$python" scripts/turn-session-supervisor.py run "${TURN_CLI_PORT:-5766}" \
         "${TURN_CLI_PASSWORD_FILE:-$STATE/turn/turn-cli-password}" "$TURN_HEALTH_FILE" "$PWD/.turn/bin/turnserver" "$TURN_CONFIG_FILE"
       ;;
-    turn-check)
-      exec "$python" scripts/check-turn-relay.py "$TURN_CONFIG_FILE"
-      ;;
     turn-health)
       exec "$python" scripts/turn-health-server.py "${PRIVATE_IP:?set PRIVATE_IP in /etc/flock/flock.env}" "${TURN_HEALTH_PORT:-3480}" \
         "${TURN_SECRET_FILE:-$ETC/turn-secret}" "$TURN_HEALTH_FILE"
       ;;
-    *) echo 'Usage: flockctl run gateway|captions|transcription|recording|turn-config|turn|turn-check|turn-health' >&2; exit 2 ;;
+    *) echo 'Usage: flockctl run gateway|captions|transcription|recording|turn-config|turn|turn-health' >&2; exit 2 ;;
   esac
 fi
 [[ $EUID == 0 ]] || { echo 'flockctl: run as root' >&2; exit 1; }
