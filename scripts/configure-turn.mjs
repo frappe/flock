@@ -1,4 +1,4 @@
-import { configureOwnedTurn, relayPortRange } from './turn-config.mjs';
+import { configureOwnedTurn, localAddressTowards, relayAddressLines, relayPortRange } from './turn-config.mjs';
 import { mkdirSync, existsSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -27,18 +27,17 @@ const local = process.env.TURN_LISTEN_IP ?? (publicProfile ? (process.env.RTC_LI
 if (publicProfile && !process.env.PUBLIC_IP) throw new Error('PUBLIC_IP is required for public profile');
 const external = process.env.PUBLIC_IP ?? '127.0.0.1';
 const peers = process.env.TURN_ALLOWED_PEER_IPS?.split(',').filter(Boolean) ?? [publicProfile ? external : '127.0.0.1'];
+const relay = process.env.TURN_RELAY_IP ?? (local === '0.0.0.0' ? await localAddressTowards(external) : local);
 const userQuota = (3 + 1) * 3;
 const totalQuota = Math.min(1000 * userQuota, relayPorts.max - relayPorts.min + 1);
 const lines = [
- `listening-ip=${local}`, `relay-ip=${local}`,
+ `listening-ip=${local}`, ...relayAddressLines({relay, external: publicProfile ? external : relay, peers}),
  `listening-port=${process.env.TURN_PORT ?? 3478}`,`tls-listening-port=${process.env.TURN_TLS_PORT ?? 5349}`,
  `min-port=${relayPorts.min}`,`max-port=${relayPorts.max}`,
- ...(publicProfile ? [`external-ip=${external}/${local}`] : []),
  'realm=flock.local','fingerprint','use-auth-secret',`static-auth-secret=${readFileSync(secret,'utf8').trim()}`,
  `cert=${cert}`,`pkey=${key}`,'no-multicast-peers','no-tcp-relay', 
  `user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=2','no-software-attribute',
  'log-file=stdout','simple-log',`pidfile=${config.replace(/\.conf$/, '')}.internal.pid`,
- ...peers.map(ip=>`allowed-peer-ip=${ip}`),
  ...['0.0.0.0-255.255.255.255','::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'].map(r=>`denied-peer-ip=${r}`),
  ...(publicProfile ? [] : ['allow-loopback-peers']),
 ];

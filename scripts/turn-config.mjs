@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { createSocket } from 'node:dgram';
+import { once } from 'node:events';
 import { writeFileSync, renameSync, rmSync } from 'node:fs';
 
 export function relayPortRange(env = process.env) {
@@ -7,6 +9,27 @@ export function relayPortRange(env = process.env) {
   if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1024 || max > 65535 || min > max || max - min > 12000)
     throw new Error('Invalid TURN relay range');
   return { min, max };
+}
+
+export async function localAddressTowards(remote) {
+  const socket = createSocket('udp4');
+  try {
+    socket.connect(9, remote);
+    await once(socket, 'connect');
+    return socket.address().address;
+  } finally {
+    socket.close();
+  }
+}
+
+export function relayAddressLines({ relay, external, peers }) {
+  if (relay === '0.0.0.0') throw new Error('TURN_RELAY_IP must be one of this host\'s addresses, not 0.0.0.0');
+  const allowed = relay !== external && peers.includes(external) ? [...peers, relay] : peers;
+  return [
+    `relay-ip=${relay}`,
+    ...(relay === external ? [] : [`external-ip=${external}`]),
+    ...allowed.map((ip) => `allowed-peer-ip=${ip}`),
+  ];
 }
 
 export function configureOwnedTurn(config, passwordFile, cliPort, lines, cliMaxOutputSessions = 256) {
