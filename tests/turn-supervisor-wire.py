@@ -10,6 +10,7 @@ import secrets
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -196,6 +197,8 @@ def main():
                         print('fresh allocation relays', flush=True)
                     finally:
                         allocation.close()
+    if case=='wire':
+        subprocess.run([sys.executable, ROOT/'tests/turn-relay-wire.py'], check=True)
 
 
 

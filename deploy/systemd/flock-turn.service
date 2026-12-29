@@ -27,6 +27,7 @@ Environment=PATH=@PREFIX@/vendor/node/bin:/usr/bin:/bin TURN_HEALTH_FILE=@STATE@
 EnvironmentFile=@ETC@/flock.env
 ExecStartPre=@PREFIX@/current/deploy/flockctl run turn-config
 ExecStart=@PREFIX@/current/deploy/flockctl run turn
+ExecStartPost=@PREFIX@/current/deploy/flockctl run turn-check
 KillMode=mixed
 Restart=on-failure
 RestartSec=2
