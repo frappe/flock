@@ -1,8 +1,9 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {AuthorizationError,Call} from '../packages/core/src/index.js';
 
-type Internals={bindSignalMessages:(socket:unknown)=>void;subscriptions:Promise<void>;transports:object;successions:Map<string,unknown>;consumers:Map<string,unknown>;health:{adapters:{closeConsumer(id:string,consumer:unknown):Promise<unknown>}};repairHealthReceiver(action:string,producer:{id:string},consumer:unknown,generation:number):Promise<unknown>;generation:number};
+type Internals={bindSignalMessages:(socket:unknown)=>void;subscriptions:Promise<void>;transports:{receive():unknown};replaceMediaTransport(slot:string,generation:number):Promise<void>;successions:Map<string,unknown>;consumers:Map<string,unknown>;health:{adapters:{closeConsumer(id:string,consumer:unknown):Promise<unknown>}};repairHealthReceiver(action:string,producer:{id:string},consumer:unknown,generation:number):Promise<unknown>;generation:number};
 type Socket={readyState:number;close():void;onmessage?:(event:{data:string})=>void};
 type Signal={id:string;kind?:string;source?:string;connection?:string;expected?:boolean;replaces?:string};
 const internals=(call:never):Internals=>call;
@@ -15,7 +16,7 @@ async function viewer(t:TestContext){
  Reflect.set(call,'state','joined');
  Reflect.set(call,'actions',new Set(['subscribe']));
  const recv={id:'recv',closed:false,async consume({id,producerId}:{id:string;producerId:string}){
-  return {id,producerId,kind:'video',closed:false,track:{},observer:{on(){}},close(){closed.push(producerId);},
+  return {id,producerId,kind:'video',closed:false,track:{},observer:new EventEmitter(),close(){closed.push(producerId);this.observer.emit('close');},
    getStats:async()=>new Map([['in',{type:'inbound-rtp',framesDecoded:decoded.has(producerId)?1:0}]])};
  }};
  t.mock.method(inner.transports as never,'receive' as never,(()=>recv) as never);
@@ -103,14 +104,37 @@ test('the health check leaves a replaced share alone until its successor has a p
  assert.deepEqual(f.log.slice(-3),['track vp9','list vp9','closed av1']);
 });
 
-test('a replaced share holds its last picture for five seconds when its successor never shows one',async t=>{
- const f=await viewer(t);
+for(const [name,received] of [['never arrives',false],['has no picture',true]] as const){
+ test(`a replaced share keeps its last picture while its successor ${name}`,async t=>{
+  const f=await viewer(t);
+  if(!received)f.hold.add('vp9');
+  f.share('vp9','av1');
+  f.signal('producerClosed',{id:'av1'});
+  await wait(5_400);
+  assert.deepEqual(f.call.getPublications().map(row=>row.id),['av1']);
+  assert.equal(f.log.some(entry=>entry==='closed av1'||entry.startsWith('track')),false);
+  f.release();
+  f.decoded.add('vp9');
+  await wait(400);
+  assert.deepEqual(f.log.slice(-3),['track vp9','list vp9','closed av1']);
+ });
+}
+
+test('a replaced share keeps its last picture when the receive transport is replaced',async t=>{
+ const f=await viewer(t),retired={closed:false,close(){this.closed=true;}};
+ t.mock.method(f.inner.transports as never,'replace' as never,(async(_slot:string,_generation:number,retire:(old:unknown)=>boolean)=>{assert.equal(retire(retired),true);return f.inner.transports.receive();}) as never);
+ t.mock.method(f.call as never,'readHealthEvidence' as never,(async()=>({connection:'me',producers:[{id:'vp9',connection:'ada',kind:'video',stats:[]}],consumers:[]})) as never);
  f.share('vp9','av1');
  f.signal('producerClosed',{id:'av1'});
- await wait(4_500);
- assert.equal(f.log.includes('track vp9'),false);
- await wait(700);
+ await wait(20);
+ await f.inner.replaceMediaTransport.call(f.call,'recv',f.inner.generation);
+ assert.equal(f.log.includes('closed av1'),false);
+ assert.deepEqual([f.closed.includes('av1'),retired.closed],[false,false]);
+ f.decoded.add('vp9');
+ await wait(80);
  assert.deepEqual(f.log.slice(-3),['track vp9','list vp9','closed av1']);
+ await wait(550);
+ assert.deepEqual([f.closed.includes('av1'),retired.closed],[true,true]);
 });
 
 for(const [name,received] of [['has not arrived',false],['has no picture yet',true]] as const){

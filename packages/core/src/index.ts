@@ -46,7 +46,7 @@ export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;readonly paused?:boolean;}
 export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
 const SCREEN_OVERLAP_MS = 2_000;
-const SUCCESSOR_WAIT_MS = 5_000;
+const SUCCESSOR_SOON_MS = 5_000;
 const SUCCESSOR_FADE_MS = 500;
 const SCREEN_SWITCH_RETRIES = 4;
 const closureCodes = new Map<string, string>([
@@ -423,7 +423,7 @@ export class Call {
   private screenSwitchFailures = 0;
   private screenSwitchRetry?: ReturnType<typeof setTimeout>;
   private forgetScreenRetries() { clearTimeout(this.screenSwitchRetry); this.screenSwitchRetry = undefined; this.screenSwitchFailures = 0; }
-  private successions = new Map<string, {id: string; closed: boolean; expired: boolean}>();
+  private successions = new Map<string, {id: string; closed: boolean}>();
   private codecSwitches = new Set<"camera" | "screen">();
   get roomVideoCodecs(): readonly string[] { return Object.freeze([...(this.negotiatedVideoCodecs ?? [])]); }
   private republishSource(source: Source) { return source === "screen" ? this.publish("screen", this.screenSimulcastActive ? {simulcast: true} : undefined) : this.publish(source); }
@@ -462,24 +462,18 @@ export class Call {
     for(const [old,next] of this.successions)if(next.id===id){this.successions.delete(old);if(next.closed)this.forgetProducer(old);}
   }
   private awaitSuccessor(old: string, id: string, closed = false) {
-    const next={id,closed,expired:false};
-    this.successions.set(old,next);
-    unrefTimer(setTimeout(()=>{
-      if(this.successions.get(old)!==next)return;
-      if(this.consumers.has(id)){next.expired=true;return;}
-      this.successions.delete(old);
-      if(next.closed)this.forgetProducer(old);else this.onPublications?.(this.getPublications());
-    },SUCCESSOR_WAIT_MS));
+    this.successions.set(old,{id,closed});
   }
   private successorOf(id: string) { return [...this.successions].find(([,next])=>next.id===id); }
   private async presentSuccessor(consumer: types.Consumer, connection?: string) {
     const generation=this.generation,id=consumer.producerId;
     const current=()=>generation===this.generation&&this.consumers.get(id)===consumer;
-    while(current()&&this.successorOf(id)?.[1].expired===false){
+    const started=performance.now();
+    while(current()&&this.successorOf(id)){
       const rows:InboundRtpStat[]=[];
       (await consumer.getStats().catch(()=>undefined))?.forEach(row=>rows.push(row));
       if(rows.some(row=>row.type==='inbound-rtp'&&(row.framesDecoded??0)>0))break;
-      await new Promise(resolve=>setTimeout(resolve,30));
+      await new Promise(resolve=>setTimeout(resolve,performance.now()-started<SUCCESSOR_SOON_MS?30:250));
     }
     if(!current())return;
     const entry=this.successorOf(id),previous=entry&&this.consumers.get(entry[0]);
@@ -1853,15 +1847,21 @@ export class Call {
       ]).finally(()=>clearTimeout(timer));
       if(generation!==this.generation||this.state!=='joined'){replaced?.();return;}
     }
-    const transport=await this.transports.replace(slot,generation,()=>{
+    const transport=await this.transports.replace(slot,generation,retired=>{
       if(slot==='send'){
         for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
         this.publications.clear();
-        return;
+        return false;
       }
+      const held=new Set<types.Consumer>();
       const owns=(kind?:string)=>this.transports.receiveSlot(kind)===slot;
       for(const [id,c] of this.consumers){
         if(!owns(c.kind))continue;
+        if(this.successions.has(id)&&!c.closed){
+          held.add(c);
+          c.observer.once('close',()=>{held.delete(c);if(!held.size)retired.close();});
+          continue;
+        }
         c.close();this.consumers.delete(id);this.onTrackClosed?.(id);
       }
       if(owns('audio'))this.closeRetiredAudio();
@@ -1870,6 +1870,7 @@ export class Call {
       }
       for(const id of Array.from(this.evictionTimers.keys()))if(owns(this.announced.get(id)?.kind))this.clearEvictionTimer(id);
       if(owns('audio')&&owns('video'))this.subscriptions=Promise.resolve();
+      return held.size>0;
     }).finally(()=>replaced?.());
     if(!transport||generation!==this.generation)return;
     if(slot==='send'){
@@ -1992,6 +1993,7 @@ export class Call {
       this.buffered=[];this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();
       for(const [id,c] of this.consumers){c.close();this.onTrackClosed?.(id);}
       this.consumers.clear();this.closeRetiredAudio();this.clearEvictionTimers();
+      for(const [old,next] of this.successions){this.successions.delete(old);if(next.closed)this.forgetProducer(old);}
     }
     this.emitLocalTracks();
     return subscribed;
