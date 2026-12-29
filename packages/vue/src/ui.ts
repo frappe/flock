@@ -332,6 +332,26 @@ export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji
 export const DailyPanel = defineComponent({
   setup() {
     const { session, snapshot } = useMeeting(), text = ref(""), open = ref(false), question = ref(""), options = ref("");
+    const creating = ref(false), sending = ref(false);
+    const submitPoll = (event: Event) => {
+      event.preventDefault();
+      if (creating.value || !question.value.trim()) return;
+      const title = question.value, choices = options.value;
+      creating.value = true;
+      run(session.createPoll(title, choices.split("\n")).then(() => {
+        if (question.value === title) question.value = "";
+        if (options.value === choices) options.value = "";
+      }).finally(() => { creating.value = false; }));
+    };
+    const submitChat = (event: Event) => {
+      event.preventDefault();
+      if (sending.value || !text.value.trim()) return;
+      const draft = text.value;
+      sending.value = true;
+      run(session.sendChat(draft).then(() => {
+        if (text.value === draft) text.value = "";
+      }).finally(() => { sending.value = false; }));
+    };
     const host = () => ["host", "cohost"].includes(snapshot.value.admission?.role ?? "");
     const run = (work: Promise<unknown>) => void work.catch(session.reportError);
     const isLocal = (connection: string) => snapshot.value.participants.some((p) => p.local && p.connection === connection);
@@ -339,12 +359,12 @@ export const DailyPanel = defineComponent({
       h("aside", { "aria-label": "In-call activity", "data-finch-daily": "" }, [
         snapshot.value.daily.pinned ? h("section", { "aria-label": "Pinned message" }, [snapshot.value.daily.pinned.text, host() ? h("button", { onClick: () => run(session.pinChat(null)) }, "Unpin") : null]) : null,
         ...(snapshot.value.daily.polls ?? []).map((p) => h("section", { key: p.id, "aria-label": "Poll" }, [h("p", null, p.question), ...p.options.map((option, i) => h("button", { key: i, disabled: p.closed, onClick: () => run(session.votePoll(p.id, i)) }, `${option}: ${p.tallies[i]}`)), host() && !p.closed ? h("button", { onClick: () => run(session.closePoll(p.id)) }, "Close poll") : null])),
-        host() ? h("form", { onSubmit: (e: Event) => { e.preventDefault(); run(session.createPoll(question.value, options.value.split("\n")).then(() => { question.value = ""; options.value = ""; })); } }, [h("input", { "aria-label": "Poll question", value: question.value, onInput: (e: Event) => { if (e.target instanceof HTMLInputElement) question.value = e.target.value; } }), h("textarea", { "aria-label": "Poll options, one per line", value: options.value, onInput: (e: Event) => { if (e.target instanceof HTMLTextAreaElement) options.value = e.target.value; } }), h("button", { type: "submit" }, "Create poll")]) : null,
+        host() ? h("form", { onSubmit: submitPoll }, [h("input", { "aria-label": "Poll question", value: question.value, onInput: (e: Event) => { if (e.target instanceof HTMLInputElement) question.value = e.target.value; } }), h("textarea", { "aria-label": "Poll options, one per line", value: options.value, onInput: (e: Event) => { if (e.target instanceof HTMLTextAreaElement) options.value = e.target.value; } }), h("button", { type: "submit", disabled: creating.value || !question.value.trim() }, "Create poll")]) : null,
         h("button", { onClick: () => { open.value = !open.value; session.setChatOpen(open.value); } }, `Chat (${snapshot.value.unreadChat})`),
         open.value
           ? h("section", { "aria-label": "Chat" }, [
               ...snapshot.value.daily.messages.map((m) => h("p", { key: m.id }, [`${m.subject}: ${m.text}`, host() ? h("button", { onClick: () => run(session.pinChat(m.id)) }, "Pin message") : null])),
-              h("form", { onSubmit: (e: Event) => { e.preventDefault(); run(session.sendChat(text.value).then(() => (text.value = ""))); } }, [h("input", { "aria-label": "Message", value: text.value, maxLength: 4096, onInput: (e: Event) => { if (e.target instanceof HTMLInputElement) text.value = e.target.value; } }), h("button", { type: "submit" }, "Send")]),
+              h("form", { onSubmit: submitChat }, [h("input", { "aria-label": "Message", value: text.value, maxLength: 4096, onInput: (e: Event) => { if (e.target instanceof HTMLInputElement) text.value = e.target.value; } }), h("button", { type: "submit", disabled: sending.value || !text.value.trim() }, "Send")]),
             ])
           : null,
         h("button", { onClick: () => run(session.setHand(!snapshot.value.daily.hands.some((x) => isLocal(x.connection)))) }, "Raise or lower hand"),

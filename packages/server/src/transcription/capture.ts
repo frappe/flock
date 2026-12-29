@@ -63,6 +63,7 @@ type OpenTrack={
 };
 type Active={
  id:string;
+ owner?:string;
  outputs?:CaptureOutputs;
  state?:CaptureState;
  started:number;
@@ -95,10 +96,15 @@ export class TranscriptionCapture {
    return this.state;
   }
   if(actor.encrypted)throw new AuthError('capture_encrypted','Transcription is unavailable in encrypted sessions');
-  if(this.active)throw new AuthError('capture_busy','Transcription capture is already active');
   if(outputs!==undefined&&(!outputs||typeof outputs.video!=='boolean'||typeof outputs.transcription!=='boolean'||!(outputs.video||outputs.transcription)))
    throw new AuthError('invalid_capture_request','Select at least one capture output');
-  const run:Active={id:randomUUID().replaceAll('-',''),outputs,started:performance.now(),tracks:new Map(),flushes:new Set(),touching:false,sentNames:new Set()};
+  if(this.active){
+   const active=this.active;
+   if(actor.recording && active.owner===actor.recording.connection && !active.closing && this.state===active.state && active.state?.state==='capturing' &&
+      active.outputs?.video===outputs?.video && active.outputs?.transcription===outputs?.transcription)return active.state;
+   throw new AuthError('capture_busy','Transcription capture is already active');
+  }
+  const run:Active={owner:actor.recording?.connection,id:randomUUID().replaceAll('-',''),outputs,started:performance.now(),tracks:new Map(),flushes:new Set(),touching:false,sentNames:new Set()};
   this.active=run;
   try{
    const body={title:actor.title,names:outputs?.transcription===false?[]:this.options.names(),

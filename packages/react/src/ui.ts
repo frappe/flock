@@ -311,6 +311,25 @@ export { REACTION_EMOJI } from "./index.js";
 export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "./index.js";
 export function DailyPanel() {
   const { session, snapshot } = useMeeting(), [text, setText] = useState(""), [open, setOpen] = useState(false), [question, setQuestion] = useState(""), [options, setOptions] = useState("");
+  const [creating, setCreating] = useState(false), [sending, setSending] = useState(false);
+  const pending = useRef({poll:false,chat:false});
+  const submitPoll = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pending.current.poll || !question.trim()) return;
+    pending.current.poll = true;
+    setCreating(true);
+    run(session.createPoll(question, options.split("\n")).then(() => {
+      setQuestion(current => current === question ? "" : current);
+      setOptions(current => current === options ? "" : current);
+    }).finally(() => { pending.current.poll = false; setCreating(false); }));
+  };
+  const submitChat = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pending.current.chat || !text.trim()) return;
+    pending.current.chat = true;
+    setSending(true);
+    run(session.sendChat(text).then(() => setText(current => current === text ? "" : current)).finally(() => { pending.current.chat = false; setSending(false); }));
+  };
   const host = ["host", "cohost"].includes(snapshot.admission?.role ?? "");
   const run = (work: Promise<unknown>) => void work.catch(session.reportError);
   const isLocal = (connection: string) => snapshot.participants.some((p) => p.local && p.connection === connection);
@@ -319,14 +338,14 @@ export function DailyPanel() {
     { "aria-label": "In-call activity", "data-finch-daily": "" },
     snapshot.daily.pinned ? h("section", { "aria-label": "Pinned message" }, snapshot.daily.pinned.text, host ? h("button", { onClick: () => run(session.pinChat(null)) }, "Unpin") : null) : null,
     ...(snapshot.daily.polls ?? []).map((p) => h("section", { key: p.id, "aria-label": "Poll" }, h("p", null, p.question), ...p.options.map((option, i) => h("button", { key: i, disabled: p.closed, onClick: () => run(session.votePoll(p.id, i)) }, `${option}: ${p.tallies[i]}`)), host && !p.closed ? h("button", { onClick: () => run(session.closePoll(p.id)) }, "Close poll") : null)),
-    host ? h("form", { onSubmit: (e: React.FormEvent) => { e.preventDefault(); run(session.createPoll(question, options.split("\n")).then(() => { setQuestion(""); setOptions(""); })); } }, h("input", { "aria-label": "Poll question", value: question, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value) }), h("textarea", { "aria-label": "Poll options, one per line", value: options, onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setOptions(e.target.value) }), h("button", { type: "submit" }, "Create poll")) : null,
+    host ? h("form", { onSubmit: submitPoll }, h("input", { "aria-label": "Poll question", value: question, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value) }), h("textarea", { "aria-label": "Poll options, one per line", value: options, onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setOptions(e.target.value) }), h("button", { type: "submit", disabled: creating || !question.trim() }, "Create poll")) : null,
     h("button", { onClick: () => { setOpen(!open); session.setChatOpen(!open); } }, `Chat (${snapshot.unreadChat})`),
     open
       ? h(
           "section",
           { "aria-label": "Chat" },
           ...snapshot.daily.messages.map((m) => h("p", { key: m.id }, `${m.subject}: ${m.text}`, host ? h("button", { onClick: () => run(session.pinChat(m.id)) }, "Pin message") : null)),
-          h("form", { onSubmit: (e: React.FormEvent) => { e.preventDefault(); run(session.sendChat(text).then(() => setText(""))); } }, h("input", { "aria-label": "Message", value: text, maxLength: 4096, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value) }), h("button", { type: "submit" }, "Send")),
+          h("form", { onSubmit: submitChat }, h("input", { "aria-label": "Message", value: text, maxLength: 4096, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value) }), h("button", { type: "submit", disabled: sending || !text.trim() }, "Send")),
         )
       : null,
     h("button", { onClick: () => run(session.setHand(!snapshot.daily.hands.some((x) => isLocal(x.connection)))) }, "Raise or lower hand"),

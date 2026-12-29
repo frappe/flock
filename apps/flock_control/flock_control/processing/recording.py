@@ -251,10 +251,14 @@ def _worker(action, body, now):
     if not output:
         raise ControlError('processing_fenced')
     row = capture._capture(output.capture)
-    if action == 'finish' and output.outcome and run.attempt == body.get('attempt'):
-        credential = runs._value(body, 'credential', r'[a-f0-9]{64}')
-        if runs._verify_credential(runs._attempt(run), body, credential):
+    if action == 'finish' and (output.outcome or run.state == 'retry_wait') and run.attempt == body.get('attempt'):
+        attempt = runs._attempt(run)
+        if not runs._verify_credential(attempt, body):
+            raise ControlError('processing_fenced')
+        if output.outcome:
             return dict(state=output.outcome)
+        if run.state == 'retry_wait' and attempt.state == 'failed' and body.get('retry') is True:
+            return dict(state='retry_wait')
     runs._authorize(run, body, now, detached=True)
     if action == 'heartbeat':
         if body.get('worker') is not None:

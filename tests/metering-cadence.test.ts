@@ -1,10 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {metering} from '../packages/server/src/metering/gateway.js';
+import {relayPortRange} from '../scripts/turn-config.mjs';
 import type {MeteringCheckpoint, RetirementCursor} from '../packages/server/src/metering/types.js';
 type MeteringCall = Parameters<typeof metering>[0]['call'];
 type MeteringCallBody = {checkpoints?: MeteringCheckpoint[]; sources?: RetirementCursor[]};
@@ -119,13 +120,12 @@ test('one SFU egress counter follows the transport across direct and relay paths
   return {results:checkpoints.map(()=>({accepted:true}))};
  }) as MeteringCall},'sfu-egress');
  const sample=async(bytes:number)=>{
-  sent=bytes;t.mock.timers.tick(500);await meter.tick();
+  sent=bytes;t.mock.timers.tick(500);await Promise.all([meter.tick(),meter.tick()]);
  };
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)+60});
   await sample(100);await sample(170);
-  const turnConfig=readFileSync('.dev/turnserver.conf','utf8');
-  transport.iceSelectedTuple.remotePort=Number(turnConfig.match(/^min-port=(\d+)/m)![1]);
+  transport.iceSelectedTuple.remotePort=relayPortRange({}).min;
   transport.emit('iceselectedtuplechange');
   await sample(220);await sample(300);
   transport.iceSelectedTuple.remotePort=51000;

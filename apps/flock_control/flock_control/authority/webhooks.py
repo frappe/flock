@@ -73,10 +73,19 @@ def configure(project, b):
     if url is not None:
         _validate_webhook_url(url)
         if not isinstance(secret, str) or not 32 <= len(secret) <= 256: raise ControlError('invalid_webhook_secret')
-    values=dict(project=project,url=url or '',secret=encrypt(secret) if url else '',key_id=uuid.uuid4().hex)
-    frappe.db.sql('select name from `tabProject` where name=%s for update',project)
-    if frappe.db.exists('Webhook Subscription',project): frappe.db.set_value('Webhook Subscription',project,values)
-    else: insert('Webhook Subscription',project,**values)
+    frappe.db.sql('select name from `tabProject` where name=%s for update', project)
+    current = frappe.db.get_value('Webhook Subscription', project, ['url', 'secret', 'key_id'], as_dict=True, for_update=True)
+    if current and (current.url or '') == (url or ''):
+        try:
+            if not url or hmac.compare_digest(decrypt(current.secret).encode(), secret.encode()):
+                return dict(configured=bool(url), key_id=current.key_id)
+        except frappe.ValidationError:
+            pass
+    values = dict(project=project, url=url or '', secret=encrypt(secret) if url else '', key_id=uuid.uuid4().hex)
+    if current:
+        frappe.db.set_value('Webhook Subscription', project, values)
+    else:
+        insert('Webhook Subscription', project, **values)
     return dict(configured=bool(url),key_id=values['key_id'])
 
 
@@ -175,10 +184,19 @@ def claim(b):
 
 
 def ack(b):
-    rows=frappe.db.sql('select name,project,attempts,lease_token from `tabWebhook Event` where name=%s for update',b.get('id'),as_dict=True)
-    if not rows or rows[0].lease_token!=b.get('token'): raise ControlError('stale_delivery')
-    row=rows[0]; attempts=row.attempts+1; ok=b.get('ok') is True; dead=not ok and attempts>=_max_attempts()
+    rows=frappe.db.sql('select name,project,attempts,lease_token,lease_until from `tabWebhook Event` where name=%s for update',b.get('id'),as_dict=True)
+    token, ok = b.get('token'), b.get('ok') is True
+    if not rows or not isinstance(token, str) or not token:
+        raise ControlError('stale_delivery')
+    row = rows[0]
+    receipt = digest([token, ok])
+    if not row.lease_until and row.lease_token == receipt:
+        return dict(accepted=True)
+    if not row.lease_until or row.lease_token != token:
+        raise ControlError('stale_delivery')
+    attempts = row.attempts + 1
+    dead = not ok and attempts >= _max_attempts()
     frappe.db.set_value('Webhook Event',row.name,dict(delivered=1 if (ok or dead) else 0,dead_lettered=1 if dead else 0,
-      attempts=attempts,next_at=time.time()+min(300,2**min(attempts,9)),lease_until=0,lease_token=''))
+      attempts=attempts,next_at=time.time()+min(300,2**min(attempts,9)),lease_until=0,lease_token=receipt))
     if dead: print(json.dumps(dict(event='webhook_dead_lettered',id=row.name,project=row.project,attempts=attempts)),flush=True)
     return dict(accepted=True)

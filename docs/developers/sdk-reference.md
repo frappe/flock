@@ -130,6 +130,8 @@ See [Errors and limits](errors-and-limits.md#sdk-and-signaling-codes) for the co
 
 State arrives in `daily` and `onDaily`: `{messages, hands, reactions, polls, pinned}`. Methods: `sendChat(text)`, `setHand(raised, connection?)`, `react(emoji)` (one of `REACTION_EMOJI`: 👍 👏 ❤️ 😂 🎉), and for hosts `createPoll(question, options)`, `closePoll(id)`, `pinChat(messageId | null)`. Anyone can `votePoll(id, optionIndex)`. This state lives on the gateway for the session and is not stored durably. [Limits](errors-and-limits.md#limits) lists sizes and rates.
 
+On one `Call`, identical consecutive submissions share a pending request for chat, polls, hand changes, captions, capture, lobby decisions and moderation. You can send the same chat text again after the first send settles. Reactions are independent. Creating a poll with the same question and ordered options as your own open poll returns that poll. Close it before asking the same question again.
+
 ### Room data
 
 `call.roomData` is a small shared key-value and append log for the room (for example a shared notes list or a "ready" flag). It needs the grant actions `read_data` (read), `send_data` (write) and `manage_data` (configure channels; host or cohost only).
