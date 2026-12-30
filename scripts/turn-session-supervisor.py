@@ -126,37 +126,30 @@ def parse_listing(listing):
 
 
 def verify_cli_listener(port, relay_pid=None):
-    target = f'0100007F:{port:04X}'
-    inodes = set()
+    target, my_uid, inodes = f'0100007F:{port:04X}', os.getuid(), set()
     try:
         lines = Path('/proc/net/tcp').read_text(encoding='ascii').splitlines()[1:]
     except OSError:
         return True
-    my_uid = os.getuid()
-    for line in lines:
-        parts = line.split()
-        if len(parts) < 10:
-            continue
-        if parts[1] == target and parts[3] == '0A':
+    for parts in (line.split() for line in lines):
+        if len(parts) >= 10 and parts[1] == target and parts[3] == '0A':
             if int(parts[7]) != my_uid:
                 raise Unavailable('CLI listener owned by different user')
             inodes.add(parts[9])
-    if not inodes:
-        return False
-    if relay_pid is not None:
-        fd_dir = Path(f'/proc/{relay_pid}/fd')
+    if not inodes or relay_pid is None:
+        return bool(inodes)
+    try:
+        entries = list(Path(f'/proc/{relay_pid}/fd').iterdir())
+    except OSError:
+        raise Unavailable('CLI relay process disappeared') from None
+    for entry in entries:
         try:
-            for entry in fd_dir.iterdir():
-                try:
-                    link = os.readlink(entry)
-                except OSError:
-                    continue
-                if link.startswith('socket:[') and link.endswith(']') and link[8:-1] in inodes:
-                    return True
+            link = os.readlink(entry)
         except OSError:
-            raise Unavailable('CLI relay process disappeared') from None
-        raise Unavailable('CLI listener does not belong to supervised turnserver')
-    return True
+            continue
+        if link.startswith('socket:[') and link.endswith(']') and link[8:-1] in inodes:
+            return True
+    raise Unavailable('CLI listener does not belong to supervised turnserver')
 
 
 def login(port, password, relay_pid=None):

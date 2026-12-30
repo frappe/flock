@@ -517,31 +517,17 @@ export class FlockServerClient {
   }
 }
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
-
 function encodePathSegment(value: string, label: string): string {
-  if (typeof value !== 'string' || !value || value === '.' || value === '..' || hasControlChar(value)) {
-    throw new RangeError(`${label} must be a valid path segment`);
-  }
+  if (typeof value !== 'string' || !value || value === '.' || value === '..') throw new RangeError(`${label} must be a valid path segment`);
+  for (let i = 0; i < value.length; i++) { const n = value.charCodeAt(i); if (n < 32 || n === 127) throw new RangeError(`${label} must be a valid path segment`); }
   return encodeURIComponent(value);
 }
 
 function signedWebhookEventId(bodyBytes: Buffer): string | null {
   try {
     const parsed: unknown = JSON.parse(bodyBytes.toString('utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'id' in parsed) {
-      const id: unknown = parsed.id;
-      if (typeof id === 'string' && id.length > 0) return id;
-    }
-  } catch {
-    return null;
-  }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'id' in parsed && typeof parsed.id === 'string' && parsed.id.length > 0) return parsed.id;
+  } catch {}
   return null;
 }
 

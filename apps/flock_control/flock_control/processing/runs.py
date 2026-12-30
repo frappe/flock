@@ -127,7 +127,6 @@ def _view(row, now):
 
 
 def start(body):
-    import socket
     from flock_control.authority import webhooks
     gateway = _value(body, 'gateway', r'[a-f0-9]{32}')
     run = _value(body, 'run', r'[a-f0-9]{32}')
@@ -139,32 +138,8 @@ def start(body):
                      and '@' not in parsed.netloc
                      and (parsed.scheme == 'wss' or
                           (parsed.scheme == 'ws' and parsed.hostname in ('127.0.0.1', '::1') and bool(parsed.port))))
-        if valid_url and parsed.scheme == 'wss':
-            host = parsed.hostname.rstrip('.').lower()
-            allow_private = (
-                os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
-                or (frappe.conf.get('flock') or {}).get('FLOCK_RECORDING_ALLOW_PRIVATE') in (1, '1', True)
-            )
-            block_private = not allow_private and (
-                os.environ.get('FLOCK_RECORDING_BLOCK_PRIVATE') == '1'
-                or os.environ.get('FLOCK_PROFILE') == 'public'
-            )
-            ip = webhooks._parse_ip_literal(host)
-            if ip is not None:
-                if webhooks._is_always_blocked(ip) or (not allow_private and not ip.is_global):
-                    valid_url = False
-            else:
-                try:
-                    resolved = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
-                except OSError:
-                    if block_private:
-                        valid_url = False
-                    resolved = []
-                for entry in resolved:
-                    addr = webhooks._parse_ip_literal(entry[4][0])
-                    if addr is not None and (webhooks._is_always_blocked(addr) or (not allow_private and not addr.is_global)):
-                        valid_url = False
-                        break
+        if valid_url and parsed.scheme == 'wss' and not webhooks._check_tls_host(parsed.hostname, parsed.port):
+            valid_url = False
     except ValueError:
         valid_url = False
     if not valid_url:

@@ -1030,48 +1030,34 @@ export async function start(
   const preAuthFailures = new Map<string, { at: number; count: number }>();
   const lobbyByToken = new Map<string, WebSocket>();
   const resumeFailures = new Map<string, { at: number; count: number }>();
+  const bumpFailure = (map: Map<string, { at: number; count: number }>, ip: string) => {
+    if (!ip || isLoopbackAddress(ip)) return;
+    const now = performance.now(), cur = map.get(ip);
+    if (!cur || now - cur.at >= 60_000) {
+      map.delete(ip);
+      if (map.size >= 4096) { const oldest = map.keys().next().value; if (oldest !== undefined) map.delete(oldest); }
+      map.set(ip, { at: now, count: 1 });
+    } else cur.count++;
+  };
   const acquirePreAuth = (ws: WebSocket) => {
-    const ip = socketIp.get(ws) ?? '';
-    const perIp = !isLoopbackAddress(ip);
-    if (perIp) {
-      const fail = preAuthFailures.get(ip);
-      if (fail && performance.now() - fail.at < 60_000 && fail.count >= 12) {
-        setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'rate_limited'); });
-        throw new AuthError('rate_limited', 'Too many failed admission attempts');
-      }
-      if ((preAuthInflightByIp.get(ip) ?? 0) >= maxPreAuthInflightPerIp) {
-        throw new AuthError('room_busy', 'Admission queue full; retry with jitter');
-      }
+    const ip = socketIp.get(ws) ?? '', perIp = !isLoopbackAddress(ip);
+    const fail = perIp ? preAuthFailures.get(ip) : undefined;
+    if (fail && performance.now() - fail.at < 60_000 && fail.count >= 12) {
+      setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'rate_limited'); });
+      throw new AuthError('rate_limited', 'Too many failed admission attempts');
     }
-    if (preAuthInflight >= maxPreAuthInflight) {
+    if (preAuthInflight >= maxPreAuthInflight || (perIp && (preAuthInflightByIp.get(ip) ?? 0) >= maxPreAuthInflightPerIp))
       throw new AuthError('room_busy', 'Admission queue full; retry with jitter');
-    }
     preAuthInflight++;
     if (perIp) preAuthInflightByIp.set(ip, (preAuthInflightByIp.get(ip) ?? 0) + 1);
     return () => {
       preAuthInflight--;
-      if (perIp) {
-        const next = (preAuthInflightByIp.get(ip) ?? 1) - 1;
-        if (next > 0) preAuthInflightByIp.set(ip, next); else preAuthInflightByIp.delete(ip);
-      }
+      if (!perIp) return;
+      const next = (preAuthInflightByIp.get(ip) ?? 1) - 1;
+      if (next > 0) preAuthInflightByIp.set(ip, next); else preAuthInflightByIp.delete(ip);
     };
   };
-  const recordPreAuthFailure = (ws: WebSocket) => {
-    const ip = socketIp.get(ws) ?? '';
-    if (!ip || isLoopbackAddress(ip)) return;
-    const now = performance.now();
-    const cur = preAuthFailures.get(ip);
-    if (!cur || now - cur.at >= 60_000) {
-      preAuthFailures.delete(ip);
-      if (preAuthFailures.size >= 4096) {
-        const oldest = preAuthFailures.keys().next().value;
-        if (oldest !== undefined) preAuthFailures.delete(oldest);
-      }
-      preAuthFailures.set(ip, { at: now, count: 1 });
-    } else {
-      cur.count++;
-    }
-  };
+  const recordPreAuthFailure = (ws: WebSocket) => bumpFailure(preAuthFailures, socketIp.get(ws) ?? '');
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
       socket.destroy();
@@ -1389,33 +1375,14 @@ export async function start(
               pool.assertAuthority();
               const ip = socketIp.get(ws) ?? '';
               const trackResumeIp = Boolean(ip) && !isLoopbackAddress(ip);
-              const now = performance.now();
-              const recordResumeFailure = () => {
-                if (!trackResumeIp) return;
-                const current = resumeFailures.get(ip);
-                if (!current || now - current.at >= 60_000) {
-                  resumeFailures.delete(ip);
-                  if (resumeFailures.size >= 4096) {
-                    const oldest = resumeFailures.keys().next().value;
-                    if (oldest !== undefined) resumeFailures.delete(oldest);
-                  }
-                  resumeFailures.set(ip, { at: now, count: 1 });
-                } else {
-                  current.count++;
-                }
-              };
               const previous = !peer && !lobbyGrant && typeof b.key === 'string' ? resumable.get(b.key) : undefined;
               const target = previous?.peer;
               const signaling = target?.signaling;
               if (!previous || !target || !signaling || bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed) {
-                if (trackResumeIp) {
-                  const failEntry = resumeFailures.get(ip);
-                  if (failEntry && now - failEntry.at < 60_000 && failEntry.count >= 5) {
-                    setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'resume_unavailable'); });
-                    throw new AuthError('resume_unavailable', 'Signaling cannot resume');
-                  }
-                }
-                recordResumeFailure();
+                const failEntry = trackResumeIp ? resumeFailures.get(ip) : undefined;
+                if (failEntry && performance.now() - failEntry.at < 60_000 && failEntry.count >= 5) {
+                  setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'resume_unavailable'); });
+                } else bumpFailure(resumeFailures, ip);
                 throw new AuthError('resume_unavailable', 'Signaling cannot resume');
               }
               if (signaling.rebinding) throw new AuthError('resume_pending', 'Signaling reattachment in progress');

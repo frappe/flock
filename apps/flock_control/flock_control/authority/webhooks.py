@@ -53,6 +53,34 @@ def _is_always_blocked(ip):
     return embedded is not None and _is_always_blocked(embedded)
 
 
+def _recording_privacy():
+    allow = (
+        os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
+        or (frappe.conf.get('flock') or {}).get('FLOCK_RECORDING_ALLOW_PRIVATE') in (1, '1', True)
+    )
+    block = not allow and (
+        os.environ.get('FLOCK_RECORDING_BLOCK_PRIVATE') == '1'
+        or os.environ.get('FLOCK_PROFILE') == 'public'
+    )
+    return allow, block
+
+
+def _check_tls_host(host, port=443):
+    clean, (allow_private, block_private) = host.rstrip('.').lower(), _recording_privacy()
+    ip = _parse_ip_literal(clean)
+    if ip is not None:
+        return not (_is_always_blocked(ip) or (not allow_private and not ip.is_global))
+    try:
+        resolved = socket.getaddrinfo(clean, port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return not block_private
+    return not any(
+        (addr := _parse_ip_literal(entry[4][0])) is not None
+        and (_is_always_blocked(addr) or (not allow_private and not addr.is_global))
+        for entry in resolved
+    )
+
+
 def _validate_webhook_url(url):
     parsed = urlparse(url) if isinstance(url, str) else None
     if not parsed or parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:

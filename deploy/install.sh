@@ -299,34 +299,20 @@ worker_units() {
 }
 migrate_flock_secret() {
   local rel=$1 dest=$2 grp=$3
-  timeout 10 runuser -u flock -- python3 -I - "$STATE/data" "$rel" <<'PY' >"$dest.tmp"
-import os, stat, sys
-cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+  if timeout 10 runuser -u flock -- python3 -I -c '
+import os,stat,sys
+c=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
 try:
-    parts = [p for p in sys.argv[2].split('/') if p]
-    for p in parts[:-1]:
-        nxt = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur)
-        cur = nxt
-    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 4096:
-            sys.exit(2)
-        data = os.read(fd, 4097)
-        if not data or len(data) > 4096:
-            sys.exit(2)
-        sys.stdout.buffer.write(data)
-    finally:
-        os.close(fd)
-finally:
-    os.close(cur)
-PY
-  local rc=$?
-  if (( rc == 0 )) && [[ -s "$dest.tmp" ]]; then
-    chown "root:$grp" "$dest.tmp"
-    chmod 640 "$dest.tmp"
-    mv -f "$dest.tmp" "$dest"
+ ps=[p for p in sys.argv[2].split("/") if p]
+ for p in ps[:-1]: n=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=c); os.close(c); c=n
+ f=os.open(ps[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)
+ try:
+  st=os.fstat(f); assert stat.S_ISREG(st.st_mode) and 0<st.st_size<=4096
+  d=os.read(f,4097); assert 0<len(d)<=4096; sys.stdout.buffer.write(d)
+ finally: os.close(f)
+finally: os.close(c)
+' "$STATE/data" "$rel" >"$dest.tmp" && [[ -s "$dest.tmp" ]]; then
+    chown "root:$grp" "$dest.tmp" && chmod 640 "$dest.tmp" && mv -f "$dest.tmp" "$dest"
     return 0
   fi
   rm -f "$dest.tmp"

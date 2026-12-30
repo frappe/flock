@@ -72,37 +72,32 @@ export function privateUrl(value:string, tls:string, local:string){
 }
 
 function parseIpv4(ip:string):[number,number,number,number]|null{
- const parts=ip.split('.');
- if(parts.length!==4)return null;
- const out=parts.map(p=>(/^(?:0|[1-9]\d{0,2})$/.test(p)?Number(p):256));
- return out.every(n=>n<=255)?[out[0]!,out[1]!,out[2]!,out[3]!]:null;
+ const p=ip.split('.');
+ if(p.length!==4)return null;
+ const o=p.map(x=>(/^(?:0|[1-9]\d{0,2})$/.test(x)?Number(x):256));
+ return o.every(n=>n<=255)?[o[0]!,o[1]!,o[2]!,o[3]!]:null;
 }
 
 function isBlockedIpv4([a,b,c]:[number,number,number,number],allowPrivate:boolean):boolean{
- if(a===0||(a===169&&b===254)||a>=224)return true;
- return !allowPrivate&&(a===10||a===127||(a===100&&b>=64&&b<=127)||(a===172&&b>=16&&b<=31)
-  ||(a===192&&b===168)||(a===192&&b===0&&(c===0||c===2))||(a===198&&(b===18||b===19))
-  ||(a===198&&b===51&&c===100)||(a===203&&b===0&&c===113));
+ return a===0||(a===169&&b===254)||a>=224||(!allowPrivate&&(a===10||a===127||(a===100&&b>=64&&b<=127)||(a===172&&b>=16&&b<=31)
+  ||(a===192&&b===168)||(a===192&&b===0&&(c===0||c===2))||(a===198&&(b===18||b===19))||(a===198&&b===51&&c===100)||(a===203&&b===0&&c===113)));
 }
 
 function parseIpv6(ip:string):number[]|null{
  const halves=ip.split('%')[0]!.toLowerCase().split('::');
  if(halves.length>2)return null;
- const parseSide=(side:string):number[]|null=>{
-  if(!side)return [];
-  const tokens=side.split(':'),out:number[]=[];
+ const side=(s:string):number[]|null=>{
+  if(!s)return [];
+  const tokens=s.split(':'),out:number[]=[];
   for(let i=0;i<tokens.length;i++){
    const t=tokens[i]!;
-   if(t.includes('.')){
-    const v4=i===tokens.length-1?parseIpv4(t):null;
-    if(!v4)return null;
-    out.push((v4[0]<<8)|v4[1],(v4[2]<<8)|v4[3]);
-   }else if(/^[0-9a-f]{1,4}$/.test(t))out.push(Number.parseInt(t,16));
+   if(t.includes('.')){const v4=i===tokens.length-1?parseIpv4(t):null;if(!v4)return null;out.push((v4[0]<<8)|v4[1],(v4[2]<<8)|v4[3]);}
+   else if(/^[0-9a-f]{1,4}$/.test(t))out.push(Number.parseInt(t,16));
    else return null;
   }
   return out;
  };
- const left=parseSide(halves[0]!),right=halves.length===2?parseSide(halves[1]!):[];
+ const left=side(halves[0]!),right=halves.length===2?side(halves[1]!):[];
  if(!left||!right)return null;
  const missing=8-left.length-right.length;
  return halves.length===1?(missing===0?left:null):missing>=1?[...left,...Array.from({length:missing},()=>0),...right]:null;
@@ -113,38 +108,25 @@ function embeddedIpv4(g:number[]):[number,number,number,number]|null{
  const z01=g[0]===0&&g[1]===0,z25=g[2]===0&&g[3]===0&&g[4]===0&&g[5]===0;
  if(z01&&g[2]===0&&g[3]===0&&((g[4]===0&&g[5]===0xffff)||(g[4]===0xffff&&g[5]===0)))return pair(g[6]!,g[7]!);
  if((z01&&z25&&(g[6]!==0||g[7]!>1))||(g[0]===0x0064&&g[1]===0xff9b&&(z25||g[2]===1)))return pair(g[6]!,g[7]!);
- if(g[0]===0x2002)return pair(g[1]!,g[2]!);
- return g[0]===0x2001&&g[1]===0?pair(g[6]!^0xffff,g[7]!^0xffff):null;
+ return g[0]===0x2002?pair(g[1]!,g[2]!):g[0]===0x2001&&g[1]===0?pair(g[6]!^0xffff,g[7]!^0xffff):null;
 }
 
 export function isBlockedEndpointIp(raw:string,allowPrivate:boolean):boolean{
- const ip=raw.trim().replace(/^\[|\]$/g,'');
- const v4=parseIpv4(ip);
+ const ip=raw.trim().replace(/^\[|\]$/g,''),v4=parseIpv4(ip);
  if(v4)return isBlockedIpv4(v4,allowPrivate);
  const g=parseIpv6(ip);
  if(!g||g.every(v=>v===0)||(g[0]!&0xffc0)===0xfe80||(g[0]!&0xffc0)===0xfec0||(g[0]!&0xff00)===0xff00)return true;
  if(g[0]===0xfd00&&g[1]===0x0ec2&&g[2]===0&&g[3]===0&&g[4]===0&&g[5]===0&&g[6]===0&&g[7]===0x0254)return true;
  const emb=embeddedIpv4(g);
  if(emb&&isBlockedIpv4(emb,allowPrivate))return true;
- return !allowPrivate&&(
-  (g.slice(0,7).every(v=>v===0)&&g[7]===1)||(g[0]!&0xfe00)===0xfc00
-  ||(g[0]===0x0100&&g[1]===0&&g[2]===0&&g[3]===0)||(g[0]===0x0064&&g[1]===0xff9b&&g[2]===1)
-  ||(g[0]===0x2001&&(g[1]===0||g[1]===0x0db8||(g[1]===2&&g[2]===0)||(g[1]!&0xfff0)===0x0010||(g[1]!&0xfff0)===0x0020))
- );
+ return !allowPrivate&&((g.slice(0,7).every(v=>v===0)&&g[7]===1)||(g[0]!&0xfe00)===0xfc00||(g[0]===0x0100&&g[1]===0&&g[2]===0&&g[3]===0)
+  ||(g[0]===0x0064&&g[1]===0xff9b&&g[2]===1)||(g[0]===0x2001&&(g[1]===0||g[1]===0x0db8||(g[1]===2&&g[2]===0)||(g[1]!&0xfff0)===0x0010||(g[1]!&0xfff0)===0x0020)));
 }
 
 export async function resolveSafeEndpointAddresses(url:URL,allowPrivate:boolean,errorMessage='blocked_endpoint'):Promise<LookupAddress[]>{
- const host=url.hostname.replace(/^\[|\]$/g,'').replace(/\.$/,'');
- const literalFamily=isIP(host);
- if(literalFamily){
-  if(isBlockedEndpointIp(host,allowPrivate))throw Error(errorMessage);
-  return [{address:host,family:literalFamily}];
- }
- const resolved=await lookup(host,{all:true,verbatim:true});
- if(!resolved.length)throw Error(errorMessage);
- for(const entry of resolved){
-  if(isBlockedEndpointIp(entry.address,allowPrivate))throw Error(errorMessage);
- }
+ const host=url.hostname.replace(/^\[|\]$/g,'').replace(/\.$/,''),literalFamily=isIP(host);
+ const resolved=literalFamily?[{address:host,family:literalFamily}]:await lookup(host,{all:true,verbatim:true});
+ if(!resolved.length||resolved.some(entry=>isBlockedEndpointIp(entry.address,allowPrivate)))throw Error(errorMessage);
  return resolved;
 }
 
@@ -155,19 +137,10 @@ export function pinnedEndpointLookup(addresses:readonly LookupAddress[]):LookupF
 }
 
 export function sanitizeSpeechHints(raw:unknown):SpeechHints{
- const clean=(v:unknown,max:number)=>{
-  if(typeof v!=='string')return '';
-  let out='';
-  for(let i=0;i<v.length&&out.length<max;i++){
-   const c=v.charCodeAt(i);
-   out+=c<32||c===127?' ':v[i];
-  }
-  return out.trim();
- };
+ const clean=(v:unknown,max:number)=>{ if(typeof v!=='string')return ''; let o=''; for(let i=0;i<v.length&&o.length<max;i++){const c=v.charCodeAt(i);o+=c<32||c===127?' ':v[i];} return o.trim(); };
  const obj=raw&&typeof raw==='object'&&!Array.isArray(raw)?Object.fromEntries(Object.entries(raw)):{};
- const namesRaw=Array.isArray(obj.names)?obj.names:[];
  const names:string[]=[];
- for(const item of namesRaw){
+ for(const item of Array.isArray(obj.names)?obj.names:[]){
   const text=clean(item,80);
   if(text&&!names.includes(text))names.push(text);
   if(names.length>=64)break;

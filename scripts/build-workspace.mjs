@@ -10,8 +10,8 @@ const tsc = resolve(root, 'node_modules/.bin', process.platform === 'win32' ? 't
 const bun = findBun();
 
 const tiers = [
-  ['packages/processing-protocol', 'packages/core', 'packages/server-sdk', 'workers/recording'],
-  ['packages/live-speech', 'packages/react', 'packages/vue'],
+  ['packages/processing-protocol', 'packages/core', 'packages/server-sdk'],
+  ['packages/live-speech', 'packages/react', 'packages/vue', 'workers/recording'],
   ['packages/server'],
 ];
 

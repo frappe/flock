@@ -44,48 +44,29 @@ def decode(opus: bytes, samples: int) -> bytes:
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
     timed_out = threading.Event()
-    def _kill():
-        timed_out.set()
-        proc.kill()
+    timer = threading.Timer(TIMEOUT_SECONDS, lambda: (timed_out.set(), proc.kill()))
     def _feed():
         try:
-            assert proc.stdin is not None
-            proc.stdin.write(opus)
-            proc.stdin.close()
+            proc.stdin.write(opus); proc.stdin.close()
         except OSError:
             pass
-    timer = threading.Timer(TIMEOUT_SECONDS, _kill)
     feeder = threading.Thread(target=_feed, daemon=True)
-    timer.start()
-    feeder.start()
-    chunks = []
-    total = 0
-    exceeded = False
+    timer.start(); feeder.start()
+    chunks, total = [], 0
     try:
-        assert proc.stdout is not None
-        while True:
-            chunk = proc.stdout.read(min(65536, max_bytes + 1 - total))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
+        while chunk := proc.stdout.read(min(65536, max_bytes + 1 - total)):
+            chunks.append(chunk); total += len(chunk)
             if total > max_bytes:
-                exceeded = True
-                proc.kill()
-                break
+                proc.kill(); break
         proc.wait(timeout=2)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        proc.kill(); proc.wait()
         raise subprocess.TimeoutExpired(proc.args, TIMEOUT_SECONDS) from None
     finally:
-        timer.cancel()
-        if proc.stdout:
-            proc.stdout.close()
-        feeder.join(timeout=1)
+        timer.cancel(); proc.stdout.close(); feeder.join(timeout=1)
     if timed_out.is_set():
         raise subprocess.TimeoutExpired(proc.args, TIMEOUT_SECONDS)
-    if exceeded or proc.returncode != 0:
+    if total > max_bytes or proc.returncode != 0:
         raise Undecodable()
     pcm = b''.join(chunks)
     if abs(len(pcm) // 2 - samples) > TOLERANCE_SAMPLES:

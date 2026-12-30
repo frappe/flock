@@ -363,12 +363,7 @@ class FlockClient:
 
 
 def _encode_path_segment(value: str, label: str) -> str:
-    if (
-        not isinstance(value, str)
-        or not value
-        or value in (".", "..")
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
-    ):
+    if not isinstance(value, str) or not value or value in (".", "..") or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
         raise ValueError(f"{label} must be a valid path segment")
     return urllib.parse.quote(value, safe="")
 
@@ -378,11 +373,8 @@ def _signed_webhook_event_id(body_bytes: bytes) -> str | None:
         parsed = json.loads(body_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if isinstance(parsed, dict):
-        event_id = parsed.get("id")
-        if isinstance(event_id, str) and event_id:
-            return event_id
-    return None
+    event_id = parsed.get("id") if isinstance(parsed, dict) else None
+    return event_id if isinstance(event_id, str) and event_id else None
 
 
 def verify_webhook_signature(

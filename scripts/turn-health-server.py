@@ -136,26 +136,16 @@ def sign(secret, body):
 
 def _load_auth_token():
     token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
-    if not token:
-        token_file = os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
-        if token_file:
-            try:
-                token = Path(token_file).read_text(encoding='utf8').strip()
-            except OSError:
-                token = ''
-    return token
+    token_file = '' if token else os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
+    try:
+        return token or (Path(token_file).read_text(encoding='utf8').strip() if token_file else '')
+    except OSError:
+        return ''
 
 
 def _allowed_ips():
     raw = os.environ.get('TURN_HEALTH_ALLOWED_IPS', '').strip()
-    if not raw:
-        return None
-    allowed = {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
-    for part in raw.split(','):
-        ip = part.strip()
-        if ip:
-            allowed.add(ip)
-    return allowed
+    return ({'127.0.0.1', '::1', '::ffff:127.0.0.1'} | {p.strip() for p in raw.split(',') if p.strip()}) if raw else None
 
 
 def handler(secret_file, health_file):
