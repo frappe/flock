@@ -293,3 +293,30 @@ test('Ogg Opus made from received packets decodes to the stated length',async t=
   assert.ok(Math.abs(decoded.stdout.length/48-ms)<=20,`${decoded.stdout.length/48} ms decoded of ${ms}`);
  }
 });
+
+test('transcription capture caps active audio taps at 16 and records a gap for omitted speakers',async()=>{
+ const gaps:Record<string,unknown>[]=[];
+ let active=0,peak=0;
+ const tracks=Array.from({length:20},(_,i)=>({
+  id:`t-${i}`,
+  speaker:()=>({subject:`u-${i}`,displayName:`User ${i}`}),
+  tap:async()=>{active++;peak=Math.max(peak,active);return()=>{active--;};},
+ }));
+ const capture=new TranscriptionCapture({
+  call:async(action,body)=>{
+   if(action==='gap')gaps.push(body);
+   return {capture:'cap-cap',state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
+  },
+  changed:()=>{},names:()=>[],
+  sources:()=>tracks,
+ });
+ await capture.toggle(true,{role:'host',encrypted:false,title:'Large'});
+ assert.equal(peak,16);
+ assert.equal(active,16);
+ capture.reconcile();
+ capture.reconcile();
+ assert.equal(gaps.length,0);
+ await capture.stop('host_stop');
+ assert.equal(active,0);
+ assert.equal(gaps.length,1);
+});

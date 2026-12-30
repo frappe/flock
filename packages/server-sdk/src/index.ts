@@ -267,7 +267,8 @@ export type VerifyWebhookFailureReason =
   | 'invalid_timestamp'
   | 'timestamp_out_of_range'
   | 'invalid_secret'
-  | 'invalid_signature';
+  | 'invalid_signature'
+  | 'idempotency_key_mismatch';
 
 export type VerifyWebhookResult =
   | { valid: true; timestamp: number; idempotencyKey: string | null; keyId: string | null }
@@ -467,11 +468,14 @@ export class FlockServerClient {
   }
 
   getOperation(operationId: string): Promise<OperationResponse> {
-    return this.requestJson('GET', `/v1/operations/${encodeURIComponent(operationId)}`);
+    return this.requestJson('GET', `/v1/operations/${encodePathSegment(operationId, 'operationId')}`);
   }
 
   getRoom(project: string, room: string): Promise<RoomSummaryResponse> {
-    return this.requestJson('GET', `/v1/projects/${encodeURIComponent(project)}/rooms/${encodeURIComponent(room)}`);
+    return this.requestJson(
+      'GET',
+      `/v1/projects/${encodePathSegment(project, 'project')}/rooms/${encodePathSegment(room, 'room')}`,
+    );
   }
 
   async downloadRecording(capture: string, options?: DownloadRecordingOptions): Promise<RecordingArtifact> {
@@ -513,6 +517,20 @@ export class FlockServerClient {
   }
 }
 
+function encodePathSegment(value: string, label: string): string {
+  if (typeof value !== 'string' || !value || value === '.' || value === '..') throw new RangeError(`${label} must be a valid path segment`);
+  for (let i = 0; i < value.length; i++) { const n = value.charCodeAt(i); if (n < 32 || n === 127) throw new RangeError(`${label} must be a valid path segment`); }
+  return encodeURIComponent(value);
+}
+
+function signedWebhookEventId(bodyBytes: Buffer): string | null {
+  try {
+    const parsed: unknown = JSON.parse(bodyBytes.toString('utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'id' in parsed && typeof parsed.id === 'string' && parsed.id.length > 0) return parsed.id;
+  } catch {}
+  return null;
+}
+
 export function verifyWebhookSignature(options: VerifyWebhookOptions): VerifyWebhookResult {
   const timestamp = readHeader(options.headers, 'x-flock-timestamp');
   const signature = readHeader(options.headers, 'x-flock-signature');
@@ -542,10 +560,15 @@ export function verifyWebhookSignature(options: VerifyWebhookOptions): VerifyWeb
   for (const secret of candidateSecrets) {
     const expectedBytes = Buffer.from(createHmac('sha256', secret).update(signedPayload).digest('hex'), 'utf8');
     if (receivedBytes.byteLength === expectedBytes.byteLength && timingSafeEqual(receivedBytes, expectedBytes)) {
+      const headerIdempotency = readHeader(options.headers, 'x-flock-idempotency-key');
+      const bodyId = signedWebhookEventId(bodyBytes);
+      if (bodyId !== null && headerIdempotency !== null && headerIdempotency !== bodyId) {
+        return { valid: false, reason: 'idempotency_key_mismatch' };
+      }
       return {
         valid: true,
         timestamp: parsedTimestamp,
-        idempotencyKey: readHeader(options.headers, 'x-flock-idempotency-key'),
+        idempotencyKey: bodyId ?? headerIdempotency,
         keyId: readHeader(options.headers, 'x-flock-key-id'),
       };
     }

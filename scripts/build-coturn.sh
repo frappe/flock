@@ -13,14 +13,24 @@ use_system_openssl="${TURN_USE_SYSTEM_OPENSSL:-0}"
 export TURN_SKIP_SOURCES=""
 [[ "$use_system_openssl" == 0 ]] || export TURN_SKIP_SOURCES=openssl
 node --input-type=module <<'JS'
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,existsSync,renameSync,unlinkSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 const skip=new Set((process.env.TURN_SKIP_SOURCES??'').split(',').filter(Boolean));
 for(const s of JSON.parse(readFileSync('scripts/turn-sources.json'))){
  if(skip.has(s.name))continue;
  const f=`.dev/sources/${s.name}-${s.version}.tar.gz`;
- if(!existsSync(f)) execFileSync('curl',['--fail','--location','--retry','3','--connect-timeout','30','--speed-limit','1024','--speed-time','60','--max-time','900','--retry-max-time','900',s.url,'-o',f],{stdio:'inherit'});
+ if(!existsSync(f)){
+  const tmp=`${f}.${process.pid}.tmp`;
+  try{
+   execFileSync('curl',['--fail','--location','--proto','=https','--proto-redir','=https','--tlsv1.2','--retry','3','--connect-timeout','30','--speed-limit','1024','--speed-time','60','--max-time','900','--retry-max-time','900',s.url,'-o',tmp],{stdio:'inherit'});
+   if(createHash('sha256').update(readFileSync(tmp)).digest('hex')!==s.sha256)throw Error(`Checksum mismatch: ${f}`);
+   renameSync(tmp,f);
+  }catch(err){
+   try{unlinkSync(tmp);}catch{}
+   throw err;
+  }
+ }
  if(createHash('sha256').update(readFileSync(f)).digest('hex')!==s.sha256)throw Error(`Checksum mismatch: ${f}`);
  execFileSync('tar',['xf',f,'-C',process.env.TURN_BUILD_DIR],{stdio:'inherit'});
 }

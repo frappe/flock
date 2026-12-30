@@ -127,6 +127,7 @@ def _view(row, now):
 
 
 def start(body):
+    from flock_control.authority import webhooks
     gateway = _value(body, 'gateway', r'[a-f0-9]{32}')
     run = _value(body, 'run', r'[a-f0-9]{32}')
     url = _value(body, 'url', r'[!-~]{1,512}')
@@ -134,8 +135,11 @@ def start(body):
         parsed = urlsplit(url)
         valid_url = (parsed.hostname and not parsed.username and not parsed.password
                      and not parsed.query and not parsed.fragment and parsed.path == '/processing'
+                     and '@' not in parsed.netloc
                      and (parsed.scheme == 'wss' or
-                          (parsed.scheme == 'ws' and parsed.hostname in ('127.0.0.1', '::1', 'localhost'))))
+                          (parsed.scheme == 'ws' and parsed.hostname in ('127.0.0.1', '::1') and bool(parsed.port))))
+        if valid_url and parsed.scheme == 'wss' and not webhooks._check_tls_host(parsed.hostname, parsed.port):
+            valid_url = False
     except ValueError:
         valid_url = False
     if not valid_url:

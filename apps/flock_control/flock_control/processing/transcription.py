@@ -212,13 +212,13 @@ def _started(row):
     return {**_snap(row), **({'audio': 'opus'} if row.transcribe and audio.available() else {})}
 
 
-def _append(row, body, now, since_stop_ms):
+def _append(row, body, now, since_stop_ms, decoded=None):
     if not row.transcribe:
         raise ControlError('capture_output_disabled')
     if row.audio_interrupted:
         return _snap(row)
     source, start = _key(body, 'source'), _offset(body.get('start_ms'))
-    pcm, stored, codec = _segment(body)
+    pcm, stored, codec = decoded if decoded is not None else _segment(body)
     if len(pcm) % 48:
         raise ControlError('invalid_capture_timeline')
     end = _offset(start + len(pcm) // 48)
@@ -286,7 +286,7 @@ def _decode(opus, samples):
         raise ControlError('control_unavailable') from exc
 
 
-def _gateway(action, body, now, arrived):
+def _gateway(action, body, now, arrived, decoded=None):
     row = _capture(_key(body))
     if not row or _run(row.id).gateway != _key(body, 'gateway'):
         raise ControlError('not_found')
@@ -304,7 +304,7 @@ def _gateway(action, body, now, arrived):
             reason = 'host_stop'
         return _stop(row, now, reason, since)
     if action == 'append':
-        return _append(row, body, now, since)
+        return _append(row, body, now, since, decoded=decoded)
     if action == 'audio-interrupted':
         if not row.video or not row.transcribe:
             raise ControlError('capture_output_disabled')
@@ -495,6 +495,18 @@ def _metrics(now):
 def dispatch(action, body):
     runs._validate_dispatch(action, body, POOL, WORKER_ACTIONS, GATEWAY_ACTIONS)
     arrived = runs.milliseconds()
+    decoded = None
+    if action == 'append':
+        run_id, gateway_id = _key(body), _key(body, 'gateway')
+        preflight = _row(
+            "select c.ended, c.transcribe, c.audio_interrupted, r.gateway from jb_capture c "
+            "join jb_processing_run r on r.id=c.id where c.id=%s and r.pool=%s",
+            (run_id, POOL),
+        )
+        if not preflight or preflight.gateway != gateway_id:
+            raise ControlError('not_found')
+        if preflight.ended is None and preflight.transcribe and not preflight.audio_interrupted:
+            decoded = _segment(body)
     outputs = body.get('outputs')
     if action == 'start' and isinstance(outputs, dict) and outputs.get('video') is True:
         from flock_control.processing import recording
@@ -528,7 +540,7 @@ def dispatch(action, body):
             frappe.db.sql('delete from jb_transcription_usage where source=%s', key)
         return dict(ok=True)
     if action in GATEWAY_ACTIONS:
-        return _gateway(action, body, now, arrived)
+        return _gateway(action, body, now, arrived, decoded=decoded)
     return _worker(action, body, now)
 
 

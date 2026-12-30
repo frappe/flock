@@ -11,6 +11,7 @@ import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
 type Store={call<T=unknown>(method:string,body:unknown):Promise<T>};
 type VolumeListener=(rows:mediasoup.types.AudioLevelObserverVolume[])=>void;
 export type AudioLevelObserverHandle={on(event:'volumes',listener:VolumeListener):void;off(event:'volumes',listener:VolumeListener):void;addProducer(options:{producerId:string}):Promise<void>};
+type WorkerDumpState={active:Promise<void>;queued?:Promise<void>};
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:AudioLevelObserverHandle;lease:number;index:number;participants:number};
 type SlotState='spawning'|'live'|'evicting'|'dead';
 class ChannelTimeoutError extends Error{}
@@ -634,6 +635,7 @@ export class ExecutionPool{
   if(shard.lease&&bootMs()>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
   shard.lease=before+(this.options.nativeLeaseMs??60000)-100;
  }
+ private dumpState=new WeakMap<mediasoup.types.Worker,WorkerDumpState>();
  private async dumpWorkerOrEvict(worker:mediasoup.types.Worker,index:number,label:string){
   try{
    await withChannelTimeout(worker.dump(),this.channelTimeoutMs,label,this.pauseGraceMs);
@@ -653,7 +655,25 @@ export class ExecutionPool{
  }
  async dumpOrEvict(shard:ExecutionShard){
   if(shard.worker.closed)throw Error('Native stop proof pending');
-  await this.dumpWorkerOrEvict(shard.worker,shard.index,'worker.dump');
+  const worker=shard.worker,index=shard.index;
+  const run=()=>worker.closed?Promise.reject(Error('Native stop proof pending')):this.dumpWorkerOrEvict(worker,index,'worker.dump');
+  const state=this.dumpState.get(worker);
+  if(!state){
+   const active=run();
+   const entry:WorkerDumpState={active};
+   this.dumpState.set(worker,entry);
+   const clear=()=>{if(!entry.queued&&this.dumpState.get(worker)===entry)this.dumpState.delete(worker);};
+   void active.then(()=>{clear();},()=>{clear();});
+   return active;
+  }
+  if(!state.queued){
+   const prev=state.active;
+   const queued=prev.catch(()=>{}).then(()=>{state.active=queued;state.queued=undefined;return run();});
+   state.queued=queued;
+   const clear=()=>{if(!state.queued&&this.dumpState.get(worker)===state)this.dumpState.delete(worker);};
+   void queued.then(()=>{clear();},()=>{clear();});
+  }
+  return state.queued;
  }
  activeShards(){return [...this.inventory];}
  placementLoad(){return this.slots.map(s=>({videoConsumers:s.videoConsumers,rooms:Object.fromEntries([...s.rooms].map(([room,c])=>[room,{...c}]))}));}

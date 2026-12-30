@@ -383,9 +383,17 @@ export class Call {
   react(emoji:ReactionEmoji):Promise<Reaction>{return this.request<Reaction>('react',{emoji});}
   private receiveReaction(reaction:Reaction){
     clearTimeout(this.reactionTimer);
-    this.updateDaily({reactions:[...this.daily.reactions.filter(r=>r.connection!==reaction.connection&&r.expiresAt>Date.now()),reaction]});
-    const expire=()=>{const reactions=this.daily.reactions.filter(r=>r.expiresAt>Date.now());this.updateDaily({reactions});if(reactions.length)this.reactionTimer=setTimeout(expire,Math.max(1,Math.min(...reactions.map(r=>r.expiresAt))-Date.now()));};
-    this.reactionTimer=setTimeout(expire,Math.max(1,Math.min(...this.daily.reactions.map(r=>r.expiresAt))-Date.now()));
+    const now=Date.now();
+    const bounded:Reaction={...reaction,expiresAt:Math.min(now+60_000,Math.max(now+1,Number.isFinite(reaction.expiresAt)?reaction.expiresAt:now+1))};
+    const nextDelay=(list:readonly Reaction[])=>{
+      let earliest=Infinity;
+      for(const r of list)if(r.expiresAt<earliest)earliest=r.expiresAt;
+      return Math.max(1,Math.min(60_000,earliest-Date.now()));
+    };
+    const active=[...this.daily.reactions.filter(r=>r.connection!==bounded.connection&&r.expiresAt>now),bounded].slice(-64);
+    this.updateDaily({reactions:active});
+    const expire=()=>{const reactions=this.daily.reactions.filter(r=>r.expiresAt>Date.now());this.updateDaily({reactions});if(reactions.length)this.reactionTimer=setTimeout(expire,nextDelay(reactions));};
+    this.reactionTimer=setTimeout(expire,nextDelay(active));
   }
   constructor(private readonly options: {
     deviceStorage?: DeviceStorage;
@@ -541,11 +549,27 @@ export class Call {
       return replacement;
     } finally { if (this.retained.get(source) === track && !this.publications.has(source) && !this.sendReplacement && !this.recovering) { this.retained.delete(source); this.stopUnownedTrack(track); } }
   }
+  private codecSwitchHistory = new Map<'camera' | 'screen', number[]>();
+  private codecRetryTimers = new Map<'camera' | 'screen', ReturnType<typeof setTimeout>>();
   private reconcileActiveVideoCodecs(generation: number) {
     if (!this.negotiatedVideoCodecs || generation !== this.generation || this.state !== "joined") return;
     for (const source of ["camera", "screen"] as const) {
       const p = this.publications.get(source);
       if (!p || this.isVideoProducerAllowed(p) || this.codecSwitches.has(source)) continue;
+      const now = performance.now();
+      const recent = (this.codecSwitchHistory.get(source) ?? []).filter(at => now - at < 10_000);
+      if (recent.length >= 6) {
+        if (!this.codecRetryTimers.has(source)) {
+          const wait = Math.max(250, 10_000 - (now - recent[0]!) + 50);
+          this.codecRetryTimers.set(source, setTimeout(() => {
+            this.codecRetryTimers.delete(source);
+            this.reconcileActiveVideoCodecs(generation);
+          }, wait));
+        }
+        continue;
+      }
+      recent.push(now);
+      this.codecSwitchHistory.set(source, recent);
       this.codecSwitches.add(source); const startedVersion = this.roomCodecsVersion;
       void (async () => {
         try {
@@ -555,7 +579,9 @@ export class Call {
         } catch (error) { if (generation === this.generation) this.reportError(error); }
         finally {
           this.codecSwitches.delete(source); const current = this.publications.get(source);
-          if (generation === this.generation && this.state === "joined" && this.roomCodecsVersion !== startedVersion && current && !this.isVideoProducerAllowed(current)) this.reconcileActiveVideoCodecs(generation);
+          if (generation === this.generation && this.state === "joined" && this.roomCodecsVersion !== startedVersion && current && !this.isVideoProducerAllowed(current)) {
+            this.reconcileActiveVideoCodecs(generation);
+          }
         }
       })();
     }
@@ -839,12 +865,12 @@ export class Call {
         try{
           if(cursor===0||!snapshotted){
             members=new Map<string,import("./session.js").Participant>();
-            let next:string|null=null;
+            let next:string|null=null,snapPages=0;
             do {
               const page:RosterSnapshotPage=await this.request<RosterSnapshotPage>("rosterSnapshot",next?{next}:{});
               for(const p of page.items)members.set(p.connection,p);
-              next=page.next;cursor=page.cursor;
-            }while(next);
+              next=page.next;cursor=page.cursor;snapPages++;
+            }while(next&&snapPages<128);
             snapshotted=true;
           }
           let more:boolean,guard=0;
@@ -1230,6 +1256,8 @@ export class Call {
     clearTimeout(this.reactionTimer);this.updateDaily(EMPTY_DAILY);
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     this.setActiveSpeakers([]);
+    for(const timer of this.codecRetryTimers.values())clearTimeout(timer);
+    this.codecRetryTimers.clear();this.codecSwitchHistory.clear();
   }
   connect(url: string) {
     return this.actionsInFlight.run('connect',url,()=>this.connectOnce(url));

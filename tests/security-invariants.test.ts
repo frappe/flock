@@ -195,19 +195,27 @@ test('wave 3 gateway hardening: proxy health/metrics, mediaEvidence, rate limits
   const hostJoin=(await hostWs.rpc('join',{...hostGrantRes,protocol:1,signalingContinuity:1})).result;
   assert.ok(hostJoin.signalingResumeKey);
   assert.ok((await guestWs.rpc('join',{...guestGrantRes,protocol:1})).result);
-  for(let i=0;i<6;i++){
-    const badWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
-    sockets.push(badWs);
-    await new Promise<void>(r=>badWs.once('open',r));
-    const reply=await new Promise<any>(done=>{badWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));badWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:'bogus-'+i,cursor:0}}));});
-    assert.equal(reply.error?.code,'resume_unavailable');
-    badWs.terminate();
+  const prevTrustProxy = process.env.FLOCK_TRUST_PROXY;
+  process.env.FLOCK_TRUST_PROXY = '1';
+  try {
+    for(let i=0;i<6;i++){
+      const badWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
+      sockets.push(badWs);
+      await new Promise<void>(r=>badWs.once('open',r));
+      const reply=await new Promise<any>(done=>{badWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));badWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:'bogus-'+i,cursor:0}}));});
+      assert.equal(reply.error?.code,'resume_unavailable');
+      badWs.terminate();
+    }
+    const validResumeWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
+    sockets.push(validResumeWs);
+    await new Promise<void>(r=>validResumeWs.once('open',r));
+    const validReply=await new Promise<any>(done=>{validResumeWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));validResumeWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:hostJoin.signalingResumeKey,cursor:0}}));});
+    assert.equal(validReply.result?.connection,hostJoin.connection);
+  } finally {
+    if (prevTrustProxy === undefined) delete process.env.FLOCK_TRUST_PROXY; else process.env.FLOCK_TRUST_PROXY = prevTrustProxy;
   }
-  const validResumeWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
-  sockets.push(validResumeWs);
-  await new Promise<void>(r=>validResumeWs.once('open',r));
-  const validReply=await new Promise<any>(done=>{validResumeWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));validResumeWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:hostJoin.signalingResumeKey,cursor:0}}));});
-  assert.equal(validReply.result?.connection,hostJoin.connection);
+  assert.equal((await guestWs.rpc('setRole',{subject:'host',role:'member',operation_id:randomUUID()})).error?.code,'action_denied');
+  assert.equal((await guestWs.rpc('lobbySnapshot',{})).error?.code,'action_denied');
   const evidence=(await guestWs.rpc('mediaEvidence',{})).result;
   assert.equal(evidence.workers,undefined);
   assert.equal(evidence.udp,undefined);

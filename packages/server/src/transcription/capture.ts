@@ -62,6 +62,7 @@ type OpenTrack={
  tail:Promise<void>;
  pending:number;
  failed:boolean;
+ lastGapAt:number;
 };
 type Active={
  id:string;
@@ -79,6 +80,7 @@ type Active={
  touching:boolean;
  sentNames:Set<string>;
  opus?:boolean;
+ capGapStart?:number;
 };
 
 const SOURCE_MS=10_000;
@@ -171,6 +173,7 @@ export class TranscriptionCapture {
   run.stopped=performance.now();
   run.closing=(async()=>{
    for(const id of run.tracks.keys())this.detach(run,id);
+   this.flushCapGap(run);
    await Promise.allSettled(run.flushes);
    clearInterval(run.heartbeat);
    try{
@@ -190,11 +193,27 @@ export class TranscriptionCapture {
  reconcile(){
   const run=this.active;
   if(!run?.state||run.closing||run.outputs?.transcription===false||run.state.transcription_interrupted)return;
-  const ready=new Set<string>();
+  const MAX_ROOM_TRACKS=16;
+  const eligible:{source:Track;speaker:Speaker}[]=[];
   for(const source of this.options.sources()){
    const speaker=source.speaker();
-   if(!speaker)continue;
-   ready.add(source.id);
+   if(speaker)eligible.push({source,speaker});
+  }
+  const kept=eligible.filter(item=>run.tracks.has(item.source.id)).slice(0,MAX_ROOM_TRACKS);
+  const ready=new Set(kept.map(item=>item.source.id));
+  const selected=[...kept];
+  for(const item of eligible){
+   if(selected.length>=MAX_ROOM_TRACKS)break;
+   if(!ready.has(item.source.id)){ready.add(item.source.id);selected.push(item);}
+  }
+  if(eligible.length>selected.length){
+   if(run.capGapStart===undefined){
+    run.capGapStart=this.offset(run);
+    console.warn(JSON.stringify({event:'transcription_track_cap',run:run.id,active:eligible.length,limit:MAX_ROOM_TRACKS}));
+   }
+  }else this.flushCapGap(run);
+  for(const id of run.tracks.keys())if(!ready.has(id))this.detach(run,id);
+  for(const {source,speaker} of selected){
    const existing=run.tracks.get(source.id);
    if(existing){
     if(existing.failed&&existing.pending===0&&!existing.abort.signal.aborted){
@@ -204,7 +223,7 @@ export class TranscriptionCapture {
     continue;
    }
    const track:OpenTrack={abort:new AbortController(),speaker,packets:[],bytes:0,length:0,start:0,next:this.offset(run),
-    tail:Promise.resolve(),pending:0,failed:false};
+    tail:Promise.resolve(),pending:0,failed:false,lastGapAt:0};
    run.tracks.set(source.id,track);
    const lost=()=>{
     if(track.abort.signal.aborted||track.failed)return;
@@ -216,14 +235,15 @@ export class TranscriptionCapture {
    void source.tap((opus,at)=>{
     if(this.active===run&&!run.closing&&!track.failed&&source.speaker())this.add(run,track,opus,at-run.started);
    },track.abort.signal,(start,end)=>{
-    if(track.failed||track.pending>=2||track.abort.signal.aborted)return;
+    const now=performance.now();
+    if(track.failed||track.pending>=2||track.abort.signal.aborted||now-track.lastGapAt<1000)return;
+    track.lastGapAt=now;
     this.enqueue(run,track,()=>this.gap(run,Math.max(0,Math.floor(start-run.started)),Math.ceil(end-run.started)));
    }).then(close=>{
     if(track.abort.signal.aborted)close();
     else track.abort.signal.addEventListener('abort',close,{once:true});
    },lost);
   }
-  for(const id of run.tracks.keys())if(!ready.has(id))this.detach(run,id);
  }
 
  private tick(run:Active){
@@ -259,6 +279,15 @@ export class TranscriptionCapture {
 
  private offset(run:Active){
   return Math.min(CAP_MS,Math.max(0,Math.floor(performance.now()-run.started)));
+ }
+
+ private flushCapGap(run:Active){
+  if(run.capGapStart===undefined)return;
+  const start=run.capGapStart,end=Math.min(CAP_MS,Math.max(start+100,this.offset(run)));
+  run.capGapStart=undefined;
+  const task=this.gap(run,start,end).catch(()=>this.gap(run,start,end)).then(()=>{},()=>{});
+  run.flushes.add(task);
+  void task.then(()=>run.flushes.delete(task));
  }
 
  private detach(run:Active,id:string){

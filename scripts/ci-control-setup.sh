@@ -80,9 +80,10 @@ export MYSQLCLIENT_LDFLAGS
 ./scripts/control-bench.sh start
 
 data_dir="${FLOCK_DATA_DIR:-$PWD/.dev/data}"
-curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 --max-time 10 \
-  --header "Authorization: Bearer $(cat "$data_dir/fleet-secret")" --header 'X-Flock-Protocol: 1' \
-  --data '{}' "http://127.0.0.1:${CONTROL_PORT:-8020}/internal/v1/health" >/dev/null
+printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\r\n' < "$data_dir/fleet-secret")" | \
+  curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 --max-time 10 \
+    -K - --header 'X-Flock-Protocol: 1' \
+    --data '{}' "http://127.0.0.1:${CONTROL_PORT:-8020}/internal/v1/health" >/dev/null
 
 if [[ "${CI_CONTROL_STOP_AFTER_INIT:-0}" == 1 ]]; then
   ./scripts/control-bench.sh stop

@@ -315,3 +315,14 @@ test('fail-closed RTP hooks gate unencrypted media when hooks are skipped', asyn
   await internals(recvCall).subscriptions;
   assert.deepEqual([onTrackCalls, consumerClosed, (recvErrors[0] as {code?: string})?.code], [0, true, 'rtp_hook_not_invoked']);
 });
+
+test('selectVideoPublishPlan refuses E2EE-incompatible H264/AV1 fallback on Chromium', () => {
+  const camH264 = selectVideoPublishPlan({source: 'camera', preference: 'auto', transformed: true, roomVideoCodecs: ['video/H264']});
+  const scrAv1 = selectVideoPublishPlan({source: 'screen', preference: 'auto', transformed: true, roomVideoCodecs: ['video/AV1']});
+  const scrH264 = selectVideoPublishPlan({source: 'screen', preference: 'auto', transformed: true, roomVideoCodecs: ['video/H264', 'video/VP8']});
+  const vp9InH264Room = selectVideoPublishPlan({source: 'camera', preference: 'vp9', roomVideoCodecs: ['video/H264']});
+  assert.equal(camH264.mimeType, 'video/VP8');
+  assert.equal(scrAv1.mimeType, 'video/VP8');
+  assert.equal(scrH264.mimeType, 'video/VP8');
+  assert.equal(vp9InH264Room.mimeType, 'video/H264');
+});

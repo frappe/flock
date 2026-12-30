@@ -297,6 +297,52 @@ worker_units() {
   fi
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || echo flock-recording.service
 }
+ensure_users() {
+  for svc_group in flock-services flock-fleet flock-tls flock-media; do
+    getent group "$svc_group" >/dev/null 2>&1 || groupadd --system "$svc_group"
+  done
+  for svc_user in flock flock-gateway flock-recording flock-speech flock-turn flock-turn-health; do
+    id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
+    usermod -aG flock-services "$svc_user"
+  done
+}
+
+migrate_flock_secret() {
+  local rel=$1 dest=$2 grp=$3 rc=0
+  (
+    umask 077
+    timeout 10 runuser -u flock -- python3 -I -c '
+import errno,os,stat,sys
+try:
+ c=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+except FileNotFoundError: sys.exit(3)
+try:
+ ps=[p for p in sys.argv[2].split("/") if p]
+ for p in ps[:-1]: n=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=c); os.close(c); c=n
+ f=os.open(ps[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)
+ try:
+  st=os.fstat(f); assert stat.S_ISREG(st.st_mode) and 0<st.st_size<=4096
+  d=os.read(f,4097); assert 0<len(d)<=4096; sys.stdout.buffer.write(d)
+ finally: os.close(f)
+except OSError as e:
+ sys.exit(3 if e.errno==errno.ENOENT else 2)
+finally: os.close(c)
+' "$STATE/data" "$rel" >"$dest.tmp"
+  ) || rc=$?
+  if (( rc == 0 )) && [[ -s "$dest.tmp" ]]; then
+    if [[ -f "$dest" ]] && cmp -s "$dest.tmp" "$dest"; then
+      rm -f "$dest.tmp"
+      chown "root:$grp" "$dest" && chmod 640 "$dest" || die "failed setting permissions on $dest"
+      return 0
+    fi
+    chown "root:$grp" "$dest.tmp" && chmod 640 "$dest.tmp" && mv -f "$dest.tmp" "$dest" || die "failed installing secret $dest"
+    return 0
+  fi
+  rm -f "$dest.tmp"
+  (( rc == 3 )) && return 3
+  die "failed migrating secret $rel"
+}
+
 configure_workers() {
   local keys=$ETC/worker-keys pool pools=() grp
   systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
@@ -315,15 +361,18 @@ configure_workers() {
     grp=flock-speech
     [[ "$pool" != recording ]] || grp=flock-recording
     if [[ ! -s "$keys/$pool" ]]; then
-      if runuser -u flock -- test -f "$STATE/data/processing-workers/$pool" && ! runuser -u flock -- test -L "$STATE/data/processing-workers/$pool"; then
-        (umask 077; runuser -u flock -- cat "$STATE/data/processing-workers/$pool" >"$keys/$pool.tmp")
-        runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool"
-      else
+      local mrc=0
+      migrate_flock_secret "processing-workers/$pool" "$keys/$pool" "$grp" || mrc=$?
+      if (( mrc == 0 )); then
+        runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool" || true
+      elif (( mrc == 3 )); then
         (umask 077; openssl rand -hex 32 >"$keys/$pool.tmp")
+        chown "root:$grp" "$keys/$pool.tmp"
+        chmod 640 "$keys/$pool.tmp"
+        mv -f "$keys/$pool.tmp" "$keys/$pool"
+      else
+        die "failed migrating secret processing-workers/$pool"
       fi
-      chown "root:$grp" "$keys/$pool.tmp"
-      chmod 640 "$keys/$pool.tmp"
-      mv -f "$keys/$pool.tmp" "$keys/$pool"
     else
       chown "root:$grp" "$keys/$pool"
       chmod 640 "$keys/$pool"
@@ -348,14 +397,16 @@ sync_service_secrets() {
   fi
   if has tern; then
     if [[ ! -s "$ETC/turn-secret" ]]; then
-      if runuser -u flock -- test -f "$STATE/data/turn-secret" && ! runuser -u flock -- test -L "$STATE/data/turn-secret"; then
-        (umask 077; runuser -u flock -- cat "$STATE/data/turn-secret" >"$ETC/turn-secret.tmp")
-      else
+      local trc=0
+      migrate_flock_secret "turn-secret" "$ETC/turn-secret" flock-turn || trc=$?
+      if (( trc == 3 )); then
         (umask 077; openssl rand -hex 32 >"$ETC/turn-secret.tmp")
+        chown root:flock-turn "$ETC/turn-secret.tmp"
+        chmod 640 "$ETC/turn-secret.tmp"
+        mv -f "$ETC/turn-secret.tmp" "$ETC/turn-secret"
+      elif (( trc != 0 )); then
+        die "failed migrating secret turn-secret"
       fi
-      chown root:flock-turn "$ETC/turn-secret.tmp"
-      chmod 640 "$ETC/turn-secret.tmp"
-      mv -f "$ETC/turn-secret.tmp" "$ETC/turn-secret"
     else
       chown root:flock-turn "$ETC/turn-secret"
       chmod 640 "$ETC/turn-secret"
@@ -420,12 +471,9 @@ for fn in (listing.stdout or '').splitlines():
 PY
   fi
   if has control; then
-    if runuser -u flock -- test -f "$STATE/data/fleet-secret" && ! runuser -u flock -- test -L "$STATE/data/fleet-secret"; then
-      (umask 077; runuser -u flock -- cat "$STATE/data/fleet-secret" >"$ETC/fleet-secret.tmp")
-      chown root:flock-fleet "$ETC/fleet-secret.tmp"
-      chmod 640 "$ETC/fleet-secret.tmp"
-      mv -f "$ETC/fleet-secret.tmp" "$ETC/fleet-secret"
-    fi
+    local frc=0
+    migrate_flock_secret "fleet-secret" "$ETC/fleet-secret" flock-fleet || frc=$?
+    (( frc == 0 || frc == 3 )) || exit 1
     if runuser -u flock -- test -d "$STATE/data/recordings" && ! runuser -u flock -- test -L "$STATE/data/recordings"; then
       python3 -I - "$STATE" <<'PY'
 import os, re, stat, subprocess, sys
@@ -622,6 +670,7 @@ drain_gateway() {
 if [[ -n "$activate" ]]; then
   release=$(cd "$activate" && pwd -P)
   [[ "$release" == "$PREFIX/releases/"* && -f "$release/.complete" ]] || die "$activate is not a complete Flock release"
+  ensure_users
   prepare_speech
   prepare_telemetry
   prepare_recording
@@ -648,13 +697,7 @@ DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -qq --no-install-r
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 ! has control || [[ -e /usr/lib/x86_64-linux-gnu/libaio.so.1 ]] || ln -s libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
 
-for svc_group in flock-services flock-fleet flock-tls flock-media; do
-  getent group "$svc_group" >/dev/null 2>&1 || groupadd --system "$svc_group"
-done
-for svc_user in flock flock-gateway flock-recording flock-speech flock-turn; do
-  id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
-  usermod -aG flock-services "$svc_user"
-done
+ensure_users
 install -d -m 755 "$PREFIX" "$VENDOR" "$PREFIX/releases"
 [[ -d "$STATE" ]] || install -d -o root -g flock-services -m 750 "$STATE"
 [[ -d "$ETC/tls" ]] || install -d -o root -g flock-tls -m 750 "$ETC/tls"
@@ -983,6 +1026,7 @@ setup_control_site() {
   local password
   if [[ ! -d "$STATE/mariadb/mysql" ]]; then
     log 'Initialising the control database'
+    rm -f "$ETC/.control-site-installed"
     "$VENDOR/mariadb/scripts/mariadb-install-db" --defaults-file="$ETC/mariadb.cnf" --user=flock \
       --auth-root-authentication-method=normal >"$stage/db-init.log" 2>&1 || { tail -n 40 "$stage/db-init.log" >&2; exit 1; }
   fi
@@ -1014,8 +1058,15 @@ SQL
   sites=$STATE/control/sites
   redis="unix://$STATE/run/redis.sock"
   printf 'frappe\nflock_control\n' | write_as_flock "$sites/apps.txt"
-  if [[ ! -f "$sites/control.localhost/.flock-installed" ]]; then
+  if [[ ! -f "$ETC/.control-site-installed" && -f "$sites/control.localhost/.flock-installed" && -f "$sites/control.localhost/site_config.json" ]]; then
+    (umask 077; : >"$ETC/.control-site-installed")
+  fi
+  if [[ -f "$ETC/.control-site-installed" && ! -f "$sites/control.localhost/site_config.json" ]]; then
+    die "control site marker exists ($ETC/.control-site-installed) but $sites/control.localhost/site_config.json is missing; restore with flockctl restore"
+  fi
+  if [[ ! -f "$ETC/.control-site-installed" ]]; then
     log 'Creating the control site'
+    systemctl stop flock-control.service 2>/dev/null || true
     trap 'site_config; rm -rf -- "$stage"' EXIT
     site_config ",\"root_password\":\"$(cat "$ETC/mariadb-root-password")\",\"admin_password\":\"$(openssl rand -hex 32)\""
     [[ ! -d "$sites/control.localhost" ]] || as_flock rm -rf -- "$sites/control.localhost"
@@ -1023,6 +1074,7 @@ SQL
       --db-host 127.0.0.1 --db-port 3320 --db-root-username root --force \
       --install-app flock_control) >"$stage/new-site.log" 2>&1 || { tail -n 40 "$stage/new-site.log" >&2; exit 1; }
     as_flock touch "$sites/control.localhost/.flock-installed"
+    (umask 077; : >"$ETC/.control-site-installed")
   fi
   site_config
   trap 'rm -rf -- "$stage"' EXIT

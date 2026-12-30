@@ -504,6 +504,34 @@ class WebhookVerificationTests(unittest.TestCase):
             self.assertFalse(bad_window.valid)
             self.assertEqual(bad_window.reason, "timestamp_out_of_range")
 
+        signed_body = b'{"id":"evt-signed-py","type":"room_started"}'
+        signed_sig = _sign(signed_body, secret, ts)
+        mismatch = verify_webhook_signature(
+            signed_body,
+            {"x-flock-timestamp": str(ts), "x-flock-signature": signed_sig, "x-flock-idempotency-key": "forged"},
+            secret,
+            now=ts,
+        )
+        self.assertFalse(mismatch.valid)
+        self.assertEqual(mismatch.reason, "idempotency_key_mismatch")
+        derived = verify_webhook_signature(
+            signed_body,
+            {"x-flock-timestamp": str(ts), "x-flock-signature": signed_sig},
+            secret,
+            now=ts,
+        )
+        self.assertTrue(derived.valid)
+        self.assertEqual(derived.idempotency_key, "evt-signed-py")
+
+        client = FlockClient("https://control.example", "flbk_test")
+        for bad in ("", ".", "..", "a\nb"):
+            with self.assertRaises(ValueError):
+                client.get_operation(bad)
+            with self.assertRaises(ValueError):
+                client.get_room(bad, "room")
+            with self.assertRaises(ValueError):
+                client.get_room("proj", bad)
+
 
 if __name__ == "__main__":
     unittest.main()

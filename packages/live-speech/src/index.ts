@@ -1,9 +1,11 @@
 import {readFileSync} from 'node:fs';
+import type {ClientRequestArgs} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 import {resolve} from 'node:path';
-import {WebSocket,type RawData} from 'ws';
+import {WebSocket,type ClientOptions,type RawData} from 'ws';
 import {
- MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,controlUrl,privateUrl,rawDataToBuffer,
+ MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,controlUrl,pinnedEndpointLookup,privateUrl,
+ rawDataToBuffer,resolveSafeEndpointAddresses,sanitizeSpeechHints,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
 } from '@flock/processing-protocol';
 import {captionConfig,type CaptionServer} from './config.js';
@@ -45,10 +47,15 @@ async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;h
                       signal:AbortSignal,reserve:()=>boolean,release:()=>void){
  const url=privateUrl(claim.url,'wss:','ws:');
  if(url.pathname!==TRACK_PATH||claim.kind!=='live_speech'||signal.aborted||performance.now()>=until)return;
- const ws=new WebSocket(url,{
+ const addresses=url.protocol==='wss:'
+  ? await resolveSafeEndpointAddresses(url,process.env.FLOCK_RECORDING_ALLOW_PRIVATE==='1','processing_gateway')
+  : undefined;
+ const wsOptions:ClientOptions&ClientRequestArgs={
   headers:{authorization:'Bearer '+claim.credential,'x-flock-run':claim.run,'x-flock-attempt':claim.attempt},
   maxPayload:MAX_MESSAGE_BYTES,handshakeTimeout:1500,
- });
+ };
+ if(addresses)wsOptions.lookup=pinnedEndpointLookup(addresses);
+ const ws=new WebSocket(url,wsOptions);
  const tracks=new Map<number,LiveSpeechStream>();
  const cleanup=new Set<Promise<void>>();
  const usage={connections:0,seconds:0};
@@ -102,11 +109,11 @@ async function handle(claim:Claim,control:Control,speech:{server:CaptionServer;h
   const track=tracks.get(message.stream);
   if(message.type==='track'){
    if(track||!reserve()){send({type:'status',stream:message.stream,status:'capacity'});stop();return;}
-   const stream=new LiveSpeechStream(message.stream,message.payloadType,message.hints,{...speech,disconnected},send,live);
+   const stream=new LiveSpeechStream(message.stream,message.payloadType,sanitizeSpeechHints(message.hints),{...speech,disconnected},send,live);
    tracks.set(message.stream,stream);
    stream.failed.addEventListener('abort',stop,{once:true});
   }else if(message.type==='close')remove(message.stream);
-  else if(message.type==='hints')track?.update(message.hints);
+  else if(message.type==='hints')track?.update(sanitizeSpeechHints(message.hints));
   else stop();
  });
  await new Promise<void>(resolve=>ws.once('close',resolve));

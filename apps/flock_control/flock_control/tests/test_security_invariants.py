@@ -317,6 +317,31 @@ def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
             outputs=dict(video=True, transcription=False), recording_url='wss://rec.example.invalid/signal',
             connection=adm['connection'], generation='g1', title='t'), fleet=owner_s)[0] == 200
 
+        renew_g = grant(call, a, room, 'u1')[1]
+        assert call('consume-grant', dict(
+            token=renew_g['token'], project=a['project'], room=room, protocol=1,
+            renew_connection={'status': 'active'}, operation_id='op-dict-renew'), fleet=owner_s)[1]['code'] == 'invalid_request'
+        assert call('usage-checkpoints', dict(checkpoints=[dict(
+            project=b['project'], connection='nonexistent-conn', execution_generation='g1',
+            source_id='s1', boot_id='b1', leg_type='direct', sequence='1',
+            cumulative='10', window_start=ts, window_end=ts)]), fleet=owner_s)[1]['code'] == 'scope_mismatch'
+        assert call('room-manage', {**bearer(a), 'request': dict(
+            room=room, session=issued['session'], actor=['!=', 'guest'], action='snapshot')})[1]['code'] == 'invalid_request'
+        monkeypatch.setenv('FLOCK_RECORDING_BLOCK_PRIVATE', '1')
+        assert call('node-heartbeat', dict(node=owner, signaling_url='ws://127.0.0.1:8020/signal', participants=0, workers=1, release='r'),
+                    fleet=owner_s)[1]['code'] == 'invalid_request'
+        assert call('processing-start', dict(
+            gateway=uuid.uuid4().hex, run=uuid.uuid4().hex, url='wss://169.254.169.254/processing',
+            project=a['project'], room=room, session=issued['session']), fleet=owner_s)[1]['code'] == 'invalid_processing_gateway'
+        monkeypatch.delenv('FLOCK_RECORDING_BLOCK_PRIVATE', raising=False)
+        assert call('release-connection', dict(project=a['project'], connection=adm['connection'], operation_id='rel-1'), fleet=owner_s)[0] == 200
+        first_mod = run(lambda: frappe.db.get_value('Connection Intent', adm['connection'], 'modified'))
+        run(lambda: frappe.db.sql("update `tabConnection Intent` set modified = DATE_SUB(modified, INTERVAL 10 MINUTE) where name=%s", adm['connection']))
+        aged_mod = run(lambda: frappe.db.get_value('Connection Intent', adm['connection'], 'modified'))
+        assert call('release-connection', dict(project=a['project'], connection=adm['connection'], operation_id='rel-2'), fleet=owner_s)[0] == 200
+        assert run(lambda: frappe.db.get_value('Connection Intent', adm['connection'], 'modified')) == aged_mod
+        assert aged_mod != first_mod
+
         run(lambda: frappe.db.set_value('Project', b['project'], dict(max_room_participants=1, max_concurrent_connections=1, max_turn_allocations=1)))
         rb = 'w2b-' + uuid.uuid4().hex[:8]
         gb1 = grant(call, b, rb, 'u1', endpoint='ep1')[1]

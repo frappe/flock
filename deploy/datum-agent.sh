@@ -38,7 +38,7 @@ if vector_exists && { [[ -z "$state" ]] || { [[ "$state" == removed ]] && system
   die 'this host already runs Vector for something else'
 fi
 answer=$(python3 -c '
-import json, re, sys
+import json, os, re, sys
 from urllib.parse import urlsplit
 try:
     answer = json.load(sys.stdin)
@@ -57,6 +57,9 @@ except ValueError:
 local = host in ("127.0.0.1", "::1", "localhost") and parts.scheme == "http"
 if not (host and (parts.scheme == "https" or local)) or not re.fullmatch(r"[A-Za-z0-9:/._\[\]-]+", url):
     sys.exit("Control gave a Datum URL that cannot be used")
+pinned = os.environ.get("FLOCK_DATUM_URL", "").strip().rstrip("/")
+if pinned and url.rstrip("/") != pinned:
+    sys.exit("Control gave a Datum URL that does not match FLOCK_DATUM_URL")
 if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", token):
     sys.exit("Control gave a Datum token that cannot be used")
 print(url, token, sep="\n")

@@ -22,9 +22,16 @@ export function applyCaptionEvent(state:CaptionsState,event:CaptionEvent):Captio
   const items=state.items.filter(c=>c.id!==event.caption.id);
   return Object.freeze({...state,items:Object.freeze([...items,Object.freeze({...event.caption})].slice(-32))});
  }
+ if(event.producerId==='__proto__'||event.producerId==='constructor'||event.producerId==='prototype')return state;
  const sources={...state.sources};
  if(event.status==='closed')delete sources[event.producerId];
- else sources[event.producerId]=event.status;
+ else {
+  if(!Object.hasOwn(sources,event.producerId)){
+   const keys=Object.keys(sources);
+   if(keys.length>=256)delete sources[keys[0]!];
+  }
+  sources[event.producerId]=event.status;
+ }
  const interrupted=event.status!=='connecting'&&event.status!=='ready';
  const items=interrupted?Object.freeze(state.items.filter(c=>c.producerId!==event.producerId||c.final)):state.items;
  return Object.freeze({...state,items,sources:Object.freeze(sources)});

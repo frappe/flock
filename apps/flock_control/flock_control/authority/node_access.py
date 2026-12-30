@@ -119,6 +119,9 @@ def _granted(b):
 
 
 def _grant(node, b):
+    previous = b.get('renew_connection')
+    if previous is not None and (not isinstance(previous, str) or not previous):
+        raise ControlError('invalid_request')
     grant = _granted(b)
     if b.get('project') is not None and grant.project != b.get('project'):
         raise ControlError('scope_mismatch')
@@ -176,15 +179,26 @@ _NODE_ALLOWED_LEGS = frozenset({'direct', 'turn', 'sfu_egress', 'duration', 'cap
 
 def _usage(node, b):
     checkpoints = b.get('checkpoints')
-    if not isinstance(checkpoints, list) or len(checkpoints) > 128:
+    if not isinstance(checkpoints, list) or not 1 <= len(checkpoints) <= 128:
         raise ControlError('invalid_request')
+    projects = set()
+    connections = set()
     for row in checkpoints:
-        if isinstance(row, dict) and row.get('leg_type') is not None and row.get('leg_type') not in _NODE_ALLOWED_LEGS:
+        if (not isinstance(row, dict) or not isinstance(row.get('project'), str) or not row['project']
+                or not isinstance(row.get('connection'), str) or not row['connection']):
+            raise ControlError('invalid_request')
+        leg = row.get('leg_type')
+        if leg is not None and (not isinstance(leg, str) or leg not in _NODE_ALLOWED_LEGS):
             raise ControlError('scope_mismatch')
-    connections = {row['connection'] for row in checkpoints if isinstance(row, dict) and isinstance(row.get('connection'), str)}
-    if connections and frappe.db.sql("""select 1 from `tabConnection Intent` i join `tabExecution Assignment` a
+        projects.add(row['project'])
+        connections.add(row['connection'])
+    if len(projects) != 1:
+        raise ControlError('invalid_request')
+    project = next(iter(projects))
+    matched = frappe.db.sql("""select count(distinct i.name) from `tabConnection Intent` i join `tabExecution Assignment` a
             on a.project=i.project and a.session=i.session and a.generation=i.generation
-            where i.name in %s and a.node_id != %s limit 1""", (tuple(connections), node)):
+            where i.name in %s and i.project=%s and a.node_id=%s""", (tuple(connections), project, node))[0][0]
+    if matched != len(connections):
         raise ControlError('scope_mismatch')
 
 
@@ -196,8 +210,10 @@ def _transcription_start(node, b):
         allowed = {url for url in (row.signaling_url if row else '', row.recording_url if row else '') if url}
         extra = os.environ.get('FLOCK_ALLOWED_RECORDING_URLS', '')
         allowed.update(item.strip() for item in extra.split(',') if item.strip())
-        if not allowed or b.get('recording_url') not in allowed:
+        target = b.get('recording_url')
+        if not allowed or target not in allowed:
             raise ControlError('invalid_recording_gateway')
+        nodes._signaling_url(target)
         if not isinstance(b.get('connection'), str) or not isinstance(b.get('generation'), str):
             raise ControlError('scope_mismatch')
 

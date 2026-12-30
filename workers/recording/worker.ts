@@ -1,14 +1,16 @@
 import {randomUUID} from 'node:crypto';
 import type {LookupAddress} from 'node:dns';
-import {lookup} from 'node:dns/promises';
 import {access,mkdir,readFile,rm} from 'node:fs/promises';
-import {isIP,type LookupFunction} from 'node:net';
+import {request as httpRequest} from 'node:http';
+import {request as httpsRequest} from 'node:https';
+import {isIP} from 'node:net';
 import {join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
 import {chromium,type Page} from '@playwright/test';
+import {pinnedEndpointLookup,resolveSafeEndpointAddresses} from '@flock/processing-protocol';
 import {WebSocket,type RawData} from 'ws';
-import {Segments,finalize,missingTail} from './media.js';
+import {Segments,finalize,missingTail,wrapRendererBundle} from './media.js';
 
 type Status={live:boolean;collect:boolean;ended_ms:number|null;stop_reason:string|null;remaining_ms:number};
 type Job=Status&{run:string;attempt:string;credential:string;capture:string;url:string;allowance:number;
@@ -41,87 +43,53 @@ function captureDirectory(base:string,captureId:string):string{
  return target;
 }
 
-function parseIpv4(ip:string):[number,number,number,number]|null{
- const parts=ip.split('.');
- if(parts.length!==4)return null;
- const out=parts.map(p=>(/^(?:0|[1-9]\d{0,2})$/.test(p)?Number(p):256));
- return out.every(n=>n<=255)?[out[0]!,out[1]!,out[2]!,out[3]!]:null;
-}
-
-function isBlockedIpv4([a,b,c]:[number,number,number,number],allowPrivate:boolean):boolean{
- if(a===0||(a===169&&b===254)||a>=224)return true;
- return !allowPrivate&&(a===10||a===127||(a===100&&b>=64&&b<=127)||(a===172&&b>=16&&b<=31)
-  ||(a===192&&b===168)||(a===192&&b===0&&(c===0||c===2))||(a===198&&(b===18||b===19))
-  ||(a===198&&b===51&&c===100)||(a===203&&b===0&&c===113));
-}
-
-function parseIpv6(ip:string):number[]|null{
- const halves=ip.split('%')[0]!.toLowerCase().split('::');
- if(halves.length>2)return null;
- const parseSide=(side:string):number[]|null=>{
-  if(!side)return [];
-  const tokens=side.split(':'),out:number[]=[];
-  for(let i=0;i<tokens.length;i++){
-   const t=tokens[i]!;
-   if(t.includes('.')){
-    const v4=i===tokens.length-1?parseIpv4(t):null;
-    if(!v4)return null;
-    out.push((v4[0]<<8)|v4[1],(v4[2]<<8)|v4[3]);
-   }else if(/^[0-9a-f]{1,4}$/.test(t))out.push(Number.parseInt(t,16));
-   else return null;
-  }
-  return out;
- };
- const left=parseSide(halves[0]!),right=halves.length===2?parseSide(halves[1]!):[];
- if(!left||!right)return null;
- const missing=8-left.length-right.length;
- return halves.length===1?(missing===0?left:null):missing>=1?[...left,...Array.from({length:missing},()=>0),...right]:null;
-}
-
-function embeddedIpv4(g:number[]):[number,number,number,number]|null{
- const pair=(hi:number,lo:number):[number,number,number,number]=>[hi>>8,hi&0xff,lo>>8,lo&0xff];
- const z01=g[0]===0&&g[1]===0,z25=g[2]===0&&g[3]===0&&g[4]===0&&g[5]===0;
- if(z01&&g[2]===0&&g[3]===0&&((g[4]===0&&g[5]===0xffff)||(g[4]===0xffff&&g[5]===0)))return pair(g[6]!,g[7]!);
- if((z01&&z25&&(g[6]!==0||g[7]!>1))||(g[0]===0x0064&&g[1]===0xff9b&&(z25||g[2]===1)))return pair(g[6]!,g[7]!);
- if(g[0]===0x2002)return pair(g[1]!,g[2]!);
- return g[0]===0x2001&&g[1]===0?pair(g[6]!^0xffff,g[7]!^0xffff):null;
-}
-
-function isBlockedGatewayIp(raw:string,allowPrivate:boolean):boolean{
- const ip=raw.trim().replace(/^\[|\]$/g,'');
- const v4=parseIpv4(ip);
- if(v4)return isBlockedIpv4(v4,allowPrivate);
- const g=parseIpv6(ip);
- if(!g||g.every(v=>v===0)||(g[0]!&0xffc0)===0xfe80||(g[0]!&0xffc0)===0xfec0||(g[0]!&0xff00)===0xff00)return true;
- if(g[0]===0xfd00&&g[1]===0x0ec2&&g[2]===0&&g[3]===0&&g[4]===0&&g[5]===0&&g[6]===0&&g[7]===0x0254)return true;
- const emb=embeddedIpv4(g);
- if(emb&&isBlockedIpv4(emb,allowPrivate))return true;
- return !allowPrivate&&(
-  (g.slice(0,7).every(v=>v===0)&&g[7]===1)||(g[0]!&0xfe00)===0xfc00
-  ||(g[0]===0x0100&&g[1]===0&&g[2]===0&&g[3]===0)||(g[0]===0x0064&&g[1]===0xff9b&&g[2]===1)
-  ||(g[0]===0x2001&&(g[1]===0||g[1]===0x0db8||(g[1]===2&&g[2]===0)||(g[1]!&0xfff0)===0x0010||(g[1]!&0xfff0)===0x0020))
- );
-}
-
 async function resolveSafeGatewayAddresses(url:URL):Promise<LookupAddress[]|undefined>{
- if(url.protocol!=='wss:')return undefined;
- const host=url.hostname.replace(/^\[|\]$/g,'').replace(/\.$/,'');
- const allowPrivate=process.env.FLOCK_RECORDING_ALLOW_PRIVATE==='1';
- const literalFamily=isIP(host);
- if(literalFamily){
-  if(isBlockedGatewayIp(host,allowPrivate))throw Error('recording_gateway');
-  return [{address:host,family:literalFamily}];
- }
- const resolved=await lookup(host,{all:true,verbatim:true});
- if(!resolved.length)throw Error('recording_gateway');
- for(const entry of resolved){
-  if(isBlockedGatewayIp(entry.address,allowPrivate))throw Error('recording_gateway');
- }
- return resolved;
+ if(url.protocol!=='wss:'&&url.protocol!=='https:')return undefined;
+ return resolveSafeEndpointAddresses(url,process.env.FLOCK_RECORDING_ALLOW_PRIVATE==='1','recording_gateway');
 }
 
 const validateControlUrl=(raw:string)=>validateUrl(raw,'https:','http:',['127.0.0.1','[::1]'],'Recording worker needs https or loopback control');
-const validateGatewayUrl=(raw:string)=>validateUrl(raw,'wss:','ws:',['127.0.0.1','localhost','[::1]'],'recording_gateway','/signal');
+const validateGatewayUrl=(raw:string)=>validateUrl(raw,'wss:','ws:',['127.0.0.1','[::1]'],'recording_gateway','/signal');
+const ALLOWED_RECORDER_METHODS=new Set(['snapshot','transport','connect','consume','resume','release','setPreferredLayers']);
+const MAX_CUSTOM_ASSET_BYTES=4*1024*1024;
+const MAX_CUSTOM_JOB_BYTES=16*1024*1024;
+
+function raceTimeout<T>(task:Promise<T>,ms:number,signal?:AbortSignal,reason='renderer_timeout'):Promise<T>{
+ if(signal?.aborted){void task.catch(()=>{});return Promise.reject(Error(reason));}
+ return new Promise<T>((resolve,reject)=>{
+  let settled=false;
+  const finish=(fn:()=>void)=>{if(!settled){settled=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);fn();}};
+  const onAbort=()=>finish(()=>reject(Error(reason)));
+  const timer=setTimeout(()=>finish(()=>reject(Error(reason))),ms);
+  timer.unref?.();
+  signal?.addEventListener('abort',onAbort,{once:true});
+  task.then(v=>finish(()=>resolve(v)),e=>finish(()=>reject(e)));
+ });
+}
+
+function fetchPinnedAsset(url:URL,method:string,addresses:readonly LookupAddress[],budget:{remaining:number}):Promise<{status:number;contentType:string;body:Buffer}>{
+ const host=url.hostname.replace(/^\[|\]$/g,'');
+ const opts={protocol:url.protocol,hostname:host,port:url.port||undefined,path:`${url.pathname}${url.search}`,
+  method,lookup:pinnedEndpointLookup(addresses),signal:AbortSignal.timeout(3500)};
+ return new Promise((resolve,reject)=>{
+  const onRes=(res:{statusCode?:number;headers:Record<string,string|string[]|undefined>;on:(e:string,cb:(arg?:unknown)=>void)=>void;destroy:()=>void})=>{
+   const status=res.statusCode??502;
+   if(status>=300&&status<400){res.destroy();reject(Error('renderer_redirect'));return;}
+   const chunks:Buffer[]=[];
+   let size=0;
+   res.on('data',(c:unknown)=>{
+    const buf=Buffer.isBuffer(c)?c:Buffer.from(String(c));
+    size+=buf.length;budget.remaining-=buf.length;
+    if(size>MAX_CUSTOM_ASSET_BYTES||budget.remaining<0){res.destroy();reject(Error('renderer_asset_too_large'));return;}
+    chunks.push(buf);
+   });
+   res.on('end',()=>{const ct=res.headers['content-type'];resolve({status,contentType:Array.isArray(ct)?ct[0]??'application/octet-stream':ct??'application/octet-stream',body:Buffer.concat(chunks)});});
+   res.on('error',()=>reject(Error('renderer_fetch_failed')));
+  };
+  const req=url.protocol==='https:'?httpsRequest({...opts,servername:isIP(host)===0?host:undefined},onRes):httpRequest(opts,onRes);
+  req.on('error',()=>reject(Error('renderer_fetch_failed')));req.end();
+ });
+}
 
 const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
 const recordingsRoot=resolve(process.env.FLOCK_RECORDINGS_DIR??join(data,'recordings'));
@@ -153,12 +121,9 @@ async function call<T>(action:string,payload:ControlPayload={}):Promise<T>{
 }
 
 function openGatewaySocket(url:URL,job:Job,addresses?:LookupAddress[]){
- const pinnedLookup:LookupFunction|undefined=addresses
-  ?(_host,options,cb)=>options.all?cb(null,addresses.map(a=>({address:a.address,family:a.family}))):cb(null,addresses[0]!.address,addresses[0]!.family)
-  :undefined;
  const ws=new WebSocket(url,{
   headers:{'X-Flock-Recorder-Run':job.run,'X-Flock-Recorder-Attempt':job.attempt,'X-Flock-Recorder-Credential':job.credential},
-  handshakeTimeout:2000,maxPayload:256*1024,lookup:pinnedLookup,
+  handshakeTimeout:2000,maxPayload:256*1024,lookup:addresses?pinnedEndpointLookup(addresses):undefined,
  });
  const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}>();
  let next=0;
@@ -192,7 +157,7 @@ function openGatewaySocket(url:URL,job:Job,addresses?:LookupAddress[]){
  })};
 }
 
-async function renderer(job:Job,segments:Segments){
+async function renderer(job:Job,segments:Segments,signal:AbortSignal){
  const gatewayUrl=validateGatewayUrl(job.url);
  const addresses=await resolveSafeGatewayAddresses(gatewayUrl);
  if(!browser.isConnected())browser=await chromium.launch(browserOptions);
@@ -210,37 +175,51 @@ async function renderer(job:Job,segments:Segments){
    }
   }
   if(custom!==undefined&&typeof custom!=='string')throw Error('renderer_origin');
+  const allowPrivateCustom=process.env.FLOCK_RECORDING_ALLOW_PRIVATE==='1';
   const url=new URL(custom??'http://127.0.0.1/flock-recorder');
-  if(url.username||url.password||!(url.protocol==='https:' || url.protocol==='http:'&&url.hostname==='127.0.0.1'))
+  if(url.username||url.password||!(url.protocol==='https:' || (url.protocol==='http:'&&url.hostname==='127.0.0.1'&&(!custom||allowPrivateCustom))))
    throw Error('renderer_origin');
+  const customAddresses=custom?(url.protocol==='https:'?await resolveSafeGatewayAddresses(url):[{address:'127.0.0.1',family:4}]):undefined;
+  const customBudget={remaining:MAX_CUSTOM_JOB_BYTES};
   await context.routeWebSocket(/.*/,ws=>{void ws.close();});
   await context.route('**/*',async route=>{
-   const next=new URL(route.request().url());
+   const next=new URL(route.request().url()),reqMethod=route.request().method().toUpperCase();
    if(!custom&&next.href===url.href)return route.fulfill({contentType:'text/html',body:html});
-   if(!custom||next.origin!==url.origin)return route.abort();
-   try{
-    const response=await route.fetch({maxRedirects:0});
-    if(response.status()>=300&&response.status()<400)return route.abort();
-    return route.fulfill({response});
-   }catch{
-    return route.abort();
-   }
+   if(!custom||!customAddresses||next.origin!==url.origin||(reqMethod!=='GET'&&reqMethod!=='HEAD'))return route.abort();
+   try{return route.fulfill(await fetchPinnedAsset(next,reqMethod,customAddresses,customBudget));}
+   catch{return route.abort();}
   });
   const page=await context.newPage();
   const main=(source:{page:Page;frame:Page['mainFrame'] extends ()=>infer F?F:never})=>{
-   if(source.page!==page||source.frame!==page.mainFrame()||new URL(page.url()).origin!==url.origin)
-    throw Error('renderer_origin');
+   if(source.page!==page||source.frame!==page.mainFrame()||new URL(page.url()).origin!==url.origin)throw Error('renderer_origin');
   };
-  await page.exposeBinding('recorderRequest',(source,method,data)=>{main(source);return connection.request(method,data);});
-  await page.exposeBinding('recorderSegment',(source,segment)=>{main(source);return segments.write(segment);});
   await page.goto(url.href,{timeout:3500,waitUntil:'load'});
   await Promise.race([linked,delay(3500).then(()=>{throw Error('recording_gateway_timeout');})]);
-  await page.addScriptTag({content:bundle});
-  await page.evaluate(()=>window.flockCapture.start());
+  const capToken=randomUUID(),reqBinding='__flockReq_'+randomUUID().replaceAll('-',''),segBinding='__flockSeg_'+randomUUID().replaceAll('-',''),captureKey='__flockCap_'+randomUUID().replaceAll('-','');
+  await page.exposeBinding(reqBinding,(source,token,method,data)=>{
+   main(source);
+   if(token!==capToken||typeof method!=='string'||!ALLOWED_RECORDER_METHODS.has(method))throw Error('renderer_origin');
+   if(data!==undefined&&(typeof data!=='object'||data===null||Array.isArray(data)||JSON.stringify(data).length>32_768))throw Error('renderer_origin');
+   return connection.request(method,data);
+  });
+  await page.exposeBinding(segBinding,(source,token,segment)=>{
+   main(source);
+   if(token!==capToken||typeof segment!=='string')throw Error('renderer_origin');
+   return segments.write(segment);
+  });
+  const wrappedBundle=wrapRendererBundle(bundle,capToken,reqBinding,segBinding,captureKey);
+  const callCapture=(op:'start'|'failure'|'stop',ms:number,reason:string)=>raceTimeout(page.evaluate(({key,op})=>{
+   const cap:unknown=Object.getOwnPropertyDescriptor(globalThis,key)?.value;
+   const fn:unknown=cap&&typeof cap==='object'?Object.getOwnPropertyDescriptor(cap,op)?.value:undefined;
+   if(typeof fn!=='function'){if(op==='start')throw Error('renderer_missing_capture');return op==='failure'?'renderer_disconnected':undefined;}
+   return fn.call(cap);
+  },{key:captureKey,op}),ms,signal,reason);
+  await raceTimeout(page.addScriptTag({content:wrappedBundle}),5000,signal,'renderer_load_timeout');
+  await callCapture('start',10_000,'renderer_start_timeout');
   return {
    failure:async()=>connection.ws.readyState!==WebSocket.OPEN?'recorder_disconnected':
-    page.evaluate(()=>window.flockCapture.failure()).catch(()=> 'renderer_disconnected'),
-   stop:()=>page.evaluate(()=>window.flockCapture.stop()),
+    callCapture('failure',3000,'renderer_hung').then(out=>typeof out==='string'?out:undefined).catch(()=>'renderer_disconnected'),
+   stop:async()=>{await callCapture('stop',10_000,'renderer_stop_timeout');},
    close:async()=>{connection.ws.terminate();await context.close();},
   };
  }catch(error){
@@ -347,7 +326,7 @@ async function work(job:Job){
   if(job.collect){
    capturing=true;
    try{
-    capture=await renderer(job,segments);
+    capture=await renderer(job,segments,abort.signal);
     const rendererReady=performance.now();
     const ready=await call<{began_ms?:number}>('ready',fence);
     if(ready.began_ms!==undefined)beganMs=Math.floor(ready.began_ms-(performance.now()-rendererReady));

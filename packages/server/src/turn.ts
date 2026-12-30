@@ -56,7 +56,10 @@ export function turnAuthority() {
     const nonce = randomBytes(16).toString("hex");
     const sent = bootMs();
     try {
-      const authToken = process.env.TURN_HEALTH_AUTH_TOKEN?.trim();
+      let authToken = process.env.TURN_HEALTH_AUTH_TOKEN?.trim();
+      if (!authToken && process.env.TURN_HEALTH_AUTH_TOKEN_FILE) {
+        authToken = (await readFile(process.env.TURN_HEALTH_AUTH_TOKEN_FILE, "utf8").catch(() => "")).trim();
+      }
       const headers = authToken ? { authorization: `Bearer ${authToken}` } : undefined;
       const response = await fetch(`${url}?nonce=${nonce}`, {
         headers,

@@ -342,7 +342,7 @@ export async function start(
   const isDirectLoopback=(address:string|undefined,headers:Record<string,string|string[]|undefined>)=>isLoopbackAddress(address)&&!hasProxyHeaders(headers);
   const clientIp=(req:{socket:{remoteAddress?:string};headers:Record<string,string|string[]|undefined>})=>{
     const remote=req.socket.remoteAddress??'';
-    if(isLoopbackAddress(remote)&&(process.env.FLOCK_TRUST_PROXY==='1'||hasProxyHeaders(req.headers))){
+    if(isLoopbackAddress(remote)&&process.env.FLOCK_TRUST_PROXY==='1'){
       const xff=req.headers['x-forwarded-for'];
       const raw=Array.isArray(xff)?xff.join(','):xff;
       const hops=raw?.split(',').map(part=>part.trim()).filter(Boolean);
@@ -1024,8 +1024,44 @@ export async function start(
   const SAFE_RECORDER_RUN = /^[a-f0-9]{32}$/;
   const SAFE_RECORDER_CRED = /^[a-f0-9]{64}$/;
   let preAuthInflight = 0;
+  const preAuthInflightByIp = new Map<string, number>();
   const maxPreAuthInflight = Math.min(32, Math.max(8, admissionConcurrency * 2));
+  const maxPreAuthInflightPerIp = Math.max(4, Math.floor(maxPreAuthInflight / 2));
+  const preAuthFailures = new Map<string, { at: number; count: number }>();
+  const lobbyByToken = new Map<string, WebSocket>();
   const resumeFailures = new Map<string, { at: number; count: number }>();
+  const bumpFailure = (map: Map<string, { at: number; count: number }>, ip: string) => {
+    if (!ip || isLoopbackAddress(ip)) return;
+    const now = performance.now(), cur = map.get(ip);
+    if (!cur || now - cur.at >= 60_000) {
+      map.delete(ip);
+      if (map.size >= 4096) { const oldest = map.keys().next().value; if (oldest !== undefined) map.delete(oldest); }
+      map.set(ip, { at: now, count: 1 });
+    } else cur.count++;
+  };
+  const acquirePreAuth = (ws: WebSocket) => {
+    const ip = socketIp.get(ws) ?? '', perIp = !isLoopbackAddress(ip);
+    const fail = perIp ? preAuthFailures.get(ip) : undefined;
+    if (fail && performance.now() - fail.at < 60_000 && fail.count >= 12) {
+      setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'rate_limited'); });
+      throw new AuthError('rate_limited', 'Too many failed admission attempts');
+    }
+    if (preAuthInflight >= maxPreAuthInflight || (perIp && (preAuthInflightByIp.get(ip) ?? 0) >= maxPreAuthInflightPerIp))
+      throw new AuthError('room_busy', 'Admission queue full; retry with jitter');
+    preAuthInflight++;
+    if (perIp) preAuthInflightByIp.set(ip, (preAuthInflightByIp.get(ip) ?? 0) + 1);
+    return () => {
+      preAuthInflight--;
+      if (!perIp) return;
+      const next = (preAuthInflightByIp.get(ip) ?? 1) - 1;
+      if (next > 0) preAuthInflightByIp.set(ip, next); else preAuthInflightByIp.delete(ip);
+    };
+  };
+  const CREDENTIAL_ERRORS = new Set(['invalid_grant', 'grant_expired', 'grant_replayed', 'scope_mismatch']);
+  const recordPreAuthFailure = (ws: WebSocket, error: unknown) => {
+    if (error instanceof AuthError && CREDENTIAL_ERRORS.has(error.code)) bumpFailure(preAuthFailures, socketIp.get(ws) ?? '');
+  };
+  const clearPreAuthFailure = (ws: WebSocket) => { const ip = socketIp.get(ws); if (ip) preAuthFailures.delete(ip); };
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
       socket.destroy();
@@ -1277,7 +1313,9 @@ export async function start(
       10000,
     );
     let lobbyGrant:LobbyGrant|undefined;
+    let lobbyWaiting=false;
     let lobbyTimer:ReturnType<typeof setTimeout>|undefined;
+    let lobbyAt=0,lobbyCalls=0;
     let queue = Promise.resolve();
     let queued=0;
     let readRoster:ReturnType<typeof rosterReader>|undefined;
@@ -1342,33 +1380,14 @@ export async function start(
               pool.assertAuthority();
               const ip = socketIp.get(ws) ?? '';
               const trackResumeIp = Boolean(ip) && !isLoopbackAddress(ip);
-              const now = performance.now();
-              const recordResumeFailure = () => {
-                if (!trackResumeIp) return;
-                const current = resumeFailures.get(ip);
-                if (!current || now - current.at >= 60_000) {
-                  resumeFailures.delete(ip);
-                  if (resumeFailures.size >= 4096) {
-                    const oldest = resumeFailures.keys().next().value;
-                    if (oldest !== undefined) resumeFailures.delete(oldest);
-                  }
-                  resumeFailures.set(ip, { at: now, count: 1 });
-                } else {
-                  current.count++;
-                }
-              };
               const previous = !peer && !lobbyGrant && typeof b.key === 'string' ? resumable.get(b.key) : undefined;
               const target = previous?.peer;
               const signaling = target?.signaling;
               if (!previous || !target || !signaling || bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed) {
-                if (trackResumeIp) {
-                  const failEntry = resumeFailures.get(ip);
-                  if (failEntry && now - failEntry.at < 60_000 && failEntry.count >= 5) {
-                    setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'resume_unavailable'); });
-                    throw new AuthError('resume_unavailable', 'Signaling cannot resume');
-                  }
-                }
-                recordResumeFailure();
+                const failEntry = trackResumeIp ? resumeFailures.get(ip) : undefined;
+                if (failEntry && performance.now() - failEntry.at < 60_000 && failEntry.count >= 5) {
+                  setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'resume_unavailable'); });
+                } else bumpFailure(resumeFailures, ip);
                 throw new AuthError('resume_unavailable', 'Signaling cannot resume');
               }
               if (signaling.rebinding) throw new AuthError('resume_pending', 'Signaling reattachment in progress');
@@ -1411,24 +1430,43 @@ export async function start(
             const result = await (async () => {
             if(m.method==='enterLobby'){
               if(peer)throw new AuthError('invalid_state','Already joined');
+              const now=performance.now();
+              if(now-lobbyAt>=10_000){lobbyAt=now;lobbyCalls=1;}
+              else if(++lobbyCalls>20)throw new AuthError('rate_limited','Too many lobby requests');
               const lobbyPayload=pickGrantRequest(b);
               if(lobbyGrant && lobbyGrant.token!==lobbyPayload.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
+              const lobbyToken=typeof lobbyPayload.token==='string'?lobbyPayload.token:undefined;
+              const existingLobbyWs=lobbyToken?lobbyByToken.get(lobbyToken):undefined;
+              if(existingLobbyWs && existingLobbyWs!==ws && existingLobbyWs.readyState===WebSocket.OPEN)throw new AuthError('invalid_state','Grant already waiting in lobby');
+              const reservedToken=lobbyToken&&existingLobbyWs!==ws?lobbyToken:undefined;
               const firstEntry=!lobbyGrant;
-              if(preAuthInflight>=maxPreAuthInflight)throw new AuthError('room_busy','Admission queue full; retry with jitter');
-              preAuthInflight++;
+              const releasePreAuth=acquirePreAuth(ws);
+              if(reservedToken)lobbyByToken.set(reservedToken,ws);
               let lobbyResult:LobbyEnterReply;
-              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);}finally{preAuthInflight--;}
-              if(ws.readyState!==WebSocket.OPEN){removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);return lobbyResult;}
+              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);clearPreAuthFailure(ws);}
+              catch(error){if(reservedToken&&lobbyByToken.get(reservedToken)===ws)lobbyByToken.delete(reservedToken);recordPreAuthFailure(ws,error);throw error;}
+              finally{releasePreAuth();}
+              if(ws.readyState!==WebSocket.OPEN){
+                const owned=Boolean(lobbyToken&&lobbyByToken.get(lobbyToken)===ws);
+                if(owned&&lobbyToken)lobbyByToken.delete(lobbyToken);
+                removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
+                if(lobbyResult.status==='waiting'&&owned)ownCleanup(store.call('lobby-leave',lobbyPayload).then(()=>notifyLobby(lobbyPayload.project,lobbyPayload.room)).catch(()=>{}));
+                return lobbyResult;
+              }
               releaseUnauth(ws);
               if(firstEntry && lobbyResult.status==='waiting')notifyLobby(lobbyPayload.project,lobbyPayload.room);
               if(lobbyResult.status==='waiting'){
+                lobbyWaiting=true;
                 addLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
                 lobbySessions.set(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)),{project:String(lobbyPayload.project),room:String(lobbyPayload.room),session:lobbyResult.session,seen:lobbySessions.get(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)))?.seen??new Set()});
+              } else {
+                lobbyWaiting=false;
+                removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
               }
-              else removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
               lobbyGrant={token:lobbyPayload.token,project:lobbyPayload.project,room:lobbyPayload.room,session:lobbyPayload.session,incarnation:lobbyPayload.incarnation};
               clearTimeout(authDeadline);clearTimeout(lobbyTimer);
-              lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number(lobbyResult.expires_at)*1000)-Date.now()));
+              const ttlMs=lobbyResult.status==='waiting'?Math.max(1,(Number(lobbyResult.expires_at)*1000)-Date.now()):15_000;
+              lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),ttlMs);
               return lobbyResult;
             } else if (m.method === "join") {
               pool.assertAuthority();
@@ -1449,19 +1487,20 @@ export async function start(
               if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
               const inspectPayload=pickGrantRequest(b);
               const admissionKey=roomKey(String(inspectPayload.project),String(inspectPayload.room));
-              if (preAuthInflight >= maxPreAuthInflight) throw new AuthError("room_busy", "Admission queue full; retry with jitter");
-              preAuthInflight++;
+              const releasePreAuth = acquirePreAuth(ws);
               let selected:{session:string;connection:string;subject:string};
               try {
                 selected = await store.call<{session:string;connection:string;subject:string}>('inspect-grant', inspectPayload);
+                clearPreAuthFailure(ws);
               } catch (error) {
+                recordPreAuthFailure(ws, error);
                 if (error instanceof AuthError && ['replacement_unavailable', 'fence_required'].includes(error.code)) {
                   clearTimeout(authDeadline);
                   ws.close(4003, 'replacement_unavailable');
                 }
                 throw error;
               } finally {
-                preAuthInflight--;
+                releasePreAuth();
               }
               if (ws.readyState !== WebSocket.OPEN) throw new AuthError("room_busy", "Queued admission expired; retry with jitter");
               const reserved=reservations.get(admissionKey)??0;
@@ -1492,7 +1531,8 @@ export async function start(
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID(), turn_requested: turn.health().status === "ready" }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
                 if (lobbyGrant) removeLobbyWaiter(lobbyGrant.project, lobbyGrant.room, ws);
-                clearTimeout(lobbyTimer);lobbyGrant=undefined;
+                if(lobbyGrant && typeof lobbyGrant.token==='string' && lobbyByToken.get(lobbyGrant.token)===ws)lobbyByToken.delete(lobbyGrant.token);
+                clearTimeout(lobbyTimer);lobbyGrant=undefined;lobbyWaiting=false;
                 pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
@@ -1500,6 +1540,10 @@ export async function start(
                 room=rooms.get(key);
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
                 if(!room){room=createRoom(g,home.shard.router.rtpCapabilities);rooms.set(key,room);}
+                if(b.initialReceiverDemand!==undefined&&room.peers.size>=sharedStageThreshold){
+                  const activeRoom=room;
+                  admissionDemand.trimCameras(maxVisibleCameras,id=>Boolean(activeRoom.videos.get(id)&&isScreenVideo(activeRoom,id)));
+                }
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;const shardId=home.shard.id;
@@ -1723,6 +1767,7 @@ export async function start(
                   },outputs);
                 }
                 case 'toggleCaptions': {
+                  checkRpcRate(peer, 'toggleCaptions', 20);
                   if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
                   return room.captions.toggle(peer.grant.connection,b.enabled);
                 }
@@ -1773,19 +1818,28 @@ export async function start(
                   return dataResult;
                 }
                 case 'moderateParticipant': {
+                  if(!['host','cohost'].includes(peer.grant.role??''))throw new AuthError('action_denied','Host or cohost required');
+                  checkRpcRate(peer,'lobbyModerate',20);
                   const moderated=await store.call('lobby-moderate',{connection:peer.grant.connection,subject:b.subject,kind:b.kind,operation_id:b.operation_id});
                   for(const target of room.peers)if(target.grant.subject===b.subject){target.captionRevoked=true;room.captions.remove(target.grant.connection);}
                   room.captions.reconcile();
                   pollAuthority();
                   return moderated;
                 }
-                case 'lobbySnapshot': return await store.call('lobby-snapshot',{connection:peer.grant.connection});
+                case 'lobbySnapshot':
+                  if(!['host','cohost'].includes(peer.grant.role??''))throw new AuthError('action_denied','Host or cohost required');
+                  checkRpcRate(peer,'lobbySnapshot',20);
+                  return await store.call('lobby-snapshot',{connection:peer.grant.connection});
                 case 'decideLobby': {
+                  if(!['host','cohost'].includes(peer.grant.role??''))throw new AuthError('action_denied','Host or cohost required');
+                  checkRpcRate(peer,'lobbyDecide',20);
                   const decided=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});
                   pollAuthority();
                   return decided;
                 }
                 case 'setRole': {
+                  if(peer.grant.role!=='host')throw new AuthError('action_denied','Host required');
+                  checkRpcRate(peer,'setRole',20);
                   const currentRoom=room,connection=peer.grant.connection;
                   return await serializeAuthority(async()=>{
                     const roleResult=await store.call<{current:NonNullable<Grant['role']>}>('lobby-role',{connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
@@ -1870,6 +1924,7 @@ export async function start(
                   return renewResult;
                 }
                 case "createTransport": {
+                  checkRpcRate(peer, "createTransport", 10);
                   if (b.direction === "recv") requireAction("subscribe");
                   if (b.direction === "send" && !peer.grant.actions.some(a=>a.startsWith("publish_"))) throw new AuthError("action_denied","publish");
                   const receiveKind = b.receiveKind;
@@ -1888,6 +1943,7 @@ export async function start(
                   return await allocateTransport(peer, b.direction, receiveKind);
                 }
                 case "closeTransport": {
+                  checkRpcRate(peer, "closeTransport", 10);
                   const owned = peer.transports.get(b.transportId);
                   if (!owned) {
                     for (const p of room.peers) if (p !== peer && p.transports.has(b.transportId))
@@ -1897,7 +1953,7 @@ export async function start(
                   const closing = owned.direction === "send" ? [...peer.producers].flatMap(([id,p])=>p.closed?[]:[id]) : [];
                   for(const id of closing) broadcastProducerClosed(room, id, peer);
                   owned.transport.close();
-                  await pool.barrier();
+                  if (!peer.shard.worker.closed) await pool.dumpOrEvict(peer.shard);
                   peer.transports.delete(b.transportId);
                   for (const [id,p] of peer.producers) if(p.closed) {
                     peer.signaling?.invalidateResultId("produce", id);
@@ -1917,6 +1973,7 @@ export async function start(
                   });
                   return {};
                 case "produce": {
+                  checkRpcRate(peer, "produce", 240);
                   requireAction(b.kind === "audio" ? "publish_audio" : b.source === "screen" ? "publish_screen" : "publish_video");
                   if (b.kind === "video" && b.source !== "screen") requireAction("publish_screen");
                   if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
@@ -2034,6 +2091,7 @@ export async function start(
                   return {revision:peer.demand.revision};
                 }
                 case "consume": {
+                  checkRpcRate(peer, "consume", 120);
                   requireAction("subscribe");
                   const rtpCapabilities = b.rtpCapabilities ?? peer.receiveCapabilities;
                   if (!rtpCapabilities) throw new AuthError('capabilities_required', 'Send receive capabilities first');
@@ -2181,6 +2239,7 @@ export async function start(
                     consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused,closed:c.closed,preferredLayers:c.preferredLayers,currentLayers:c.currentLayers})),
                   };
                 case "closeConsumer": {
+                  checkRpcRate(peer, "closeConsumer", 120);
                   const targets = b.consumerId ? [peer.consumers.get(b.consumerId)].filter(Boolean) :
                     [...peer.consumers.values()].filter(c=>c.producerId === b.producerId);
                   if (b.consumerId && !targets.length) {
@@ -2226,7 +2285,7 @@ export async function start(
                 }
                 case "pauseProducer":
                 case "resumeProducer": {
-                  checkRpcRate(peer, "toggleProducer", 30);
+                  checkRpcRate(peer, "toggleProducer", 120);
                   if (typeof b.producerId !== "string" || !b.producerId.length) throw new AuthError("invalid_request", "Missing producerId");
                   const p = peer.producers.get(b.producerId);
                   if (!p || p.closed) throw new AuthError("scope_mismatch", "Unknown producer");
@@ -2239,6 +2298,7 @@ export async function start(
                   return { id: p.id, paused };
                 }
                 case "closeProducer": {
+                  checkRpcRate(peer, "closeProducer", 240);
                   const p = peer.producers.get(b.producerId);
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
@@ -2288,9 +2348,12 @@ export async function start(
       clearTimeout(authDeadline);clearTimeout(lobbyTimer);
       ownCleanup(queue.finally(() => {
         if (lobbyGrant) {
-          const grant = lobbyGrant;
+          const grant = lobbyGrant, wasWaiting = lobbyWaiting, token = grant.token;
+          lobbyGrant = undefined; lobbyWaiting = false;
+          const owned = typeof token === 'string' && lobbyByToken.get(token) === ws;
+          if (owned) lobbyByToken.delete(token);
           removeLobbyWaiter(grant.project, grant.room, ws);
-          ownCleanup(store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{}));
+          if (wasWaiting && owned) ownCleanup(store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{}));
         }
         const current = peer, currentRoom = room;
         if (!current || !currentRoom || current.ws !== ws || !currentRoom.peers.has(current)) return;

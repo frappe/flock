@@ -1,5 +1,5 @@
 import {WebSocket,type RawData} from 'ws';
-import {decodeRawData, type CaptionText, type CaptionStatus, type SpeechHints} from '@flock/processing-protocol';
+import {decodeRawData, sanitizeSpeechHints, type CaptionText, type CaptionStatus, type SpeechHints} from '@flock/processing-protocol';
 import type {CaptionServer} from './config.js';
 type RealtimeEvent={
  type?:unknown;
@@ -81,9 +81,14 @@ export class CaptionProcessor {
   if(!this.closed&&!this.commits.length&&!this.bytes)this.options.onSettled?.();
  }
  private updateHints(){
-  const hints=this.options.hints(),key=JSON.stringify(hints);
+  const raw=this.options.hints();
+  const hints=raw?sanitizeSpeechHints(raw):undefined;
+  const key=hints?JSON.stringify(hints):'';
   if(key===this.hintKey)return true;
-  if(!this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{language:this.options.server.language,...hints},turn_detection:null}}}}))return false;
+  const transcription=hints
+   ?{names:hints.names,title:hints.title,vocabulary_version:hints.vocabulary_version,language:this.options.server.language}
+   :{language:this.options.server.language};
+  if(!this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription,turn_detection:null}}}}))return false;
   this.hintKey=key;
   return true;
  }

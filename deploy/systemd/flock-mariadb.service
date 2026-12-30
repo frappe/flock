@@ -19,8 +19,9 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
+ProtectProc=invisible
 ReadWritePaths=@STATE@/mariadb @STATE@/mariadb-binlog @STATE@/run
-InaccessiblePaths=-@STATE@/data -@STATE@/credentials -@STATE@/turn -@ETC@/tls
+InaccessiblePaths=-@STATE@/data -@STATE@/credentials -@STATE@/control -@STATE@/turn -@ETC@/tls -@ETC@/central-token
 ExecStartPre=/usr/bin/install -m 600 @ETC@/mariadb.cnf @STATE@/run/mariadb.cnf
 ExecStart=@PREFIX@/vendor/mariadb/bin/mariadbd --defaults-file=@ETC@/mariadb.cnf
 Restart=on-failure

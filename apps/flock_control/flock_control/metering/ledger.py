@@ -158,8 +158,11 @@ def _accept(b, values, cache, write):
     period=end.strftime('%Y-%m')
     duration=b['leg_type']=='duration'
     if duration: _duration_observations(b,start,end)
-    connection=cached(('connection',b['connection']),lambda:frappe.get_doc('Connection Intent',b['connection']))
-    session=cached(('session',connection.session),lambda:frappe.get_doc('Session',connection.session))
+    try:
+        connection=cached(('connection',b['connection']),lambda:frappe.get_doc('Connection Intent',b['connection']))
+        session=cached(('session',connection.session),lambda:frappe.get_doc('Session',connection.session))
+    except frappe.DoesNotExistError as exc:
+        raise ControlError('scope_mismatch') from exc
     assignment=cached(('assignment',connection.session,b['execution_generation']),lambda:frappe.db.exists('Execution Assignment',digest([project,connection.session,b['execution_generation']])))
     if connection.project!=project or connection.generation!=b['execution_generation'] or not assignment or session.project!=project:
         raise ControlError('scope_mismatch')

@@ -4,7 +4,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import stat
 from contextlib import suppress
 from pathlib import Path
@@ -123,31 +122,12 @@ def admit(row, source, body, now):
         port = url.port
         valid_port = port is None or port > 0
         valid_scheme = (url.scheme == 'wss' or
-                        (url.scheme == 'ws' and url.hostname in ('127.0.0.1', 'localhost', '::1') and bool(port)))
+                        (url.scheme == 'ws' and url.hostname in ('127.0.0.1', '::1') and bool(port)))
         if (not valid_scheme or not valid_port or not url.hostname or url.path != '/signal'
                 or '@' in url.netloc or url.username or url.password or url.query or url.fragment):
             raise ValueError()
-        if url.scheme == 'wss':
-            host = url.hostname.rstrip('.').lower()
-            allow_private = (
-                os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
-                or (frappe.conf.get('flock') or {}).get('FLOCK_RECORDING_ALLOW_PRIVATE') in (1, '1', True)
-            )
-            ip = webhooks._parse_ip_literal(host)
-            if ip is not None:
-                if webhooks._is_always_blocked(ip) or (not allow_private and not ip.is_global):
-                    raise ValueError()
-            else:
-                try:
-                    resolved = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
-                except OSError:
-                    if os.environ.get('FLOCK_RECORDING_BLOCK_PRIVATE') == '1':
-                        raise ValueError() from None
-                    resolved = []
-                for entry in resolved:
-                    addr = webhooks._parse_ip_literal(entry[4][0])
-                    if addr is not None and (webhooks._is_always_blocked(addr) or (not allow_private and not addr.is_global)):
-                        raise ValueError()
+        if url.scheme == 'wss' and not webhooks._check_tls_host(url.hostname, port):
+            raise ValueError()
     except (TypeError, ValueError, AttributeError) as exc:
         raise ControlError('invalid_recording_gateway') from exc
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]
