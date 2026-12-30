@@ -135,12 +135,10 @@ sock = f'unix://{bench}/redis.sock'
 path = bench / 'sites' / 'common_site_config.json'
 cfg = {}
 if path.exists():
-    try:
-        loaded = json.loads(path.read_text(encoding='utf8'))
-        if isinstance(loaded, dict):
-            cfg = loaded
-    except Exception:
-        pass
+    loaded = json.loads(path.read_text(encoding='utf8'))
+    if not isinstance(loaded, dict):
+        sys.exit(f'{path}: expected JSON object')
+    cfg = loaded
 cfg.update(redis_cache=sock, redis_queue=sock, developer_mode=1)
 if sys.argv[2] == '1':
     cfg['root_password'] = (bench / 'root-password').read_text(encoding='utf8').strip()

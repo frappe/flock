@@ -54,7 +54,7 @@ def _signaling_url(value):
     if (not host or parsed.username or parsed.password or parsed.query or parsed.fragment
             or not (parsed.scheme == 'wss' or (not block and parsed.scheme == 'ws' and host in ('127.0.0.1', '::1', 'localhost')))):
         raise ControlError('invalid_request')
-    ip = webhooks._parse_ip_literal(host)
+    ip = webhooks._parse_ip_literal(host.rstrip('.'))
     if ip is not None and (webhooks._is_always_blocked(ip) or (block and not ip.is_global)):
         raise ControlError('invalid_request')
     return value

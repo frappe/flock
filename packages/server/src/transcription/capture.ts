@@ -285,7 +285,7 @@ export class TranscriptionCapture {
   if(run.capGapStart===undefined)return;
   const start=run.capGapStart,end=Math.min(CAP_MS,Math.max(start+100,this.offset(run)));
   run.capGapStart=undefined;
-  const task=this.gap(run,start,end).then(()=>{},()=>{});
+  const task=this.gap(run,start,end).catch(()=>this.gap(run,start,end)).then(()=>{},()=>{});
   run.flushes.add(task);
   void task.then(()=>run.flushes.delete(task));
  }

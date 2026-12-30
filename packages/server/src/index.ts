@@ -1450,7 +1450,7 @@ export async function start(
                 const owned=Boolean(lobbyToken&&lobbyByToken.get(lobbyToken)===ws);
                 if(owned&&lobbyToken)lobbyByToken.delete(lobbyToken);
                 removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
-                if(lobbyResult.status==='waiting'&&(owned||lobbyWaiting))ownCleanup(store.call('lobby-leave',lobbyPayload).then(()=>notifyLobby(lobbyPayload.project,lobbyPayload.room)).catch(()=>{}));
+                if(lobbyResult.status==='waiting'&&owned)ownCleanup(store.call('lobby-leave',lobbyPayload).then(()=>notifyLobby(lobbyPayload.project,lobbyPayload.room)).catch(()=>{}));
                 return lobbyResult;
               }
               releaseUnauth(ws);
