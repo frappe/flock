@@ -89,6 +89,7 @@ One JSON line per event, keyed by `connection`. `transport` is `send`, `recv`, `
 | `connection_leave`, `signaling_recovery_start` | When a socket closed, `code`, `closed_by` (`client`, `gateway`, or `lost` for a drop without a close message) and `cause` say why. Gateway causes: `slow_consumer_buffer`, `slow_consumer_queue`, `ping_timeout`, `internal_error`. |
 | `media_gap_start`, `media_gap_end` | An unmuted microphone or camera sent nothing for 1.5 s or more. `gap_ms` is the full gap. Everyone receiving this participant is affected. |
 | `media_loss` | A published stream is losing packets on its way to the gateway: `source`, `loss_percent`, `score` (10 is best). |
+| `screen_view_end` | A viewer stopped receiving a screen share. `picture_requests` counts how often they asked for a full picture, and `stuck_ms` how long they kept asking without a 2 s break. A healthy view has a few requests and `stuck_ms` near 0. A stuck viewer asks several times a second. The SDK subscribes again when a share stalls, so one viewer can log several views: add them up by `connection`. |
 | `media_disconnected`, `media_reconnected` | ICE lost the transport, then recovered after `down_ms`. |
 | `media_path_changed` | The client moved to another address or protocol, for example from Wi-Fi to mobile data. |
 | `media_transport_replaced` | The client rebuilt this transport. |

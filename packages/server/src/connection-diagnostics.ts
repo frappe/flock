@@ -21,7 +21,15 @@ type ObservedTransport = {
   on(event: 'iceselectedtuplechange', listener: (tuple: SelectedTuple) => void): unknown;
 };
 
+type ObservedView = {
+  rtpParameters: {codecs: {mimeType: string}[]};
+  observer: {once(event: 'close', listener: () => void): unknown};
+  on(event: 'trace', listener: (trace: types.ConsumerTraceEventData) => void): unknown;
+  enableTraceEvent(types: ['pli', 'fir']): Promise<void>;
+};
+
 const mediaGapMs = 1500;
+const stuckGapMs = 2000;
 const poorScore = 7;
 const lossLogIntervalMs = 30_000;
 const clientCloseReasons = new Set(['leave', 'rebuild', 'authority_closed']);
@@ -131,4 +139,23 @@ export function watchLoss(producer: ObservedProducer, source: string, log: Log, 
       });
     }).catch(() => {});
   });
+}
+
+export function watchScreenView(view: ObservedView, log: Log, now = () => performance.now()) {
+  const startedAt = now();
+  let requests = 0, stuckMs = 0, askedAt = -Infinity;
+  let previous: types.ConsumerTraceEventData | undefined;
+  view.on('trace', trace => {
+    if (trace === previous) return;
+    previous = trace;
+    const at = now();
+    if (at - askedAt <= stuckGapMs) stuckMs += at - askedAt;
+    askedAt = at;
+    requests++;
+  });
+  view.observer.once('close', () => log('screen_view_end', {
+    codec: view.rtpParameters.codecs[0]?.mimeType, view_ms: Math.round(now() - startedAt),
+    picture_requests: requests, stuck_ms: Math.round(stuckMs),
+  }));
+  view.enableTraceEvent(['pli', 'fir']).catch(() => {});
 }

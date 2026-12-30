@@ -26,7 +26,7 @@ import { existsSync } from "node:fs";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
-import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
+import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchScreenView, watchTransport, type DiagnosticFields} from "./connection-diagnostics.js";
 import {tagJournalPriorities, writesToJournal} from "./journal.js";
 import {JoinCounter} from "./joins.js";
 import {IDEMPOTENT_METHODS, SignalingContinuity, opFingerprint, prepareBroadcast, type ContinuityMessage, type PreEncodedBroadcast} from "./signaling-continuity.js";
@@ -2110,6 +2110,8 @@ export async function start(
                   c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
                   const receiverRoom = room;
                   t.startFloor?.watch(c);
+                  if (c.kind === 'video' && origin.appData.source === 'screen' && !stallTrace)
+                    watchScreenView(c, (event, fields) => connectionLog(event, receiver, undefined, fields));
                   t.allocation?.register(c, () =>
                     receiver.consumers.get(c.id) === c && receiver.transports.get(t.transport.id) === t &&
                     c.appData.ready === true && !c.appData.testPaused &&
