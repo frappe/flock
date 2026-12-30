@@ -1,12 +1,12 @@
-# Offer captions by the phrase, through the batch API
+# Caption by the phrase, through the batch API
 
-A realtime session is billed for every second it is open, at about four times the price of the same audio sent to a batch endpoint (OpenAI lists $0.017 against $0.0045 a minute; Pathway's own prices are not published). `FLOCK_CAPTION_MODE=phrases` sends each phrase to `/audio/transcriptions` when it ends and uses `STT_BATCH_MODEL`. The default stays `live`.
+A realtime session is billed for every second it is open, at about four times the price of the same audio sent to a batch endpoint (OpenAI lists $0.017 against $0.0045 a minute; Pathway's own prices are not published). `FLOCK_CAPTION_MODE=phrases` sends each phrase to `/audio/transcriptions` when it ends and uses `STT_BATCH_MODEL`. It is the default; `FLOCK_CAPTION_MODE=live` goes back to realtime sessions. On Pathway, `phrases` made fewer word errors than `live` in the test below, but with drafts it sends almost three times the audio, so it only costs less where the batch model is much cheaper per minute.
 
 The real speech gate over the four headsets of one recorded meeting, ES2004a, 17 minutes long:
 
 | Mode | Billed seconds | Cost at OpenAI's list prices |
 |---|---|---|
-| `live`, with [ADR 0073](0073-close-idle-caption-sessions-sooner.md) | 1,428 | $0.40 |
+| `live`, with [ADR 0078](0078-close-idle-caption-sessions-sooner.md) | 1,428 | $0.40 |
 | `phrases` | 932 | $0.07 |
 
 - **What a viewer sees without drafts**: a phrase appears complete, about 0.6 s plus the request after the speaker pauses, instead of growing word by word. Half the phrases were under two seconds. Someone who does not pause is cut every twelve seconds, at the quietest moment of the last four.
@@ -30,14 +30,14 @@ Pathway's batch model gives different answers to the same audio, and sometimes t
 | | English | Hindi | Hinglish, airline | Hinglish, bank | Audio sent, with drafts |
 |---|---|---|---|---|---|
 | `phrases` before, 6 s and no prompt | 6.3% | 30.8% | 20.2% | 26.8% | 1,197 s |
-| `phrases` now, 12 s and the prompt in `flock.env.example` | 5.4% | 6.0% | 12.2% | 12.3% | 1,437 s |
+| `phrases` now, 12 s and the default prompt | 5.4% | 6.0% | 12.2% | 12.3% | 1,437 s |
 | `live` | 9.2% | 7.5% | 13.4% | 19.1% | 509 s |
 
-English and Hindi are sentences read aloud from FLEURS. The Hinglish clips are many people speaking the same two scripts, so they say little about vocabulary. Answers vary between runs: Hindi before the change ranged from 11% to 31%.
+English and Hindi are sentences read aloud from FLEURS. The Hinglish clips are many people speaking the same two scripts, so they say little about vocabulary. Answers vary between runs: Hindi before the change ranged from 11% to 31%. A second run of `phrases` now, with nothing set but the gateway, gave 5.4%, 9.6%, 8.6% and 10.8%, and sent 1,395 s.
 
 - **The sentence matters**: one short sentence mixing both languages worked, with two different sentences. A longer one that began in English was copied into captions in 10 of 110 clip runs.
 - **Repeated sentences**: the model can still return the example instead of what was said, which happened once in about 500 clip runs. An answer with four words in a row from the example is dropped if it is a draft, and otherwise asked for again without the prompt.
-- **Off unless set**: the right example depends on who is speaking, so there is no default.
+- **Default**: the sentence tested here is sent to `morph/transcribe` when `STT_LANGUAGE` is not set. Another model or a set language gets no example unless `FLOCK_CAPTION_PROMPT` has one, and `none` turns it off. Meetings in languages other than Hindi and English were not tested with it.
 - **Waiting for a pause after six seconds**, up to ten, was no better than cutting at six.
 
 `phrases` also works with a speech server that has no realtime endpoint, such as a self-hosted model.

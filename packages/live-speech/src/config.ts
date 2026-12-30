@@ -1,5 +1,7 @@
 import {readFileSync} from 'node:fs';
 export type CaptionServer={url:string;model:string;language?:string;prompt?:string;phrases?:boolean;key:()=>string};
+const BATCH_MODEL='morph/transcribe';
+const MIXED_PROMPT='कल की meeting में हमने budget discuss किया। अब आप अपना update share कर दीजिए, ठीक है?';
 export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|undefined{
  const {STT_URL:address,STT_API_KEY_FILE:keyFile}=env;
  if(!address&&!keyFile)return undefined;
@@ -12,16 +14,18 @@ export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|u
   return value;
  };
  key();
- const mode=env.FLOCK_CAPTION_MODE?.trim()||'live';
+ const mode=env.FLOCK_CAPTION_MODE?.trim()||'phrases';
  if(mode!=='live'&&mode!=='phrases')throw Error('FLOCK_CAPTION_MODE must be live or phrases');
  const phrases=mode==='phrases';
  const language=env.STT_LANGUAGE?.trim()||undefined;
+ const batch=env.STT_BATCH_MODEL?.trim()||BATCH_MODEL;
+ const prompt=env.FLOCK_CAPTION_PROMPT?.trim()||(batch===BATCH_MODEL&&!language?MIXED_PROMPT:'none');
  const path=url.pathname.replace(/\/+$/,'');
  return {
   url:url.origin+(path||'/v1'),key,phrases,
-  model:phrases?env.STT_BATCH_MODEL?.trim()||'morph/transcribe':env.STT_MODEL?.trim()||'morph/transcribe-live',
+  model:phrases?batch:env.STT_MODEL?.trim()||'morph/transcribe-live',
   language:phrases?language?.split('-')[0].toLowerCase():language,
-  prompt:phrases?env.FLOCK_CAPTION_PROMPT?.trim()||undefined:undefined,
+  prompt:phrases&&prompt!=='none'?prompt:undefined,
  };
 }
 export function draftInterval(env:NodeJS.ProcessEnv=process.env):number{
