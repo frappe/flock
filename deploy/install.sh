@@ -264,6 +264,7 @@ share_secret() {
 }
 prepare_speech() {
   [[ -n "${STT_URL:-}" ]] || return 0
+  has control || return 0
   python3 "$release/scripts/install-caption-decoder.py" || { sleep 5; python3 "$release/scripts/install-caption-decoder.py"; }
   runuser -u flock-speech -- "$release/.dev/captions/bin/ffmpeg" -version >/dev/null || die 'the flock-speech user cannot run ffmpeg'
 }

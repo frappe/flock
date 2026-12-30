@@ -201,7 +201,7 @@ test('killing the live speech process mid-utterance preserves the media path and
  function worker(){
   child=spawn(process.execPath,['packages/live-speech/dist/index.js'],{stdio:'ignore',env:{
    ...process.env,FLOCK_PROCESSING_POOL:pool,FLOCK_PROCESSING_KEY_FILE:keyPath,
-   STT_URL:standIn.url,STT_API_KEY_FILE:captionKey,FFMPEG_PATH:ffmpeg,
+   STT_URL:standIn.url,STT_API_KEY_FILE:captionKey,
   }});
  }
  try{

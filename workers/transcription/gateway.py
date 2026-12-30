@@ -23,12 +23,13 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Gateway:
-    def __init__(self, url, key_file, model='morph/transcribe', *, waits=(10, 60), timeout=30):
+    def __init__(self, url, key_file, model='morph/transcribe', *, language='', waits=(10, 60), timeout=30):
         parsed = urlsplit(url)
         if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError('Invalid STT_URL')
         self.url = f'{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip("/") or "/v1"}/audio/transcriptions'
         self.key_file, self.model, self.waits, self.timeout = Path(key_file), model, waits, timeout
+        self.language = language.strip().split('-')[0].lower()
         self.opener = build_opener(NoRedirect())
         self.key()
 
@@ -49,7 +50,9 @@ class Gateway:
             out.setframerate(sample_rate)
             out.writeframes(pcm)
         boundary = uuid4().hex
-        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{self.model}\r\n'
+        fields = {'model': self.model, **({'language': self.language} if self.language else {})}
+        body = (''.join(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+                        for name, value in fields.items()) +
                 f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
                 'Content-Type: audio/wav\r\n\r\n').encode() + audio.getvalue() + f'\r\n--{boundary}--\r\n'.encode()
         length = f'{len(pcm) / 2 / sample_rate:.0f} s of audio'

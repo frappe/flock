@@ -8,5 +8,9 @@ independent MIT license and pinned source manifest in
 The decoder installer downloads imageio-ffmpeg 0.6.0's Linux x64 wheel, verifies
 its SHA-256 and extracts FFmpeg 7.0.2 into ignored local development state. It
 executes no Python package code. The wheel and binary hashes are pinned in the
-installer. No decoder binary is distributed in this repository. Deployments
-must supply and qualify their own `FFMPEG_PATH`.
+installer. No decoder binary is distributed in this repository. Control
+and the recorder use it; caption workers do not. Deployments must supply and
+qualify their own `FFMPEG_PATH`.
+
+Caption workers decode Opus with `opus-decoder` (MIT), which contains libopus
+(BSD 3-Clause) compiled to WebAssembly.

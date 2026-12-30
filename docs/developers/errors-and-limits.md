@@ -153,7 +153,7 @@ A full 1,000-person room needs at least five Workers at the default per-Worker l
 
 A recording that reaches its size limit stops and is delivered as partial. With more recordings at once, raise the storage limit to match.
 
-Transcription audio is held per unmuted participant, speaking or not; muted participants add nothing. The gateway sends it as Opus, about 4 kB/s each, when control has ffmpeg (`FFMPEG_PATH`), and as raw 24 kHz audio, 48 kB/s, otherwise. When a Capture reaches its limit, a transcript-only Capture stops; with video, recording continues and the transcript marks the rest as missing.
+Transcription audio is held while a participant is heard; silent and muted participants add nothing where the browser stops sending during silence, as Chrome does. The gateway stores the Opus the browser sent, normally about 4 kB/s, when control has ffmpeg (`FFMPEG_PATH`), and as raw 24 kHz audio, 48 kB/s, otherwise. When a Capture reaches its limit, a transcript-only Capture stops; with video, recording continues and the transcript marks the rest as missing.
 
 ### Rate limits
 

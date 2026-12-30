@@ -39,6 +39,7 @@ exec tsx --test --test-reporter=tap \
   tests/metering-retirement.test.ts \
   tests/metering-spool.test.ts \
   tests/pilot-usage-readback.test.ts \
+  tests/opus.test.ts \
   tests/playback.test.ts \
   tests/port-plan.test.ts \
   tests/problem-report.test.ts \

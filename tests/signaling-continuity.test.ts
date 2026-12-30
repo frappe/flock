@@ -46,12 +46,12 @@ test('TranscriptionCapture recovers a backpressure-paused track once pending flu
   const calls: string[] = [];
   let releaseFirst!: () => void;
   const firstBlocked = new Promise<void>(r => { releaseFirst = r; });
-  let pushFrame!: (pcm: Buffer) => void;
+  let pushPacket!: (opus: Buffer, at: number) => void;
   const capture = new TranscriptionCapture({
     call: async action => {
       calls.push(action);
       if (action === 'append' && calls.filter(c => c === 'append').length === 1) await firstBlocked;
-      return {capture: 'cap-1', state: 'capturing', started_ms: Date.now(), max_ms: 60000};
+      return {capture: 'cap-1', state: 'capturing', started_ms: Date.now(), max_ms: 60000, audio: 'opus'};
     },
     changed: () => {},
     names: () => ['Alice'],
@@ -59,23 +59,25 @@ test('TranscriptionCapture recovers a backpressure-paused track once pending flu
       id: 'mic-1',
       speaker: () => ({subject: 'alice', displayName: 'Alice'}),
       tap: async frame => {
-        pushFrame = frame;
+        pushPacket = frame;
         return () => {};
       },
     }],
   });
   await capture.toggle(true, {role: 'host', title: 'Test'}, {video: false, transcription: true});
-  const chunk = Buffer.alloc(10 * 48_000);
-  pushFrame(chunk);
-  pushFrame(chunk);
-  pushFrame(chunk);
+  const opus = Buffer.concat([Buffer.from([0x78]), Buffer.alloc(60, 1)]);
+  let at = performance.now();
+  const speak = () => { for (let i = 0; i < 500; i++, at += 20) pushPacket(opus, at); };
+  speak();
+  speak();
+  speak();
   assert.ok(capture.pendingFlushes >= 2);
   releaseFirst();
   await new Promise(r => setTimeout(r, 50));
   assert.equal(capture.pendingFlushes, 0);
   capture.reconcile();
   const appendsBefore = calls.filter(c => c === 'append').length;
-  pushFrame(chunk);
+  speak();
   await new Promise(r => setTimeout(r, 50));
   assert.equal(calls.filter(c => c === 'append').length, appendsBefore + 1);
   await capture.stop('host_stop');

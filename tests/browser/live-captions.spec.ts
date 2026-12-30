@@ -3,7 +3,7 @@ import {test,expect,type Browser,type Page} from '@playwright/test';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {networkInterfaces,tmpdir} from 'node:os';
 import {start} from '../../packages/server/src/index.js';
@@ -27,12 +27,10 @@ async function fixture(browser:Browser){
  const workerKey=resolve(workerKeys,pool);
  mkdirSync(workerKeys,{recursive:true,mode:0o700});
  writeFileSync(workerKey,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'});
- const decoder=resolve('.dev/captions/bin/ffmpeg');
  let worker:ChildProcess|undefined;
  async function startWorker(){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
-    FFMPEG_PATH:existsSync(decoder)?decoder:process.env.FFMPEG_PATH,
     FLOCK_PROCESSING_KEY_FILE:workerKey,
     FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],
@@ -185,6 +183,26 @@ test('caption subscribers receive attributed partials and finals and one process
   await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000,intervals:[50]}).toBe(f.standIn.audio.samples);
   expect(f.standIn.audio.samples).toBeGreaterThan(0);
   expect((await f.usage()).watermarks.filter(r=>r.leg_type==='caption')).toHaveLength(2);
+ }finally{await f.close();}
+});
+
+test('the last words before a mute are captioned, and captions stop until unmuted',async({browser})=>{
+ const f=await fixture(browser);
+ try{
+  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  const finals=async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text);
+  await play(b);
+  await b.waitForTimeout(1500);
+  await b.evaluate(()=>(window as any).finch.setMuted('mic',true));
+  await expect.poll(finals,{timeout:4500,intervals:[50]}).toEqual(['The morning train leaves at seven.']);
+  await expect.poll(async()=>Object.keys((await state(a)).sources).length,{timeout:8000}).toBe(0);
+  expect(f.standIn.active()).toBe(0);
+  await b.evaluate(()=>(window as any).finch.setMuted('mic',false));
+  await play(b);
+  await expect.poll(finals,{timeout:7000,intervals:[50]}).toEqual(['The morning train leaves at seven.','The morning train leaves at seven.']);
  }finally{await f.close();}
 });
 
