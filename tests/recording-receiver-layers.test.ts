@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import test from 'node:test';
+import {setTimeout} from 'node:timers/promises';
 import type {types} from 'mediasoup';
 import {WebSocket,WebSocketServer} from 'ws';
 import {bootMs,createAuthorityWorker} from '../packages/server/src/authority/native.js';
@@ -95,6 +96,14 @@ test('recorder setPreferredLayers updates mediasoup consumers, applies pre-set l
    assert.deepEqual(consumer1.preferredLayers,{spatialLayer:2,temporalLayer:0});
    assert.deepEqual(consumer2.preferredLayers,{spatialLayer:0,temporalLayer:2});
    assert.equal(layerChanges,1);
+
+   const priorities:number[]=[];
+   Object.defineProperty(consumer2,'setPriority',{value:async(priority:number)=>{priorities.push(priority);}});
+   await ask('resume',{consumer:consumer2.id});
+   Object.defineProperty(consumer2,'score',{value:{score:10,producerScore:10,producerScores:[10,0,0]}});
+   consumer2.emit('score',consumer2.score);
+   await setTimeout(150);
+   assert.deepEqual(priorities,[2,1]);
 
    await ask('release',{consumer:consumer1.id});
    assert.equal(handle?.preferredLayer(cam1.id),undefined);

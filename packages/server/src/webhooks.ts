@@ -8,7 +8,7 @@ export type WebhookEvent = { id: string; token: string; url: string; headers: Re
 type ResolvedAddress = { address: string; family: number };
 type PostWebhookOptions = { allowPrivate?: boolean; timeoutMs?: number; resolve?: (host: string) => Promise<ResolvedAddress[]> };
 
-const defaultAllowPrivate = (): boolean => process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE === '1' || !(process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE === '0' || process.env.FLOCK_WEBHOOK_BLOCK_PRIVATE === '1' || process.env.NODE_ENV === 'production');
+const defaultAllowPrivate = (): boolean => process.env.FLOCK_WEBHOOK_ALLOW_PRIVATE === '1';
 
 function parseIpv4(ip: string): [number, number, number, number] | null {
   const parts = ip.split('.');
@@ -63,6 +63,7 @@ export function isBlockedWebhookIp(ip: string, allowPrivate: boolean): boolean {
   if (v4) return isBlockedIpv4(v4, allowPrivate);
   const g = parseIpv6(trimmed);
   if (!g || g.every(v => v === 0) || (g[0]! & 0xffc0) === 0xfe80 || (g[0]! & 0xffc0) === 0xfec0 || (g[0]! & 0xff00) === 0xff00) return true;
+  if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254) return true;
   const emb = embeddedIpv4(g);
   if (emb && isBlockedIpv4(emb, allowPrivate)) return true;
   return !allowPrivate && (
@@ -100,7 +101,7 @@ export async function postWebhook(event: WebhookEvent, opts?: PostWebhookOptions
   return await new Promise<boolean>(resolve => {
     let settled = false;
     const finish = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
-    const onRes = (res: { statusCode?: number; resume: () => void }) => { res.resume(); finish((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300); };
+    const onRes = (res: { statusCode?: number; destroy: () => void }) => { const ok = (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300; res.destroy(); finish(ok); };
     try {
       const req = url.protocol === 'https:' ? httpsRequest({ ...baseOpts, servername: literalFamily === 0 ? host : undefined }, onRes) : httpRequest(baseOpts, onRes);
       req.on('error', () => finish(false)); req.end(body);

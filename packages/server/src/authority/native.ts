@@ -13,7 +13,7 @@ const library = dirname(require.resolve('mediasoup'));
 const { verifyMediasoupBindings }: { verifyMediasoupBindings(directory: string): void } = embedded
   ? require('../../../../scripts/verify-mediasoup-bindings.cjs')
   : require(resolve(repoRoot, 'scripts/verify-mediasoup-bindings.cjs'));
-const mediasoupPin: { version: string; worker: { sha256: string } } = embedded
+const mediasoupPin: { version: string; worker: Partial<Record<string, { sha256: string }>> } = embedded
   ? require('../../../../scripts/mediasoup-release.json')
   : require(resolve(repoRoot, 'scripts/mediasoup-release.json'));
 
@@ -58,7 +58,7 @@ export function verifyNative(): string {
     throw new Error('Install the pinned upstream mediasoup package with scripts/install.sh');
   }
   verifyMediasoupBindings(directory);
-  if (createHash('sha256').update(readFileSync(path)).digest('hex') !== mediasoupPin.worker.sha256) {
+  if (createHash('sha256').update(readFileSync(path)).digest('hex') !== mediasoupPin.worker[process.arch]?.sha256) {
     throw new Error('Install the verified mediasoup worker with scripts/install.sh');
   }
   verifiedCache = { path, fingerprint: statFingerprint(directory, path) };

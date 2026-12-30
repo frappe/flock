@@ -44,6 +44,8 @@ export type StatsRow = {
   remoteCandidateId?: string;
   candidateType?: string;
   protocol?: string;
+  usernameFragment?: string;
+  port?: number;
   currentRoundTripTime?: number; framesDropped?: number; score?: number; fractionLost?: number;
 } & Partial<Record<CounterField, number>>;
 
@@ -76,6 +78,7 @@ type Path = {
   confirmed?: boolean;
   maxAttempts?: number;
   reported?: boolean;
+  exhaustedAt?: number;
   reset?: boolean;
   counterOrigin?: string;
   expectedActivity?: 'active' | 'unknown';
@@ -111,6 +114,7 @@ type Adapters<Source, P extends Sender, C extends Receiver> = {
   exhausted(): void;
 };
 
+const exhaustedRetryMs = 15_000;
 const senderRepairs = ['replace_track', 'restart_send_ice', 'republish', 'replace_send_transport'] as const;
 
 export class MediaHealth<Source, P extends Sender, C extends Receiver> {
@@ -305,9 +309,10 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
         const path = this.observeHealth(consumer.id, count, eligible, 'receiver', adapters.receiveSlot(consumer.kind));
 
         path.maxAttempts = consumer.kind === 'video' ? 3 : 4;
-        if (path.flat < (path.confirmed ? 2 : 6) || path.attempts >= path.maxAttempts || consumers.get(producer.id) !== consumer) continue;
-        this.beginRepair(path);
-        const action = consumer.kind === 'video' && path.attempts === 1 ? 'request_keyframe'
+        const spent = path.attempts >= path.maxAttempts;
+        if (path.flat < (path.confirmed ? 2 : 6) || (spent && !this.retryDue(path)) || consumers.get(producer.id) !== consumer) continue;
+        if (!spent) this.beginRepair(path);
+        const action = spent ? 'recreate_consumer' : consumer.kind === 'video' && path.attempts === 1 ? 'request_keyframe'
           : path.attempts === path.maxAttempts ? 'replace_recv_transport' : 'recreate_consumer';
         adapters.record(consumer.id, action);
         const replacement = await adapters.repairReceiver(action, producer, consumer, generation);
@@ -354,6 +359,14 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     path.attempts++;
   }
 
+  private retryDue(path: Path) {
+    const now = this.adapters.now?.() ?? Date.now();
+    if (path.exhaustedAt === undefined || now - path.exhaustedAt < exhaustedRetryMs) return false;
+    path.exhaustedAt = now;
+    path.flat = 0;
+    return true;
+  }
+
   private carryPath(id: string, path: Path) {
     this.paths.set(id, {...path, packets: undefined, since: this.adapters.now?.() ?? Date.now()});
   }
@@ -385,7 +398,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
     if(path.flat>=(path.confirmed?2:6) && path.attempts>=(path.maxAttempts??4)){
       path.state="exhausted";
       if(!path.reported){
-        path.reported=true;
+        path.reported=true;path.exhaustedAt=now;
         this.adapters.record(id,"exhausted");this.adapters.exhausted();
       }
     }
@@ -438,7 +451,7 @@ export function computeConnectionQuality(input: { rows: readonly StatsRow[]; pro
       if (r.type !== 'outbound-rtp' && validNum(r.jitter)) jitterMs = Math.max(jitterMs ?? 0, r.jitter * 1000);
     }
   }
-  for (const p of producers) for (const r of p.stats) if (typeof r.score === 'number' && Number.isFinite(r.score)) minScore = minScore === undefined ? r.score : Math.min(minScore, r.score);
+  for (const p of producers) if (!p.paused) for (const r of p.stats) if (typeof r.score === 'number' && Number.isFinite(r.score)) minScore = minScore === undefined ? r.score : Math.min(minScore, r.score);
   if (!pathStates.some(s => s !== 'unknown' && s !== 'checking') && rttMs === undefined && !hasMedia && minScore === undefined) return UNKNOWN_QUALITY;
   let score = pathStates.some(s => s === 'exhausted' || s === 'recovering') ? 1 : pathStates.some(s => s === 'degraded') ? 2 : 4;
   if (rttMs !== undefined) score = Math.min(score, rttMs >= 400 ? 1 : rttMs >= 250 ? 2 : rttMs >= 150 ? 3 : 4);
@@ -448,4 +461,18 @@ export function computeConnectionQuality(input: { rows: readonly StatsRow[]; pro
   if (jitterMs !== undefined) score = Math.min(score, jitterMs >= 60 ? 2 : jitterMs >= 30 ? 3 : 4);
   if (minScore !== undefined) score = Math.min(score, minScore <= 3 ? 1 : minScore <= 6 ? 2 : minScore <= 8 ? 3 : 4);
   return Object.freeze({ quality: QUALITY_BY_SCORE[score], score });
+}
+
+export function selectCandidatePair(stats: RTCStatsReport | readonly StatsRow[], fallbackOnMissing = false) {
+  const rows: readonly StatsRow[] = 'get' in stats ? [...stats.values()] : stats;
+  const get = (id?: string): StatsRow | undefined =>
+    id ? ('get' in stats ? stats.get(id) : rows.find(r => r.id === id)) : undefined;
+  const transport = rows.find(r => r.type === 'transport' && r.selectedCandidatePairId);
+  const scan = () =>
+    rows.find(r => r.type === 'candidate-pair' && r.selected === true)
+    ?? rows.find(r => r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded');
+  const pair = transport
+    ? (get(transport.selectedCandidatePairId) ?? (fallbackOnMissing ? scan() : undefined))
+    : scan();
+  return { pair, local: get(pair?.localCandidateId), remote: get(pair?.remoteCandidateId) };
 }

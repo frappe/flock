@@ -1,10 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {metering} from '../packages/server/src/metering/gateway.js';
+import {relayPortRange} from '../scripts/turn-config.mjs';
 import type {MeteringCheckpoint, RetirementCursor} from '../packages/server/src/metering/types.js';
 type MeteringCall = Parameters<typeof metering>[0]['call'];
 type MeteringCallBody = {checkpoints?: MeteringCheckpoint[]; sources?: RetirementCursor[]};
@@ -119,13 +120,12 @@ test('one SFU egress counter follows the transport across direct and relay paths
   return {results:checkpoints.map(()=>({accepted:true}))};
  }) as MeteringCall},'sfu-egress');
  const sample=async(bytes:number)=>{
-  sent=bytes;t.mock.timers.tick(500);await meter.tick();
+  sent=bytes;t.mock.timers.tick(500);await Promise.all([meter.tick(),meter.tick()]);
  };
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)+60});
   await sample(100);await sample(170);
-  const turnConfig=readFileSync('.dev/turnserver.conf','utf8');
-  transport.iceSelectedTuple.remotePort=Number(turnConfig.match(/^min-port=(\d+)/m)![1]);
+  transport.iceSelectedTuple.remotePort=relayPortRange({}).min;
   transport.emit('iceselectedtuplechange');
   await sample(220);await sample(300);
   transport.iceSelectedTuple.remotePort=51000;
@@ -170,4 +170,30 @@ test('renewal extends SFU egress for both transports sharing a grant',async t=>{
   if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;
   rmSync(dir,{recursive:true,force:true});
  }
+});
+
+test('a rejected head is probed alone with growing gaps and full batches resume once Control accepts it',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/rejected-cadence-'));
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
+ let blocked=true;
+ const sizes:number[]=[],delivered:MeteringCheckpoint[]=[];
+ const meter=await metering({call:(async(method:string,body:MeteringCallBody)=>{
+  if(method==='usage-retirement')return {retired:[]};
+  const checkpoints=body.checkpoints??[];
+  sizes.push(checkpoints.length);
+  if(blocked)return {results:[],error:{code:'source_closed'}};
+  delivered.push(...checkpoints);
+  return {results:checkpoints.map(()=>({accepted:true}))};
+ }) as MeteringCall},'rejected');
+ try{
+  for(let i=0;i<20;i++)await meter.completeProcessing({project:'p',source_id:`s-${i}`,boot_id:'b',execution_generation:'g',leg_type:'sfu_egress',cumulative:'1',window_start:'2026-01-01 00:00:00.000',window_end:'2026-01-01 00:00:01.000'});
+  await delay(5200);
+  assert.ok(sizes.length>=3&&sizes.length<=5,`${sizes.length} attempts in 5.2 s`);
+  assert.ok(sizes.slice(1).every(size=>size===1),JSON.stringify(sizes));
+  blocked=false;
+  await delay(5000);
+  assert.equal(delivered.length,40);
+  assert.equal(new Set(delivered.map(row=>row.source_id)).size,20);
+  assert.ok(Math.max(...sizes.slice(-2))>1,JSON.stringify(sizes));
+ }finally{await meter.close();if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });

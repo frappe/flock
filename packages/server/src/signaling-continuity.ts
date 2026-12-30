@@ -8,9 +8,16 @@ const maxReplyBytes = 512 * 1024;
 const replyTtlMs = 120_000;
 
 export const IDEMPOTENT_METHODS = new Set([
+  'toggleCapture', 'toggleTranscription', 'toggleCaptions',
+  'roomDataConfigure', 'roomDataWrite', 'moderateParticipant', 'decideLobby', 'setRole',
+  'createPoll', 'votePoll', 'closePoll', 'pinChat', 'setHand', 'react', 'sendChat',
+  'rosterSnapshot', 'renew', 'restartIce', 'setReceiveCapabilities', 'setReceiverDemand',
+  'requestKeyFrame', 'pauseProducer', 'resumeProducer', 'leaving',
   'createTransport',
   'produce',
   'consume',
+  'connectTransport',
+  'resume',
   'closeTransport',
   'closeProducer',
   'closeConsumer',
@@ -150,6 +157,11 @@ export class SignalingContinuity {
         this.replyBytes -= entry.bytes;
       }
     }
+  }
+
+  clearReplies(): void {
+    this.replies.clear();
+    this.replyBytes = 0;
   }
 
   get cachedReplyBytes(): number {

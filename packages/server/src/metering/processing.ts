@@ -52,16 +52,14 @@ export class ProcessingMeter {
  }
 
  async checkpoint(force=false){
-  const pending=Array.from(this.rows.values()).flatMap(row=>row.dirty&&row.observation?[{row,observation:row.observation}]:[]);
-  if(pending.length)await this.spool.observeMany(pending.map(entry=>entry.observation),force);
-  for(const {row,observation} of pending)if(row.observation===observation)row.dirty=false;
-  if(force){
-   const retry=Array.from(this.rows.values()).flatMap(row=>row.dirty&&row.observation?[{row,observation:row.observation}]:[]);
-   if(retry.length){
-    await this.spool.observeMany(retry.map(entry=>entry.observation),true);
-    for(const {row,observation} of retry)if(row.observation===observation)row.dirty=false;
-   }
-  }
+  const flushDirty=async(forceFlag:boolean)=>{
+   const pending=Array.from(this.rows.values()).flatMap(row=>row.dirty&&row.observation?[{row,observation:row.observation}]:[]);
+   if(!pending.length)return;
+   await this.spool.observeMany(pending.map(entry=>entry.observation),forceFlag);
+   for(const {row,observation} of pending)if(row.observation===observation)row.dirty=false;
+  };
+  await flushDirty(force);
+  if(force)await flushDirty(true);
   for(const [id,row] of this.rows)if((row.closed||force)&&(force||!row.dirty)){
    await this.spool.finish(id);this.rows.delete(id);
   }

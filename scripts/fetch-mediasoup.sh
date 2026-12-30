@@ -2,15 +2,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ "$(uname -s):$(uname -m)" != Linux:x86_64 ]]; then
-  echo 'The pinned mediasoup worker requires Linux x64.' >&2
-  exit 1
-fi
+case "$(uname -s):$(uname -m)" in
+  Linux:x86_64) arch=x64 ;;
+  Linux:aarch64) arch=arm64 ;;
+  *) echo 'The pinned mediasoup worker requires Linux on x64 or ARM64.' >&2; exit 1 ;;
+esac
 
 mapfile -t pin < <(node -e '
   const p = require("./scripts/mediasoup-release.json");
-  console.log([p.version, p.worker.asset, p.worker.sha256].join("\n"));
-')
+  const worker = p.worker[process.argv[1]];
+  console.log([p.version, worker.asset, worker.sha256].join("\n"));
+' "$arch")
 version=${pin[0]}
 asset=${pin[1]}
 digest=${pin[2]}

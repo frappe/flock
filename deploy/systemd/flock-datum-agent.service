@@ -1,0 +1,9 @@
+[Unit]
+Description=Datum agent settings and token for this Flock host
+Wants=network-online.target
+After=network-online.target flock-control.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flockctl datum-agent
+TimeoutStartSec=900

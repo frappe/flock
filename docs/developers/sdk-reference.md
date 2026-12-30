@@ -89,7 +89,7 @@ No capture happens until you call one of these methods.
 | Callback | Arguments | Notes |
 | --- | --- | --- |
 | `onTrack` | `(track, producerId, connection?)` | A remote track is ready to play. Attach it to an `<audio>`/`<video>` element |
-| `onTrackClosed` | `(producerId)` | Remove the element |
+| `onTrackClosed` | `(producerId)` | Remove the element. When a screen share changes codec, `onTrack` comes first with the new `producerId`; attach that track to the same element to avoid a blank |
 | `onPublications` | `(RemotePublication[])` | Everything announced in the room: `{id, kind, source?, connection?}` |
 | `onParticipants` | `(Participant[])` | `{connection, subject, name?, role?, local?}` |
 | `onParticipantDelta` | `({cursor, participant?, removed?, reset?})` | Incremental roster changes for large rooms |
@@ -129,6 +129,8 @@ See [Errors and limits](errors-and-limits.md#sdk-and-signaling-codes) for the co
 ### Chat, hands, reactions and polls
 
 State arrives in `daily` and `onDaily`: `{messages, hands, reactions, polls, pinned}`. Methods: `sendChat(text)`, `setHand(raised, connection?)`, `react(emoji)` (one of `REACTION_EMOJI`: 👍 👏 ❤️ 😂 🎉), and for hosts `createPoll(question, options)`, `closePoll(id)`, `pinChat(messageId | null)`. Anyone can `votePoll(id, optionIndex)`. This state lives on the gateway for the session and is not stored durably. [Limits](errors-and-limits.md#limits) lists sizes and rates.
+
+On one `Call`, identical consecutive submissions share a pending request for chat, polls, hand changes, captions, capture, lobby decisions and moderation. You can send the same chat text again after the first send settles. Reactions are independent. Creating a poll with the same question and ordered options as your own open poll returns that poll. Close it before asking the same question again.
 
 ### Room data
 
@@ -261,7 +263,7 @@ For custom grids, `session.createAdaptiveDelivery(options)` returns a controller
 
 ## Bundlers
 
-The packages are standard ES modules and work with any bundler. `@frappe/finch` loads `mediasoup-client` (CommonJS) with a dynamic import when you first join. The Vite **dev server** does not pre-bundle it automatically, and `join` then fails with `Device is not a constructor`. Add it to `optimizeDeps`:
+The packages are standard ES modules and work with any bundler. `@frappe/finch` loads `mediasoup-client`, which has CommonJS dependencies, with a dynamic import when you first join. The Vite **dev server** does not pre-bundle it automatically, and `join` then fails with `Device is not a constructor`. Add it to `optimizeDeps`:
 
 ```js
 // vite.config.js

@@ -13,7 +13,7 @@ test('one host start fixes the selected outputs and attaches audio sources only 
   names:()=>[],
   sources:()=>{events.push('sources');return [];},
  });
- const host={role:'host',title:'Review'};
+ const host={role:'host',title:'Review',recording:{connection:'host',generation:'owner',recording_url:'ws://localhost/signal'}};
  const video={video:true,transcription:false};
  const both={video:true,transcription:true};
  const transcription={video:false,transcription:true};
@@ -21,7 +21,10 @@ test('one host start fixes the selected outputs and attaches audio sources only 
  await assert.rejects(capture.toggle(true,host,{video:false,transcription:false}),{code:'invalid_capture_request'});
  await assert.rejects(capture.toggle(true,{...host,role:'member'},video),{code:'action_denied'});
  await assert.rejects(capture.toggle(true,{...host,encrypted:true},video),{code:'capture_encrypted'});
- assert.deepEqual((await capture.toggle(true,host,video))?.outputs,video);
+ const first=await capture.toggle(true,host,video);
+ assert.deepEqual(first?.outputs,video);
+ assert.deepEqual(await capture.toggle(true,host,video),first);
+ await assert.rejects(capture.toggle(true,{...host,recording:{...host.recording,connection:'other'}},video),{code:'capture_busy'});
  await assert.rejects(capture.toggle(true,host,both),{code:'capture_busy'});
  await capture.toggle(false,host);
  assert.deepEqual(events,['start','stop']);

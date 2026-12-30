@@ -1,6 +1,7 @@
 """Sends Control's metrics and errors to its region's Datum, and gets Datum tokens for Flock's machines (ADR 0066)."""
 import json
 import os
+import sys
 import time
 import traceback
 from collections import Counter
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import frappe
 import requests
+from redis.exceptions import RedisError
 from frappe.utils import get_system_timezone, now_datetime
 
 from flock_control.authority import nodes
@@ -65,6 +67,14 @@ def _token(settings, machine):
     key = _token_key(settings, machine)
     if saved := frappe.cache.get_value(key, expires=True):
         return saved
+    try:
+        with frappe.cache.lock(frappe.cache.make_key(key + ':refresh'), timeout=3 * TIMEOUT, blocking_timeout=TIMEOUT):
+            return frappe.cache.get_value(key, expires=True) or _fetch_token(settings, machine, key)
+    except RedisError as error:
+        raise requests.RequestException('Datum token refresh unavailable') from error
+
+
+def _fetch_token(settings, machine, key):
     response = requests.get(
         settings.FLOCK_CENTRAL_URL + TOKEN_ROUTE,
         params=dict(region=settings.FLOCK_DATUM_REGION, resource_id=f'flock:{machine}'),
@@ -84,13 +94,30 @@ def node_token(b):
     node = nodes.node_name(b.get('node'))
     if node.lower() == CONTROL:
         raise ControlError('invalid_request')
+    return _machine_token(node)
+
+
+def tern_token(b):
+    """The same for a Tern Node. Its resource ID has its own namespace, so it cannot match a Media Node's name."""
+    return _machine_token(f'tern:{nodes.node_name(b.get("node"))}')
+
+
+def control_token():
+    """The same for the Datum agent on Control's own host. Only `flockctl` calls it."""
+    try:
+        return _machine_token(CONTROL)
+    except ControlError as error:
+        return dict(code=error.code)
+
+
+def _machine_token(machine):
     if not enabled():
         raise ControlError('telemetry_disabled')
     settings = _settings()
     try:
-        return dict(url=settings.FLOCK_DATUM_URL, **_token(settings, node))
+        return dict(url=settings.FLOCK_DATUM_URL, **_token(settings, machine))
     except requests.RequestException as error:
-        print(f'Flock telemetry: {type(error).__name__}: no token for {node}', flush=True)
+        print(f'Flock telemetry: {type(error).__name__}: no token for {machine}', file=sys.stderr, flush=True)
         raise ControlError('telemetry_unavailable') from None
 
 
@@ -156,11 +183,24 @@ def publish(backup_at=None):
     if not enabled():
         return
     settings = _settings()
-    for send in (lambda: _send(settings, '/v1/ingest', dict(samples=collect(backup_at))), lambda: _send_errors(settings)):
-        try:
-            send()
-        except requests.RequestException as error:
-            print(json.dumps(dict(event='telemetry_push_failed', error=type(error).__name__, message=str(error)[:200])), flush=True)
+    try:
+        _publish(settings, backup_at)
+    except RedisError as error:
+        print(json.dumps(dict(event='telemetry_push_failed', error=type(error).__name__)), flush=True)
+
+
+def _publish(settings, backup_at):
+    lock = frappe.cache.lock(frappe.cache.make_key('flock:telemetry:publish'), timeout=90)
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        for send in (lambda: _send(settings, '/v1/ingest', dict(samples=collect(backup_at))), lambda: _send_errors(settings)):
+            try:
+                send()
+            except requests.RequestException as error:
+                print(json.dumps(dict(event='telemetry_push_failed', error=type(error).__name__, message=str(error)[:200])), flush=True)
+    finally:
+        lock.release()
 
 
 def record_error(error):

@@ -74,11 +74,20 @@ def test_only_the_public_api_is_forwarded(monkeypatch, conf):
     response = _forward(monkeypatch, '/v1/grants', method='POST', query_string='a=1', data=b'{"room":"x"}',
                         headers={'Authorization': 'Bearer secret', 'Cookie': 'sid=private'})
     assert (response.status_code, response.get_data()) == (403, b'{}')
+    drained = Request(EnvironBuilder(path='/v1/grants', method='POST', data=b'{"room":"cached"}',
+                                     headers={'Content-Type': 'application/json'}).get_environ())
+    assert drained.get_data() == b'{"room":"cached"}'
+    monkeypatch.setattr(frappe.local, 'request', drained, raising=False)
+    with pytest.raises(HTTPException) as cached_exc:
+        public_api.forward()
+    assert cached_exc.value.get_response().status_code == 403
+    assert _forward(monkeypatch, '/v1/grants', method='POST', data=b'x' * (256 * 1024 + 1)).status_code == 413
     for path in ('/v1/operations/order.1:a@b', '/v1/a%3Fb%2523'):
         _forward(monkeypatch, path, method='POST', data=b'{}')
     server.shutdown()
     server.server_close()
-    [(path, headers, body), (operation, *_), (odd, *_)] = seen
+    [(path, headers, body), (cached_path, _, cached_body), (operation, *_), (odd, *_)] = seen
+    assert (cached_path, cached_body) == ('/v1/grants', b'{"room":"cached"}')
     assert (operation, odd) == ('/v1/operations/order.1:a@b', '/v1/a%3Fb%2523')
     assert (path, headers['Authorization'], body) == ('/v1/grants?a=1', 'Bearer secret', b'{"room":"x"}')
     assert 'Cookie' not in headers

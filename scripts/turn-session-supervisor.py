@@ -23,11 +23,14 @@ REPORT_GAP = 200
 STARTUP_TIMEOUT = 2000
 CLOSE_TIMEOUT = 150
 MAX_LIST_BYTES = 16 * 1024 * 1024
+HEARTBEAT = re.compile(rb'([0-9]{1,14}) ([0-9]{1,5})')
 PROMPT = b'> '
 LOGIN = b'Enter password: \r\n'
 TOTAL = re.compile(rb'  Total sessions: ([0-9]{1,5})')
 ROW = re.compile(rb'    ([0-9]{1,5})\) id=([0-9]{18}), user <([0-9]{1,12}):([^<>\s]+)>:')
 DETAIL = re.compile(rb'      (?:realm: |origin: |started[: ]|expired$|expiring in |client protocol |client addr |relay addr |fingerprints enforced: |mobile: |TLS method: |TLS cipher: |Max throughput: |usage: | rate: |peers:$|    \S)')
+STARTED_DETAIL = re.compile(rb'      started(?: [0-9]+ secs ago|: undefined time)$')
+MAX_ORIGIN_CONTINUATION_BYTES = 4096
 
 
 class Unavailable(Exception):
@@ -42,8 +45,14 @@ def now_ms():
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
 
 
-def report(message):
-    print(f'utc_ms={time.time_ns() // 1_000_000} boot_ms={now_ms()} TURN {message}',
+def writes_to_journal():
+    status = os.fstat(sys.stderr.fileno())
+    return os.environ.get('JOURNAL_STREAM') == f'{status.st_dev}:{status.st_ino}'
+
+
+def report(message, priority=6):
+    prefix = f'<{priority}>' if writes_to_journal() else ''
+    print(f'{prefix}utc_ms={time.time_ns() // 1_000_000} boot_ms={now_ms()} TURN {message}',
           file=sys.stderr, flush=True)
 
 
@@ -88,16 +97,30 @@ def parse_listing(listing):
         raise Unavailable('malformed CLI listing')
     total = TOTAL.fullmatch(lines[-3])
     rows = {}
+    in_origin = False
+    origin_bytes = 0
     for line in lines[:-3]:
+        if in_origin:
+            if STARTED_DETAIL.fullmatch(line):
+                in_origin = False
+                origin_bytes = 0
+                continue
+            origin_bytes += len(line) + 2
+            if origin_bytes > MAX_ORIGIN_CONTINUATION_BYTES:
+                raise Unavailable('oversized CLI origin field')
+            continue
         row = ROW.fullmatch(line)
         if row:
             ordinal, sid, expiry, _ = row.groups()
             if int(ordinal) != len(rows) + 1 or sid in rows:
                 raise Unavailable('duplicate or missing CLI session')
             rows[sid] = int(expiry)
+        elif line.startswith(b'      origin: ') and rows:
+            in_origin = True
+            origin_bytes = len(line)
         elif line and (not rows or not DETAIL.match(line)):
             raise Unavailable('unexpected CLI listing')
-    if not total or int(total[1]) != len(rows):
+    if in_origin or not total or int(total[1]) != len(rows):
         raise Unavailable('incomplete CLI listing')
     return rows
 
@@ -148,7 +171,7 @@ def supervise(port, password_file):
                 print(f'expired={len(expired)} listed={len(rows)} list_ms={listed-started} cancel_ms={now_ms()-listed}', file=sys.stderr, flush=True)
             remaining(deadline)
             sent = now_ms()
-            os.write(sys.stdout.fileno(), f'{sent}\n'.encode())
+            os.write(sys.stdout.fileno(), f'{sent} {len(rows)}\n'.encode())
             if last_scan is not None and sent - last_scan >= REPORT_GAP:
                 report(f'scanner gap_ms={sent-last_scan} prev={last_scan} sent={sent} cli_ms={sent-started}')
             last_scan = sent
@@ -225,9 +248,10 @@ def own(args):
                     buffer += chunk
                     while b'\n' in buffer:
                         line, buffer = buffer.split(b'\n', 1)
-                        if len(line) > 20 or not line.isdigit():
+                        beat = HEARTBEAT.fullmatch(line)
+                        if not beat:
                             raise Unavailable('invalid supervisor heartbeat')
-                        sent = int(line)
+                        sent, sessions = int(beat[1]), int(beat[2])
                         if sent > now_ms() or sent < heartbeat:
                             raise Unavailable(f'invalid supervisor heartbeat time (last={heartbeat} sent={sent})')
                         if sent >= deadline:
@@ -240,7 +264,7 @@ def own(args):
                         heartbeat = sent
                         deadline = sent + SCAN_STALL_TIMEOUT
                         scans += 1
-                if len(buffer) > 20:
+                if len(buffer) > 24:
                     raise Unavailable('invalid supervisor heartbeat')
                 observed = now_ms()
                 if observed >= deadline:
@@ -251,7 +275,7 @@ def own(args):
                     if dispatch >= REPORT_GAP:
                         state['dispatchDelay'] = dict(age=dispatch, first=oldest, newest=heartbeat,
                                                       observed=observed)
-                    state.update(heartbeat=heartbeat, deadline=deadline, scans=scans,
+                    state.update(heartbeat=heartbeat, deadline=deadline, scans=scans, sessions=sessions,
                                  maxScanGap=max_gap, maxDispatchDelay=max_dispatch)
                     temp.write_text(json.dumps(state), encoding='ascii')
                     temp.replace(health)
@@ -303,7 +327,7 @@ def run(args):
 
         if now_ms() - started >= 30_000:
             backoff = 500
-        report(f'recovery scheduled ({failure}) retry_ms={backoff}')
+        report(f'recovery scheduled ({failure}) retry_ms={backoff}', 3)
         retry_at = now_ms() + backoff
         while not stopping and now_ms() < retry_at:
             time.sleep(min(.05, max(0, retry_at - now_ms()) / 1000))
@@ -328,9 +352,9 @@ def main():
         else:
             return run(args)
     except Unavailable as error:
-        report(f'supervision unavailable: {error}')
+        report(f'supervision unavailable: {error}', 3)
     except OSError as error:
-        report(f'supervision unavailable: {type(error).__name__}')
+        report(f'supervision unavailable: {type(error).__name__}', 3)
     return 1
 
 

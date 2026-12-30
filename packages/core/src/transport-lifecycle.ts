@@ -35,6 +35,7 @@ type RepairBudgetState = {
   consecutive: number;
 };
 
+type ProducePayload = {transportId: string; kind: types.MediaKind; rtpParameters: types.RtpParameters; source: unknown; paused?: true; replaces?: string};
 export class TransportLifecycle {
   ice: Ice = {iceServers: []};
   private device?: Device;
@@ -137,8 +138,10 @@ export class TransportLifecycle {
 
   canReplace(slot: TransportSlot) {
     if (!this.transports[slot] || !this.device) return false;
-    const state = this.budgetFor(slot);
-    const now = this.now();
+    return this.canConsumeBudget(this.budgetFor(slot), this.now());
+  }
+
+  private canConsumeBudget(state: RepairBudgetState, now: number) {
     if (state.blocked && now - state.lastAt < this.cooldownMs(state)) return false;
     if (state.history.length >= this.maxReplacements()) return false;
     if (state.lastAt > 0 && now - state.lastAt < this.cooldownMs(state)) return false;
@@ -153,7 +156,7 @@ export class TransportLifecycle {
     }
   }
 
-  async replace(slot: TransportSlot, generation: number, releaseMedia: () => void) {
+  async replace(slot: TransportSlot, generation: number, releaseMedia: (retired: types.Transport) => boolean | void) {
     if (!this.adapters.isCurrent(generation)) return;
     if (!this.device) return;
     const old = this.transports[slot];
@@ -164,8 +167,7 @@ export class TransportLifecycle {
       if (now - state.lastAt < this.cooldownMs(state)) return;
       state.blocked = false;
     }
-    if (state.history.length >= this.maxReplacements()) return;
-    if (state.lastAt > 0 && now - state.lastAt < this.cooldownMs(state)) return;
+    if (!this.canConsumeBudget(state, now)) return;
     const prevLastAt = state.lastAt;
     const prevConsecutive = state.consecutive;
     state.blocked = true;
@@ -174,10 +176,10 @@ export class TransportLifecycle {
     state.consecutive++;
 
     if (old) {
-      if (slot === 'send') releaseMedia();
+      if (slot === 'send') releaseMedia(old);
       delete this.transports[slot];
-      if (slot !== 'send') releaseMedia();
-      old.close();
+      const held = slot !== 'send' && releaseMedia(old);
+      if (!held) old.close();
       await this.adapters.request('closeTransport', {transportId: old.id}).catch(() => {});
     }
     const refund = () => {
@@ -209,10 +211,17 @@ export class TransportLifecycle {
     if (!this.adapters.isCurrent(generation)) throw this.adapters.obsoleteSetup();
   }
 
+  private ensureCurrent(generation: number, operation: 'join' | 'active') {
+    if (operation === 'join') {
+      this.checkSetup(generation);
+      return true;
+    }
+    return this.adapters.isCurrent(generation);
+  }
+
   private async load(profile: Profile, generation: number, operation: 'join' | 'active') {
     const device = await this.adapters.createDevice(profile.rtpCapabilities);
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) return;
+    if (!this.ensureCurrent(generation, operation)) return;
     this.device = device;
     this.splitReceive = profile.separateReceiveKinds === true && device.handlerName === 'Firefox120';
     if (!device.loaded) await device.load({routerRtpCapabilities: profile.rtpCapabilities});
@@ -238,11 +247,9 @@ export class TransportLifecycle {
   }
 
   private async allocate(slot: TransportSlot, generation: number, operation: 'join' | 'active', ice?: Ice) {
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) return;
+    if (!this.ensureCurrent(generation, operation)) return;
     const options = await this.requestTransportOptions(slot, this.splitReceive);
-    if (operation === 'join') this.checkSetup(generation);
-    else if (!this.adapters.isCurrent(generation)) {
+    if (!this.ensureCurrent(generation, operation)) {
       await this.adapters.request('closeTransport', {transportId: options.id});
       return;
     }
@@ -268,7 +275,9 @@ export class TransportLifecycle {
       const retryBaseMs = this.adapters.produceRetryBaseMs ?? 250;
       transport.on('produce', ({kind, rtpParameters, appData}, ok, fail) => {
         if (!isCurrent(generation)) return fail(new Error('Obsolete transport'));
-        const payload = appData.paused === true ? {transportId: id, kind, rtpParameters, source: appData.source, paused: true} : {transportId: id, kind, rtpParameters, source: appData.source};
+        const payload: ProducePayload = {transportId: id, kind, rtpParameters, source: appData.source};
+        if (appData.paused === true) payload.paused = true;
+        if (typeof appData.replaces === 'string') payload.replaces = appData.replaces;
         void (async () => {
           const deadline = this.now() + retryDeadlineMs;
           for (let attempt = 0; ; attempt++) {

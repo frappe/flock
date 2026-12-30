@@ -66,7 +66,7 @@ if sys.argv[1] == 'scan':
     owner = os.getppid()
     os.kill(owner, signal.SIGSTOP)
     sent = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
-    os.write(1, f'{{sent}}\\n{{sent}}\\n'.encode())
+    os.write(1, f'{{sent}} 3\\n{{sent}} 4\\n'.encode())
     print(f'queued heartbeats: {{sent}}, {{sent}}', file=sys.stderr, flush=True)
     os.kill(owner, signal.SIGCONT)
     time.sleep(5)
@@ -90,11 +90,63 @@ else:
                     print(f'accepted scans={state["scans"]} heartbeat={state["heartbeat"]} '
                           f'deadline={state["deadline"]}', flush=True)
                     self.assertEqual(state['scans'], 2)
+                    self.assertEqual(state['sessions'], 4)
                     self.assertEqual(state['deadline'], state['heartbeat'] + 1000)
                 finally:
                     if owner.poll() is None:
                         owner.kill()
                         owner.wait()
+
+    def test_owner_reads_only_whole_heartbeats(self):
+        for written, accepted in (((b'{sent} ', b'7\n'), True), ((b'{sent}\n',), False), ((b'{sent} x\n',), False), ((b'9' * 25,), False)):
+            with self.subTest(written=written), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                password = directory / 'password'
+                password.touch(mode=0o600)
+                password.write_bytes(PASSWORD)
+                health = directory / 'health'
+                relay = directory / 'relay'
+                relay.write_text('#!/bin/sh\nexec sleep 5\n')
+                relay.chmod(0o700)
+                wrapper = directory / 'owner.py'
+                wrapper.write_text(f"""
+import os, runpy, sys, time
+
+if sys.argv[1] == 'scan':
+    sent = str(time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000).encode()
+    for part in {written!r}:
+        os.write(1, part.replace(b'{{sent}}', sent))
+        time.sleep(.1)
+    time.sleep(5)
+else:
+    main = runpy.run_path({str(OWNER)!r})['main']
+    main.__globals__['__file__'] = __file__
+    sys.exit(main())
+""")
+                command = [sys.executable, str(wrapper), 'own', '0', str(password), str(health), str(relay), 'config']
+                with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as owner:
+                    try:
+                        self.wait_for(lambda health=health, owner=owner: health.exists() or owner.poll() is not None)
+                        if accepted:
+                            self.assertEqual(json.loads(health.read_text())['sessions'], 7)
+                        else:
+                            self.assertNotEqual(owner.wait(timeout=2), 0)
+                            self.assertIn('invalid supervisor heartbeat', owner.stderr.read())
+                            self.assertFalse(health.exists())
+                    finally:
+                        if owner.poll() is None:
+                            owner.kill()
+                            owner.wait()
+
+    def test_reports_carry_a_priority_only_in_the_journal(self):
+        script = f'import runpy; runpy.run_path({str(OWNER)!r})["report"]("failed", 3)'
+        for journal in (True, False):
+            with self.subTest(journal=journal), tempfile.TemporaryFile() as log:
+                status = os.fstat(log.fileno())
+                stream = f'{status.st_dev}:{status.st_ino if journal else status.st_ino + 1}'
+                subprocess.run([sys.executable, '-c', script], check=True, stderr=log, env=dict(os.environ, JOURNAL_STREAM=stream))
+                log.seek(0)
+                self.assertRegex(log.read().decode(), r'^<3>utc_ms=' if journal else r'^utc_ms=')
 
     def test_supervisor_faults_stop_relay_and_invalidate_readiness(self):
         for fault in ('owner-delay', 'scanner-delay', 'queued-stall', 'killed', 'paused', 'bad-login',

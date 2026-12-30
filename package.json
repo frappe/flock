@@ -10,6 +10,7 @@
   "scripts": {
     "build": "node scripts/build-workspace.mjs",
     "check:boundaries": "node .github/scripts/check-boundaries.mjs",
+    "test:beacon": "bash scripts/test-beacon.sh",
     "check:comments": "node .github/scripts/comment-policy.mjs check",
     "check:types": "node .github/scripts/type-policy.mjs",
     "knip": "knip",

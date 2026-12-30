@@ -35,7 +35,7 @@ export class AudioSelection {
   rank(candidates:string[],now:number){return candidates.filter(id=>this.fresh(id,now)).sort((a,b)=>this.compare(a,b));}
   rankActive(candidates:string[],now:number){return this.observed?this.rank(candidates,now):[];}
   select(receiver:string,candidates:string[],now:number){
-    const ranked=candidates.filter(id=>this.fresh(id,now)).sort((a,b)=>this.compare(a,b));
+    const ranked=this.rank(candidates,now);
     const selected=(this.slots.get(receiver)??[]).filter(id=>ranked.includes(id));
     for(const id of ranked)if(selected.length<3&&!selected.includes(id))selected.push(id);
     const challenger=ranked.find(id=>!selected.includes(id));

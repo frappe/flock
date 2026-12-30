@@ -1,5 +1,11 @@
+import type {Consumer} from 'mediasoup/types';
 import {AuthError} from './auth.js';
+export const NOBODY_WATCHING=-1;
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
+export function forwardedLayers(consumer:Pick<Consumer,'type'|'rtpParameters'>,demand:LayerDemand):LayerDemand{
+  const thumbnail=demand.spatialLayer===0&&consumer.type==='svc'&&/^L3T3/i.test(consumer.rtpParameters.encodings?.[0]?.scalabilityMode??'');
+  return thumbnail?{...demand,temporalLayer:Math.min(demand.temporalLayer,1)}:demand;
+}
 export class ReceiverDemand {
   revision=0;
   private video?:Map<string,LayerDemand>;
@@ -12,12 +18,21 @@ export class ReceiverDemand {
     if(revision<=this.revision)return false;
     if(!Array.isArray(visible)||visible.length>this.maxVisible||!Array.isArray(pins)||pins.length>49)throw new AuthError('invalid_demand',`Visible limit ${this.maxVisible}, pin limit 49`);
     const next=new Map<string,LayerDemand>();
-    for(const d of [...visible,...pins]){
+    const dedupedPins=new Map<string,LayerDemand>();
+    for(const d of visible){
       if(!d||typeof d.producerId!=='string'||!Number.isInteger(d.spatialLayer)||d.spatialLayer<0||d.spatialLayer>2||!Number.isInteger(d.temporalLayer)||d.temporalLayer<0||d.temporalLayer>2)throw new AuthError('invalid_demand','Invalid layer');
       const old=next.get(d.producerId);
       next.set(d.producerId,{...d,spatialLayer:Math.max(old?.spatialLayer??0,d.spatialLayer),temporalLayer:Math.max(old?.temporalLayer??0,d.temporalLayer)});
     }
-    this.video=next;this.pinList=pins.map(d=>({...d}));this.revision=revision;return true;
+    for(const d of pins){
+      if(!d||typeof d.producerId!=='string'||!Number.isInteger(d.spatialLayer)||d.spatialLayer<0||d.spatialLayer>2||!Number.isInteger(d.temporalLayer)||d.temporalLayer<0||d.temporalLayer>2)throw new AuthError('invalid_demand','Invalid layer');
+      const prevPin=dedupedPins.get(d.producerId);
+      const mergedPin:LayerDemand={producerId:d.producerId,spatialLayer:Math.max(prevPin?.spatialLayer??0,d.spatialLayer),temporalLayer:Math.max(prevPin?.temporalLayer??0,d.temporalLayer)};
+      dedupedPins.set(d.producerId,mergedPin);
+      const old=next.get(d.producerId);
+      next.set(d.producerId,{...mergedPin,spatialLayer:Math.max(old?.spatialLayer??0,mergedPin.spatialLayer),temporalLayer:Math.max(old?.temporalLayer??0,mergedPin.temporalLayer)});
+    }
+    this.video=next;this.pinList=[...dedupedPins.values()];this.revision=revision;return true;
   }
   pins():readonly LayerDemand[]{return this.pinList;}
   requests(defaults:()=>string[]):Iterable<Readonly<LayerDemand>>{
@@ -37,6 +52,7 @@ export class PublisherDemand {
     const apply=()=>{if(this.sources.get(id)!==current)return;current.layer=layer;emit(++current.revision,layer);};
     if(layer>=state.layer)apply();else{state.timer=setTimeout(apply,3000);state.timer.unref();}
   }
+  paused(id:string){return this.sources.get(id)?.layer===NOBODY_WATCHING;}
   remove(id:string){clearTimeout(this.sources.get(id)?.timer);this.sources.delete(id);}
   close(){for(const id of this.sources.keys())this.remove(id);}
 }

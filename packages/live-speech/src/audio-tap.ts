@@ -41,10 +41,13 @@ export class AudioTap {
   try{this.decoded(this.decoder.decode(payload));}
   catch{this.failure();void this.close();}
  }
+ private dropSink(sink:Sink){
+  sink.active=false;sink.queue=[];sink.bytes=0;this.sinks.delete(sink);
+ }
  subscribe(write:Sink['write'],failed:()=>void){
   if(this.stopped)throw Error('Audio tap closed');
   const sink:Sink={write,failed,queue:[],bytes:0,busy:false,active:true};this.sinks.add(sink);
-  return()=>{sink.active=false;sink.queue=[];sink.bytes=0;this.sinks.delete(sink);};
+  return()=>this.dropSink(sink);
  }
  private decoded(chunk:Buffer){
   this.tail=Buffer.concat([this.tail,chunk]);
@@ -53,7 +56,7 @@ export class AudioTap {
    this.sample+=FRAME_BYTES/2;
    this.tail=this.tail.subarray(FRAME_BYTES);
    for(const sink of this.sinks){
-    if(sink.bytes+FRAME_BYTES>MAX_SINK_BYTES){sink.active=false;sink.queue=[];sink.bytes=0;this.sinks.delete(sink);sink.failed();continue;}
+    if(sink.bytes+FRAME_BYTES>MAX_SINK_BYTES){this.dropSink(sink);sink.failed();continue;}
     sink.queue.push(frame);sink.bytes+=FRAME_BYTES;void this.drain(sink);
    }
   }
@@ -61,7 +64,7 @@ export class AudioTap {
  private async drain(sink:Sink){
   if(sink.busy)return;sink.busy=true;
   try{while(sink.active&&sink.queue.length){const frame=sink.queue.shift()!;await sink.write(frame);sink.bytes-=frame.pcm.length;}}
-  catch{sink.active=false;this.sinks.delete(sink);sink.queue=[];sink.failed();}
+  catch{this.dropSink(sink);sink.failed();}
   finally{sink.busy=false;}
  }
  async close(){

@@ -19,7 +19,7 @@ async function scriptSend(c:any,id:string,action='publish_audio'){
  await c.transports.prepare({rtpCapabilities:{}},new Set([action]),{iceServers:[]},c.generation);
 }
 
-test('screen publishing favors display detail and caps capture at 1080p',async(t)=>{
+test('screen publishing favors display detail and caps capture at 1920x1200',async(t)=>{
  const track=Object.assign(new Track(),{kind:'video',contentHint:''});
  let constraints:DisplayMediaStreamOptions|undefined;
  const navigator=Object.getOwnPropertyDescriptor(globalThis,'navigator')!;
@@ -41,8 +41,8 @@ test('screen publishing favors display detail and caps capture at 1080p',async(t
  assert.equal(track.contentHint,'detail');
  assert.deepEqual(constraints,{video:{
   width:{ideal:1920,max:1920},
-  height:{ideal:1080,max:1080},
-  frameRate:{ideal:10,max:20},
+  height:{ideal:1200,max:1200},
+  frameRate:{ideal:30,max:30},
  }});
 });
 for(const transfer of ['renewal-retained','renewal-published','repair-retained','repair-published','leave','unpublish'])test(`resolved AwaitQueue replacement respects ${transfer} ownership`,async()=>{
@@ -166,4 +166,46 @@ for(const cleanup of ['leave','unpublish','retirement-failure'])test(`failed rol
  }
  assert.equal(c.retained.size,0);assert.equal(old.stops,1);assert.equal(candidate.stops,1);
  assert.equal(q.size,0);q.stop();
+});
+for(const outcome of ['loads late','fails late'])test(`a camera turned off and on while a new video effect ${outcome} keeps working`,async t=>{
+ const video=()=>Object.assign(new Track(),{kind:'video'}),cameras:Track[]=[];
+ const navigator=Object.getOwnPropertyDescriptor(globalThis,'navigator')!;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:async()=>{
+  const camera=video();
+  cameras.push(camera);
+  return {getTracks:()=>[camera]};
+ }}}});
+ const call=new Call(),effects=new Set<string>();
+ call.onError=()=>{};
+ t.mock.method(call as never,'request' as never,(async()=>({})) as never);
+ t.after(async()=>{await call.leave();Object.defineProperty(globalThis,'navigator',navigator);});
+ call.state='joined';
+ await scriptSend(call,'camera','publish_video');
+ const effect=(name:string)=>{effects.add(name);return {track:video() as never,dispose(){effects.delete(name);}};};
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,5));
+ const outcomeOf=(work:Promise<unknown>)=>Promise.race([work.then(()=>'done',(error:Error)=>error.message),new Promise(resolve=>setTimeout(()=>resolve('never settled'),500))]);
+ await call.publishCamera();
+ const publications:Map<string,Producer>=call['publications' as never];
+ publications.get('camera')!.on('@replacetrack',(_track,done)=>done());
+ await call.setProcessor('camera',()=>effect('first'));
+ let load=()=>{},loads=0;
+ const loaded=new Promise<void>(resolve=>{load=resolve;});
+ const changing=outcomeOf(call.setProcessor('camera',async()=>{
+  if(++loads>1)return effect('second');
+  await loaded;
+  if(outcome==='fails late')throw new Error('effect_failed');
+  return effect('late');
+ }));
+ await settle();
+ await call.unpublish('camera');
+ const again=outcomeOf(call.publishCamera());
+ await settle();
+ load();
+ assert.match(String(await changing),/cancelled/);
+ assert.equal(await again,'done');
+ assert.deepEqual([...effects],['second']);
+ await call.unpublish('camera');
+ assert.equal(effects.size,0);
+ assert.deepEqual(cameras.map(camera=>camera.readyState),['ended','ended']);
+ assert.equal(await outcomeOf(call.publishCamera()),'done');
 });

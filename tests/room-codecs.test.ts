@@ -5,13 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import type * as mediasoup from 'mediasoup';
+import * as mediasoup from 'mediasoup';
 import { WebSocket } from 'ws';
 import { FALLBACK_VIDEO_CODECS, intersectRoomVideoCodecs, routerVideoCodecs, sameCodecList, supportedVideoCodecs } from '../packages/server/src/codecs.js';
 import { routerCodecs } from '../packages/server/src/execution.js';
 import { start } from '../packages/server/src/index.js';
 import { decodeRawData } from '../packages/server/src/ws-data.js';
 
+type ConsumeGate = { entered?: () => void; wait?: Promise<void> };
 type RpcMsg = { id?: number; result?: Record<string, unknown>; error?: { code: string; message: string } | string; event?: string; data?: Record<string, unknown> };
 const routerCaps: mediasoup.types.RtpCapabilities = {
   codecs: [
@@ -62,10 +63,17 @@ test('codecs helpers enforce strict ortc matching, audio-only pass-through, orde
 });
 
 test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapabilities, renew, consume, leave, and recorder', async () => {
+  const consuming: ConsumeGate = {};
+  const watchWorker = (worker: mediasoup.types.Worker) => worker.observer.on('newrouter', router => router.observer.on('newtransport', transport => {
+    const consume = transport.consume.bind(transport);
+    transport.consume = (async options => { const consumer = await consume(options); consuming.entered?.(); await consuming.wait; return consumer; }) as typeof transport.consume;
+  }));
+  mediasoup.observer.on('newworker', watchWorker);
   const app = await start({ port: 0, rtcPort: 50165, workerCount: 1 });
   const port = (app.server.address() as AddressInfo).port;
   const room = `room-codecs-${randomUUID()}`, fullVideo = ['video/VP8', 'video/H264', 'video/VP9', 'video/AV1'];
   const sockets: WebSocket[] = [];
+  let release = () => {};
 
   const issueGrant = async (subject: string, actions: string[], extra: Record<string, unknown> = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}/v1/grants`, { method: 'POST', headers: { authorization: `Bearer ${fixture.alpha.secret}` }, body: JSON.stringify({ room, subject, actions, ...extra }) });
@@ -119,6 +127,42 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
     await expectRoomCodecs(alice, ['video/VP8']);
     await dave.req('leave'); await expectRoomCodecs(alice, fullVideo);
 
+    const screenParams = (ssrc: number) => ({ codecs: [{ mimeType: 'video/VP8', payloadType: 96, clockRate: 90000 }], encodings: [{ ssrc }], rtcp: { cname: `s-${ssrc}` } });
+    const share = (ssrc: number, replaces?: string) => alice.req('produce', { transportId: sendT.id, kind: 'video', source: 'screen', rtpParameters: screenParams(ssrc), replaces });
+    assert.equal(alice.joined.producerReplacement, 1);
+    const modern = await connectPeer('modern', ['subscribe'], { codecNegotiation: 1, producerReplacement: 1, recvRtpCapabilities: routerCaps });
+    const older = await connectPeer('older', ['subscribe'], { codecNegotiation: 1, recvRtpCapabilities: routerCaps });
+    const micProd = (await alice.req('produce', { transportId: sendT.id, kind: 'audio', rtpParameters: { codecs: [{ mimeType: 'audio/opus', payloadType: 100, clockRate: 48000, channels: 2 }], encodings: [{ ssrc: 33310 }], rtcp: { cname: 'a-33310' } } })).result as { id: string };
+    const first = (await share(33320)).result as { id: string };
+    assert.ok((await share(33321)).error, 'a second screen needs to replace the first');
+    for (const other of [videoProd.id, micProd.id, 'missing']) assert.equal(((await share(33322, other)).error as { code?: string })?.code, 'scope_mismatch');
+    const olderRecv = (await older.req('createTransport', { direction: 'recv' })).result as { id: string };
+    const entered = new Promise<void>(resolve => { consuming.entered = resolve; });
+    consuming.wait = new Promise<void>(resolve => { release = resolve; });
+    const late = older.req('consume', { transportId: olderRecv.id, producerId: first.id, rtpCapabilities: routerCaps });
+    await Promise.race([entered, late.then(reply => assert.fail(`consume ended early: ${JSON.stringify(reply)}`))]);
+    await tick(); modern.events.length = older.events.length = 0;
+    const second = (await share(33323, first.id)).result as { id: string };
+    assert.ok(second.id, 'the successor is allowed beside a camera, a microphone and the share it replaces');
+    assert.equal(((await share(33324, first.id)).error as { code?: string })?.code, 'scope_mismatch', 'a share is replaced once');
+    release(); consuming.entered = consuming.wait = undefined;
+    assert.equal(((await late).error as { code?: string })?.code, 'scope_mismatch', 'an older viewer does not start receiving a share that was replaced meanwhile');
+    assert.deepEqual((await older.req('mediaInventory')).result?.consumers, []);
+    await tick();
+    const seen = (events: RpcMsg[]) => events.flatMap(e => e.event === 'producer' || e.event === 'producerClosed' ? [[e.event, e.data?.id, e.data?.replaces]] : []);
+    assert.deepEqual(seen(modern.events), [['producer', second.id, first.id]]);
+    assert.deepEqual(seen(older.events), [['producerClosed', first.id, undefined], ['producer', second.id, undefined]]);
+    const joiner = await connectPeer('joiner', ['subscribe'], { codecNegotiation: 1, producerReplacement: 1, recvRtpCapabilities: routerCaps });
+    const listed = JSON.stringify([joiner.joined.producers, joiner.events]);
+    assert.ok(listed.includes(second.id) && !listed.includes(first.id), 'someone who joins during the change sees only the successor');
+    await alice.req('closeProducer', { producerId: second.id });
+    await tick(4_200);
+    const kept = (await alice.req('mediaInventory')).result?.producers as { id: string; source: string }[];
+    assert.deepEqual(kept.find(p => p.id === first.id), { id: first.id, kind: 'video', source: 'screen' }, 'a share outlives a replacement that its presenter withdrew');
+    for (const producerId of [first.id, micProd.id]) await alice.req('closeProducer', { producerId });
+    for (const peer of [modern, older, joiner]) await peer.req('leave');
+    await tick(); alice.events.length = 0;
+
     const originalCall = app.store.call.bind(app.store), session = String(alice.joined.session); let captureId = '';
     app.store.call = (async (method: string, body: unknown, onTiming?: (timing: unknown) => void) => {
       if (method === 'transcription-start') { captureId = typeof body === 'object' && body !== null && 'run' in body && typeof body.run === 'string' ? body.run : ''; return { capture: captureId, state: 'capturing', started_ms: Date.now(), max_ms: 14_400_000 }; }
@@ -129,8 +173,8 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
     }) as typeof app.store.call;
 
     assert.ok((await alice.req('toggleCapture', { enabled: true, outputs: { video: true, transcription: false } })).result);
-    const recWs = new WebSocket(`ws://127.0.0.1:${port}/signal`, { headers: { 'x-flock-recorder-run': captureId, 'x-flock-recorder-attempt': 'att-1', 'x-flock-recorder-credential': 'cred-1' } });
-    sockets.push(recWs); await once(recWs, 'open'); const recAsk = wsAsk(recWs);
+    const recWs = new WebSocket(`ws://127.0.0.1:${port}/signal`, { headers: { 'x-flock-recorder-run': captureId, 'x-flock-recorder-attempt': 'a'.repeat(32), 'x-flock-recorder-credential': 'b'.repeat(64) } });
+    sockets.push(recWs); await once(recWs, 'open'); const recAsk = wsAsk(recWs); assert.equal(recWs.extensions, '');
     assert.equal((await recAsk('snapshot', { rtpCapabilities: routerCaps })).result?.version, 1);
     await tick(); assert.equal(alice.events.filter(e => e.event === 'producerDemand' && e.data?.producerId === videoProd.id).at(-1)?.data?.spatialLayer, 2);
     const vp9 = ((alice.joined.rtpCapabilities as mediasoup.types.RtpCapabilities).codecs ?? []).find(c => c.mimeType === 'video/VP9')!;
@@ -138,6 +182,10 @@ test('gateway negotiates roomVideoCodecs across join, audio-only, setReceiveCapa
     const recTr = await recAsk('transport', { publication: vp9Prod.id });
     assert.equal((await recAsk('consume', { transport: recTr.result?.id, publication: vp9Prod.id, rtpCapabilities: vp8OnlyCaps })).error, 'codec_unsupported');
     await expectRoomCodecs(alice, ['video/VP8']);
+    const erin = await connectPeer('erin', ['subscribe'], { codecNegotiation: 1, recvRtpCapabilities: vp8OnlyCaps });
+    const erinRecv = (await erin.req('createTransport', { direction: 'recv' })).result as { id: string };
+    assert.equal(((await erin.req('consume', { transportId: erinRecv.id, producerId: vp9Prod.id, rtpCapabilities: vp8OnlyCaps })).error as { code?: string })?.code, 'policy_paused');
+    await erin.req('leave');
     recWs.close(); await once(recWs, 'close'); await expectRoomCodecs(alice, fullVideo);
-  } finally { for (const ws of sockets) ws.terminate(); await app.close(); }
+  } finally { release(); for (const ws of sockets) ws.terminate(); await app.close(); mediasoup.observer.off('newworker', watchWorker); }
 });

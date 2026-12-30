@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import {setImmediate as turn} from 'node:timers/promises';
-import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchTransport, type DiagnosticFields} from '../packages/server/src/connection-diagnostics.js';
+import {CloseCauses, MediaGapDetector, publicationQuality, watchLoss, watchScreenView, watchTransport, type DiagnosticFields} from '../packages/server/src/connection-diagnostics.js';
 
 function recorder() {
   const rows: [string, DiagnosticFields][] = [];
@@ -101,4 +101,27 @@ test('muted, closed and silent streams do not count as losing packets', () => {
     stream([3], {paused: true}),
     stream([3], {closed: true}),
   ]), {active: 3, degraded: 1});
+});
+
+test('a screen view reports its picture requests once, when it ends', () => {
+  const {rows, log} = recorder();
+  let at = 0;
+  const view = Object.assign(new EventEmitter(), {
+    observer: new EventEmitter(), rtpParameters: {codecs: [{mimeType: 'video/AV1'}]},
+    enableTraceEvent: async () => {},
+  });
+  const ask = (time: number) => {
+    at = time;
+    const trace = {type: 'pli'};
+    view.emit('trace', trace);
+    view.emit('trace', trace);
+  };
+  watchScreenView(view, log, () => at);
+  ask(100);
+  ask(10_000);
+  for (const time of [20_000, 20_200, 20_400, 22_400]) ask(time);
+  assert.deepEqual(rows, []);
+  at = 60_000;
+  view.observer.emit('close');
+  assert.deepEqual(rows, [['screen_view_end', {codec: 'video/AV1', view_ms: 60_000, picture_requests: 6, stuck_ms: 2400}]]);
 });

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from time import time_ns
 from urllib.parse import urlsplit
@@ -27,7 +28,8 @@ def authenticate_worker(authorization, body):
     if not isinstance(body, dict):
         raise ControlError('invalid_processing_request')
     pool = _value(body, 'pool', r'[a-zA-Z0-9_-]{1,64}')
-    path = Path(os.environ['FLOCK_DATA_DIR'], 'processing-workers', pool)
+    keys_dir = os.environ.get('FLOCK_PROCESSING_KEYS_DIR')
+    path = Path(keys_dir, pool) if keys_dir else Path(os.environ['FLOCK_DATA_DIR'], 'processing-workers', pool)
     try:
         key = path.read_text().strip()
     except FileNotFoundError:
@@ -55,9 +57,13 @@ def _pool(body, create=False):
     return name if exists else None
 
 
-def _run(body, pool):
+def _run(body, pool, *, kind=None):
     run = _value(body, 'run', r'[a-f0-9]{32}')
-    rows = frappe.db.sql('select * from jb_processing_run where id=%s and pool=%s for update', (run, pool), as_dict=True)
+    if kind is not None:
+        rows = frappe.db.sql('select * from jb_processing_run where id=%s and pool=%s and kind=%s for update',
+                             (run, pool, kind), as_dict=True)
+    else:
+        rows = frappe.db.sql('select * from jb_processing_run where id=%s and pool=%s for update', (run, pool), as_dict=True)
     return rows[0] if rows else None
 
 
@@ -99,9 +105,9 @@ def _refresh(row, now):
         _schedule_retry(row, now)
 
 
-def _schedule_retry(row, now):
+def _schedule_retry(row, now, delay=None):
     row.state = 'retry_wait'
-    row.retry_at = now + min(2000, 300 * 2 ** min(row.attempt_count - 1, 3))
+    row.retry_at = now + (min(2000, 300 * 2 ** min(row.attempt_count - 1, 3)) if delay is None else delay)
     frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
                   (row.retry_at, row.id))
     _audit(row, 'retry_scheduled', now)
@@ -109,7 +115,7 @@ def _schedule_retry(row, now):
 
 def _live(pool):
     return frappe.db.sql("""select * from jb_processing_run
-        where pool=%s and state in ('queued','running','retry_wait') order by owner_until,id for update""",
+        where pool=%s and kind='live_speech' and state in ('queued','running','retry_wait') order by owner_until,id for update""",
         pool, as_dict=True)
 
 
@@ -142,7 +148,7 @@ def start(body):
     exhausted = limits.speech_exhausted_recently(project)
     pool = _pool(body, create=True)
     now = milliseconds()
-    existing = _run(body, pool)
+    existing = _run(body, pool, kind='live_speech')
     if existing:
         if (existing.project, existing.session, existing.gateway, existing.configuration) != (project, session, gateway, configuration):
             raise ControlError('processing_conflict')
@@ -188,26 +194,61 @@ def claim(body):
     return None
 
 
-def _claim_attempt(row, now):
+def _start_attempt(row, now, lease_ms=LEASE_MS):
     credential = secrets.token_hex(32)
     row.attempt, row.state = uuid4().hex, 'running'
     row.attempt_count += 1
     frappe.db.sql("""insert into jb_processing_attempt
         (id,run,ordinal,state,credential_hash,lease_until) values (%s,%s,%s,'running',%s,%s)""",
-        (row.attempt, row.id, row.attempt_count, _hash(credential), now + LEASE_MS))
+        (row.attempt, row.id, row.attempt_count, _hash(credential), now + lease_ms))
     frappe.db.sql("update jb_processing_run set state='running',attempt=%s,attempt_count=%s where id=%s",
                   (row.attempt, row.attempt_count, row.id))
     _audit(row, 'claimed', now)
+    return credential
+
+
+def _claim_attempt(row, now):
+    credential = _start_attempt(row, now)
     return dict(**_view(row, now), pool=row.pool, credential=credential, kind=row.kind,
                 url=json.loads(row.configuration)['gateway_url'])
+
+
+def _verify_credential(attempt, body, credential=None):
+    if credential is None:
+        credential = _value(body, 'credential', r'[a-f0-9]{64}')
+    return hmac.compare_digest(attempt.credential_hash, _hash(credential))
+
+
+def _usage_payload(project, connection, generation, source_id, boot_id, leg_type, cumulative, timestamp_ms):
+    at = datetime.fromtimestamp(timestamp_ms / 1000, UTC).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+    return dict(project=project, connection=connection, execution_generation=generation,
+                source_id=source_id, boot_id=boot_id, leg_type=leg_type,
+                cumulative=str(cumulative), window_start=at, window_end=at)
+
+
+def _ack_usage_sources(body, prefix, error_code='invalid_processing_request'):
+    sources = body.get('sources')
+    if not isinstance(sources, list) or len(sources) > 32:
+        raise ControlError(error_code)
+    return [
+        _value({'source': source}, 'source', rf'{prefix}-[a-f0-9]{{32}}').removeprefix(prefix + '-')
+        for source in sources
+    ]
+
+
+def _validate_dispatch(action, body, pool, worker_actions, gateway_actions):
+    if action not in worker_actions | gateway_actions or not isinstance(body, dict):
+        raise ControlError('invalid_processing_request')
+    if action in worker_actions and body.get('pool') != pool:
+        raise ControlError('invalid_processor_credentials')
 
 
 def _hash(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _gateway_row(body):
-    row = _run(body, _pool(body))
+def _gateway_row(body, *, kind=None):
+    row = _run(body, _pool(body), kind=kind)
     if not row or row.gateway != body.get('gateway'):
         raise ControlError('not_found')
     return row
@@ -216,7 +257,7 @@ def _gateway_row(body):
 def touch(body):
     project = frappe.db.sql('select project from jb_processing_run where id=%s', _value(body, 'run', r'[a-f0-9]{32}'))
     exhausted = bool(project) and limits.speech_exhausted_recently(project[0][0])
-    row = _gateway_row(body)
+    row = _gateway_row(body, kind='live_speech')
     now = milliseconds()
     _refresh(row, now)
     if row.state in LIVE_STATES and exhausted:
@@ -228,7 +269,7 @@ def touch(body):
 
 
 def cancel(body):
-    row = _gateway_row(body)
+    row = _gateway_row(body, kind='live_speech')
     now = milliseconds()
     _cancel(row, 'cancelled', now)
     return _view(row, now)
@@ -249,14 +290,14 @@ def _authorize(row, body, now, *, detached=False):
 
 
 def verify(body):
-    row = _gateway_row(body)
+    row = _gateway_row(body, kind='live_speech')
     now = milliseconds()
     _authorize(row, body, now)
     return _view(row, now)
 
 
 def heartbeat(body):
-    row = _run(body, _pool(body))
+    row = _run(body, _pool(body), kind='live_speech')
     now = milliseconds()
     _authorize(row, body, now)
     return _renew(row, now)
@@ -269,6 +310,6 @@ def _renew(row, now):
 
 def dispatch(action, body):
     if (action not in WORKER_ACTIONS | GATEWAY_ACTIONS or not isinstance(body, dict)
-            or body.get('pool') == 'recording'):
+            or body.get('pool') in ('recording', 'transcription')):
         raise ControlError('invalid_processing_request')
     return globals()[action](body)

@@ -12,7 +12,7 @@ Single-core profiling of stock `mediasoup-worker` showed ~75% of worker CPU is s
 2. **Server `AudioLevelObserver` cadence** (`packages/server/src/execution.ts`) uses two staggered `AudioLevelObserver`s per router with `interval: 460 ms` offset by `230 ms`. `mediasoup-worker` (`AudioLevelObserver::Update`) drops any producer with fewer than 10 packets (`dBovs.count < 10`) in an observer window before resetting counters; at 25 pps (`ptime=40`), a 250 ms window sees only 6–7 packets and never emits volume events, whereas each 460 ms window sees 11–12 packets and the 230 ms stagger preserves sub-second (~250–500 ms) speaker switching.
 3. **Browser SDK (`@frappe/finch`)**:
    - `Call` defaults `audioPtime` to `40` (optional `audioPtime?: 20 | 40` override for low-latency/music use cases) and passes `codecOptions: { opusPtime }` when producing `mic`.
-   - `mediasoup-client` v3.26 writes `opusPtime` only into `a=fmtp:<pt> ...;ptime=<N>` (honored by Chromium: 50.6 -> 25.3 pps; ignored by Firefox, which requires RFC 4566 media-level `a=ptime:<N>`). Rather than monkey-patching `mediasoup-client` internals in `@frappe/finch`, Firefox support is fixed upstream in `versatica/mediasoup-client` (`this._mediaObject.ptime = opusPtime`); until bumped, Firefox gracefully remains at 50 pps.
+   - `mediasoup-client` 3.29.2 writes `opusPtime` as the media-level `a=ptime:<N>` that Firefox needs. Version 3.26 wrote it only into `a=fmtp`, which Chromium honored and Firefox ignored. Measured against a mediasoup 3.32.1 worker with `routerCodecs`, Firefox 146 went from 50 to 25 packets per second at 40 ms, and from 50 to 16.6 at 60 ms. Chromium 145 stayed at 25 and 16.6.
 
 ## Trade-offs
 

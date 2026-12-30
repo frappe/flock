@@ -6,6 +6,7 @@ This runbook maps gateway `/health` states and Prometheus `/metrics` gauges to o
 
 - `GET /health` — JSON health snapshot. Returns HTTP `200` for `ok` and `degraded`, HTTP `503` for `authority_unavailable`. On worker observation timeout, `workers` is `null` (distinct from an empty array). `eventLoopLagMs.{p50,p99,max}` reflects a rolling 10 s window (`loopDelay.reset()`), while `eventLoopLagMs.lifetimeMax` records the process lifetime high-water mark.
 - `GET /health/ready` — Readiness probe for load balancers. Returns HTTP `200` when `authorityAvailable == true` and `liveWorkers > 0`; returns HTTP `503` when the authority supervisor is unavailable or every execution worker slot is dead.
+- `GET /v1/health` — Public. `200` with `{"status":"ok"}` when the gateway reaches Control and Control reaches its database, otherwise `503` with `{"status":"unavailable"}`. The answer is up to 5 seconds old. A Media Node answers `404`. Use it for monitoring from outside.
 - `GET /metrics` — Prometheus text exposition (`text/plain; version=0.0.4`). Restricted to loopback callers unless `FLOCK_METRICS_ALLOW_REMOTE=1`.
 
 ## `/health` Status Matrix
@@ -30,7 +31,7 @@ With `FLOCK_GATEWAY_MODE=api` a gateway has no media Workers. It reports `degrad
 - **`turnAvailable == false` (`turn.status == "unavailable"`)**:
   - Relay-only participants cannot connect. Check coturn (`./scripts/dev.sh status` or Tern health endpoint) and TURN credential/listener configuration.
 - **`metering.rejected != null`**:
-  - Head-of-line metering checkpoint was rejected by Control. Do not delete the SQLite spool. Follow the exact `quarantineCommand` emitted in `/health` (`scripts/quarantine-checkpoint.py`) after inspecting the rejected checkpoint.
+  - Head-of-line metering checkpoint was rejected by Control. Do not delete the SQLite spool. Follow the exact `quarantineCommand` emitted in `/health` (`scripts/quarantine-checkpoint.py`) after inspecting the rejected checkpoint. The gateway retries it at growing gaps, so delivery resumes within 30 s of the quarantine.
 - **`flock_metering_pending` rising steadily**:
   - Control `/internal/v1/usage-checkpoints` is slow or unreachable. Check Control gunicorn worker pool (`CONTROL_WORKERS`, default 6), MariaDB slow query log, and network connectivity between gateway and Control.
 - **`flock_transcription_healthy_workers == 0` / `flock_recording_healthy_workers == 0` while jobs queued**:
@@ -61,6 +62,20 @@ Control posts these to Datum itself every minute, so they are not on `/metrics`.
 - **`flock_backup_age_seconds`** over a day and a half: the nightly backup failed. Check `journalctl -u flock-backup`. Before the first backup, it is the time since installation. Pilot reports its own backups.
 - **No metrics from `flock:control`**: Control is down, or its telemetry is. Look for `telemetry_push_failed` in `journalctl -u flock-telemetry`, or in the scheduler's log on a Pilot bench.
 
+## The Datum Agent
+
+With `FLOCK_DATUM_AGENT=1`, Vector sends the host's metrics, journal warnings and the gateway metrics listed in `deploy/datum-role.yaml`.
+
+- **A host sends nothing**: run `sudo flockctl datum-agent`. It says why Control gave no token. `telemetry_disabled` means that Control has no `FLOCK_DATUM_URL`, and `telemetry_unavailable` that Central refused or did not answer. Otherwise read `journalctl -u vector`.
+- **Only `flock_*` is missing**: the gateway does not answer on `/metrics`. Check `flockctl status`.
+- **`datum_agent_dropped_events_total`** grows: Vector lost data. `reason` is `cap` for more than 1,000 log lines a minute from one service.
+
+### Tern Nodes
+
+- **`flock_tern_ready == 0`**: the relay does not run, or its session scanner stalled. Read `sudo flockctl logs turn`.
+- **`flock_tern_sessions`** counts the relay sessions in use. Tern allows 12,000, or one for each relay port if there are fewer.
+- **A Tern Node sends nothing**: run `sudo flockctl datum-agent` on it. `invalid_node_credentials` means that `/etc/flock/tern-secret` was replaced or retired, and `invalid_fleet_credentials` that Control needs an upgrade.
+
 ## Log Severity
 
 Under systemd, errors, warnings and other lines have journal priorities 3, 4 and 6. Read only problems with `journalctl -u flock-gateway -p warning`.
@@ -74,6 +89,7 @@ One JSON line per event, keyed by `connection`. `transport` is `send`, `recv`, `
 | `connection_leave`, `signaling_recovery_start` | When a socket closed, `code`, `closed_by` (`client`, `gateway`, or `lost` for a drop without a close message) and `cause` say why. Gateway causes: `slow_consumer_buffer`, `slow_consumer_queue`, `ping_timeout`, `internal_error`. |
 | `media_gap_start`, `media_gap_end` | An unmuted microphone or camera sent nothing for 1.5 s or more. `gap_ms` is the full gap. Everyone receiving this participant is affected. |
 | `media_loss` | A published stream is losing packets on its way to the gateway: `source`, `loss_percent`, `score` (10 is best). |
+| `screen_view_end` | A viewer stopped receiving a screen share. `picture_requests` counts how often they asked for a full picture, and `stuck_ms` how long they kept asking without a 2 s break. A healthy view has a few requests and `stuck_ms` near 0. A stuck viewer asks several times a second. The SDK subscribes again when a share stalls, so one viewer can log several views: add them up by `connection`. |
 | `media_disconnected`, `media_reconnected` | ICE lost the transport, then recovered after `down_ms`. |
 | `media_path_changed` | The client moved to another address or protocol, for example from Wi-Fi to mobile data. |
 | `media_transport_replaced` | The client rebuilt this transport. |

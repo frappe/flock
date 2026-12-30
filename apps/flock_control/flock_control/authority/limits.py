@@ -2,7 +2,7 @@
 import os
 import re
 from contextlib import suppress
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, UTC
 import frappe
 from redis.exceptions import RedisError
 from .operations import ControlError, digest
@@ -144,29 +144,34 @@ def _count_active(where, params):
 
 def check_join(project, session, subject, endpoint, *, turn_requested=True, policy=None):
     limits = policy if policy is not None else get_limits(project)
-    if frappe.db.sql(
-        "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status IN ('intended','active','released') LIMIT 1",
-        (project, session, subject, endpoint),
-    ):
-        return
     now = datetime.now(UTC).replace(tzinfo=None)
     if limits['max_room_participants'] > 0 and _count_active(
-        'project=%s AND session=%s AND NOT (subject=%s AND endpoint=%s)', (now, project, session, subject, endpoint)
+        'project=%s AND session=%s', (now, project, session)
     ) >= limits['max_room_participants']:
         raise ControlError('project_room_limit')
     if limits['max_concurrent_connections'] > 0 and _count_active(
-        'project=%s AND NOT (session=%s AND subject=%s AND endpoint=%s)', (now, project, session, subject, endpoint)
+        'project=%s', (now, project)
     ) >= limits['max_concurrent_connections']:
         raise ControlError('project_connection_limit')
     if turn_requested and limits['max_turn_allocations'] > 0 and _count_active(
-        'project=%s AND turn_allocated=1 AND NOT (session=%s AND subject=%s AND endpoint=%s)', (now, project, session, subject, endpoint)
+        'project=%s AND turn_allocated=1', (now, project)
     ) >= limits['max_turn_allocations']:
         raise ControlError('project_turn_limit')
     if limits['monthly_budget_minutes'] > 0:
         status = budget_status(project, limits)
         if status['exceeded']:
-            raise ControlError('project_budget_exceeded')
-        if status['alerted'] and status['alert_percent'] < 100:
+            site_now = frappe.utils.now_datetime()
+            row = frappe.db.sql(
+                "SELECT COUNT(*), MAX(modified) FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status='released' AND modified > %s",
+                (project, session, subject, endpoint, site_now - timedelta(hours=1)),
+            )[0]
+            active = frappe.db.sql(
+                "SELECT 1 FROM `tabConnection Intent` WHERE project=%s AND session=%s AND subject=%s AND endpoint=%s AND status IN ('intended','active') AND expires_at > %s LIMIT 1",
+                (project, session, subject, endpoint, now),
+            )
+            if not (0 < int(row[0] or 0) <= 3 and row[1] and row[1] > site_now - timedelta(minutes=2) and not active):
+                raise ControlError('project_budget_exceeded')
+        elif status['alerted'] and status['alert_percent'] < 100:
             _emit_milestone(project, status, 'threshold')
 
 

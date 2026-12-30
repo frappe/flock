@@ -1,13 +1,12 @@
 """Recording admission, attempt fencing, and durable application handoff."""
 
-import errno
-import hmac
 import json
 import os
 import re
 import shutil
+import socket
+import stat
 from contextlib import suppress
-from datetime import datetime, UTC
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -40,7 +39,8 @@ def _limit(name, default):
 
 
 def _root():
-    return Path(os.environ.get('FLOCK_DATA_DIR', '.'), 'recordings')
+    custom = os.environ.get('FLOCK_RECORDINGS_DIR')
+    return Path(custom) if custom else Path(os.environ.get('FLOCK_DATA_DIR', '.'), 'recordings')
 
 
 _REALM_RE = re.compile(r'^[a-zA-Z0-9._-]{1,64}$')
@@ -53,8 +53,53 @@ def _realm():
     return digest([realm])
 
 
-def _media(row, attempt):
-    return _root() / row.capture / (attempt + '.mp4')
+_SAFE_HEX_RE = re.compile(r'^[0-9a-f]{16,64}$')
+
+
+def _open_capture_dir(capture_id):
+    if not isinstance(capture_id, str) or not _SAFE_HEX_RE.fullmatch(capture_id):
+        raise ControlError('invalid_recording_result')
+    root = _root()
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        return os.open(capture_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(root_fd)
+
+
+def _regular_file_size(dir_fd, filename):
+    try:
+        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return 0
+    try:
+        st = os.fstat(fd)
+        return st.st_size if stat.S_ISREG(st.st_mode) else 0
+    finally:
+        os.close(fd)
+
+
+def _sum_regular_files(capture_id):
+    dir_fd = _open_capture_dir(capture_id)
+    if dir_fd is None:
+        return 0
+    try:
+        total = 0
+        for name in os.listdir(dir_fd):
+            try:
+                st = os.lstat(name, dir_fd=dir_fd)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                total += st.st_size
+        return total
+    finally:
+        os.close(dir_fd)
 
 
 def _row(run):
@@ -82,6 +127,27 @@ def admit(row, source, body, now):
         if (not valid_scheme or not valid_port or not url.hostname or url.path != '/signal'
                 or '@' in url.netloc or url.username or url.password or url.query or url.fragment):
             raise ValueError()
+        if url.scheme == 'wss':
+            host = url.hostname.rstrip('.').lower()
+            allow_private = (
+                os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
+                or (frappe.conf.get('flock') or {}).get('FLOCK_RECORDING_ALLOW_PRIVATE') in (1, '1', True)
+            )
+            ip = webhooks._parse_ip_literal(host)
+            if ip is not None:
+                if webhooks._is_always_blocked(ip) or (not allow_private and not ip.is_global):
+                    raise ValueError()
+            else:
+                try:
+                    resolved = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+                except OSError:
+                    if os.environ.get('FLOCK_RECORDING_BLOCK_PRIVATE') == '1':
+                        raise ValueError() from None
+                    resolved = []
+                for entry in resolved:
+                    addr = webhooks._parse_ip_literal(entry[4][0])
+                    if addr is not None and (webhooks._is_always_blocked(addr) or (not allow_private and not addr.is_global)):
+                        raise ValueError()
     except (TypeError, ValueError, AttributeError) as exc:
         raise ControlError('invalid_recording_gateway') from exc
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]
@@ -128,8 +194,7 @@ def admit(row, source, body, now):
 
 def _outcome(run, output, row, now, state, artifact=None):
     retained = artifact['bytes'] if artifact else 0
-    directory = _root() / output.capture
-    source_bytes = sum(path.stat().st_size for path in directory.iterdir() if path.is_file()) - retained if directory.exists() else 0
+    source_bytes = max(0, _sum_regular_files(output.capture) - retained)
     frappe.db.sql('update jb_recording set outcome=%s,artifact=%s,retained=%s,source_bytes=%s where run=%s',
                   (state, json.dumps(artifact) if artifact else None, retained, source_bytes, run.id))
     frappe.db.sql('update jb_processing_run set state=%s,retry_at=%s where id=%s', (state, now, run.id))
@@ -141,10 +206,8 @@ def _outcome(run, output, row, now, state, artifact=None):
         gaps=artifact['gaps'] if artifact else []), event_id=digest([row.id, 'recording_completed']),
                   stream_key='recording')
     if artifact and output.connection:
-        at = datetime.fromtimestamp(row.started / 1000, UTC).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-        payload = dict(project=row.project, connection=output.connection, execution_generation=output.generation,
-                       source_id='recording-' + run.id, boot_id=row.id, leg_type='recording',
-                       cumulative=str(artifact['duration_ms']), window_start=at, window_end=at)
+        payload = runs._usage_payload(row.project, output.connection, output.generation,
+                                      'recording-' + run.id, row.id, 'recording', artifact['duration_ms'], row.started)
         frappe.db.sql('insert into jb_recording_usage values (%s,%s,%s)', (run.id, json.dumps(payload), _realm()))
 
 
@@ -188,10 +251,14 @@ def _worker(action, body, now):
     if not output:
         raise ControlError('processing_fenced')
     row = capture._capture(output.capture)
-    if action == 'finish' and output.outcome and run.attempt == body.get('attempt'):
-        credential = runs._value(body, 'credential', r'[a-f0-9]{64}')
-        if hmac.compare_digest(runs._attempt(run).credential_hash, runs._hash(credential)):
+    if action == 'finish' and (output.outcome or run.state == 'retry_wait') and run.attempt == body.get('attempt'):
+        attempt = runs._attempt(run)
+        if not runs._verify_credential(attempt, body):
+            raise ControlError('processing_fenced')
+        if output.outcome:
             return dict(state=output.outcome)
+        if run.state == 'retry_wait' and attempt.state == 'failed' and body.get('retry') is True:
+            return dict(state='retry_wait')
     runs._authorize(run, body, now, detached=True)
     if action == 'heartbeat':
         if body.get('worker') is not None:
@@ -220,8 +287,16 @@ def _worker(action, body, now):
     if duration:
         if output.began is None:
             raise ControlError('invalid_recording_result')
-        path = _media(output, run.attempt)
-        size = path.stat().st_size if path.is_file() else 0
+        try:
+            dir_fd = _open_capture_dir(output.capture)
+        except OSError as exc:
+            raise ControlError('invalid_recording_result') from exc
+        size = 0
+        if dir_fd is not None:
+            try:
+                size = _regular_file_size(dir_fd, run.attempt + '.mp4')
+            finally:
+                os.close(dir_fd)
         if not 0 < size <= output.allowance:
             raise ControlError('invalid_recording_result')
         gaps = body.get('gaps', [])
@@ -271,15 +346,34 @@ def _maintain(now):
         .run(as_dict=True)
     ):
         try:
-            directory = _root() / output.capture
             keep = json.loads(output.artifact)['attempt'] + '.mp4'
             source_bytes = output.source_bytes or 0
-            if directory.is_dir():
-                for path in directory.iterdir():
-                    if path.is_file() and path.name != keep and _ATTEMPT_MEDIA_RE.match(path.name):
-                        path.unlink(missing_ok=True)
-                total_bytes = sum(path.stat().st_size for path in directory.iterdir() if path.is_file())
-                source_bytes = max(0, total_bytes - (output.retained or 0))
+            dir_fd = _open_capture_dir(output.capture)
+            if dir_fd is not None:
+                try:
+                    for name in os.listdir(dir_fd):
+                        if name == keep or not _ATTEMPT_MEDIA_RE.match(name):
+                            continue
+                        try:
+                            st = os.lstat(name, dir_fd=dir_fd)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(st.st_mode):
+                            try:
+                                os.unlink(name, dir_fd=dir_fd)
+                            except FileNotFoundError:
+                                pass
+                    total_bytes = 0
+                    for name in os.listdir(dir_fd):
+                        try:
+                            st = os.lstat(name, dir_fd=dir_fd)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(st.st_mode):
+                            total_bytes += st.st_size
+                    source_bytes = max(0, total_bytes - (output.retained or 0))
+                finally:
+                    os.close(dir_fd)
             frappe.qb.update(Record).set(Record.attempt_gc, 1).set(Record.gc_failures, 0).set(Record.gc_next_at, 0).set(Record.source_bytes, source_bytes).where(Record.run == output.run).run()
         except Exception as exc:
             if is_retryable_db_error(exc):
@@ -300,24 +394,32 @@ def _maintain(now):
         .run(as_dict=True)
     ):
         try:
-            directory = _root() / output.capture
             keep = json.loads(output.artifact)['attempt'] + '.mp4' if output.artifact and not output.deleted else None
-            if directory.is_dir():
-                for path in directory.iterdir():
-                    if path.name != keep and path.is_file():
-                        path.unlink(missing_ok=True)
+            dir_fd = _open_capture_dir(output.capture)
+            if dir_fd is not None:
+                try:
+                    for name in os.listdir(dir_fd):
+                        if name == keep:
+                            continue
+                        try:
+                            st = os.lstat(name, dir_fd=dir_fd)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                            try:
+                                os.unlink(name, dir_fd=dir_fd)
+                            except FileNotFoundError:
+                                pass
+                finally:
+                    os.close(dir_fd)
                 if not keep:
+                    root_fd = os.open(_root(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                     try:
-                        directory.rmdir()
+                        os.rmdir(output.capture, dir_fd=root_fd)
                     except FileNotFoundError:
                         pass
-                    except OSError as exc:
-                        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-                            raise
-                        try:
-                            shutil.rmtree(directory)
-                        except FileNotFoundError:
-                            pass
+                    finally:
+                        os.close(root_fd)
             frappe.qb.update(Record).set(Record.cleaned, 1).set(Record.gc_failures, 0).set(Record.gc_next_at, 0).set(Record.source_bytes, 0).set(Record.retained, Case().when(Record.deleted == 1, 0).else_(Record.retained)).where(Record.run == output.run).run()
         except Exception as exc:
             if is_retryable_db_error(exc):
@@ -346,10 +448,7 @@ def _maintain(now):
 
 
 def dispatch(action, body):
-    if action not in WORKER_ACTIONS | GATEWAY_ACTIONS or not isinstance(body, dict):
-        raise ControlError('invalid_processing_request')
-    if action in WORKER_ACTIONS and body.get('pool') != POOL:
-        raise ControlError('invalid_processor_credentials')
+    runs._validate_dispatch(action, body, POOL, WORKER_ACTIONS, GATEWAY_ACTIONS)
     now = runs.milliseconds()
     if action == 'status':
         row = capture._row('''select o.began,o.outcome from jb_recording o join jb_processing_run r on r.id=o.run
@@ -365,12 +464,8 @@ def dispatch(action, body):
     if action == 'usage':
         return [json.loads(value) for value, in frappe.db.sql('select payload from jb_recording_usage where realm=%s order by source limit 32', _realm())]
     if action == 'usage-ack':
-        sources = body.get('sources')
-        if not isinstance(sources, list) or len(sources) > 32:
-            raise ControlError('invalid_processing_request')
-        for source in sources:
-            key = runs._value({'source': source}, 'source', r'recording-[a-f0-9]{32}')
-            frappe.db.sql('delete from jb_recording_usage where source=%s and realm=%s', (key.removeprefix('recording-'), _realm()))
+        for key in runs._ack_usage_sources(body, 'recording'):
+            frappe.db.sql('delete from jb_recording_usage where source=%s and realm=%s', (key, _realm()))
         return dict(ok=True)
     if action in ('attach', 'verify'):
         run = runs._gateway_row({**body, 'pool': POOL})

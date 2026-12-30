@@ -1,10 +1,16 @@
 {
-  "version": "3.32.1",
+  "version": "3.34.1",
   "bindings": {
-    "sha256": "97d0719015b2cd6f09b74999b16a5eb3ed8d32c31e72187f3f4cbd35277c013f"
+    "sha256": "eb1112232943102ec67900c7bc45912e126a9aa5c3c06b38b8e04c92f1b65273"
   },
   "worker": {
-    "asset": "mediasoup-worker-3.32.1-linux-x64-kernel6.tgz",
-    "sha256": "10f54b0ba51e762dbb2b7f636af3650b46f5324f8c69194693671b9fa4873b92"
+    "x64": {
+      "asset": "mediasoup-worker-3.34.1-linux-x64-kernel6.tgz",
+      "sha256": "15e4c045898b1f99ca4441fe4504abb39ed85e479c5bd76ee7eb8e0778f687b3"
+    },
+    "arm64": {
+      "asset": "mediasoup-worker-3.34.1-linux-arm64-kernel6.tgz",
+      "sha256": "50425c684771fb511ad593b02ed68e61512fbfc5ad5bacebb8efd17ae5a15e1b"
+    }
   }
 }

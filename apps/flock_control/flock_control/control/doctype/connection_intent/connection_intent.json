@@ -66,6 +66,11 @@
       "label": "TURN Allocated",
       "fieldtype": "Check",
       "default": "0"
+    },
+    {
+      "fieldname": "created_utc",
+      "label": "Created UTC",
+      "fieldtype": "Datetime"
     }
   ],
   "permissions": [],

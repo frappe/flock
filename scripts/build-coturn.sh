@@ -36,6 +36,28 @@ if [[ "$use_system_openssl" == 0 ]]; then
   (cd "$BUILD"/openssl-3.5.9; ./Configure --prefix="$PREFIX" --libdir=lib no-tests; make -j"$JOBS"; make install_sw)
 fi
 (cd "$BUILD"/libevent-2.1.13-stable; ./configure --prefix="$PREFIX" --disable-samples --disable-libevent-regress; make -j"$JOBS"; make install)
+python3 - "$BUILD/coturn-4.19.2/src/apps/relay/turn_admin_server.c" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+src = path.read_text(encoding='utf-8')
+target = '''        if (tsi->origin[0]) {
+          myprintf(cs, "      origin: %s\\n", tsi->origin);
+        }'''
+replacement = '''        if (tsi->origin[0]) {
+          char safe_origin[sizeof(tsi->origin)];
+          size_t oi = 0;
+          for (; oi + 1 < sizeof(safe_origin) && tsi->origin[oi]; ++oi) {
+            unsigned char ch = (unsigned char)tsi->origin[oi];
+            safe_origin[oi] = (ch < 0x20 || ch >= 0x7f) ? '_' : (char)ch;
+          }
+          safe_origin[oi] = '\\0';
+          myprintf(cs, "      origin: %s\\n", safe_origin);
+        }'''
+if target not in src:
+    raise SystemExit('Expected origin print block not found in turn_admin_server.c')
+path.write_text(src.replace(target, replacement, 1), encoding='utf-8')
+PY
 (cd "$BUILD"/coturn-4.19.2; export TURN_NO_MYSQL=1 TURN_NO_PQ=1 TURN_NO_SQLITE=1 TURN_NO_MONGO=1 TURN_NO_HIREDIS=1 TURN_NO_PROMETHEUS=1; ./configure --prefix="$PREFIX"; make -j"$JOBS"; make install)
 if [[ "$use_system_openssl" == 1 ]]; then
   ln -sfn "$(command -v openssl)" "$PREFIX/bin/openssl"

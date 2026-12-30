@@ -1,19 +1,23 @@
 """Private protocol-1 WSGI surface. No Frappe desk or generic document API exposed."""
+import gzip
 import hmac
 import json
 import os
 import random
+import zlib
 from datetime import UTC, datetime
 from time import perf_counter, sleep
 from pathlib import Path
 from functools import partial
 import frappe
-from flock_control import telemetry
-from flock_control.authority import grants, enforcement, sessions, lobby, node_access, nodes, webhooks
+from flock_control import beacon, telemetry
+from flock_control.authority import grants, enforcement, sessions, lobby, node_access, nodes, tern_nodes, webhooks
 from flock_control.processing import recording, runs, transcription
 from flock_control.authority.operations import ControlError, digest, is_retryable_db_error
 from flock_control.metering import ledger
 
+
+SMALLEST_COMPRESSED_BODY = 1024
 
 _RATE_LIMIT_CODES = frozenset({
     'project_room_limit',
@@ -80,7 +84,11 @@ def _operation(b):
     if not row:
         raise ControlError('not_found')
     enforcement.observe_closure(project, b.get('operation_id'))
-    result = dict(status=row.status, result=json.loads(row.result), enforcement=frappe.db.get_value('Outbox', digest([project, b.get('operation_id')]), ['delivered_at', 'enforcement_receipt', 'assignment_receipts'], as_dict=True))
+    parsed = json.loads(row.result)
+    if isinstance(parsed, dict):
+        parsed.pop('encrypted_token', None)
+        parsed.pop('token', None)
+    result = dict(status=row.status, result=parsed, enforcement=frappe.db.get_value('Outbox', digest([project, b.get('operation_id')]), ['delivered_at', 'enforcement_receipt', 'assignment_receipts'], as_dict=True))
     if result['enforcement'] and result['enforcement'].delivered_at:
         result['enforcement'].delivered_at = result['enforcement'].delivered_at.isoformat() + 'Z'
     return result
@@ -115,6 +123,8 @@ _INTERNAL_ROUTES = {
     'moderate': _backend_call(enforcement.moderate),
     'node-heartbeat': nodes.heartbeat,
     'datum-token': telemetry.node_token,
+    'tern-datum-token': telemetry.tern_token,
+    'beacon-resources': beacon.resources,
     'lease': enforcement.lease,
     'activate': enforcement.activate,
     'pending': enforcement.pending,
@@ -131,6 +141,49 @@ _INTERNAL_ROUTES = {
     'operation': _operation,
     'health': _health,
 }
+
+
+def _read_body(environ, maximum):
+    length = int(environ.get('CONTENT_LENGTH') or 0)
+    if not 0 <= length <= maximum:
+        raise ControlError('invalid_request')
+    raw = environ['wsgi.input'].read(length)
+    encoding = environ.get('HTTP_CONTENT_ENCODING', 'identity').strip().lower()
+    if encoding == 'identity':
+        return raw
+    if encoding != 'gzip':
+        raise ControlError('invalid_request')
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        body = stream.decompress(raw, maximum + 1)
+    except zlib.error:
+        raise ControlError('invalid_request') from None
+    if len(body) > maximum or not stream.eof or stream.unused_data:
+        raise ControlError('invalid_request')
+    return body
+
+
+def _accepts_gzip(header):
+    wildcard = False
+    for part in header.lower().split(','):
+        coding, *parameters = (value.strip() for value in part.split(';'))
+        quality = next((value[2:] for value in parameters if value.startswith('q=')), '1')
+        try:
+            willing = float(quality) > 0
+        except ValueError:
+            willing = False
+        if coding == 'gzip':
+            return willing
+        if coding == '*':
+            wildcard = willing
+    return wildcard
+
+
+def _encode_result(environ, result):
+    body = json.dumps(result, separators=(',', ':')).encode()
+    if len(body) < SMALLEST_COMPRESSED_BODY or not _accepts_gzip(environ.get('HTTP_ACCEPT_ENCODING', '')):
+        return body, []
+    return gzip.compress(body, 5, mtime=0), [('Content-Encoding', 'gzip')]
 
 
 def _reset_request_locals():
@@ -189,9 +242,13 @@ def _fleet_secret(force=False):
     path = os.path.join(os.environ['FLOCK_DATA_DIR'], 'fleet-secret')
     st = os.stat(path)
     key = (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-    if not force and _FLEET_SECRET_CACHE['key'] == key and _FLEET_SECRET_CACHE['value'] is not None: return _FLEET_SECRET_CACHE['value']
-    secret = Path(path).read_text().strip()
-    _FLEET_SECRET_CACHE.update(key=key, value=secret)
+    if not force and _FLEET_SECRET_CACHE['key'] == key and _FLEET_SECRET_CACHE['value'] is not None:
+        secret = _FLEET_SECRET_CACHE['value']
+    else:
+        secret = Path(path).read_text().strip()
+        _FLEET_SECRET_CACHE.update(key=key, value=secret)
+    if len(secret) < 32:
+        raise ControlError('invalid_fleet_credentials')
     return secret
 
 
@@ -214,11 +271,12 @@ def application(environ, start_response):
         authenticated_worker = (processing_action in runs.WORKER_ACTIONS or capture_action in transcription.WORKER_ACTIONS
                                 or recording_action in recording.WORKER_ACTIONS)
         operator=None
-        node_secret=None
+        access=node_secret=None
         if path=='/operator/v1/usage-quarantine':
             from flock_control.metering.quarantine import authenticate
             operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
-        elif (auth := environ.get('HTTP_AUTHORIZATION', '')).startswith('Bearer ' + node_access.PREFIX):
+        elif access := next((kind for kind in (node_access, tern_nodes)
+                             if (auth := environ.get('HTTP_AUTHORIZATION', '')).startswith('Bearer ' + kind.PREFIX)), None):
             node_secret = auth.removeprefix('Bearer ')
             authenticated_worker = False
         elif not authenticated_worker:
@@ -229,7 +287,6 @@ def application(environ, start_response):
             raise ControlError('unsupported_protocol')
         if environ.get('REQUEST_METHOD') != 'POST':
             raise ControlError('invalid_request')
-        length = int(environ.get('CONTENT_LENGTH') or 0)
         maximum = 16384
         if path in ('/internal/v1/usage-checkpoints', '/internal/v1/usage-retirement'):
             maximum = 131072
@@ -237,15 +294,13 @@ def application(environ, start_response):
             maximum = 65536
         if capture_action == 'append':
             maximum = 1_450_000
-        if not 0 <= length <= maximum:
-            raise ControlError('invalid_request')
-        b = json.loads(environ['wsgi.input'].read(length) or '{}')
+        b = json.loads(_read_body(environ, maximum) or '{}')
         if authenticated_worker:
             runs.authenticate_worker(environ.get('HTTP_AUTHORIZATION', ''),b)
         _ensure_frappe_session(reuse)
         session_started = True
         path = environ['PATH_INFO']
-        node = node_access.authenticate(node_secret) if node_secret else None
+        node = access.authenticate(node_secret) if access else None
         node_action = path.removeprefix('/internal/v1/')
         retryable = False
         if path == '/operator/v1/usage-quarantine':
@@ -276,10 +331,10 @@ def application(environ, start_response):
         for attempt in range(max_attempts):
             try:
                 if node:
-                    node_access.authorize(node, node_action, b)
+                    access.authorize(node, node_action, b)
                 result = call()
                 if node:
-                    node_access.confirm(node, node_action, b)
+                    access.confirm(node, node_action, b)
                 frappe.db.commit()
                 break
             except Exception as db_err:
@@ -318,5 +373,6 @@ def application(environ, start_response):
             room_ms = getattr(frappe.local, 'room_lock_ms', 0.0)
             if not reuse or not getattr(frappe.local, '_flock_session_ready', False):
                 frappe.destroy()
-    start_response(status, [('Content-Type','application/json'), ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}, room_lock;dur={room_ms:.3f}')])
-    return [json.dumps(result, separators=(',', ':')).encode()]
+    body, encoding = _encode_result(environ, result)
+    start_response(status, [('Content-Type','application/json'), ('Accept-Encoding', 'gzip'), *encoding, ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}, room_lock;dur={room_ms:.3f}')])
+    return [body]

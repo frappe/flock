@@ -5,7 +5,7 @@ import {availableParallelism} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import * as mediasoup from 'mediasoup';
 import {bootMs,createAuthorityWorker} from './authority/native.js';
-import {AuthoritySupervisor} from './authority/supervisor.js';
+import {AuthoritySupervisor,configuredMs} from './authority/supervisor.js';
 import {nodeId} from './node-heartbeat.js';
 import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
 type Store={call<T=unknown>(method:string,body:unknown):Promise<T>};
@@ -20,15 +20,6 @@ function configuredCount(name:string,fallback:number){
  if(raw===undefined||raw==='')return fallback;
  const value=Number(raw);
  if(!Number.isSafeInteger(value)||value<1)throw new Error(`${name} must be a positive integer`);
- return value;
-}
-function configuredMs(name:string,fallback:number,min:number,max:number){
- const raw=process.env[name];
- if(raw===undefined||raw==='')return fallback;
- const value=Number(raw);
- if(!Number.isSafeInteger(value)||value<min||value>max){
-  throw new Error(`${name} must be an integer from ${min} to ${max}`);
- }
  return value;
 }
 
@@ -143,7 +134,7 @@ type PoolOptions={
 type Slot={
  epoch:number;state:SlotState;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;
  load:number;videoConsumers:number;rooms:Map<string,RoomConsumption>;placementCpu:PlacementCpu;port:number;started:string;
- udpStartup:Awaited<ReturnType<typeof verifyUdpGrant>>;consecutiveChannelTimeouts:number;
+ udpStartup:Awaited<ReturnType<typeof verifyUdpGrant>>;
  probeFlight?:Promise<void>;
 };
 type UnretiredEntry={shard:ExecutionShard;pid:number;started:string};
@@ -405,7 +396,7 @@ export class ExecutionPool{
    const rtc=await worker.createWebRtcServer({listenInfos:buildListenInfos(port,this.options.receive,this.options.send,this.options.tcp??process.env.FLOCK_RTC_TCP!=='0')});
    const udpStartup=await this.deps.verifyUdp(port,worker.pid,this.options.receive,this.options.send,this.options.udpPolicy);
    if(worker.closed)throw Error('Worker closed before UDP listener qualification');
-   const slot:Slot={epoch,state:'live',worker,rtc,port,load:0,videoConsumers:0,rooms:new Map(),placementCpu:{busy:false},started,udpStartup,consecutiveChannelTimeouts:0};
+   const slot:Slot={epoch,state:'live',worker,rtc,port,load:0,videoConsumers:0,rooms:new Map(),placementCpu:{busy:false},started,udpStartup};
    worker.observer.on('newrouter',router=>{
     const room=typeof router.appData?.room==='string'?router.appData.room:undefined;
     router.observer.on('newtransport',transport=>{
@@ -441,15 +432,18 @@ export class ExecutionPool{
    worker.on('died',()=>{
     if(this.closing||slot.state!=='live'||this.slots[index]!==slot||this.slotEpochs[index]!==slot.epoch)return;
     slot.state='dead';
-    const recoveryEpoch=++this.nextEpoch;
-    this.slotEpochs[index]=recoveryEpoch;
-    const expectedSupervisorEpoch=this.supervisorEpoch;
-    const flight=this.recover(index,slot,recoveryEpoch,expectedSupervisorEpoch)
-     .catch(error=>console.error('Worker replacement unavailable',index,String(error)));
-    this.failures.add(flight);void flight.finally(()=>this.failures.delete(flight));
+    this.startRecovery(index,slot);
    });
    return slot;
   }catch(error){await this.closeWorker(worker);throw error;}
+ }
+ private startRecovery(index:number,slot:Slot){
+  const recoveryEpoch=++this.nextEpoch;
+  this.slotEpochs[index]=recoveryEpoch;
+  const expectedSupervisorEpoch=this.supervisorEpoch;
+  const flight=this.recover(index,slot,recoveryEpoch,expectedSupervisorEpoch)
+   .catch(error=>console.error('Worker replacement unavailable',index,String(error)));
+  this.failures.add(flight);void flight.finally(()=>this.failures.delete(flight));
  }
  private async verifyChannelOrEvict(index:number,slot:Slot,error:unknown){
   if(!(error instanceof ChannelTimeoutError)||this.closing||slot.state!=='live'||this.slots[index]!==slot)return;
@@ -457,12 +451,10 @@ export class ExecutionPool{
    await slot.probeFlight;
    return;
   }
-  slot.consecutiveChannelTimeouts++;
   let probe:Promise<void>|undefined;
   probe=(async()=>{
    try{
     await withChannelTimeout(slot.worker.dump(),Math.min(this.channelTimeoutMs,1000),'worker.probe',this.pauseGraceMs);
-    slot.consecutiveChannelTimeouts=0;
    }catch(probeError){
     if(probeError instanceof ChannelTimeoutError&&slot.state==='live'&&this.slots[index]===slot){
      this.evictUnresponsive(index,slot);
@@ -477,15 +469,10 @@ export class ExecutionPool{
  private evictUnresponsive(index:number,slot:Slot){
   if(slot.state!=='live'||this.slots[index]!==slot||this.slotEpochs[index]!==slot.epoch||this.closing)return;
   slot.state='evicting';
-  const recoveryEpoch=++this.nextEpoch;
-  this.slotEpochs[index]=recoveryEpoch;
-  const expectedSupervisorEpoch=this.supervisorEpoch;
   console.error('Unresponsive mediasoup Worker channel, replacing slot',index,slot.worker.pid);
   try{this.deps.killProcess(slot.worker.pid,'SIGKILL');}catch{}
   try{slot.worker.close();}catch{}
-  const flight=this.recover(index,slot,recoveryEpoch,expectedSupervisorEpoch)
-   .catch(error=>console.error('Worker replacement unavailable',index,String(error)));
-  this.failures.add(flight);void flight.finally(()=>this.failures.delete(flight));
+  this.startRecovery(index,slot);
  }
  private async recover(index:number,slot:Slot,expectedEpoch:number,expectedSupervisorEpoch:number){
   await this.proveStopped(slot.worker.pid,slot.started);
@@ -516,7 +503,6 @@ export class ExecutionPool{
   cpu.reading=true;
   try{
    const usage=await withChannelTimeout(slot.worker.getResourceUsage(),this.channelTimeoutMs,'worker.getResourceUsage',this.pauseGraceMs);
-   slot.consecutiveChannelTimeouts=0;
    const at=performance.now(),total=usage.ru_utime+usage.ru_stime,previous=cpu.previous;
    cpu.previous={at,total};
    if(previous&&at>previous.at)this.updatePlacementCpu(cpu,100*(total-previous.total)/(at-previous.at));
@@ -648,34 +634,26 @@ export class ExecutionPool{
   if(shard.lease&&bootMs()>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
   shard.lease=before+(this.options.nativeLeaseMs??60000)-100;
  }
+ private async dumpWorkerOrEvict(worker:mediasoup.types.Worker,index:number,label:string){
+  try{
+   await withChannelTimeout(worker.dump(),this.channelTimeoutMs,label,this.pauseGraceMs);
+  }catch(error){
+   const slot=this.slots[index];
+   if(slot&&slot.worker===worker)await this.verifyChannelOrEvict(index,slot,error);
+   throw error;
+  }
+ }
  async retire(shard:ExecutionShard){
   const key=JSON.stringify([shard.project,shard.session,shard.index]);
   shard.router.close();this.inventory.delete(shard);this.shards.delete(key);
-  if(!shard.worker.closed){
-   try{
-    await withChannelTimeout(shard.worker.dump(),this.channelTimeoutMs,'worker.dump',this.pauseGraceMs);
-    const slot=this.slots[shard.index];
-    if(slot&&slot.worker===shard.worker)slot.consecutiveChannelTimeouts=0;
-   }catch(error){
-    const slot=this.slots[shard.index];
-    if(slot&&slot.worker===shard.worker)await this.verifyChannelOrEvict(shard.index,slot,error);
-    throw error;
-   }
-  }
+  if(!shard.worker.closed)await this.dumpWorkerOrEvict(shard.worker,shard.index,'worker.dump');
   else if(!this.stopped.has(shard.generation))throw Error('Native stop proof unavailable');
   await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
   this.unretired.delete(shard.generation);
  }
  async dumpOrEvict(shard:ExecutionShard){
   if(shard.worker.closed)throw Error('Native stop proof pending');
-  const slot=this.slots[shard.index];
-  try{
-   await withChannelTimeout(shard.worker.dump(),this.channelTimeoutMs,'worker.dump',this.pauseGraceMs);
-   if(slot&&slot.worker===shard.worker)slot.consecutiveChannelTimeouts=0;
-  }catch(error){
-   if(slot&&slot.worker===shard.worker)await this.verifyChannelOrEvict(shard.index,slot,error);
-   throw error;
-  }
+  await this.dumpWorkerOrEvict(shard.worker,shard.index,'worker.dump');
  }
  activeShards(){return [...this.inventory];}
  placementLoad(){return this.slots.map(s=>({videoConsumers:s.videoConsumers,rooms:Object.fromEntries([...s.rooms].map(([room,c])=>[room,{...c}]))}));}
@@ -686,7 +664,6 @@ export class ExecutionPool{
   const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,videoConsumers:s.videoConsumers,placementBusy:s.placementCpu.busy,state:s.state,available:s.state==='live'&&!s.worker.closed,udp};
   try{
    const [usage,dumps]=await withChannelTimeout(Promise.all([s.worker.getResourceUsage(),Promise.all(Array.from(this.inventory).flatMap(shard=>shard.worker===s.worker&&!shard.router.closed?[shard.router.dump()]:[]))]),this.channelTimeoutMs,'worker.snapshot',this.pauseGraceMs);
-   s.consecutiveChannelTimeouts=0;
    const at=performance.now(),total=usage.ru_utime+usage.ru_stime,previous=this.cpu.get(s.worker.pid);this.cpu.set(s.worker.pid,{at,total});
    return {...base,cpu:{percent:previous&&at>previous.at?100*(total-previous.total)/(at-previous.at):null,userMs:usage.ru_utime,systemMs:usage.ru_stime},maxRssKiB:usage.ru_maxrss,transports:dumps.reduce((n,d)=>n+d.transportIds.length,0),consumers:dumps.reduce((n,d)=>n+d.mapConsumerIdProducerId.length,0),producers:dumps.reduce((n,d)=>n+d.mapProducerIdConsumerIds.length,0)};
   }catch{return {...base,cpu:{percent:null,userMs:null,systemMs:null},maxRssKiB:null,transports:null,consumers:null,producers:null};}
@@ -694,13 +671,7 @@ export class ExecutionPool{
  async barrier(){
   await Promise.all(this.slots.map(async(s,index)=>{
    if(s.state!=='live'||s.worker.closed)return;
-   try{
-    await withChannelTimeout(s.worker.dump(),this.channelTimeoutMs,'worker.barrier',this.pauseGraceMs);
-    s.consecutiveChannelTimeouts=0;
-   }catch(error){
-    await this.verifyChannelOrEvict(index,s,error);
-    throw error;
-   }
+   await this.dumpWorkerOrEvict(s.worker,index,'worker.barrier');
   }));
  }
  async close(){

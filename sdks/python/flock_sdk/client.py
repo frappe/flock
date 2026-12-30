@@ -178,18 +178,20 @@ class FlockClient:
                 pass
         return None, str(reason) if reason else f"HTTP {status}"
 
-    def _json(
-        self, method: str, path: str, payload: dict[str, Any] | None = None
-    ) -> Any:
-        body, _ = self._open(method, path, payload)
-        if not body:
-            return None
+    @staticmethod
+    def _parse_json(body: bytes) -> Any:
         try:
             return json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise FlockUnavailableError(
                 "control_unavailable", 200, "Invalid JSON response", retryable=True
             ) from exc
+
+    def _json(
+        self, method: str, path: str, payload: dict[str, Any] | None = None
+    ) -> Any:
+        body, _ = self._open(method, path, payload)
+        return self._parse_json(body) if body else None
 
     def rtp_capabilities(
         self, etag: str | None = None
@@ -212,13 +214,7 @@ class FlockClient:
                 )
                 return None, resp_etag or etag, True
             raise
-        try:
-            parsed = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise FlockUnavailableError(
-                "control_unavailable", 200, "Invalid JSON response", retryable=True
-            ) from exc
-        return parsed, resp_headers.get("ETag"), False
+        return self._parse_json(body), resp_headers.get("ETag"), False
 
     def ensure_room(
         self,
@@ -381,20 +377,23 @@ def verify_webhook_signature(
     idempotency_key = lowered.get("x-flock-idempotency-key")
     key_id = lowered.get("x-flock-key-id")
 
+    def result(
+        valid: bool,
+        reason: str | None = None,
+        timestamp: int | None = None,
+    ) -> WebhookVerification:
+        return WebhookVerification(
+            valid=valid,
+            reason=reason,
+            timestamp=timestamp,
+            idempotency_key=idempotency_key,
+            key_id=key_id,
+        )
+
     if not ts or not signature:
-        return WebhookVerification(
-            valid=False,
-            reason="missing_headers",
-            idempotency_key=idempotency_key,
-            key_id=key_id,
-        )
+        return result(False, "missing_headers")
     if not _TIMESTAMP_RE.fullmatch(ts):
-        return WebhookVerification(
-            valid=False,
-            reason="invalid_timestamp",
-            idempotency_key=idempotency_key,
-            key_id=key_id,
-        )
+        return result(False, "invalid_timestamp")
 
     parsed_ts = int(ts)
     current_time = time.time() if now is None else now
@@ -406,24 +405,12 @@ def verify_webhook_signature(
         or max_age_seconds < 0
         or abs(current_time - parsed_ts) > max_age_seconds
     ):
-        return WebhookVerification(
-            valid=False,
-            reason="timestamp_out_of_range",
-            timestamp=parsed_ts,
-            idempotency_key=idempotency_key,
-            key_id=key_id,
-        )
+        return result(False, "timestamp_out_of_range", parsed_ts)
 
     secrets = (secret,) if isinstance(secret, str) else tuple(secret)
     candidates = [candidate for candidate in secrets if candidate]
     if not candidates:
-        return WebhookVerification(
-            valid=False,
-            reason="invalid_secret",
-            timestamp=parsed_ts,
-            idempotency_key=idempotency_key,
-            key_id=key_id,
-        )
+        return result(False, "invalid_secret", parsed_ts)
 
     body_bytes = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
     signed_payload = ts.encode("ascii") + b"." + body_bytes
@@ -434,17 +421,6 @@ def verify_webhook_signature(
             candidate.encode("utf-8"), signed_payload, hashlib.sha256
         ).hexdigest()
         if hmac.compare_digest(expected, provided):
-            return WebhookVerification(
-                valid=True,
-                timestamp=parsed_ts,
-                idempotency_key=idempotency_key,
-                key_id=key_id,
-            )
+            return result(True, timestamp=parsed_ts)
 
-    return WebhookVerification(
-        valid=False,
-        reason="invalid_signature",
-        timestamp=parsed_ts,
-        idempotency_key=idempotency_key,
-        key_id=key_id,
-    )
+    return result(False, "invalid_signature", parsed_ts)

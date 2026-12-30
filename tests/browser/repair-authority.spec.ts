@@ -67,10 +67,12 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
     await expect(a.locator('#status')).toContainText('authority_expired',{timeout:16000});
     await a.evaluate(()=>{(window as any).releaseRepair();});
     await expect.poll(async()=> (await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers.length,{timeout:8000}).toBe(0);
-    for(let i=0;i<3;i++){
-      const report=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));
-      for(const p of own.producers){const row=report.media.find((r:any)=>r.producerId===p.id);expect(row.delta.bytesSent).toBeGreaterThan(0);if(p.kind==='video')expect(row.delta.framesEncoded).toBeGreaterThan(0);}
-    }
+    const [audio,video]=['audio','video'].map(kind=>own.producers.find((p:any)=>p.kind===kind).id);
+    const sent=async(id:string)=>JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics())).media.find((r:any)=>r.producerId===id).delta;
+    for(let i=0;i<3;i++)expect((await sent(audio)).bytesSent).toBeGreaterThan(0);
+    await expect.poll(async()=> (await sent(video)).framesEncoded,{timeout:10000}).toBe(0);
+    expect((await sent(audio)).bytesSent).toBeGreaterThan(0);
+    expect(new Set((await b.evaluate(async()=> (window as any).finch.mediaInventory())).producers.map((p:any)=>p.id))).toEqual(new Set([audio,video]));
     expect(await a.evaluate(()=>(window as any).finch.state)).toBe('closed');return;
   }
   const start=Date.now();await a.evaluate(async()=>{await (window as any).finch.renew();});

@@ -112,12 +112,12 @@ join(wss://flock.example.com/signal, grant)  ───────────�
 
 Live captions and after-call transcripts need a speech gateway. Flock sends the audio of people who are speaking to an OpenAI-compatible transcription service, such as Pathway with `morph/transcribe-live` and `morph/transcribe`. Rooms with end-to-end encryption can use neither.
 
-1. Put the gateway's API key in `/etc/flock/stt-key`, readable only by root. The installer lets the `flock` group read it.
+1. Put the gateway's API key in `/etc/flock/stt-key`, readable only by root. The installer lets the `flock-speech` group read it.
 2. Set `STT_URL` in `/etc/flock/flock.env` to the gateway's base URL, including any path, for example `https://pathway.example.com/openai/v1`.
 3. Run `sudo /opt/flock/current/deploy/install.sh`. Calls in progress end.
 4. Check that `sudo flockctl status` shows the `flock-captions` and `flock-transcription` workers as active.
 
-One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two transcription workers handle after-call transcripts. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
+One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two transcription workers handle after-call transcripts. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock-speech` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
 
 Captions are usually the largest cost of a call, because the gateway bills every second a speaker's session is open. Set `FLOCK_CAPTION_MODE=phrases` in `/etc/flock/flock.env` and run the installer again to use the cheaper batch model. Captions then grow about every 1.5 seconds while someone speaks, instead of word by word. `FLOCK_CAPTION_DRAFT_MS=0` more than halves the cost again, but captions then wait for a pause, or twelve seconds when nobody pauses. In calls that mix languages, set `FLOCK_CAPTION_PROMPT` to one example sentence in the style your users speak; `flock.env.example` has one for Hindi and English. See [ADR 0069](adr/0069-caption-phrases-over-batch.md) for the measured difference.
 
@@ -140,7 +140,7 @@ Recording needs a worker that joins the call with its own browser and encodes th
 2. Run `sudo /opt/flock/current/deploy/install.sh`. It installs ffmpeg and a browser. Calls in progress end.
 3. Check that `sudo flockctl status` shows `flock-recording` as active.
 
-One worker records one call at a time and uses up to 2 CPU cores and 2 GB of memory. Finished files stay in `/var/lib/flock/data/recordings` until your app collects them. Set `FLOCK_RECORDING=0` and run the installer again to turn it off.
+One worker records one call at a time and uses up to 2 CPU cores and 2 GB of memory. Finished files stay in `/var/lib/flock/recordings` until your app collects them. Set `FLOCK_RECORDING=0` and run the installer again to turn it off. If a Media Node's `wss://` signaling hostname resolves to a private RFC1918/ULA address (e.g. split-horizon DNS or VPC), set `FLOCK_RECORDING_ALLOW_PRIVATE=1` on Control and the recording worker (link-local and cloud metadata addresses remain blocked).
 
 ## Run it
 
@@ -155,6 +155,7 @@ One worker records one call at a time and uses up to 2 CPU cores and 2 GB of mem
 | Apply changes to `/etc/flock/flock.env` | `sudo /opt/flock/current/deploy/install.sh` |
 | Go back one release | `sudo flockctl rollback` |
 | Send metrics and errors to Datum now | `sudo flockctl telemetry` |
+| Let Beacon list your machines | `sudo flockctl beacon-token` |
 
 An upgrade builds the new release next to the running one, updates the service files and nginx, points `/opt/flock/current` at the new release, migrates the database, and restarts Redis, control, TURN, the gateway and any speech or recording workers. MariaDB restarts only when its settings changed. Calls in progress end. If the migration fails, control or the gateway does not answer afterwards, or a speech or recording worker does not become ready, the installer switches back to the previous release. It does not check TURN, so look at `/health` after every upgrade. Flock's database changes only add tables and columns, so the previous release still runs after a rollback. A rollback restores the release, its service files and `flockctl`, but not nginx or MariaDB settings.
 
@@ -162,7 +163,23 @@ Run the installer from `/opt/flock/current/deploy/` as above, not from an old ch
 
 ### Telemetry
 
-Flock sends no telemetry unless you set it up. On Frappe Cloud, set `FLOCK_DATUM_URL`, `FLOCK_DATUM_REGION` and `FLOCK_CENTRAL_URL` in `/etc/flock/flock.env`, put the token that Central accepts for Flock in `/etc/flock/central-token`, and run the installer again. On a Pilot bench, add the same settings and `FLOCK_CENTRAL_TOKEN` to the site's `flock` config. Control then sends its metrics and errors every minute. See [ADR 0066](adr/0066-telemetry-to-datum.md) for what they contain.
+Flock sends no telemetry unless you set it up. On Frappe Cloud, set `FLOCK_DATUM_URL`, `FLOCK_DATUM_REGION` and `FLOCK_CENTRAL_URL` in `/etc/flock/flock.env`, put the token that Central accepts for Flock in `/etc/flock/central-token`, and run the installer again. On a Pilot bench, add the same settings and `FLOCK_CENTRAL_TOKEN` to the site's `flock` config. Control then sends its metrics and errors every minute.
+
+To also send a host's own metrics, its journal lines at `warning` and higher, and its gateway's metrics, set `FLOCK_DATUM_AGENT=1` in that host's `/etc/flock/flock.env` and run the installer again. This installs Vector. A Media Node gets its token from Control, so set up Control first. `flockctl status` shows `datum-agent`. To stop it, remove the setting and run the installer again. `FLOCK_DATUM_AGENT` does nothing on a Pilot bench: whoever runs that machine installs its agent. Media Nodes and Tern Nodes still get their tokens from a Control on Pilot.
+
+A Tern Node also sends whether the relay is ready and how many sessions use it. Upgrade it first, then:
+
+1. On Control, run `sudo flockctl tern secret tern-1`, or `pilot frappe flock tern secret tern-1` on a Pilot bench. It prints JSON; put only the value of `secret`, starting with `fltn_`, in `/etc/flock/tern-secret` on the Tern host.
+2. Let the Tern host reach TCP 8020 on Control.
+3. In `/etc/flock/flock.env` on the Tern host, set `CONTROL_URL` as on a Media Node, and `FLOCK_DATUM_AGENT=1`. Run the installer again. This restarts the relay, which cuts off the people who use it.
+
+To roll back to a release from before this, remove `FLOCK_DATUM_AGENT` first.
+
+When a Tern host is gone for good, run `flockctl tern retire <name>` on Control.
+
+Beacon alerts only about machines it knows. Run `sudo flockctl beacon-token` on Control, or `pilot frappe flock beacon-token` on a Pilot bench, and add a Resource Source in Beacon for the same region, with `https://<your Flock address>/v1` as its Base URL. The command prints JSON; put only the value of `token`, starting with `flbc_`, in the source's Token field. Beacon then reads Control, each Media Node and each Tern Node with a secret from `/v1/beacon/resources` every minute. Running the command again replaces the token. Then add `frappe/flock` as a Definition Source in Beacon Settings, with the branch `main` and the folder `beacon`, and select Sync Definitions. `flock-control-unreachable` stays off until you set its Regions to that region and turn it on. It checks `https://flock.frappe.cloud/v1/health`, so for another address, add your own HTTP rule in Beacon instead. [ADR 0075](adr/0075-alert-through-beacon.md) explains the alerts.
+
+See [ADR 0066](adr/0066-telemetry-to-datum.md) for what they contain.
 
 ### Where things live
 
@@ -208,12 +225,12 @@ The hosts need a private network between them. A host cannot change its role lat
 1. On each host, run `deploy/install.sh --role control`, `--role tern` or `--role media`. The first run writes `/etc/flock/flock.env` with the settings that role needs.
 2. Fill in the settings for Control and Tern, then run `deploy/install.sh` again on both. The role is remembered.
 3. On Control, run `flockctl node secret media-1`. It prints JSON; put only the value of `secret`, starting with `flnd_`, in `/etc/flock/node-secret` on the Media Node. Set `FLOCK_NODE_ID=media-1` there.
-4. Copy `/var/lib/flock/data/turn-secret` from the Tern host to `/etc/flock/turn-secret` on the Media Node.
+4. Copy `/etc/flock/turn-secret` from the Tern host to `/etc/flock/turn-secret` on the Media Node.
 5. Fill in the Media Node's settings and run `deploy/install.sh` on it. `flockctl node list` on Control then shows it as `Active`.
 
 Open these ports in each host's firewall:
 
-| Host | Open to everyone | Open to the Media Nodes only |
+| Host | Open to everyone | Open to the Media Nodes only, and on Control also to a Tern Node that sends telemetry |
 |---|---|---|
 | Control | TCP 80 and 443 | TCP 8020 |
 | Media Node | TCP 80 and 443; `RTC_PORT` and up over UDP and TCP | |
@@ -267,5 +284,5 @@ For what each `/health` field means, see the [gateway health runbook](runbooks/g
 
 - On a single host with `FLOCK_TURN_DOMAIN` set, nginx shares port 443 between the gateway and TURN without passing on client addresses, so nginx's logs and `X-Forwarded-For`, and coturn for TLS clients on 443, see every client as `127.0.0.1`.
 - Setting `TURN_LISTEN_IP` or `RTC_LISTEN_IP` to one address instead of `0.0.0.0` breaks TURN over TLS on 443 on a single host.
-- Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
+- Leaving `FLOCK_DOMAIN` empty and putting your own proxy on the same server: the gateway treats every request from that proxy as local, so block `/metrics` in the proxy. The same goes for a proxy in front of a Tern Node's port 3480. Forward WebSocket upgrades on `/signal` with long timeouts (the installer's nginx uses one hour).
 - There is no failover for Control or Tern. If a Media Node fails, its calls move to another node after up to about a minute; see [ADR 0063](adr/0063-control-and-media-nodes.md).

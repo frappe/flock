@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew this Flock host's Datum token before it expires
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

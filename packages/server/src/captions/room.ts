@@ -66,6 +66,7 @@ export class CaptionRoom<S extends CaptionSource> {
   if(this.closed||!this.options.authorized(connection))throw new AuthError('action_denied','use_captions');
   if(enabled&&this.options.encrypted)throw new AuthError('captions_encrypted','Captions are unavailable in encrypted sessions');
   if(enabled&&this.options.available===false)throw new AuthError('captions_unavailable','Caption processing is unavailable');
+  if(this.subscribers.has(connection)===enabled)return {enabled};
   if(enabled){
    const first=!this.subscribers.size;
    this.subscribers.add(connection);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { Consumer, ConsumerLayers } from 'mediasoup/types';
-import { supports332Receive, VideoAllocation } from '../packages/server/src/video-layer-recovery.js';
+import { needsLayerRecovery, VideoAllocation } from '../packages/server/src/video-layer-recovery.js';
 
 class FakeClock {
   time = 0;
@@ -86,9 +86,9 @@ class FakeConsumer extends EventEmitter {
   asConsumer(): Consumer { return this as never; }
 }
 
-function setup(clock = new FakeClock(), version = '3.32.1') {
+function setup(clock = new FakeClock(), version = '3.34.1') {
   const transport = new FakeTransport();
-  const allocation = VideoAllocation.create(transport as never, supports332Receive(version), clock);
+  const allocation = VideoAllocation.create(transport as never, needsLayerRecovery(version), clock);
   function add(consumer = new FakeConsumer()) {
     allocation?.register(consumer.asConsumer(), () => consumer.canForward);
     allocation?.ready(consumer.asConsumer());
@@ -102,9 +102,9 @@ function setup(clock = new FakeClock(), version = '3.32.1') {
   return { clock, transport, allocation: allocation!, add, prefer };
 }
 
-test('the receive profile covers stable patches from 3.32.1 through 3.32.x', () => {
-  for (const version of ['3.32.1', '3.32.17', '3.32.1+build.7']) assert.equal(supports332Receive(version), true);
-  for (const version of ['3.31.0', '3.32.0', '3.33.0', '3.32.2-rc.1']) assert.equal(supports332Receive(version), false);
+test('the receive profile covers stable patches from 3.34.1 through 3.34.x', () => {
+  for (const version of ['3.34.1', '3.34.17', '3.34.1+build.7']) assert.equal(needsLayerRecovery(version), true);
+  for (const version of ['3.32.1', '3.33.0', '3.34.0', '3.40.0', '3.34.2-rc.1']) assert.equal(needsLayerRecovery(version), false);
 });
 
 test('1,000 transports coalesce recovering Consumers through one follow-up each', async () => {
@@ -482,4 +482,55 @@ test('cold svc consumers schedule an 80 ms startup reallocation on initial ingre
   cold.close();
   assert.equal(clock.timers.size, 0);
   assert.equal(warmSetup.clock.timers.size, 0);
+});
+
+test('a simulcast camera watched again while every encoding was silent gets a startup reallocation', async () => {
+  for (const whileAttaching of [true, false]) {
+    const { clock, allocation } = setup();
+    const consumer = new FakeConsumer();
+    consumer.layersChanged();
+    consumer.scoreChanged(0, 0, 0);
+    allocation.register(consumer.asConsumer(), () => true);
+    if (whileAttaching) consumer.scoreChanged(10, 0, 0);
+    allocation.ready(consumer.asConsumer());
+    if (!whileAttaching) consumer.scoreChanged(10, 0, 0);
+    await clock.tick(79);
+    assert.deepEqual(consumer.requests, []);
+    await clock.tick(1);
+    assert.deepEqual(consumer.requests, [2, 1]);
+    consumer.layersChanged(0);
+    await clock.tick(1000);
+    assert.deepEqual(consumer.requests, [2, 1]);
+    assert.equal(clock.timers.size, 0);
+  }
+});
+
+test('a viewer who subscribes just before the scores of a stopped camera run out still gets the startup reallocation', async () => {
+  for (const whileAttaching of [true, false]) {
+    const { clock, allocation } = setup();
+    const consumer = new FakeConsumer();
+    consumer.layersChanged();
+    allocation.register(consumer.asConsumer(), () => true);
+    if (whileAttaching) consumer.scoreChanged(0, 0, 0);
+    allocation.ready(consumer.asConsumer());
+    if (!whileAttaching) consumer.scoreChanged(0, 0, 0);
+    await clock.tick(1000);
+    assert.deepEqual(consumer.requests, []);
+    consumer.scoreChanged(10, 0, 0);
+    await clock.tick(79);
+    assert.deepEqual(consumer.requests, []);
+    await clock.tick(1);
+    assert.deepEqual(consumer.requests, [2, 1]);
+    consumer.layersChanged(0);
+    await clock.tick(1000);
+    assert.equal(clock.timers.size, 0);
+  }
+});
+
+test('a consumer that closed before it was registered leaves nothing behind', () => {
+  const { allocation } = setup();
+  const consumer = new FakeConsumer();
+  consumer.close();
+  allocation.register(consumer.asConsumer(), () => true);
+  assert.equal(consumer.listenerCount('score'), 0);
 });

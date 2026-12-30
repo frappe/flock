@@ -80,10 +80,10 @@ test('recording finalize copies H.264 video instead of encoding it again',async 
   return {streams,video,hashes:packets.filter(p=>p.stream_index===video?.index).map(p=>p.data_hash)};
  };
  try{
-  const encode=async(name:string,size:string,audio:string[])=>{
+  const encode=async(name:string,size:string,audio:string[],pixels='yuv420p')=>{
    const source=join(dir,name+'.webm');
    await execute(ffmpeg,['-hide_banner','-v','error','-y','-f','lavfi','-i',`testsrc=s=${size}:r=15:d=2`,...audio,
-    '-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-g','30','-bf','0','-f','matroska',source],{timeout:20000});
+    '-c:v','libx264','-preset','ultrafast','-pix_fmt',pixels,'-g','30','-bf','0','-f','matroska',source],{timeout:20000});
    return source;
   };
   const tone=['-f','lavfi','-i','sine=r=48000:d=2','-c:a','libopus'];
@@ -97,6 +97,10 @@ test('recording finalize copies H.264 video instead of encoding it again',async 
    assert.deepEqual(after.hashes,before.hashes);
    assert.ok(after.streams.some(s=>s.codec_name==='aac'));
   }
+
+  const full=await encode('full','1280x720',[],'yuvj420p');
+  await finalize(full,join(dir,'full.mp4'),{ffmpeg,ffprobe},5*1024*1024);
+  assert.deepEqual((await probe(join(dir,'full.mp4'))).hashes,(await probe(full)).hashes);
 
   const large=await encode('large','1920x1080',[]);
   await finalize(large,join(dir,'large.mp4'),{ffmpeg,ffprobe},5*1024*1024);

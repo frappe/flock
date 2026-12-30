@@ -1,0 +1,10 @@
+-- title: Flock unreachable
+-- description: Flock Control does not answer. Nobody can start a call.
+-- severity: Critical
+-- url: https://flock.frappe.cloud/v1/health
+-- expected_status: 200
+-- expected_text: "ok"
+-- timeout: 15
+-- pending_for: 180
+-- resolve_after: 300
+-- runbook_url: https://github.com/frappe/flock/blob/main/beacon/runbooks/flock-control-unreachable.md

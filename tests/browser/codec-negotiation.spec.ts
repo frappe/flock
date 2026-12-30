@@ -51,9 +51,11 @@ test('auto negotiates VP9 L3T3_KEY between Chromium peers and downgrades live to
     const peerC = await context.newPage();
     await peerC.routeWebSocket('**/signal', socket => {
       const server = socket.connectToServer();
+      let decodable: Caps | undefined;
       socket.onMessage(raw => {
         const msg = JSON.parse(String(raw));
-        if (msg.method === 'setReceiveCapabilities' && msg.data?.rtpCapabilities) { msg.data.rtpCapabilities = filterVp8Only(msg.data.rtpCapabilities); server.send(JSON.stringify(msg)); return; }
+        if (msg.method === 'consume' && !msg.data.rtpCapabilities) { msg.data.rtpCapabilities = decodable; server.send(JSON.stringify(msg)); return; }
+        if (msg.method === 'setReceiveCapabilities' && msg.data?.rtpCapabilities) { decodable = msg.data.rtpCapabilities; msg.data.rtpCapabilities = filterVp8Only(msg.data.rtpCapabilities); server.send(JSON.stringify(msg)); return; }
         server.send(raw);
       });
       server.onMessage(raw => socket.send(raw));

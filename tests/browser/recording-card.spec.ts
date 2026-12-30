@@ -91,3 +91,74 @@ test('a recording repaints only the tiles that changed', async ({page}) => {
   expect(changing.ben).toBeGreaterThan(changing.ana);
   expect(await page.evaluate(() => (window as any).flockCapture.failure())).toBeUndefined();
 });
+
+test('a recording keeps a picture while a share changes codec', async ({page}) => {
+  const {outputFiles} = await build({
+    entryPoints: ['workers/recording/renderer.ts'], bundle: true, format: 'iife', write: false,
+    plugins: [{name: 'local-tracks', setup(bundle) {
+      bundle.onResolve({filter: /^mediasoup-client$/}, () => ({path: 'local-tracks', namespace: 'local-tracks'}));
+      bundle.onLoad({filter: /.*/, namespace: 'local-tracks'}, () => ({contents: `export class Device {
+        async load() {}
+        createRecvTransport() { return {id: 'recv', on() {}, consume: async ({id}) => ({id, track: window.share.tracks[id], close() {}})}; }
+      }`}));
+    }}],
+  });
+  await page.addInitScript(() => {
+    const state = {tracks: {} as Record<string, MediaStreamTrack>, painting: new Set<string>(), publications: ['old'], revision: 0, videos: [] as HTMLVideoElement[], seen: [] as string[]};
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this instanceof HTMLVideoElement) state.videos.push(this);
+      return play.call(this);
+    };
+    const capture = HTMLCanvasElement.prototype.captureStream;
+    for (const [id, colour] of [['old', '#f00'], ['next', '#00f']]) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 360;
+      const paint = canvas.getContext('2d')!;
+      state.tracks[id] = capture.call(canvas, 30).getTracks()[0];
+      setInterval(() => {
+        if (!state.painting.has(id)) return;
+        paint.fillStyle = colour;
+        paint.fillRect(0, 0, 640, 360);
+      }, 30);
+    }
+    HTMLCanvasElement.prototype.captureStream = function (rate) {
+      const recorded = this.getContext('2d')!;
+      const look = () => {
+        const [red, , blue] = recorded.getImageData(501, 360, 1, 1).data;
+        state.seen.push(red > 200 ? 'old' : blue > 200 ? 'next' : 'none');
+        requestAnimationFrame(look);
+      };
+      look();
+      return capture.call(this, rate);
+    };
+    Object.assign(window, {
+      share: state,
+      recorderSegment: async () => {},
+      recorderRequest: async (method: string, data: {publication?: string}) => method === 'transport' ? {} : method === 'consume' ? {id: data.publication}
+        : method !== 'snapshot' ? undefined : {
+          version: 1, revision: ++state.revision, observedMs: 0, stage: [], spotlight: null, activeSpeaker: null, contentShare: null,
+          members: [{connection: 'ana', name: 'Ana'}],
+          publications: state.publications.map(id => ({id, connection: 'ana', shard: '0', kind: 'video', source: 'screen'})),
+        },
+    });
+    state.painting.add('old');
+  });
+  await page.goto('about:blank');
+  await page.addScriptTag({content: outputFiles[0].text});
+  const seen = () => page.evaluate(() => [...new Set((window as any).share.seen as string[])]);
+  await page.evaluate(() => (window as any).flockCapture.start());
+  await page.evaluate(() => { (window as any).share.publications = ['next', 'old']; });
+  await expect.poll(() => page.evaluate(() => (window as any).share.videos.length)).toBe(2);
+  const attached = await page.evaluate(() => (window as any).share.revision);
+  await expect.poll(() => page.evaluate(() => (window as any).share.revision)).toBeGreaterThan(attached + 1);
+  expect(await seen()).toEqual(['old']);
+  await page.evaluate(() => { (window as any).share.painting.add('next'); });
+  await expect.poll(() => page.evaluate(() => (window as any).share.videos[1].readyState)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => { (window as any).share.publications = ['next']; });
+  await expect.poll(() => page.evaluate(() => (window as any).share.seen.at(-1))).toBe('next');
+  await page.waitForTimeout(500);
+  expect(await seen()).toEqual(['old', 'next']);
+  expect(await page.evaluate(() => (window as any).flockCapture.failure())).toBeUndefined();
+});

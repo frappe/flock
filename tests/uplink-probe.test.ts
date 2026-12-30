@@ -122,6 +122,11 @@ test('a camera repaired during a dip waits for the restore before writing its la
   const track = { stop() {} };
   const producer = {
     id: 'camera', kind: 'video', closed: false, paused: false, track, rtpParameters: { codecs: [], encodings: [{}, {}] },
+    setMaxSpatialLayer: async (layer: number) => {
+      const parameters = producer.rtpSender.getParameters();
+      parameters.encodings.forEach((encoding, index) => { encoding.active = index <= layer; });
+      await producer.rtpSender.setParameters(parameters);
+    },
     replaceTrack: async () => { for (const repair of internals.senderRepairs.values()) repair.renewed = true; },
     rtpSender: {
       getStats: async () => new Map([['out', { type: 'outbound-rtp', active: true, qualityLimitationReason: 'bandwidth' }]]),

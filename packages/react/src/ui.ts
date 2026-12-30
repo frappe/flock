@@ -1,5 +1,11 @@
 import { createContext, createElement as h, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  defaultStrings as baseDefaultStrings,
+  resolveParticipantTile,
+  type Strings,
+} from "@frappe/finch/ui-helpers";
+import {
+  REACTION_EMOJI,
   useAdaptiveDelivery,
   useDevices,
   useMeeting,
@@ -10,6 +16,9 @@ import {
   type Source,
 } from "./index.js";
 
+export const defaultStrings: Strings = { ...baseDefaultStrings };
+export type { Strings };
+const labels = (strings?: Partial<Strings>) => ({ ...defaultStrings, ...strings });
 export type { AdaptiveDeliveryOptions } from "./index.js";
 const AdaptiveContext = createContext<AdaptiveDeliveryController | null | undefined>(undefined);
 
@@ -49,43 +58,7 @@ function CameraSlot({
   );
 }
 
-export interface Strings {
-  controls: string;
-  mic: string;
-  camera: string;
-  screen: string;
-  leave: string;
-  devices: string;
-  refresh: string;
-  local: string;
-  participants: string;
-  dismiss?: string;
-  enablePlayback?: string;
-  notice: (code: string, message: string) => string;
-}
-export const defaultStrings: Strings = {
-  controls: "Meeting controls",
-  mic: "Microphone",
-  camera: "Camera",
-  screen: "Screen share",
-  leave: "Leave",
-  devices: "Device chooser",
-  refresh: "Refresh devices",
-  local: "You",
-  participants: "Participants",
-  dismiss: "Dismiss",
-  enablePlayback: "Enable playback",
-  notice: (code, message) =>
-    ({
-      removed: "You were removed from the room.",
-      banned: "You are banned from the room.",
-      room_ended: "The room has ended.",
-      authority_expired: "Your authorization has expired.",
-      attachment_replaced: "Meeting moved to another device.",
-    })[code] ?? message,
-};
 type Labels = { strings?: Partial<Strings> };
-const labels = (s?: Partial<Strings>) => ({ ...defaultStrings, ...s });
 
 export function Track({
   track,
@@ -134,15 +107,7 @@ export function ParticipantTile({
 }) {
   const { snapshot } = useMeeting();
   const adaptive = useContext(AdaptiveContext);
-  const label = participant.name || participant.subject;
-  const speaking = snapshot.activeSpeakers.some((sp) => sp.connection === participant.connection);
-  const tracks = snapshot.remoteTracks.filter((t) => t.connection === participant.connection);
-  const pubById = new Map(snapshot.publications.map((p) => [p.id, p]));
-  const cameras = adaptive !== undefined
-    ? snapshot.publications.filter((p) => p.connection === participant.connection && p.kind === "video" && p.source !== "screen")
-    : [];
-  const cameraIds = new Set(cameras.map((p) => p.id));
-  const trackById = new Map(tracks.map((t) => [t.id, t.track]));
+  const { label, speaking, tracks, pubById, cameras, cameraIds, trackById } = resolveParticipantTile(snapshot, participant, adaptive !== undefined);
   return h(
     "article",
     {
@@ -346,26 +311,46 @@ export { REACTION_EMOJI } from "./index.js";
 export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "./index.js";
 export function DailyPanel() {
   const { session, snapshot } = useMeeting(), [text, setText] = useState(""), [open, setOpen] = useState(false), [question, setQuestion] = useState(""), [options, setOptions] = useState("");
+  const [creating, setCreating] = useState(false), [sending, setSending] = useState(false);
+  const pending = useRef({poll:false,chat:false});
+  const submitPoll = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pending.current.poll || !question.trim()) return;
+    pending.current.poll = true;
+    setCreating(true);
+    run(session.createPoll(question, options.split("\n")).then(() => {
+      setQuestion(current => current === question ? "" : current);
+      setOptions(current => current === options ? "" : current);
+    }).finally(() => { pending.current.poll = false; setCreating(false); }));
+  };
+  const submitChat = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pending.current.chat || !text.trim()) return;
+    pending.current.chat = true;
+    setSending(true);
+    run(session.sendChat(text).then(() => setText(current => current === text ? "" : current)).finally(() => { pending.current.chat = false; setSending(false); }));
+  };
   const host = ["host", "cohost"].includes(snapshot.admission?.role ?? "");
   const run = (work: Promise<unknown>) => void work.catch(session.reportError);
+  const isLocal = (connection: string) => snapshot.participants.some((p) => p.local && p.connection === connection);
   return h(
     "aside",
     { "aria-label": "In-call activity", "data-finch-daily": "" },
     snapshot.daily.pinned ? h("section", { "aria-label": "Pinned message" }, snapshot.daily.pinned.text, host ? h("button", { onClick: () => run(session.pinChat(null)) }, "Unpin") : null) : null,
     ...(snapshot.daily.polls ?? []).map((p) => h("section", { key: p.id, "aria-label": "Poll" }, h("p", null, p.question), ...p.options.map((option, i) => h("button", { key: i, disabled: p.closed, onClick: () => run(session.votePoll(p.id, i)) }, `${option}: ${p.tallies[i]}`)), host && !p.closed ? h("button", { onClick: () => run(session.closePoll(p.id)) }, "Close poll") : null)),
-    host ? h("form", { onSubmit: (e: React.FormEvent) => { e.preventDefault(); run(session.createPoll(question, options.split("\n")).then(() => { setQuestion(""); setOptions(""); })); } }, h("input", { "aria-label": "Poll question", value: question, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value) }), h("textarea", { "aria-label": "Poll options, one per line", value: options, onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setOptions(e.target.value) }), h("button", { type: "submit" }, "Create poll")) : null,
+    host ? h("form", { onSubmit: submitPoll }, h("input", { "aria-label": "Poll question", value: question, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value) }), h("textarea", { "aria-label": "Poll options, one per line", value: options, onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setOptions(e.target.value) }), h("button", { type: "submit", disabled: creating || !question.trim() }, "Create poll")) : null,
     h("button", { onClick: () => { setOpen(!open); session.setChatOpen(!open); } }, `Chat (${snapshot.unreadChat})`),
     open
       ? h(
           "section",
           { "aria-label": "Chat" },
           ...snapshot.daily.messages.map((m) => h("p", { key: m.id }, `${m.subject}: ${m.text}`, host ? h("button", { onClick: () => run(session.pinChat(m.id)) }, "Pin message") : null)),
-          h("form", { onSubmit: (e: React.FormEvent) => { e.preventDefault(); run(session.sendChat(text).then(() => setText(""))); } }, h("input", { "aria-label": "Message", value: text, maxLength: 4096, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value) }), h("button", { type: "submit" }, "Send")),
+          h("form", { onSubmit: submitChat }, h("input", { "aria-label": "Message", value: text, maxLength: 4096, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value) }), h("button", { type: "submit", disabled: sending || !text.trim() }, "Send")),
         )
       : null,
-    h("button", { onClick: () => run(session.setHand(!snapshot.daily.hands.some((x) => snapshot.participants.some((p) => p.local && p.connection === x.connection)))) }, "Raise or lower hand"),
-    h("ol", { "aria-label": "Raised hands" }, ...snapshot.daily.hands.map((hand) => h("li", { key: hand.connection }, hand.subject, host || snapshot.participants.some((p) => p.local && p.connection === hand.connection) ? h("button", { onClick: () => run(session.setHand(false, hand.connection)) }, "Lower hand") : null))),
-    ...(["👍", "👏", "❤️", "😂", "🎉"] as const).map((emoji) => h("button", { key: emoji, "aria-label": `React ${emoji}`, onClick: () => run(session.react(emoji)) }, emoji)),
+    h("button", { onClick: () => run(session.setHand(!snapshot.daily.hands.some((x) => isLocal(x.connection)))) }, "Raise or lower hand"),
+    h("ol", { "aria-label": "Raised hands" }, ...snapshot.daily.hands.map((hand) => h("li", { key: hand.connection }, hand.subject, host || isLocal(hand.connection) ? h("button", { onClick: () => run(session.setHand(false, hand.connection)) }, "Lower hand") : null))),
+    ...REACTION_EMOJI.map((emoji) => h("button", { key: emoji, "aria-label": `React ${emoji}`, onClick: () => run(session.react(emoji)) }, emoji)),
     h("output", { "aria-label": "Reactions" }, snapshot.daily.reactions.map((r) => `${r.subject} ${r.emoji}`).join(" ")),
   );
 }

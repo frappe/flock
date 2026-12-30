@@ -28,7 +28,7 @@ def test_group_usage_and_operator_quarantine_keep_member_attribution(tmp_path, m
         claims.append(claim)
     frappe.db.commit()
     frappe.destroy()
-    fleet = 'group-test-fleet'
+    fleet = 'group-test-fleet-' + '0' * 20
     operator = 'jbop_group_test_operator'
     (tmp_path / 'fleet-secret').write_text(fleet)
     (tmp_path / 'metering-operators.json').write_text(json.dumps({'group-test': hashlib.sha256(operator.encode()).hexdigest()}))

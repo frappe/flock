@@ -21,8 +21,8 @@ export class RoomPipes{
   if(!pending){
    pending=(async()=>{
     const [srcRes, dstRes] = await Promise.allSettled([
-     from.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false}),
-     to.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false}),
+     from.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false,enableSrtp:true}),
+     to.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false,enableSrtp:true}),
     ]);
     if(srcRes.status==='rejected'||dstRes.status==='rejected'){
      if(srcRes.status==='fulfilled')srcRes.value.close();
@@ -34,7 +34,10 @@ export class RoomPipes{
     try{
      if(this.stopped)throw Error('Publication unavailable');
      const pair={source,destination,entries:0,from,to};await this.armPair(pair);
-     await Promise.all([source.connect({ip:'127.0.0.1',port:destination.tuple.localPort}),destination.connect({ip:'127.0.0.1',port:source.tuple.localPort})]);
+     await Promise.all([
+      source.connect({ip:'127.0.0.1',port:destination.tuple.localPort,srtpParameters:destination.srtpParameters}),
+      destination.connect({ip:'127.0.0.1',port:source.tuple.localPort,srtpParameters:source.srtpParameters}),
+     ]);
      if(this.stopped)throw Error('Publication unavailable');
      return pair;
     }catch(error){source.close();destination.close();throw error;}

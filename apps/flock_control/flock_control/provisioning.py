@@ -6,7 +6,6 @@ explicit compare-and-rotate operation, never automatic secret regeneration.
 """
 import fcntl
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -20,6 +19,7 @@ import frappe
 from frappe.utils import now_datetime
 from flock_control.authority import limits as project_limits
 from flock_control.authority.operations import ControlError, digest, insert, lock
+from flock_control.token_auth import authenticate_bearer
 
 
 def _identity(site_uuid, environment):
@@ -198,7 +198,7 @@ def _provision(site_uuid, environment, operation_id, hostname, label, identity_c
                 insert('Site Project', identity, site_uuid=site_uuid, environment=environment,
                        project=project, hostname=hostname, label=label, credential_hash=hashed)
             else:
-                frappe.db.sql("update `tabBackend Credential` set status='revoked', revoked_at=%s where project=%s and status in ('active','rotating')", (now_datetime(), project))
+                _revoke_credentials(project)
                 frappe.db.set_value('Site Project', identity, dict(credential_hash=hashed, hostname=hostname, label=label))
             insert('Backend Credential', hashed, project=project, secret_hash=hashed, status='active')
             insert('Provisioning Receipt', receipt, mapping=identity, project=project,
@@ -207,15 +207,30 @@ def _provision(site_uuid, environment, operation_id, hostname, label, identity_c
             return dict(project=project, credential_hash=hashed, output_state='created', **publish())
 
 
-def revoke(site_uuid, environment, lock_timeout=10):
-    """Terminal credential revocation. Mapping/project retained; rotate explicitly to recover."""
+def _revoke_credentials(project):
+    frappe.db.sql(
+        "update `tabBackend Credential` set status='revoked', revoked_at=%s where project=%s and status in ('active','rotating')",
+        (now_datetime(), project),
+    )
+
+
+@contextmanager
+def _locked_site_project(site_uuid, environment, lock_timeout):
     identity = _identity(site_uuid, environment)
     with _serialized(identity, lock_timeout):
-        row = describe(site_uuid, environment)
-        lock(row['project'])
-        frappe.db.sql("update `tabBackend Credential` set status='revoked', revoked_at=%s where project=%s and status in ('active','rotating')", (now_datetime(), row['project']))
+        project = frappe.db.get_value('Site Project', identity, 'project')
+        if not project:
+            raise ControlError('mapping_not_found')
+        lock(project)
+        yield project
+
+
+def revoke(site_uuid, environment, lock_timeout=10):
+    """Terminal credential revocation. Mapping/project retained; rotate explicitly to recover."""
+    with _locked_site_project(site_uuid, environment, lock_timeout) as project:
+        _revoke_credentials(project)
         frappe.db.commit()
-        return dict(project=row['project'], status='credentials_revoked')
+        return dict(project=project, status='credentials_revoked')
 
 
 _TRANSITIONS = dict(suspend='suspended', resume='active', archive='archived')
@@ -227,37 +242,31 @@ def set_status(site_uuid, environment, action, lock_timeout=10):
     A suspended project's backend credential still authenticates, so its calls are refused with
     ``project_suspended`` instead of looking like a bad key. Archiving also revokes its credentials.
     """
-    identity = _identity(site_uuid, environment)
     target = _TRANSITIONS[action]
-    with _serialized(identity, lock_timeout):
-        row = describe(site_uuid, environment)
-        lock(row['project'])
-        current = frappe.db.sql('select status from `tabProject` where name=%s for update', row['project'])[0][0]
+    with _locked_site_project(site_uuid, environment, lock_timeout) as project:
+        current = frappe.db.sql('select status from `tabProject` where name=%s for update', project)[0][0]
         if current == 'archived' and target != 'archived':
             raise ControlError('project_archived')
         if current not in (*_LIVE_STATUSES, 'archived'):
             raise ControlError('project_inactive')
         if current != target:
-            frappe.db.set_value('Project', row['project'], 'status', target)
+            frappe.db.set_value('Project', project, 'status', target)
         if target == 'archived':
-            frappe.db.sql("update `tabBackend Credential` set status='revoked', revoked_at=%s where project=%s and status in ('active','rotating')", (now_datetime(), row['project']))
+            _revoke_credentials(project)
         frappe.db.commit()
-        return dict(project=row['project'], status=target)
+        return dict(project=project, status=target)
 
 
 def set_limits(site_uuid, environment, limits, lock_timeout=10):
     """Update per-project admission and budget limits for a site's project."""
     cleaned = project_limits.validate_limits(limits)
-    identity = _identity(site_uuid, environment)
-    with _serialized(identity, lock_timeout):
-        row = describe(site_uuid, environment)
-        lock(row['project'])
-        current = frappe.db.sql('select status from `tabProject` where name=%s for update', row['project'])[0][0]
+    with _locked_site_project(site_uuid, environment, lock_timeout) as project:
+        current = frappe.db.sql('select status from `tabProject` where name=%s for update', project)[0][0]
         if current not in _LIVE_STATUSES:
             raise ControlError('project_inactive')
-        frappe.db.set_value('Project', row['project'], cleaned)
+        frappe.db.set_value('Project', project, cleaned)
         frappe.db.commit()
-        return dict(project=row['project'], limits=project_limits.get_limits(row['project']))
+        return dict(project=project, limits=project_limits.get_limits(project))
 
 
 PROVISIONER_PREFIX = 'flpv_'
@@ -272,21 +281,7 @@ _PROVISIONER = r'[a-z][a-z0-9-]{0,47}'
 
 def authenticate(authorization):
     """Provisioner identity from FLOCK_DATA_DIR/provisioners.json ({identity: sha256 of token})."""
-    try:
-        saved = json.loads(Path(os.environ['FLOCK_DATA_DIR'], 'provisioners.json').read_text())
-    except FileNotFoundError:
-        raise ControlError('invalid_provisioner_credentials') from None
-    scheme, _, token = (authorization if isinstance(authorization, str) else '').partition(' ')
-    if scheme != 'Bearer' or not token.startswith(PROVISIONER_PREFIX):
-        raise ControlError('invalid_provisioner_credentials')
-    fleet = Path(os.environ['FLOCK_DATA_DIR'], 'fleet-secret').read_text().strip()
-    if hmac.compare_digest(token.encode(), fleet.encode()):
-        raise ControlError('invalid_provisioner_credentials')
-    hashed = hashlib.sha256(token.encode()).hexdigest().encode()
-    for identity, value in saved.items():
-        if identity and isinstance(value, str) and hmac.compare_digest(hashed, value.encode()):
-            return identity
-    raise ControlError('invalid_provisioner_credentials')
+    return authenticate_bearer(authorization, 'provisioners.json', PROVISIONER_PREFIX, 'invalid_provisioner_credentials')
 
 
 def dispatch(action, b):

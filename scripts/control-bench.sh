@@ -163,15 +163,16 @@ services() {
     return 1
   fi
 }
+reload_control() {
+  pid=$(cat "$BENCH/control.pid")
+  old_workers=$(control_children || true)
+  kill -HUP "$pid"
+  wait_control_reloaded "$old_workers" 50 || echo 'Control reload still settling; continuing' >&2
+}
 refresh() {
   # Migrate before reloading: old workers keep serving until the schema is ready.
   cli --site control.localhost migrate
-  if alive control; then
-    pid=$(cat "$BENCH/control.pid")
-    old_workers=$(control_children || true)
-    kill -HUP "$pid"
-    wait_control_reloaded "$old_workers" 50 || echo 'Control reload still settling; continuing' >&2
-  fi
+  if alive control; then reload_control; fi
   python3 "$ROOT/scripts/control-readiness.py" record
 }
 case "${1:-status}" in
@@ -241,10 +242,7 @@ start)
   for _ in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
   if (( was_alive == 1 )); then
-    pid=$(cat "$BENCH/control.pid")
-    old_workers=$(control_children || true)
-    kill -HUP "$pid"
-    wait_control_reloaded "$old_workers" 50 || echo 'Control reload still settling; continuing' >&2
+    reload_control
   else
     wait_control_accepting 100 || { echo 'Control did not accept connections; see control-bench/logs/control.log'; exit 1; }
   fi

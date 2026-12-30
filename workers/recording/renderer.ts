@@ -1,20 +1,22 @@
 import {Device,type types} from 'mediasoup-client';
+import {CameraLayer} from './layers.js';
 
 type Member={connection:string;name:string};
 type Publication={id:string;connection:string;shard:string;kind:'audio'|'video';source:string};
 type ContentShare={title:string;sharer_name:string;kind:string};
 type Snapshot={version:1;revision:number;observedMs:number;members:Member[];stage:string[];
  spotlight:string|null;activeSpeaker:string|null;contentShare?:ContentShare|null;publications:Publication[]};
+type UnchangedSnapshot=Pick<Snapshot,'version'|'revision'|'observedMs'>&{unchanged:true};
 type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
 
-type Feed={consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement};
+type Feed={consumer:types.Consumer;layer:CameraLayer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement};
 type RecorderRequest={
  (method:'transport',data:{publication:string}):Promise<types.TransportOptions&{routerRtpCapabilities:types.RtpCapabilities}>;
  (method:'connect',data:{transport:string;dtlsParameters:types.DtlsParameters}):Promise<void>;
  (method:'consume',data:{transport:string;publication:string;rtpCapabilities:types.RtpCapabilities}):Promise<types.ConsumerOptions>;
  (method:'resume'|'release',data:{consumer:string}):Promise<void>;
  (method:'setPreferredLayers',data:{layers:{producerId:string;spatialLayer:number;temporalLayer?:number}[]}):Promise<void>;
- (method:'snapshot'):Promise<Snapshot>;
+ (method:'snapshot',data:{since?:number}):Promise<Snapshot|UnchangedSnapshot>;
 };
 type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
 declare global {
@@ -80,10 +82,6 @@ async function toBase64(blob:Blob):Promise<string>{
  });
 }
 
-function cameraLayerForTile(w:number,h:number):number{
- return w<=360&&h<=240?0:w<=720&&h<=480?1:2;
-}
-
 function tileLayout(state:Snapshot){
  const shares=state.publications.filter(p=>p.source==='screen'&&p.kind==='video');
  const focused=shares.length>0||!!state.contentShare;
@@ -101,21 +99,17 @@ function tileLayout(state:Snapshot){
 
 function syncPreferredLayers(state:Snapshot){
  const videoPubs=state.publications.filter(p=>p.kind==='video');
- const layers:{producerId:string;spatialLayer:number}[]=[];
+ let layers:{producerId:string;spatialLayer:number}[];
  if(window.flockRenderer){
-  for(const pub of videoPubs)layers.push({producerId:pub.id,spatialLayer:2});
+  layers=videoPubs.map(pub=>({producerId:pub.id,spatialLayer:2}));
  }else{
   const {camera,visible,w,h}=tileLayout(state);
-  const visibleCameraIds=new Set<string>();
-  for(const member of visible){
-   const camId=camera.get(member.connection);
-   if(camId)visibleCameraIds.add(camId);
-  }
-  const camLayer=cameraLayerForTile(w-8,h-8);
-  for(const pub of videoPubs){
-   if(pub.source==='screen')layers.push({producerId:pub.id,spatialLayer:2});
-   else layers.push({producerId:pub.id,spatialLayer:visibleCameraIds.has(pub.id)?camLayer:0});
-  }
+  const visibleCameraIds=new Set(visible.map(member=>camera.get(member.connection)));
+  layers=videoPubs.map(pub=>{
+   if(pub.source==='screen')return {producerId:pub.id,spatialLayer:2};
+   const feed=visibleCameraIds.has(pub.id)?feeds.get(pub.id):undefined;
+   return {producerId:pub.id,spatialLayer:feed?.layer.choose(w-8,h-8,feed.video)??0};
+  });
  }
  const key=layers.map(l=>`${l.producerId}:${l.spatialLayer}`).sort().join(',');
  if(key===lastLayersKey)return;
@@ -204,7 +198,7 @@ function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame)
   drawTile(member,video,left,top,width,height,highlight);
  };
  if(shares.length){
-  const share=shares[0];
+  const share=shares.find(p=>p.connection===shares[0].connection&&(videos.get(p.id)?.readyState??0)>=2)??shares[0];
   const owner=members.find(m=>m.connection===share.connection);
   tile(0,{connection:share.connection,name:(owner?.name??'Participant')+' · Screen share'},videos.get(share.id),12,12,978,696,false);
  }else if(state.contentShare&&all)drawContentShare(state.contentShare);
@@ -240,7 +234,7 @@ async function attach(publication:Publication){
  const options=await window.recorderRequest('consume',{transport:transport.id,publication:publication.id,rtpCapabilities:device.recvRtpCapabilities});
  const consumer=await transport.consume(options);
  const stream=new MediaStream([consumer.track]);
- const feed:Feed={consumer};
+ const feed:Feed={consumer,layer:new CameraLayer()};
  if(publication.kind==='audio'){
   const player=document.createElement('audio');
   player.volume=0;
@@ -261,8 +255,10 @@ async function attach(publication:Publication){
 }
 
 async function refresh(){
- const next:Snapshot=await window.recorderRequest('snapshot');
- if(next.version!==1||next.revision<=(snapshot?.revision??0))throw Error('projection_version');
+ const reply=await window.recorderRequest('snapshot',{since:snapshot?.revision});
+ if(reply.version!==1||reply.revision<=(snapshot?.revision??0))throw Error('projection_version');
+ if('unchanged' in reply&&!snapshot)throw Error('projection_version');
+ const next:Snapshot='unchanged' in reply?{...snapshot!,revision:reply.revision,observedMs:reply.observedMs}:reply;
  const live=new Set(next.publications.map(p=>p.id));
  for(const [id,feed] of feeds)if(!live.has(id)){
   feed.audio?.disconnect();

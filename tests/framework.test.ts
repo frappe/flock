@@ -439,3 +439,32 @@ test("React & Vue UI smoke: audio tag, local mic omitted, participant name, Came
   snap = makeSnap("host");
   assert.equal(((await renderVueMeeting()).match(/Lower hand/g) ?? []).length, 2);
 });
+
+test("React chat submits once while pending and keeps the next draft", async () => {
+  const {act,create} = await import("react-test-renderer");
+  const {DailyPanel} = await import("@frappe/finch-react/ui");
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const sent:string[]=[];
+  const delivery=Promise.withResolvers<void>();
+  const session=new MeetingSession({
+    state:"joined",async leave(){},
+    sendChat(text:string){sent.push(text);return delivery.promise;},
+  } as any);
+  let root:any;
+  await act(async()=>{root=create(React.createElement(MeetingProvider,{session},React.createElement(DailyPanel)));});
+  try {
+    await act(async()=>root.root.findAllByType("button")[0].props.onClick());
+    const draft=(value:string)=>root.root.findByType("input").props.onChange({target:{value}});
+    await act(async()=>draft("first"));
+    const submit=()=>root.root.findByType("form").props.onSubmit({preventDefault(){}});
+    await act(async()=>{submit();submit();});
+    assert.deepEqual(sent,["first"]);
+    assert.equal(root.root.findByProps({type:"submit"}).props.disabled,true);
+    await act(async()=>draft("next"));
+    await act(async()=>delivery.resolve());
+    assert.equal(root.root.findByType("input").props.value,"next");
+    assert.equal(root.root.findByProps({type:"submit"}).props.disabled,false);
+    await act(async()=>submit());
+    assert.deepEqual(sent,["first","next"]);
+  } finally {await act(async()=>root.unmount());}
+});

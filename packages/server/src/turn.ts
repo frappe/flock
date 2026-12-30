@@ -10,6 +10,33 @@ const credentialLifetimeSeconds = 300;
 const remoteProbeMs = 250;
 const remoteTimeoutMs = 1000;
 const remoteMaxValidityMs = 2000;
+const remoteMaxBodyBytes = 4096;
+const healthKeyDomain = "flock-turn-health-v1";
+const minTurnSecretLength = 16;
+
+async function readBoundedBody(response: Response, limit: number): Promise<Buffer | undefined> {
+  const headerLen = Number(response.headers.get("content-length"));
+  if (Number.isFinite(headerLen) && headerLen > limit) return undefined;
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
 
 function processAlive({pid, started}: {pid: number; started: string}) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || typeof started !== "string") return false;
@@ -29,10 +56,21 @@ export function turnAuthority() {
     const nonce = randomBytes(16).toString("hex");
     const sent = bootMs();
     try {
-      const response = await fetch(`${url}?nonce=${nonce}`, {signal: AbortSignal.timeout(remoteTimeoutMs)});
-      const body = Buffer.from(await response.arrayBuffer());
+      const authToken = process.env.TURN_HEALTH_AUTH_TOKEN?.trim();
+      const headers = authToken ? { authorization: `Bearer ${authToken}` } : undefined;
+      const response = await fetch(`${url}?nonce=${nonce}`, {
+        headers,
+        redirect: "error",
+        signal: AbortSignal.timeout(remoteTimeoutMs),
+      });
+      const body = await readBoundedBody(response, remoteMaxBodyBytes);
       const secret = (await readFile(secretPath, "utf8")).trim();
-      const expected = createHmac("sha256", secret).update(body).digest();
+      if (!body || secret.length < minTurnSecretLength) {
+        remote = undefined;
+        return;
+      }
+      const derivedKey = createHmac("sha256", secret).update(healthKeyDomain).digest();
+      const expected = createHmac("sha256", derivedKey).update(body).digest();
       const signature = Buffer.from(response.headers.get("x-flock-signature") ?? "", "hex");
       if (response.status !== 200 || signature.length !== expected.length || !timingSafeEqual(signature, expected)) {
         remote = undefined;
@@ -88,12 +126,13 @@ export function turnAuthority() {
       const username = `${end}:${grant.project}:${grant.subject}:${grant.jti}`;
       if (remoteUrl) {
         const current = remote;
-        if (!current || bootMs() >= current.deadline) return unavailable;
+        if (!current || current.secret.length < minTurnSecretLength || bootMs() >= current.deadline) return unavailable;
         const credential = createHmac("sha1", current.secret).update(username).digest("base64");
         return bootMs() < current.deadline ? {iceServers: [{urls, username, credential}]} : unavailable;
       }
       let secret: string;
       try { secret = readFileSync(secretFile, "utf8").trim(); } catch { return unavailable; }
+      if (secret.length < minTurnSecretLength) return unavailable;
       const credential = createHmac("sha1", secret).update(username).digest("base64");
       return available() ? {iceServers: [{urls, username, credential}]} : unavailable;
     },

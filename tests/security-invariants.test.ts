@@ -10,6 +10,9 @@ import {writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
+import type {Grant} from '../packages/server/src/auth.js';
+import {ReceiverDemand} from '../packages/server/src/demand.js';
+import {RoomData} from '../packages/server/src/room-data.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 const python=resolve('.dev/control-bench/env/bin/python'),cwd=resolve('.dev/control-bench/sites');
@@ -150,4 +153,93 @@ test('a rotated credential fails at once on every route while the new one works'
   assert.equal((await post('/v1/provisioning/revoke',provisioner,site)).status,200);
   assert.equal((await post('/v1/sessions/get',fresh,{room})).body.code,'invalid_credentials');
   assert.equal((await post('/v1/sessions/ensure',fixture.beta.secret,{room:'other-'+randomUUID(),operation_id:randomUUID()})).status,200);
+});
+
+test('wave 3 gateway hardening: proxy health/metrics, mediaEvidence, rate limits, roomData quota, demand pins, TURN parser',async()=>{
+  const directHealth=await (await fetch(base+'/health')).json();
+  assert.ok(Array.isArray(directHealth.workers));
+  const proxiedHealth=await (await fetch(base+'/health',{headers:{'x-forwarded-for':'203.0.113.9'}})).json();
+  assert.equal(proxiedHealth.workers,undefined);
+  assert.equal(proxiedHealth.metering,undefined);
+  assert.equal(proxiedHealth.protocol,1);
+  assert.equal((await fetch(base+'/metrics',{headers:{'x-forwarded-for':'203.0.113.9'}})).status,403);
+  assert.equal((await fetch(base+'/metrics')).status,200);
+
+  const demand=new ReceiverDemand(16);
+  const dupPins=Array.from({length:49},()=>({producerId:'p1',spatialLayer:2,temporalLayer:2}));
+  assert.equal(demand.replace(1,[],dupPins),true);
+  assert.equal(demand.pins().length,1);
+
+  const rd=new RoomData();
+  const exp=Math.floor(Date.now()/1000)+300;
+  const hostGrant:Grant={v:1,iss:'flock-local',aud:'flock-participant',project:'p',room:'r',subject:'host',endpoint:'host',actions:['read_data','send_data','manage_data'],role:'host',session:'s',incarnation:1,connection:'c1',jti:'j1',exp};
+  const memberGrant:Grant={...hostGrant,subject:'m1',endpoint:'m1',actions:['read_data','send_data'],role:'member',connection:'c2',jti:'j2'};
+  rd.configure(hostGrant,'pub',{mode:'state',write:'all',history:200,maxLength:8192});
+  rd.configure(hostGrant,'host_only',{mode:'state',write:'host',history:200,maxLength:8192});
+  rd.configure(hostGrant,'log',{mode:'append',write:'all',history:200,maxLength:8192});
+  let hitLimit=false;
+  for(let i=0;i<20;i++){
+    try{rd.write(memberGrant,{channel:'pub',key:'k'+i,value:'x'.repeat(7000)});}
+    catch(e){if(e instanceof Error&&'code' in e&&e.code==='data_limit'){hitLimit=true;break;}throw e;}
+  }
+  assert.equal(hitLimit,true);
+  assert.equal(rd.write(hostGrant,{channel:'host_only',key:'h1',value:'important'}).key,'h1');
+  rd.configure(hostGrant,'self_ch',{mode:'state',write:'self',history:200,maxLength:8192});
+  assert.throws(()=>rd.write(memberGrant,JSON.parse('{"channel":"pub","key":"k0","value":"x","remove":"yes"}')),{code:'invalid_data'});
+  assert.equal(rd.requiresHostWrite(memberGrant,JSON.parse('{"channel":"self_ch","key":"other","value":null,"remove":1}')),true);
+
+  const room='w3-'+randomUUID();
+  const hostGrantRes=(await post('/v1/grants',fixture.alpha.secret,{room,subject:'host',role:'host',actions:['publish_audio','subscribe','read_data','send_data','manage_data','capture_video']})).body;
+  const guestGrantRes=(await post('/v1/grants',fixture.alpha.secret,{room,subject:'guest',role:'guest',actions:['subscribe']})).body;
+  const hostWs=await socket(),guestWs=await socket();
+  const hostJoin=(await hostWs.rpc('join',{...hostGrantRes,protocol:1,signalingContinuity:1})).result;
+  assert.ok(hostJoin.signalingResumeKey);
+  assert.ok((await guestWs.rpc('join',{...guestGrantRes,protocol:1})).result);
+  for(let i=0;i<6;i++){
+    const badWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
+    sockets.push(badWs);
+    await new Promise<void>(r=>badWs.once('open',r));
+    const reply=await new Promise<any>(done=>{badWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));badWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:'bogus-'+i,cursor:0}}));});
+    assert.equal(reply.error?.code,'resume_unavailable');
+    badWs.terminate();
+  }
+  const validResumeWs=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-forwarded-for':'198.51.100.77'}});
+  sockets.push(validResumeWs);
+  await new Promise<void>(r=>validResumeWs.once('open',r));
+  const validReply=await new Promise<any>(done=>{validResumeWs.once('message',raw=>done(JSON.parse(decodeRawData(raw))));validResumeWs.send(JSON.stringify({id:1,method:'resumeSignal',data:{key:hostJoin.signalingResumeKey,cursor:0}}));});
+  assert.equal(validReply.result?.connection,hostJoin.connection);
+  const evidence=(await guestWs.rpc('mediaEvidence',{})).result;
+  assert.equal(evidence.workers,undefined);
+  assert.equal(evidence.udp,undefined);
+  let rateLimited=false;
+  for(let i=0;i<10;i++){
+    const reply=await guestWs.rpc('mediaEvidence',{});
+    if(reply.error?.code==='rate_limited'){rateLimited=true;break;}
+  }
+  assert.equal(rateLimited,true);
+
+  const badRecorder=new WebSocket(base.replace('http:','ws:')+'/signal',{headers:{'x-flock-recorder-run':'../bad','x-flock-recorder-attempt':'x','x-flock-recorder-credential':'y'}});
+  sockets.push(badRecorder);
+  const badCode=await new Promise<number>(done=>badRecorder.once('close',code=>done(code)));
+  assert.equal(badCode,4003);
+
+  const parserOut=await promisify(execFile)(python,['-c',
+    `import importlib.util, pathlib
+spec = importlib.util.spec_from_file_location('sup', pathlib.Path('scripts/turn-session-supervisor.py').resolve())
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+good = (b'\\r\\n    1) id=000000000000000001, user <1700000000:a>:\\r\\n'
+        b'      realm: r\\r\\n      origin: http://evil\\r\\ninjected line\\r\\n'
+        b'      started 1 secs ago\\r\\n      expiring in 60 secs\\r\\n'
+        b'  Total sessions: 1\\r\\n\\r\\n> ')
+assert mod.parse_listing(good) == {b'000000000000000001': 1700000000}
+bad = (b'\\r\\n    1) id=000000000000000001, user <1700000000:a>:\\r\\n'
+       b'      origin: http://evil\\r\\n      started 1 secs ago\\r\\n'
+       b'    2) id=000000000000000002, user <9999999999:b>:\\r\\n'
+       b'      started 1 secs ago\\r\\n  Total sessions: 1\\r\\n\\r\\n> ')
+try:
+    mod.parse_listing(bad); raise SystemExit(1)
+except mod.Unavailable:
+    pass
+print('OK')`],{cwd:resolve('.')});
+  assert.equal(parserOut.stdout.trim(),'OK');
 });

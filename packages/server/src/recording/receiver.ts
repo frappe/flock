@@ -1,9 +1,11 @@
 import {type WebSocket,type RawData} from 'ws';
-import type {types} from 'mediasoup';
+import {version,type types} from 'mediasoup';
+import type {ContentShare} from '@flock/processing-protocol';
 import {decodeRawData} from '../ws-data.js';
 import {AuthError} from '../auth.js';
 import {bootMs, deadlines, streamDeadlines} from '../authority/native.js';
 import type {ExecutionShard} from '../execution.js';
+import {VideoAllocation,needsLayerRecovery} from '../video-layer-recovery.js';
 
 type Publication={
  producer:types.Producer;
@@ -18,10 +20,9 @@ export type Projection={
  stage:string[];
  publications:Publication[];
 };
-type ContentShare={title:string;sharer_name:string;kind:string};
 type Grant={capture:string;project:string;room:string;session:string;remaining_ms:number;content_share?:ContentShare|null};
 type LayerPreference={producerId:string;spatialLayer:number;temporalLayer:number};
-type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities;layers?:unknown};
+type Request={transport?:string;publication?:string;consumer?:string;dtlsParameters?:types.DtlsParameters;rtpCapabilities?:types.RtpCapabilities;layers?:unknown;since?:unknown};
 
 function isLoopbackHost(hostname:string):boolean{
  return hostname==='127.0.0.1'||hostname==='localhost'||hostname==='::1'||hostname==='[::1]';
@@ -72,9 +73,9 @@ export function acceptRecorder(
  hooks?:RecorderHooks,
 ):RecorderHandle{
  let grant:Grant|undefined, expires=0, refreshing=false, closed=false, attached=false, hasLayerPreferences=false;
- let revision=0;
- const transports=new Map<string,{transport:types.WebRtcTransport;shard:ExecutionShard}>();
- const consumers=new Map<string,{consumer:types.Consumer;transport:types.WebRtcTransport}>();
+ let revision=0, lastView='';
+ const transports=new Map<string,{transport:types.WebRtcTransport;shard:ExecutionShard;allocation?:VideoAllocation}>();
+ const consumers=new Map<string,{consumer:types.Consumer;transport:types.WebRtcTransport;allocation?:VideoAllocation}>();
  const preferredLayers=new Map<string,{spatialLayer:number;temporalLayer:number}>();
  const close=()=>{
   if(closed)return;
@@ -86,6 +87,7 @@ export function acceptRecorder(
   consumers.clear();
   if(attached&&grant)hooks?.onClose?.(grant);
   ws.close();
+  setTimeout(()=>ws.terminate(),500).unref();
  };
  ws.once('close',close);
  ws.on('error',close);
@@ -97,6 +99,7 @@ export function acceptRecorder(
   if(!view)throw reject();
   return view;
  };
+ const dropPreferredLayer=(producerId:string)=>{if(!closed&&preferredLayers.delete(producerId)&&grant)hooks?.onLayersChanged?.(grant);};
  const refresh=async(action:'attach'|'verify')=>{
   const began=bootMs();
   const result=await authorize(action);
@@ -112,7 +115,7 @@ export function acceptRecorder(
    if(!source){
     consumer.close();
     consumers.delete(consumer.id);
-    if(preferredLayers.delete(consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+    dropPreferredLayer(consumer.producerId);
     return;
    }
    await streamDeadlines(transport,consumer.id,Math.min(expires,source.authority),source.shard.lease,source.shard.lease);
@@ -135,10 +138,15 @@ export function acceptRecorder(
   switch(method){
    case 'snapshot':
     if(b.rtpCapabilities&&grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
-    return {version:1,revision:++revision,observedMs:Date.now(),members:view.members,spotlight:view.spotlight,
-     activeSpeaker:view.activeSpeaker,stage:view.stage,contentShare:grant?.content_share??null,publications:view.publications.map(({producer,connection,shard})=>({
-      id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
-     }))};
+    {
+     const seen=b.since===revision, state={members:view.members,spotlight:view.spotlight,
+      activeSpeaker:view.activeSpeaker,stage:view.stage,contentShare:grant?.content_share??null,publications:view.publications.map(({producer,connection,shard})=>({
+       id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
+      }))};
+     const previous=lastView, head={version:1,revision:++revision,observedMs:Date.now()};
+     lastView=JSON.stringify(state);
+     return seen&&previous===lastView?{...head,unchanged:true}:{...head,...state};
+    }
    case 'transport': {
     const source=view.publications.find(p=>p.producer.id===b.publication);
     if(!source)throw reject();
@@ -152,7 +160,7 @@ export function acceptRecorder(
       await deadlines(transport,expires,source.shard.lease);
       current();
      }catch(error){transport.close();throw error;}
-     transports.set(transport.id,{transport,shard:source.shard});
+     transports.set(transport.id,{transport,shard:source.shard,allocation:VideoAllocation.create(transport,needsLayerRecovery(version))});
      transport.observer.on('close',()=>transports.delete(transport!.id));
     }
     const address=recorderIceAddress(undefined,undefined,undefined,hooks?.signalUrl);
@@ -180,13 +188,14 @@ export function acceptRecorder(
      await streamDeadlines(owned.transport,consumer.id,Math.min(expires,source.authority),source.shard.lease,source.shard.lease);
      current();
     }catch(error){consumer.close();throw error;}
-    consumers.set(consumer.id,{consumer,transport:owned.transport});
+    consumers.set(consumer.id,{consumer,transport:owned.transport,allocation:owned.allocation});
     consumer.observer.on('close',()=>{
      consumers.delete(consumer.id);
-     if(!closed&&preferredLayers.delete(consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+     dropPreferredLayer(consumer.producerId);
     });
     const pref=source.producer.kind==='video'?preferredLayers.get(source.producer.id):undefined;
     if(pref)await consumer.setPreferredLayers(pref).catch(()=>{});
+    owned.allocation?.register(consumer,()=>consumers.has(consumer.id));
     return {id:consumer.id,producerId:consumer.producerId,kind:consumer.kind,rtpParameters:consumer.rtpParameters};
    }
    case 'resume': case 'release': {
@@ -195,12 +204,13 @@ export function acceptRecorder(
      if(owned){
       consumers.delete(owned.consumer.id);
       owned.consumer.close();
-      if(preferredLayers.delete(owned.consumer.producerId)&&grant)hooks?.onLayersChanged?.(grant);
+      dropPreferredLayer(owned.consumer.producerId);
      }
      return {};
     }
     if(!owned||!view.publications.some(p=>p.producer.id===owned.consumer.producerId))throw reject();
     await owned.consumer.resume();
+    owned.allocation?.ready(owned.consumer);
     return {};
    }
    case 'setPreferredLayers': {
@@ -230,10 +240,12 @@ export function acceptRecorder(
     preferredLayers.clear();
     for(const [producerId,{spatialLayer,temporalLayer}] of next)preferredLayers.set(producerId,{spatialLayer,temporalLayer});
     const updates:Promise<void>[]=[];
-    for(const {consumer} of consumers.values()){
+    for(const {consumer,allocation} of consumers.values()){
      if(consumer.closed||consumer.kind!=='video')continue;
      const pref=next.get(consumer.producerId);
-     if(pref)updates.push(consumer.setPreferredLayers({spatialLayer:pref.spatialLayer,temporalLayer:pref.temporalLayer}));
+     if(!pref)continue;
+     const layers={spatialLayer:pref.spatialLayer,temporalLayer:pref.temporalLayer};
+     updates.push(allocation?allocation.setPreference(consumer,layers):consumer.setPreferredLayers(layers));
     }
     await Promise.allSettled(updates);
     if(changed&&grant)hooks?.onLayersChanged?.(grant);

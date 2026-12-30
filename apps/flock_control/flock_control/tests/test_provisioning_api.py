@@ -9,7 +9,7 @@ import frappe
 from .test_join_concurrency import connect
 
 PROVISIONER = 'flpv_test-suite-cloud'
-FLEET = 'provisioning-test-fleet'
+FLEET = 'provisioning-test-fleet-' + '0' * 16
 
 
 @pytest.fixture

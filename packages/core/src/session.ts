@@ -1,3 +1,4 @@
+import {hasSuccessor,succeedIn} from './successors.js';
 import type {TranscriptionState} from './index.js';
 import {CAPTIONS_OFF,type CaptionsState} from './captions.js';
 import {
@@ -75,11 +76,26 @@ export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealt
   | "visibleCameraLimit"
   | "sharedStage"
 > & { preloadMedia?: Call["preloadMedia"] };
+const EMPTY_LIST: readonly never[] = Object.freeze([]);
+const EMPTY_DAILY: DailyState = Object.freeze({messages: EMPTY_LIST, hands: EMPTY_LIST, reactions: EMPTY_LIST, polls: EMPTY_LIST, pinned: null});
+const closedBasePatch = () => ({
+  daily: EMPTY_DAILY,
+  unreadChat: 0,
+  activeSpeakers: EMPTY_ACTIVE_SPEAKERS,
+  connectionQuality: UNKNOWN_CONNECTION_QUALITY,
+  participants: [],
+  publications: [],
+  localTracks: {},
+  mutedSources: {},
+  remoteTracks: [],
+  sharedStage: undefined,
+});
+type SessionGrant = Parameters<Call["join"]>[0];
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
     captions:CAPTIONS_OFF,
-    daily:Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null}),unreadChat:0,
+    daily:EMPTY_DAILY,unreadChat:0,
     mediaHealth: Object.freeze([]),
     activeSpeakers: EMPTY_ACTIVE_SPEAKERS,
     connectionQuality: UNKNOWN_CONNECTION_QUALITY,
@@ -168,12 +184,10 @@ export class MeetingSession {
       else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
+          ...closedBasePatch(),
           state,
           roomData: undefined, captions: CAPTIONS_OFF, transcription: undefined, admission: undefined,
-          daily: {messages: [], hands: [], reactions: [], polls: [], pinned: null}, unreadChat: 0,
-          activeSpeakers: EMPTY_ACTIVE_SPEAKERS, connectionQuality: UNKNOWN_CONNECTION_QUALITY,
-          participants: [], publications: [], localTracks: {}, mutedSources: {}, remoteTracks: [],
-          sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
+          visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
         });
         return;
       }
@@ -266,7 +280,20 @@ export class MeetingSession {
   preloadMedia(...args: Parameters<Call["preloadMedia"]>) {
     return this.call.preloadMedia?.(...args);
   }
-  async join(url: string, grant: Parameters<Call["join"]>[0] | Promise<Parameters<Call["join"]>[0]>) {
+  private joining?: {url:string; grant:SessionGrant | Promise<SessionGrant>; work:Promise<void>};
+
+  join(url: string, grant: SessionGrant | Promise<SessionGrant>) {
+    const pending=this.joining;
+    if(pending?.url===url && (pending.grant===grant ||
+      ('token' in grant && 'token' in pending.grant && JSON.stringify(grant)===JSON.stringify(pending.grant))))return pending.work;
+    if(this.busy)return this.joinOnce(url,grant);
+    const work=this.joinOnce(url,grant);
+    this.joining={url,grant,work};
+    const clear=()=>{if(this.joining?.work===work)this.joining=undefined;};
+    void work.then(clear,clear);
+    return work;
+  }
+  private async joinOnce(url: string, grant: SessionGrant | Promise<SessionGrant>) {
     if (
       this.busy || this.snapshot.recovery === "recovering" ||
       (this.snapshot.state !== "idle" && this.snapshot.state !== "closed")
@@ -371,10 +398,11 @@ export class MeetingSession {
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
+    this.joining=undefined;
     this.delivery.onLeave();
     this.bindDeviceChange(false);
     this.activation++;
-    this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [], activeSpeakers: EMPTY_ACTIVE_SPEAKERS, connectionQuality: UNKNOWN_CONNECTION_QUALITY, localTracks:{},mutedSources:{},remoteTracks:[],participants:[],publications:[]});
+    this.update({...closedBasePatch(), recovery: undefined, mediaHealth: []});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());
@@ -423,7 +451,7 @@ export function attachTrack(
   onBlocked?: (blocked: boolean) => void,
 ): () => void {
   playbackOwners.get(element)?.();
-  const stream = new MediaStream([track]);
+  const kept = succeedIn(element, track), stream = kept ?? new MediaStream([track]);
   let detached = false, pending = false, blocked = false;
   const current = () => !detached && element.srcObject === stream && track.readyState !== 'ended';
   const play = async () => {
@@ -449,12 +477,14 @@ export function attachTrack(
     trackElements.get(track)?.delete(element);
     release();
     track.removeEventListener?.('ended', detach);
-    if (playbackOwners.get(element) === detach) playbackOwners.delete(element);
-    if (element.srcObject === stream) { element.pause(); element.srcObject = null; }
+    if (playbackOwners.get(element) !== detach) return;
+    playbackOwners.delete(element);
+    const clear = () => { if (element.srcObject === stream && !playbackOwners.has(element)) { element.pause(); element.srcObject = null; } };
+    if (hasSuccessor(track)) queueMicrotask(clear); else clear();
   };
   const elements=trackElements.get(track)??new Set();elements.add(element);trackElements.set(track,elements);
   const sink=trackSinks.get(track);if(sink&&'setSinkId' in element)void element.setSinkId(sink).catch(onError);
-  element.srcObject = stream;
+  if (!kept) element.srcObject = stream;
   playbackOwners.set(element, detach);
   track.addEventListener?.('ended', detach, {once:true});
   onBlocked?.(false);

@@ -3,11 +3,12 @@ No commit or external I/O in callbacks. Quantities retain exact integer octets o
 """
 import json
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import pairwise
+from zoneinfo import ZoneInfo
 import frappe
-from frappe.utils import get_datetime
+from frappe.utils import get_datetime, get_system_timezone
 from flock_control.authority.operations import ControlError, canonical, digest, execute, insert, lock as lock_project
 from flock_control.metering import receipts
 
@@ -86,7 +87,7 @@ def _prefetch(checkpoints, cache):
     gids=list(dict.fromkeys(gids)); names=list({b['connection'] for b in candidates})
     def rows(kind, names, fields):
         return frappe.get_all(kind,filters=dict(name=['in',names]),fields=fields) if names else []
-    connections={r.name:r for r in rows('Connection Intent',names,['name','project','session','generation','expires_at'])}
+    connections={r.name:r for r in rows('Connection Intent',names,['name','project','session','generation','creation','created_utc','expires_at'])}
     for name,row in connections.items(): cache[('connection',name)]=row
     for row in rows('Session',list({c.session for c in connections.values()}),['name','project']): cache[('session',row.name)]=row
     assignments={(connections[b['connection']].session,b['execution_generation']):digest([b['project'],connections[b['connection']].session,b['execution_generation']]) for b in candidates if b['connection'] in connections}
@@ -162,7 +163,13 @@ def _accept(b, values, cache, write):
     assignment=cached(('assignment',connection.session,b['execution_generation']),lambda:frappe.db.exists('Execution Assignment',digest([project,connection.session,b['execution_generation']])))
     if connection.project!=project or connection.generation!=b['execution_generation'] or not assignment or session.project!=project:
         raise ControlError('scope_mismatch')
-    if end>get_datetime(connection.expires_at): raise ControlError('outside_authority')
+    now_utc=datetime.now(UTC).replace(tzinfo=None)
+    if end>get_datetime(connection.expires_at) or end>now_utc+timedelta(seconds=60): raise ControlError('outside_authority')
+    if getattr(connection, 'created_utc', None):
+        created_utc=get_datetime(connection.created_utc)
+    else:
+        created_utc=get_datetime(connection.creation).replace(tzinfo=ZoneInfo(get_system_timezone())).astimezone(UTC).replace(tzinfo=None)
+    if start<created_utc-timedelta(seconds=60): raise ControlError('outside_authority')
     if cached(('generation',gid),lambda:frappe.db.exists('Usage Generation',gid)):
         g=cached(('generation_doc',gid),lambda:frappe.get_doc('Usage Generation',gid))
         if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
@@ -205,6 +212,25 @@ def _accept(b, values, cache, write):
         else: quantity=min(quantity,total-floor_cumulative)
     waived=b.get('waived',False) or bool(cached(('seals',period),lambda:_seals(project,period)))
     reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
+    if not waived:
+        elapsed=max(0.0,(min(end,now_utc+timedelta(seconds=60))-created_utc).total_seconds())
+        if b['leg_type']=='caption':
+            max_delta=int(24_000*((end-start).total_seconds()+12.0))
+            max_conn_samples=int(24_000*(elapsed+12.0)*2)
+            existing_caption=cached(('caption_sum',connection.name),lambda:int(frappe.db.sql(
+                """SELECT COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0) FROM `tabUsage Ledger Entry`
+                   WHERE project=%s AND connection=%s AND leg_type='caption' AND disposition='measured'""",
+                (project,connection.name))[0][0] or 0))
+            if quantity>max_delta or (not floors and total>max_conn_samples) or existing_caption+quantity>max_conn_samples:
+                raise ControlError('usage_rate_exceeded')
+        elif b['leg_type'] in ('direct','turn','sfu_egress'):
+            max_conn_octets=int(50_000_000*(elapsed+60.0))
+            existing_octets=cached(('octet_sum',connection.name,b['leg_type']),lambda:int(frappe.db.sql(
+                """SELECT COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0) FROM `tabUsage Ledger Entry`
+                   WHERE project=%s AND connection=%s AND leg_type=%s AND disposition='measured'""",
+                (project,connection.name,b['leg_type']))[0][0] or 0))
+            if (not floors and total>max_conn_octets) or existing_octets+quantity>max_conn_octets:
+                raise ControlError('usage_rate_exceeded')
     if waived: quantity=0
     request_digest = digest(b)
     disposition = 'waived' if waived else 'measured'
@@ -212,6 +238,11 @@ def _accept(b, values, cache, write):
     write('Usage Sequence', identity, generation=gid, sequence=b['sequence'],
           request_digest=request_digest, accepted_quantity=str(quantity), accepted_disposition=disposition)
     write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit=unit,window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
+    if not waived:
+        if b['leg_type']=='caption':
+            cache[('caption_sum',connection.name)]=cache[('caption_sum',connection.name)]+quantity
+        elif b['leg_type'] in ('direct','turn','sfu_egress'):
+            cache[('octet_sum',connection.name,b['leg_type'])]=cache[('octet_sum',connection.name,b['leg_type'])]+quantity
     if not previous or seq>int(previous.sequence):
         cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end,disposition='waived' if waived else 'measured',reason=reason)]
     if projected is not None:
