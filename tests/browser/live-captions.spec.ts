@@ -201,7 +201,7 @@ test('words around a mute are captioned without reconnecting',async({browser})=>
   await b.waitForTimeout(6000);
   expect(Object.values((await state(a)).sources)).toEqual(['ready']);
   expect((await state(a)).items).toHaveLength(1);
-  expect(f.standIn.active()).toBe(0);
+  await expect.poll(()=>f.standIn.active(),{timeout:8000}).toBe(0);
   await b.evaluate(()=>(window as any).finch.setMuted('mic',false));
   await play(b);
   await expect.poll(finals,{timeout:7000,intervals:[50]}).toEqual(['The morning train leaves at seven.','The morning train leaves at seven.']);

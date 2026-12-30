@@ -14,12 +14,10 @@ type Options={
  onDisconnect:(connectedMs:number)=>void;
  retryMs:()=>number;
  idleMs?:number;
- paddingMs?:number;
  maxQueuedBytes?:number;
  timeoutMs?:number;
 };
 const STABLE_MS=60000;
-const PCM_BYTES_PER_MS=48;
 
 export class CaptionConnection {
  private processor?:CaptionProcessor;
@@ -27,8 +25,6 @@ export class CaptionConnection {
  private closed=false;
  private queue:(Buffer|'commit')[]=[];
  private queued=0;
- private spoken=0;
- private utterance=0;
  private idle?:NodeJS.Timeout;
  private retry?:NodeJS.Timeout;
  constructor(private options:Options){}
@@ -37,7 +33,6 @@ export class CaptionConnection {
  append(pcm:Buffer){
   if(this.closed||this.retry||!this.options.leased())return false;
   clearTimeout(this.idle);
-  this.spoken+=pcm.length;
   if(this.ready&&this.processor)return this.processor.append(pcm);
   if(this.queued+pcm.length>(this.options.maxQueuedBytes??480000)){this.fail('overloaded');return false;}
   this.queue.push(pcm);
@@ -47,8 +42,6 @@ export class CaptionConnection {
  }
 
  commit(){
-  this.utterance=this.spoken/PCM_BYTES_PER_MS;
-  this.spoken=0;
   if(!this.options.leased())return;
   if(this.ready)this.processor?.commit();
   else if(this.queue.length)this.queue.push('commit');
@@ -85,9 +78,7 @@ export class CaptionConnection {
 
  private rest(){
   clearTimeout(this.idle);
-  const {idleMs=3000,paddingMs=900}=this.options;
-  const wait=Math.min(idleMs,Math.max(0,this.utterance-paddingMs));
-  this.idle=setTimeout(()=>{this.release();this.options.onRecovery();},wait).unref();
+  this.idle=setTimeout(()=>{this.release();this.options.onRecovery();},this.options.idleMs??10000).unref();
  }
 
  private release(){
