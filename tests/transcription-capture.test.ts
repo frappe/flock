@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
 import test from 'node:test';
 import {AuthError} from '../packages/server/src/auth.js';
 import {TranscriptionCapture} from '../packages/server/src/transcription/capture.js';
+import {oggOpus,opusMs,silence} from '../packages/server/src/transcription/opus.js';
 import {rtpTimeline} from '../packages/server/src/transcription/rtp-timeline.js';
 
 type Write=(opus:Buffer,at:number)=>void;
@@ -167,32 +170,27 @@ test('last leave closes the run and a new host start creates a different capture
  assert.deepEqual(states,['capturing','stopped','capturing','stopped']);
 });
 
-const ffmpeg=async()=>{
- const {existsSync}=await import('node:fs');
- const {spawnSync}=await import('node:child_process');
- const local=new URL('../.dev/captions/bin/ffmpeg',import.meta.url).pathname;
- const path=process.env.FFMPEG_PATH??(existsSync(local)?local:'ffmpeg');
- return spawnSync(path,['-version'],{stdio:'ignore'}).status===0?path:undefined;
-};
-
-async function captured(opus:boolean,feed:(write:Write,started:number)=>void,append?:()=>void){
- const sources:Record<string,unknown>[]=[],gaps:Record<string,unknown>[]=[],published:Record<string,unknown>[]=[];
+async function captured(opus:boolean,feed:(write:Write,started:number,capture:TranscriptionCapture)=>void,append?:()=>void){
+ const calls:string[]=[],sources:Record<string,unknown>[]=[],gaps:Record<string,unknown>[]=[],filled:Record<string,unknown>[]=[],published:Record<string,unknown>[]=[];
  let write:Write|undefined;
  const capture=new TranscriptionCapture({
   call:async(action,body)=>{
+   calls.push(action);
    if(action==='append'){append?.();sources.push(body);}
    if(action==='gap')gaps.push(body);
+   if(action==='captioned')filled.push(body);
    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000,
     ...(action==='start'&&opus&&{audio:'opus'})};
   },
   changed:state=>published.push(state),names:()=>['Ada'],
   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async packet=>{write=packet;return ()=>{};}}],
  });
+ capture.captioned.listening('track',true);
  await capture.toggle(true,{role:'host',encrypted:false,title:'Meeting'});
- feed(write!,performance.now());
+ feed(write!,performance.now(),capture);
  await capture.stop('host_stop');
  assert.ok(published.every(state=>!('audio' in state)),'the codec offer stays between gateway and control');
- return {sources,gaps,reason:capture.state};
+ return {calls,sources,gaps,filled,state:capture.state};
 }
 
 test('a source is the received Opus where control decodes it, and PCM elsewhere',async()=>{
@@ -233,13 +231,13 @@ test('silence is never sent, and long speech is cut every ten seconds',async()=>
 
 test('audio control cannot read becomes a gap without ending the capture',async()=>{
  let refused=false;
- const {sources,gaps,reason}=await captured(true,(write,at)=>speak(write,20_000,at),()=>{
+ const {sources,gaps,state}=await captured(true,(write,at)=>speak(write,20_000,at),()=>{
   if(!refused){refused=true;throw new AuthError('invalid_capture_request','unreadable');}
  });
  assert.equal(sources.length,1);
  assert.equal(gaps.length,1);
  assert.equal(Number(gaps[0].end_ms)-Number(gaps[0].start_ms),10_000);
- assert.equal(reason?.state,'stopped');
+ assert.equal(state?.state,'stopped');
 });
 
 test('the RTP timeline follows media time, reports lost packets and drops late ones',()=>{
@@ -263,10 +261,8 @@ test('the RTP timeline follows media time, reports lost packets and drops late o
 });
 
 test('Ogg Opus made from received packets decodes to the stated length',async t=>{
- const path=await ffmpeg();
- if(!path){t.skip('no ffmpeg');return;}
- const {spawnSync}=await import('node:child_process');
- const {oggOpus,opusMs,silence}=await import('../packages/server/src/transcription/opus.js');
+ const local='.dev/captions/bin/ffmpeg',path=process.env.FFMPEG_PATH??(existsSync(local)?local:'ffmpeg');
+ if(spawnSync(path,['-version'],{stdio:'ignore'}).status!==0){t.skip('no ffmpeg');return;}
  for(const [frame,bitrate,application,channels] of [['40','32k','voip','1'],['20','16k','voip','1'],['60','24k','voip','1'],['20','96k','audio','2'],['10','510k','audio','2']]){
   const encoded=spawnSync(path,['-v','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=3','-ac',channels,'-c:a','libopus',
    '-b:a',bitrate,'-application',application,'-frame_duration',frame,'-f','ogg','pipe:1'],{maxBuffer:1024**2}).stdout;
@@ -281,23 +277,11 @@ test('Ogg Opus made from received packets decodes to the stated length',async t=
 });
 
 test('a source captions already heard is reported to Control before the capture stops',async()=>{
- const calls:{action:string;source?:string;text?:string}[]=[];
- let write:Write|undefined;
- const capture=new TranscriptionCapture({
-  call:async(action,body)=>{
-   calls.push({action,source:body.source,text:body.text});
-   return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000};
-  },
-  changed:()=>{},names:()=>[],
-  sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
+ const {calls,sources,filled}=await captured(false,(write,at,capture)=>{
+  speak(write,200,at);
+  capture.captioned.phrase('track',{text:'Hello.',from:at,to:at+200,ended:true});
  });
- capture.captioned.listening('track',true);
- await capture.toggle(true,{role:'host',encrypted:false,title:''});
- const now=performance.now();
- speak(write!,200,now);
- capture.captioned.phrase('track',{text:'Hello.',from:now,to:now+200,ended:true});
- await capture.toggle(false,{role:'host',encrypted:false,title:''});
- assert.deepEqual(calls.map(({action})=>action),['start','append','captioned','stop']);
- assert.equal(calls[2].source,calls[1].source);
- assert.equal(calls[2].text,'Hello.');
+ assert.deepEqual(calls,['start','append','captioned','stop']);
+ assert.equal(filled[0].source,sources[0].source);
+ assert.equal(filled[0].text,'Hello.');
 });

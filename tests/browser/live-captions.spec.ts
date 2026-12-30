@@ -151,6 +151,13 @@ async function publish(page:Page){
  },wav);
 }
 const play=(page:Page)=>page.evaluate(()=>(window as any).playSpeech());
+async function listening(f:Awaited<ReturnType<typeof fixture>>,actions?:string[]){
+ const a=await f.join('Ada','host',actions),b=await f.join('Bilal','member');
+ await publish(b);
+ await toggle(a,true);
+ await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+ return {a,b};
+}
 
 test('caption subscribers receive attributed partials and finals and one processing leg per speaker',async({browser})=>{
  const f=await fixture(browser);
@@ -189,10 +196,7 @@ test('caption subscribers receive attributed partials and finals and one process
 test('phrase captions without drafts arrive as finals without a realtime session',async({browser})=>{
  const f=await fixture(browser,'phrases','0');
  try{
-  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
-  await publish(b);
-  await toggle(a,true);
-  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  const {a,b}=await listening(f);
   await play(b);
   await expect.poll(async()=>(await state(a)).items.length,{timeout:20000,intervals:[50]}).toBeGreaterThan(0);
   const texts=(await events(a)).flatMap(e=>e.type==='text'?[e.caption]:[]);
@@ -214,10 +218,7 @@ test('a captioned phrase fills the transcript of the audio it came from',async({
    if(action.startsWith('transcription-'))calls.push({action,body,state:result?.state});
    return result;
   };
-  const a=await f.join('Ada','host',['publish_audio','subscribe','use_captions','capture_transcription']),b=await f.join('Bilal','member');
-  await publish(b);
-  await toggle(a,true);
-  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  const {a,b}=await listening(f,['publish_audio','subscribe','use_captions','capture_transcription']);
   await a.evaluate(()=>(window as any).finch.toggleTranscription(true));
   await play(b);
   const filled=()=>calls.find(({action})=>action==='transcription-captioned');
@@ -237,23 +238,19 @@ test('a captioned phrase fills the transcript of the audio it came from',async({
 for(const mode of ['live','phrases'])test(`words around a mute are captioned without reconnecting in ${mode} mode`,async({browser})=>{
  const f=await fixture(browser,mode);
  try{
-  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
-  await publish(b);
-  await toggle(a,true);
-  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
+  const {a,b}=await listening(f);
+  const finals=async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text);
   await play(b);
   await b.waitForTimeout(1500);
   await b.evaluate(()=>(window as any).finch.setMuted('mic',true));
-  await expect.poll(async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text),{timeout:4500,intervals:[50]})
-   .toEqual(['The morning train leaves at seven.']);
+  await expect.poll(finals,{timeout:4500,intervals:[50]}).toEqual(['The morning train leaves at seven.']);
   await b.waitForTimeout(6000);
   expect(Object.values((await state(a)).sources)).toEqual(['ready']);
   expect((await state(a)).items).toHaveLength(1);
   expect(f.standIn.active()).toBe(0);
   await b.evaluate(()=>(window as any).finch.setMuted('mic',false));
   await play(b);
-  await expect.poll(async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text),{timeout:7000,intervals:[50]})
-   .toEqual(['The morning train leaves at seven.','The morning train leaves at seven.']);
+  await expect.poll(finals,{timeout:7000,intervals:[50]}).toEqual(['The morning train leaves at seven.','The morning train leaves at seven.']);
   expect((await events(a)).filter(e=>e.type==='status').map(e=>e.status).filter(status=>status!=='connecting')).toEqual(['ready']);
   expect((await events(a)).findLast(e=>e.type==='status')).toMatchObject({status:'ready'});
  }finally{await f.close();}
