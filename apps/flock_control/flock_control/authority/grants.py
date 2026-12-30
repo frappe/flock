@@ -169,6 +169,8 @@ def _check_unconsumed(grant, claims):
 
 def consume(b):
     previous = b.get('renew_connection')
+    if previous is not None and (not isinstance(previous, str) or not previous):
+        raise ControlError('invalid_request')
     gid, grant, claims, turn_requested, policy, _ = _lock_grant_for_consume(b, renew=bool(previous))
     def apply():
         _check_unconsumed(grant, claims)
@@ -183,8 +185,8 @@ def consume(b):
                 raise ControlError('scope_mismatch')
             if old.status != 'active' or get_datetime(old.expires_at) <= now_utc:
                 raise ControlError('authority_expired')
-            frappe.db.set_value('Connection Intent', previous, dict(expires_at=grant.expires_at, grant=gid))
-            claims['connection'] = previous
+            frappe.db.set_value('Connection Intent', old.name, dict(expires_at=grant.expires_at, grant=gid))
+            claims['connection'] = old.name
             claims['turn_allocated'] = bool(old.turn_allocated)
             return claims
         insert('Connection Intent', claims['connection'], ignore_links=True, project=grant.project, session=grant.session,
@@ -242,9 +244,10 @@ def release(b):
     if not rows or rows[0].project != project: raise ControlError('scope_mismatch')
     locked = rows[0]
     def apply():
-        if locked.status == 'active':
-            leave_claims = claims if locked.grant == initial_grant_id else json.loads(frappe.db.get_value('Grant', locked.grant, 'claims'))
-            participant(leave_claims, 'participant_left')
-        frappe.db.set_value('Connection Intent', cid, 'status', 'released')
+        if locked.status in ('intended', 'active'):
+            if locked.status == 'active':
+                leave_claims = claims if locked.grant == initial_grant_id else json.loads(frappe.db.get_value('Grant', locked.grant, 'claims'))
+                participant(leave_claims, 'participant_left')
+            frappe.db.set_value('Connection Intent', cid, 'status', 'released')
         return dict(released=True)
     return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply, ignore_links=True)

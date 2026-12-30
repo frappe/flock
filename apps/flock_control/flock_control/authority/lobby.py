@@ -270,10 +270,14 @@ def policy(project, b):
 
 
 def manage(project, b):
+    actor = b.get('actor')
+    session = b.get('session')
+    if not isinstance(actor, str) or not actor or not isinstance(session, str) or not session:
+        raise ControlError('invalid_request')
     load(project, b['room'])
-    sessions.require_active(project, b['room'], b['session'])
+    sessions.require_active(project, b['room'], session)
     connection = frappe.db.get_value('Connection Intent', dict(project=project,
-        session=b['session'], subject=b['actor'], status='active'), 'name')
+        session=session, subject=actor, status='active'), 'name')
     if not connection: raise ControlError('action_denied')
     command = dict(b, connection=connection)
     action = b.get('action')

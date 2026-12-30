@@ -9,6 +9,7 @@ Decoding is deterministic for one ffmpeg build.
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 RATE = 24_000
@@ -35,13 +36,58 @@ def decode(opus: bytes, samples: int) -> bytes:
     path = ffmpeg()
     if not path:
         raise OSError('ffmpeg is unavailable')
+    max_bytes = 2 * (samples + TOLERANCE_SAMPLES) + 2
+    max_seconds = f'{(samples + TOLERANCE_SAMPLES) / RATE + 0.25:.3f}'
+    proc = subprocess.Popen(
+        [path, '-nostdin', '-v', 'error', '-f', 'ogg', '-i', 'pipe:0',
+         '-t', max_seconds, '-f', 's16le', '-ar', str(RATE), '-ac', '1', 'pipe:1'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    timed_out = threading.Event()
+    def _kill():
+        timed_out.set()
+        proc.kill()
+    def _feed():
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(opus)
+            proc.stdin.close()
+        except OSError:
+            pass
+    timer = threading.Timer(TIMEOUT_SECONDS, _kill)
+    feeder = threading.Thread(target=_feed, daemon=True)
+    timer.start()
+    feeder.start()
+    chunks = []
+    total = 0
+    exceeded = False
     try:
-        pcm = subprocess.run(
-            [path, '-nostdin', '-v', 'error', '-f', 'ogg', '-i', 'pipe:0',
-             '-f', 's16le', '-ar', str(RATE), '-ac', '1', 'pipe:1'],
-            input=opus, capture_output=True, timeout=TIMEOUT_SECONDS, check=True).stdout
-    except subprocess.CalledProcessError as error:
-        raise Undecodable() from error
+        assert proc.stdout is not None
+        while True:
+            chunk = proc.stdout.read(min(65536, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                exceeded = True
+                proc.kill()
+                break
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise subprocess.TimeoutExpired(proc.args, TIMEOUT_SECONDS) from None
+    finally:
+        timer.cancel()
+        if proc.stdout:
+            proc.stdout.close()
+        feeder.join(timeout=1)
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(proc.args, TIMEOUT_SECONDS)
+    if exceeded or proc.returncode != 0:
+        raise Undecodable()
+    pcm = b''.join(chunks)
     if abs(len(pcm) // 2 - samples) > TOLERANCE_SAMPLES:
         raise Undecodable()
     return pcm[:2 * samples].ljust(2 * samples, b'\0')

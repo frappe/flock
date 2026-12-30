@@ -35,7 +35,7 @@ _recorded = {}
 
 
 def _setting(name):
-    value = (frappe.conf.get('flock') or {}).get(name) or os.environ.get(name)
+    value = os.environ.get(name) or (frappe.conf.get('flock') or {}).get(name)
     if not value and (path := os.environ.get(f'{name}_FILE')):
         with suppress(FileNotFoundError):
             value = Path(path).read_text()

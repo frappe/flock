@@ -123,7 +123,7 @@ def admit(row, source, body, now):
         port = url.port
         valid_port = port is None or port > 0
         valid_scheme = (url.scheme == 'wss' or
-                        (url.scheme == 'ws' and url.hostname in ('127.0.0.1', 'localhost', '::1') and bool(port)))
+                        (url.scheme == 'ws' and url.hostname in ('127.0.0.1', '::1') and bool(port)))
         if (not valid_scheme or not valid_port or not url.hostname or url.path != '/signal'
                 or '@' in url.netloc or url.username or url.password or url.query or url.fragment):
             raise ValueError()
@@ -133,6 +133,10 @@ def admit(row, source, body, now):
                 os.environ.get('FLOCK_RECORDING_ALLOW_PRIVATE') == '1'
                 or (frappe.conf.get('flock') or {}).get('FLOCK_RECORDING_ALLOW_PRIVATE') in (1, '1', True)
             )
+            block_private = not allow_private and (
+                os.environ.get('FLOCK_RECORDING_BLOCK_PRIVATE') == '1'
+                or os.environ.get('FLOCK_PROFILE') == 'public'
+            )
             ip = webhooks._parse_ip_literal(host)
             if ip is not None:
                 if webhooks._is_always_blocked(ip) or (not allow_private and not ip.is_global):
@@ -141,7 +145,7 @@ def admit(row, source, body, now):
                 try:
                     resolved = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
                 except OSError:
-                    if os.environ.get('FLOCK_RECORDING_BLOCK_PRIVATE') == '1':
+                    if block_private:
                         raise ValueError() from None
                     resolved = []
                 for entry in resolved:
