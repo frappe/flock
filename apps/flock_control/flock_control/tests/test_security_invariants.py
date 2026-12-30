@@ -325,8 +325,8 @@ def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
             project=b['project'], connection='nonexistent-conn', execution_generation='g1',
             source_id='s1', boot_id='b1', leg_type='direct', sequence='1',
             cumulative='10', window_start=ts, window_end=ts)]), fleet=owner_s)[1]['code'] == 'scope_mismatch'
-        assert call('rooms/manage', dict(room=room, session=issued['session'], actor=['!=', 'guest'], action='snapshot'),
-                    secret=a['secret'])[1]['code'] == 'invalid_request'
+        assert call('room-manage', {**bearer(a), 'request': dict(
+            room=room, session=issued['session'], actor=['!=', 'guest'], action='snapshot')})[1]['code'] == 'invalid_request'
         monkeypatch.setenv('FLOCK_RECORDING_BLOCK_PRIVATE', '1')
         assert call('node-heartbeat', dict(node=owner, signaling_url='ws://127.0.0.1:8020/signal', participants=0, workers=1, release='r'),
                     fleet=owner_s)[1]['code'] == 'invalid_request'
