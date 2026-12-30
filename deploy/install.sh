@@ -1026,6 +1026,7 @@ setup_control_site() {
   local password
   if [[ ! -d "$STATE/mariadb/mysql" ]]; then
     log 'Initialising the control database'
+    rm -f "$ETC/.control-site-installed"
     "$VENDOR/mariadb/scripts/mariadb-install-db" --defaults-file="$ETC/mariadb.cnf" --user=flock \
       --auth-root-authentication-method=normal >"$stage/db-init.log" 2>&1 || { tail -n 40 "$stage/db-init.log" >&2; exit 1; }
   fi
