@@ -27,6 +27,8 @@ test('caption configuration keeps a path prefix, defaults the model and reads a 
   assert.equal(chosen?.phrases,false);
   const phrases=captionConfig({...env,STT_URL:'http://127.0.0.1:1234',STT_MODEL:'other/live',STT_LANGUAGE:'en-US',FLOCK_CAPTION_MODE:'phrases'});
   assert.deepEqual([phrases?.phrases,phrases?.model,phrases?.language],[true,'morph/transcribe','en']);
+  const prompted=(mode:string)=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234',FLOCK_CAPTION_MODE:mode,FLOCK_CAPTION_PROMPT:' कल की meeting '})?.prompt;
+  assert.deepEqual([phrases?.prompt,prompted('phrases'),prompted('live')],[undefined,'कल की meeting',undefined]);
   assert.throws(()=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234',FLOCK_CAPTION_MODE:'phrase'}),/FLOCK_CAPTION_MODE/);
   writeFileSync(path,'');
   assert.throws(()=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234'}),/Invalid caption key file/);

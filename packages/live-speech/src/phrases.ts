@@ -20,9 +20,10 @@ const RATE=24000;
 const BYTES_PER_MS=RATE*2/1000;
 const KEPT_TAIL_BYTES=280*BYTES_PER_MS;
 const CUT_BYTES=120*BYTES_PER_MS;
-const CUT_WITHIN_BYTES=2000*BYTES_PER_MS;
+const CUT_WITHIN_BYTES=4000*BYTES_PER_MS;
 const MAX_PENDING=8;
 const TIMEOUT_MS=10000;
+const ECHO_WORDS=4;
 const BUSY=new Set([408,429,500,502,503,504]);
 
 function wav(pcm:Buffer){
@@ -54,6 +55,13 @@ function quietest(pcm:Buffer){
  return cut;
 }
 
+const words=(text:string)=>text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)??[];
+
+function echoes(text:string,prompt=''){
+ const sample=words(prompt),heard=' '+words(text).join(' ')+' ';
+ return sample.some((_,at)=>at+ECHO_WORDS<=sample.length&&heard.includes(' '+sample.slice(at,at+ECHO_WORDS).join(' ')+' '));
+}
+
 export class CaptionPhrases {
  readonly connected=false;
  private readonly lifetime=new AbortController();
@@ -77,18 +85,18 @@ export class CaptionPhrases {
   if(this.lifetime.signal.aborted||this.retry||!this.options.leased())return false;
   this.frames.push({pcm:Buffer.from(pcm),at:performance.now()});
   this.bytes+=pcm.length;
-  if(this.bytes<(this.options.maxPhraseMs??6000)*BYTES_PER_MS){this.preview();return true;}
+  if(this.bytes<(this.options.maxPhraseMs??12000)*BYTES_PER_MS){this.preview();return true;}
   this.end(quietest(joined(this.frames)),false);
   return true;
  }
 
  private preview(){
   const {draftMs,server,leased,onTranscript}=this.options;
-  if(!draftMs||this.draft||this.pending||this.bytes-this.drafted<Math.max(draftMs,this.draftTook*3)*BYTES_PER_MS)return;
+  if(!draftMs||this.draft||this.pending||this.bytes-this.drafted<Math.max(draftMs*BYTES_PER_MS,this.draftTook*3*BYTES_PER_MS,this.drafted/3))return;
   const {id}=this,draft=this.draft=new AbortController(),asked=performance.now();
   this.drafted=this.bytes;
   request(server,wav(joined(this.frames)),draft.signal)
-   .then(text=>{if(text&&this.draft===draft&&!this.pending&&leased()){this.shown=id;onTranscript({id,text,final:false});}},()=>{})
+   .then(text=>{if(text&&!echoes(text,server.prompt)&&this.draft===draft&&!this.pending&&leased()){this.shown=id;onTranscript({id,text,final:false});}},()=>{})
    .finally(()=>{this.draftTook=performance.now()-asked;if(this.draft===draft)this.draft=undefined;});
  }
 
@@ -146,9 +154,12 @@ export class CaptionPhrases {
  private async transcribe(audio:Buffer,seconds:number){
   for(let attempt=0;;attempt++){
    try{
-    const text=await request(this.options.server,audio,this.lifetime.signal);
-    this.options.onUpload(seconds);
-    return text;
+    const {server,onUpload}=this.options,text=await request(server,audio,this.lifetime.signal);
+    onUpload(seconds);
+    if(!echoes(text,server.prompt))return text;
+    const plain=await request({...server,prompt:undefined},audio,this.lifetime.signal);
+    onUpload(seconds);
+    return plain;
    }
    catch(error){
     if(attempt||this.lifetime.signal.aborted||!(error instanceof Refused&&BUSY.has(error.status)))throw error;
@@ -183,6 +194,7 @@ async function request(server:CaptionServer,audio:Buffer,signal:AbortSignal){
  const form=new FormData();
  form.set('model',server.model);
  if(server.language)form.set('language',server.language);
+ if(server.prompt)form.set('prompt',server.prompt);
  form.set('file',new Blob([new Uint8Array(audio)],{type:'audio/wav'}),'speech.wav');
  const response=await fetch(server.url+'/audio/transcriptions',{
   method:'POST',headers:{authorization:'Bearer '+server.key()},body:form,redirect:'error',

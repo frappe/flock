@@ -162,3 +162,48 @@ test('a phrase says when it was spoken',async()=>{
   near(ended.endedMsAgo,ended.told-paused-100);
  }finally{phrases.close();await standIn.close();}
 });
+
+test('an answer that repeats the example sentence is asked for again without it',async()=>{
+ const standIn=await captionStandIn(),shown:{text:string;final:boolean}[]=[];
+ let billed=0;
+ const phrases=new CaptionPhrases({
+  server:{url:standIn.url+'/v1',model:'morph/transcribe',prompt:'कल की meeting में हमने budget discuss किया।',phrases:true,key:()=>'local-caption-fixture'},
+  onTranscript:({text,final})=>shown.push({text,final}),onSamples:()=>{},onFailure:status=>assert.fail(status),onRecovery:()=>{},
+  onUpload:seconds=>{billed+=seconds;},leased:()=>true,retryMs:()=>40,draftMs:400,
+ });
+ try{
+  standIn.answers.push({text:'Uh, कल की Meeting में.'},{text:'कल की meeting में हमने budget'},{text:'हाँ, ठीक है।'},{text:'आज की meeting में'});
+  for(let i=0;i<10;i++)phrases.append(loud);
+  await until(()=>standIn.uploads.length===1);
+  await wait(50);
+  assert.deepEqual(shown,[]);
+  phrases.commit(0);
+  await until(()=>shown.length===1);
+  phrases.append(loud);
+  phrases.commit(0);
+  await until(()=>shown.length===2);
+  assert.deepEqual(shown,[{text:'हाँ, ठीक है।',final:true},{text:'आज की meeting में',final:true}]);
+  assert.deepEqual(standIn.uploads.map(({body})=>body.includes('name="prompt"')),[true,true,false,true]);
+  assert.equal(Math.round(billed*100),84);
+ }finally{phrases.close();await standIn.close();}
+});
+
+test('drafts spread out as a phrase grows',async()=>{
+ const standIn=await captionStandIn();
+ let shown=0;
+ const phrases=new CaptionPhrases({
+  server:{url:standIn.url+'/v1',model:'morph/transcribe',phrases:true,key:()=>'local-caption-fixture'},
+  onTranscript:()=>{shown++;},onSamples:()=>{},onFailure:status=>assert.fail(status),onRecovery:()=>{},
+  onUpload:()=>{},leased:()=>true,retryMs:()=>40,draftMs:400,
+ });
+ try{
+  for(let i=0;i<100;i++){
+   phrases.append(loud);
+   await until(()=>shown===standIn.uploads.length);
+   await wait(5);
+  }
+  const lengths=standIn.uploads.map(({seconds})=>seconds),steps=lengths.map((length,i)=>length-(lengths[i-1]??0));
+  assert.ok(lengths.length>=4&&lengths.length<=9,String(lengths));
+  assert.ok(steps.at(-1)!>=0.7,String(steps));
+ }finally{phrases.close();await standIn.close();}
+});

@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs';
-export type CaptionServer={url:string;model:string;language?:string;phrases?:boolean;key:()=>string};
+export type CaptionServer={url:string;model:string;language?:string;prompt?:string;phrases?:boolean;key:()=>string};
 export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|undefined{
  const {STT_URL:address,STT_API_KEY_FILE:keyFile}=env;
  if(!address&&!keyFile)return undefined;
@@ -21,6 +21,7 @@ export function captionConfig(env:NodeJS.ProcessEnv=process.env):CaptionServer|u
   url:url.origin+(path||'/v1'),key,phrases,
   model:phrases?env.STT_BATCH_MODEL?.trim()||'morph/transcribe':env.STT_MODEL?.trim()||'morph/transcribe-live',
   language:phrases?language?.split('-')[0].toLowerCase():language,
+  prompt:phrases?env.FLOCK_CAPTION_PROMPT?.trim()||undefined:undefined,
  };
 }
 export function draftInterval(env:NodeJS.ProcessEnv=process.env):number{
