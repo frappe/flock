@@ -16,23 +16,14 @@ test('caption configuration keeps a path prefix, defaults the model and reads a 
   const env={STT_API_KEY_FILE:path};
   const server=captionConfig({...env,STT_URL:'https://gateway.example/openai/v1/'})!;
   assert.equal(server.url,'https://gateway.example/openai/v1');
-  assert.deepEqual([server.phrases,server.model],[true,'morph/transcribe']);
+  assert.equal(server.model,'morph/transcribe-live');
   assert.equal(server.language,undefined);
   assert.equal(server.key(),'first');
   writeFileSync(path,'second');
   assert.equal(server.key(),'second');
   assert.equal(captionConfig({...env,STT_URL:'http://127.0.0.1:1234'})?.url,'http://127.0.0.1:1234/v1');
-  const chosen=captionConfig({...env,STT_URL:'http://127.0.0.1:1234',STT_MODEL:'other/live',STT_LANGUAGE:'en-US',FLOCK_CAPTION_MODE:'live'});
+  const chosen=captionConfig({...env,STT_URL:'http://127.0.0.1:1234',STT_MODEL:'other/live',STT_LANGUAGE:'en-US'});
   assert.deepEqual([chosen?.model,chosen?.language],['other/live','en-US']);
-  assert.equal(chosen?.phrases,false);
-  const phrases=captionConfig({...env,STT_URL:'http://127.0.0.1:1234',STT_MODEL:'other/live',STT_LANGUAGE:'en-US',FLOCK_CAPTION_MODE:''});
-  assert.deepEqual([phrases?.phrases,phrases?.model,phrases?.language],[true,'morph/transcribe','en']);
-  const prompted=(more:NodeJS.ProcessEnv)=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234',...more})?.prompt;
-  assert.match(prompted({})??'',/meeting/);
-  assert.match(prompted({FLOCK_CAPTION_PROMPT:''})??'',/meeting/);
-  for(const more of [{STT_LANGUAGE:'fr'},{STT_BATCH_MODEL:'other/batch'},{FLOCK_CAPTION_PROMPT:'none'},{FLOCK_CAPTION_MODE:'live'}])assert.equal(prompted(more),undefined);
-  assert.equal(prompted({STT_LANGUAGE:'fr',FLOCK_CAPTION_PROMPT:' Un exemple. '}),'Un exemple.');
-  assert.throws(()=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234',FLOCK_CAPTION_MODE:'phrase'}),/FLOCK_CAPTION_MODE/);
   writeFileSync(path,'');
   assert.throws(()=>captionConfig({...env,STT_URL:'http://127.0.0.1:1234'}),/Invalid caption key file/);
  }finally{rmSync(dir,{recursive:true});}

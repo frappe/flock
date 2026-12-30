@@ -13,7 +13,6 @@ exec tsx --test --test-reporter=tap \
   tests/authority-supervisor.test.ts \
   tests/caption-config.test.ts \
   tests/caption-connection.test.ts \
-  tests/caption-phrases.test.ts \
   tests/caption-processor.test.ts \
   tests/caption-room.test.ts \
   tests/caption-speech-limit.test.ts \
@@ -72,7 +71,6 @@ exec tsx --test --test-reporter=tap \
   tests/stall-trace.test.ts \
   tests/thumbnail-layers.test.ts \
   tests/transcription-capture.test.ts \
-  tests/transcription-captioned.test.ts \
   tests/transport-lifecycle.test.ts \
   tests/turn.test.ts \
   tests/uplink-probe.test.ts \

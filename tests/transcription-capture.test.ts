@@ -170,27 +170,24 @@ test('last leave closes the run and a new host start creates a different capture
  assert.deepEqual(states,['capturing','stopped','capturing','stopped']);
 });
 
-async function captured(opus:boolean,feed:(write:Write,started:number,capture:TranscriptionCapture)=>void,append?:()=>void){
- const calls:string[]=[],sources:Record<string,unknown>[]=[],gaps:Record<string,unknown>[]=[],filled:Record<string,unknown>[]=[],published:Record<string,unknown>[]=[];
+async function captured(opus:boolean,feed:(write:Write,started:number)=>void,append?:()=>void){
+ const sources:Record<string,unknown>[]=[],gaps:Record<string,unknown>[]=[],published:Record<string,unknown>[]=[];
  let write:Write|undefined;
  const capture=new TranscriptionCapture({
   call:async(action,body)=>{
-   calls.push(action);
    if(action==='append'){append?.();sources.push(body);}
    if(action==='gap')gaps.push(body);
-   if(action==='captioned')filled.push(body);
    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000,
     ...(action==='start'&&opus&&{audio:'opus'})};
   },
   changed:state=>published.push(state),names:()=>['Ada'],
   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async packet=>{write=packet;return ()=>{};}}],
  });
- capture.captioned.listening('track',true);
  await capture.toggle(true,{role:'host',encrypted:false,title:'Meeting'});
- feed(write!,performance.now(),capture);
+ feed(write!,performance.now());
  await capture.stop('host_stop');
  assert.ok(published.every(state=>!('audio' in state)),'the codec offer stays between gateway and control');
- return {calls,sources,gaps,filled,state:capture.state};
+ return {sources,gaps,state:capture.state};
 }
 
 test('a source is the received Opus where control decodes it, and PCM elsewhere',async()=>{
@@ -274,14 +271,4 @@ test('Ogg Opus made from received packets decodes to the stated length',async t=
   assert.equal(decoded.stderr.toString(),'');
   assert.ok(Math.abs(decoded.stdout.length/48-ms)<=20,`${decoded.stdout.length/48} ms decoded of ${ms}`);
  }
-});
-
-test('a source captions already heard is reported to Control before the capture stops',async()=>{
- const {calls,sources,filled}=await captured(false,(write,at,capture)=>{
-  speak(write,200,at);
-  capture.captioned.phrase('track',{text:'Hello.',from:at,to:at+200,ended:true});
- });
- assert.deepEqual(calls,['start','append','captioned','stop']);
- assert.equal(filled[0].source,sources[0].source);
- assert.equal(filled[0].text,'Hello.');
 });

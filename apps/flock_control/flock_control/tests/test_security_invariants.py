@@ -312,14 +312,10 @@ def test_wave2_control_hardening_invariants(control, tmp_path, monkeypatch):
         assert call('usage-checkpoints', dict(checkpoints=[octet_bomb, follow_up]), fleet=owner_s)[1]['results'][1]['accepted'] is True
 
         run(lambda: nodes.configure(owner, recording_url='wss://rec.example.invalid/signal'))
-        capture = dict(run=uuid.uuid4().hex, gateway=uuid.uuid4().hex)
         assert call('transcription-start', dict(
-            **capture, project=a['project'], room=room, session=issued['session'],
+            run=uuid.uuid4().hex, gateway=uuid.uuid4().hex, project=a['project'], room=room, session=issued['session'],
             outputs=dict(video=True, transcription=False), recording_url='wss://rec.example.invalid/signal',
             connection=adm['connection'], generation='g1', title='t'), fleet=owner_s)[0] == 200
-        captioned = dict(**capture, source=uuid.uuid4().hex, text='Hello.')
-        assert call('transcription-captioned', captioned, fleet=owner_s)[0] == 200
-        assert call('transcription-captioned', captioned, fleet=other_s)[1]['code'] == 'replacement_unavailable'
 
         run(lambda: frappe.db.set_value('Project', b['project'], dict(max_room_participants=1, max_concurrent_connections=1, max_turn_allocations=1)))
         rb = 'w2b-' + uuid.uuid4().hex[:8]

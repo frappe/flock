@@ -1,14 +1,13 @@
-import type {CaptionStatus,CaptionText,SpeechHints,Spoken,WorkerEvent} from '@flock/processing-protocol';
+import type {CaptionStatus,SpeechHints,WorkerEvent} from '@flock/processing-protocol';
 import {AudioTap} from './audio-tap.js';
 import type {CaptionServer} from './config.js';
 import {CaptionConnection} from './connection.js';
 import type {CaptionHealth} from './health.js';
-import {CaptionPhrases} from './phrases.js';
 import {SpeechGate} from './speech-gate.js';
 import {SileroSpeechDetector} from './speech-detector.js';
 
 type Send=(event:WorkerEvent)=>boolean;
-export type Speech={server:CaptionServer;health:CaptionHealth;billed:(seconds:number)=>void};
+export type Speech={server:CaptionServer;health:CaptionHealth;disconnected:(connectedMs:number)=>void};
 
 export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
 const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:3000;})();
@@ -17,7 +16,7 @@ const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 export class LiveSpeechStream {
  private readonly lifetime=new AbortController();
  private readonly transport=new AbortController();
- private readonly connection:CaptionConnection|CaptionPhrases;
+ private readonly connection:CaptionConnection;
  private readonly stopHealth:()=>void;
  private tap?:AudioTap;
  private total=0;
@@ -29,17 +28,14 @@ export class LiveSpeechStream {
 
  constructor(private stream:number,private payloadType:number,private hints:SpeechHints,
              private speech:Speech,private send:Send,private leased:()=>boolean){
-  const events={
-   server:speech.server,retryMs,leased,
+  this.connection=new CaptionConnection({
+   server:speech.server,hints:()=>this.hints,retryMs,idleMs,
    onSamples:samples=>{this.total+=samples;this.send({type:'samples',stream:this.stream,total:this.total});},
-   onTranscript:(text:CaptionText,spoken?:Spoken)=>{this.send({type:'text',stream:this.stream,text,spoken});},
+   onTranscript:text=>{this.send({type:'text',stream:this.stream,text});},
    onFailure:status=>{this.failure=true;this.report(status);},
    onRecovery:()=>{this.failure=false;this.settle();},
-  } satisfies Partial<ConstructorParameters<typeof CaptionPhrases>[0]>;
-  this.connection=speech.server.phrases
-   ?new CaptionPhrases({...events,onUpload:speech.billed})
-   :new CaptionConnection({...events,hints:()=>this.hints,idleMs,
-    onDisconnect:connectedMs=>speech.billed(Math.ceil(connectedMs/1000))});
+   onDisconnect:speech.disconnected,leased,
+  });
   this.stopHealth=speech.health.subscribe(()=>this.settle());
   this.opening=this.open();
  }
@@ -86,7 +82,7 @@ export class LiveSpeechStream {
    const detector=await SileroSpeechDetector.create();
    if(this.lifetime.signal.aborted)return;
    const gate=new SpeechGate(detector,
-    pcm=>this.connection.append(pcm),silent=>this.connection.commit(silent));
+    pcm=>this.connection.append(pcm),()=>this.connection.commit());
    const stopTap=this.tap!.subscribe(frame=>gate.write(frame.pcm),()=>retry('overloaded'));
    const idle=setInterval(()=>gate.idle(),200).unref();
    this.stopListening=()=>{clearInterval(idle);stopTap();gate.close();};

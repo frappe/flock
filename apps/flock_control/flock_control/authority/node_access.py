@@ -258,7 +258,6 @@ _CHECKS = {
     'transcription-start': _transcription_start,
     'transcription-touch': _capture_owner,
     'transcription-append': _capture_append,
-    'transcription-captioned': _capture_owner,
     'transcription-gap': _capture_owner,
     'transcription-audio-interrupted': _capture_owner,
     'transcription-stop': _capture_owner,

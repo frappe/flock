@@ -17,7 +17,7 @@ test.describe.configure({mode:'parallel'});
 const wav=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const tick=()=>new Promise(r=>setTimeout(r,100));
 
-async function fixture(browser:Browser,mode='live'){
+async function fixture(browser:Browser){
  const standIn=await captionStandIn();
  const directory=mkdtempSync(resolve(tmpdir(),'caption-fixture-'));
  const env={...process.env};
@@ -32,7 +32,7 @@ async function fixture(browser:Browser,mode='live'){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
     FLOCK_PROCESSING_KEY_FILE:workerKey,
-    FLOCK_CAPTION_MODE:mode,FLOCK_STT_RETRY_MS:'400'},
+    FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],
   });
   const stdout=child.stdout!;
@@ -151,13 +151,6 @@ async function publish(page:Page){
  },wav);
 }
 const play=(page:Page)=>page.evaluate(()=>(window as any).playSpeech());
-async function listening(f:Awaited<ReturnType<typeof fixture>>,actions?:string[]){
- const a=await f.join('Ada','host',actions),b=await f.join('Bilal','member');
- await publish(b);
- await toggle(a,true);
- await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
- return {a,b};
-}
 
 test('caption subscribers receive attributed partials and finals and one processing leg per speaker',async({browser})=>{
  const f=await fixture(browser);
@@ -193,50 +186,13 @@ test('caption subscribers receive attributed partials and finals and one process
  }finally{await f.close();}
 });
 
-test('phrase captions arrive as finals without a realtime session',async({browser})=>{
- const f=await fixture(browser,'phrases');
+test('words around a mute are captioned without reconnecting',async({browser})=>{
+ const f=await fixture(browser);
  try{
-  const {a,b}=await listening(f);
-  await play(b);
-  await expect.poll(async()=>(await state(a)).items.length,{timeout:20000,intervals:[50]}).toBeGreaterThan(0);
-  const texts=(await events(a)).flatMap(e=>e.type==='text'?[e.caption]:[]);
-  expect(texts[0]).toMatchObject({subject:'Bilal',final:true,text:'The morning train leaves at seven.'});
-  expect(texts.every(row=>row.final)).toBe(true);
-  expect(f.standIn.audio.connections).toBe(0);
-  await toggle(a,false);
-  await expect.poll(async()=>Number((await f.usage()).caption_audio_samples),{timeout:15000,intervals:[50]})
-   .toBe(Math.round(f.standIn.uploads.reduce((sum,{seconds})=>sum+seconds*24000,0)));
- }finally{await f.close();}
-});
-
-test('a captioned phrase fills the transcript of the audio it came from',async({browser})=>{
- const f=await fixture(browser,'phrases');
- try{
-  const calls:{action:string;body:any;state?:string}[]=[],call=f.store.call.bind(f.store);
-  f.store.call=async(action:string,body:any)=>{
-   const result:any=await call(action,body);
-   if(action.startsWith('transcription-'))calls.push({action,body,state:result?.state});
-   return result;
-  };
-  const {a,b}=await listening(f,['publish_audio','subscribe','use_captions','capture_transcription']);
-  await a.evaluate(()=>(window as any).finch.toggleTranscription(true));
-  await play(b);
-  const filled=()=>calls.find(({action})=>action==='transcription-captioned');
-  await expect.poll(async()=>(await state(a)).items.length,{timeout:15000,intervals:[50]}).toBeGreaterThan(0);
-  await b.waitForTimeout(2500);
-  await play(b);
-  await expect.poll(()=>filled()?.body.text,{timeout:20000,intervals:[50]}).toBe('The morning train leaves at seven.');
-  const stored=calls.find(({action,body})=>action==='transcription-append'&&body.source===filled()!.body.source)!;
-  expect(stored.body.speaker_name).toBe('Bilal Example');
-  expect(filled()!.state).toBe('capturing');
-  await a.evaluate(()=>(window as any).finch.toggleTranscription(false));
- }finally{await f.close();}
-});
-
-for(const mode of ['live','phrases'])test(`words around a mute are captioned without reconnecting in ${mode} mode`,async({browser})=>{
- const f=await fixture(browser,mode);
- try{
-  const {a,b}=await listening(f);
+  const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
+  await publish(b);
+  await toggle(a,true);
+  await expect.poll(async()=>Object.values((await state(a)).sources),{intervals:[50]}).toEqual(['ready']);
   const finals=async()=>(await state(a)).items.filter(item=>item.final).map(item=>item.text);
   await play(b);
   await b.waitForTimeout(1500);

@@ -119,18 +119,6 @@ Live captions and after-call transcripts need a speech gateway. Flock sends the 
 
 One key serves every project on the host, so captions and transcripts stop for all of them if its credit runs out. A transcript is tried four times over about ten minutes, then published with whatever was recognized. Each caption worker serves up to 4 rooms at once; raise `FLOCK_CAPTION_WORKERS` (default 2) for more. Two transcription workers handle after-call transcripts. Workers yield CPU to media. To replace the key, overwrite the file and keep it readable by the `flock-speech` group; no restart is needed. To turn both off, remove `STT_URL` and run the installer again.
 
-Captions are usually the largest cost of a call. By default they use the batch model a phrase at a time: each phrase appears once the speaker pauses, or after twelve seconds when they do not. Set `FLOCK_CAPTION_MODE=live` in `/etc/flock/flock.env` and run the installer again for text that grows almost word by word; the gateway then bills every second a speaker's session is open. Compare your gateway's prices for the two models. See [ADR 0069](adr/0069-caption-phrases-over-batch.md) for the measured difference.
-
-With `morph/transcribe` and no `STT_LANGUAGE`, each request carries one example sentence that mixes Hindi and English, which halves the errors in such calls. If your users speak other languages, set `STT_LANGUAGE`, put your own example in `FLOCK_CAPTION_PROMPT`, or set that to `none`.
-
-The gateway and model matter more than the mode. These settings use a small open model at $0.0002 a minute by its December 2026 price list, instead of $0.0045 to $0.017 for OpenAI's. Small models guess badly when no language is set. For Hindi, use `Qwen/Qwen3-ASR-0.6B` with `hi`. Captions of a meeting hour then cost about two cents. Compare its captions with yours before switching; [ADR 0069](adr/0069-caption-phrases-over-batch.md) has error rates and prices.
-
-```sh
-STT_URL=https://api.deepinfra.com/v1/openai
-STT_BATCH_MODEL=openai/whisper-large-v3-turbo
-STT_LANGUAGE=en
-```
-
 To cap what one project can spend, set `FLOCK_PROJECT_SPEECH_MINUTES` in `/etc/flock/flock.env` and run the installer again. It is the number of minutes of captions and transcripts together that each project gets per calendar month (UTC). A project's own `monthly_speech_minutes` limit replaces it, and `-1` there means unlimited. When the minutes run out, captions stop within about a minute, even during a call, and new transcripts are refused. Calls and video recording carry on, and a transcript already being captured is finished. A host who asks for video and a transcript together is refused, and can start the video alone. Flock counts the audio it sent, which is a little less than the gateway bills for captions, so set the cap somewhat below your real budget.
 
 ## Turn on video recording
