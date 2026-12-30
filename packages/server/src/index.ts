@@ -1973,7 +1973,7 @@ export async function start(
                   });
                   return {};
                 case "produce": {
-                  checkRpcRate(peer, "produce", 30);
+                  checkRpcRate(peer, "produce", 240);
                   requireAction(b.kind === "audio" ? "publish_audio" : b.source === "screen" ? "publish_screen" : "publish_video");
                   if (b.kind === "video" && b.source !== "screen") requireAction("publish_screen");
                   if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
@@ -2285,7 +2285,7 @@ export async function start(
                 }
                 case "pauseProducer":
                 case "resumeProducer": {
-                  checkRpcRate(peer, "toggleProducer", 30);
+                  checkRpcRate(peer, "toggleProducer", 120);
                   if (typeof b.producerId !== "string" || !b.producerId.length) throw new AuthError("invalid_request", "Missing producerId");
                   const p = peer.producers.get(b.producerId);
                   if (!p || p.closed) throw new AuthError("scope_mismatch", "Unknown producer");
@@ -2298,7 +2298,7 @@ export async function start(
                   return { id: p.id, paused };
                 }
                 case "closeProducer": {
-                  checkRpcRate(peer, "closeProducer", 30);
+                  checkRpcRate(peer, "closeProducer", 240);
                   const p = peer.producers.get(b.producerId);
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
