@@ -1057,7 +1057,7 @@ export async function start(
       if (next > 0) preAuthInflightByIp.set(ip, next); else preAuthInflightByIp.delete(ip);
     };
   };
-  const CREDENTIAL_ERRORS = new Set(['invalid_grant', 'grant_expired', 'grant_replayed', 'scope_mismatch', 'invalid_request']);
+  const CREDENTIAL_ERRORS = new Set(['invalid_grant', 'grant_expired', 'grant_replayed', 'scope_mismatch']);
   const recordPreAuthFailure = (ws: WebSocket, error: unknown) => {
     if (error instanceof AuthError && CREDENTIAL_ERRORS.has(error.code)) bumpFailure(preAuthFailures, socketIp.get(ws) ?? '');
   };
@@ -1439,16 +1439,18 @@ export async function start(
               const existingLobbyWs=lobbyToken?lobbyByToken.get(lobbyToken):undefined;
               if(existingLobbyWs && existingLobbyWs!==ws && existingLobbyWs.readyState===WebSocket.OPEN)throw new AuthError('invalid_state','Grant already waiting in lobby');
               const reservedToken=lobbyToken&&existingLobbyWs!==ws?lobbyToken:undefined;
-              if(reservedToken)lobbyByToken.set(reservedToken,ws);
               const firstEntry=!lobbyGrant;
               const releasePreAuth=acquirePreAuth(ws);
+              if(reservedToken)lobbyByToken.set(reservedToken,ws);
               let lobbyResult:LobbyEnterReply;
               try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);clearPreAuthFailure(ws);}
               catch(error){if(reservedToken&&lobbyByToken.get(reservedToken)===ws)lobbyByToken.delete(reservedToken);recordPreAuthFailure(ws,error);throw error;}
               finally{releasePreAuth();}
               if(ws.readyState!==WebSocket.OPEN){
-                if(lobbyToken&&lobbyByToken.get(lobbyToken)===ws)lobbyByToken.delete(lobbyToken);
+                const owned=Boolean(lobbyToken&&lobbyByToken.get(lobbyToken)===ws);
+                if(owned&&lobbyToken)lobbyByToken.delete(lobbyToken);
                 removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
+                if(lobbyResult.status==='waiting'&&(owned||lobbyWaiting))ownCleanup(store.call('lobby-leave',lobbyPayload).then(()=>notifyLobby(lobbyPayload.project,lobbyPayload.room)).catch(()=>{}));
                 return lobbyResult;
               }
               releaseUnauth(ws);

@@ -1256,6 +1256,8 @@ export class Call {
     clearTimeout(this.reactionTimer);this.updateDaily(EMPTY_DAILY);
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     this.setActiveSpeakers([]);
+    for(const timer of this.codecRetryTimers.values())clearTimeout(timer);
+    this.codecRetryTimers.clear();this.codecSwitchHistory.clear();
   }
   connect(url: string) {
     return this.actionsInFlight.run('connect',url,()=>this.connectOnce(url));
@@ -2893,7 +2895,7 @@ export class Call {
     this.outgoingScreen?.close();this.outgoingScreen=undefined;this.forgetScreenRetries();this.successions.clear();
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();for(const timer of this.senderRetries.values())clearTimeout(timer);this.senderRetries.clear();for(const timer of this.codecRetryTimers.values())clearTimeout(timer);this.codecRetryTimers.clear();this.codecSwitchHistory.clear();this.serverDemandRevision=0;
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();for(const timer of this.senderRetries.values())clearTimeout(timer);this.senderRetries.clear();this.serverDemandRevision=0;
     ++this.generation;
     this.lobbyWakePending = false;
     this.lobbyWake?.();

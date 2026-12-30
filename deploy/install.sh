@@ -1060,7 +1060,10 @@ SQL
   if [[ ! -f "$ETC/.control-site-installed" && -f "$sites/control.localhost/.flock-installed" && -f "$sites/control.localhost/site_config.json" ]]; then
     (umask 077; : >"$ETC/.control-site-installed")
   fi
-  if [[ ! -f "$ETC/.control-site-installed" || ! -f "$sites/control.localhost/site_config.json" ]]; then
+  if [[ -f "$ETC/.control-site-installed" && ! -f "$sites/control.localhost/site_config.json" ]]; then
+    die "control site marker exists ($ETC/.control-site-installed) but $sites/control.localhost/site_config.json is missing; restore with flockctl restore"
+  fi
+  if [[ ! -f "$ETC/.control-site-installed" ]]; then
     log 'Creating the control site'
     systemctl stop flock-control.service 2>/dev/null || true
     trap 'site_config; rm -rf -- "$stage"' EXIT

@@ -132,11 +132,23 @@ import json, secrets, sys
 from pathlib import Path
 bench = Path(sys.argv[1]).resolve()
 sock = f'unix://{bench}/redis.sock'
-cfg = dict(redis_cache=sock, redis_queue=sock, developer_mode=1)
+path = bench / 'sites' / 'common_site_config.json'
+cfg = {}
+if path.exists():
+    try:
+        loaded = json.loads(path.read_text(encoding='utf8'))
+        if isinstance(loaded, dict):
+            cfg = loaded
+    except Exception:
+        pass
+cfg.update(redis_cache=sock, redis_queue=sock, developer_mode=1)
 if sys.argv[2] == '1':
     cfg['root_password'] = (bench / 'root-password').read_text(encoding='utf8').strip()
     cfg['admin_password'] = secrets.token_hex(32)
-(bench / 'sites' / 'common_site_config.json').write_text(json.dumps(cfg))
+else:
+    cfg.pop('root_password', None)
+    cfg.pop('admin_password', None)
+path.write_text(json.dumps(cfg))
 PY
 }
 services() {

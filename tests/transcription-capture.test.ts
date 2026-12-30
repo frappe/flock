@@ -313,7 +313,10 @@ test('transcription capture caps active audio taps at 16 and records a gap for o
  await capture.toggle(true,{role:'host',encrypted:false,title:'Large'});
  assert.equal(peak,16);
  assert.equal(active,16);
+ capture.reconcile();
+ capture.reconcile();
+ assert.equal(gaps.length,0);
  await capture.stop('host_stop');
  assert.equal(active,0);
- assert.ok(gaps.length>=1);
+ assert.equal(gaps.length,1);
 });

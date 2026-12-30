@@ -350,7 +350,10 @@ token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
 if not token:
     tf = os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
     if tf:
-        token = open(tf, encoding='utf8').read().strip()
+        try:
+            token = open(tf, encoding='utf8').read().strip()
+        except OSError:
+            sys.exit(1)
 if token:
     headers['Authorization'] = 'Bearer ' + token
 opener = OpenerDirector()
