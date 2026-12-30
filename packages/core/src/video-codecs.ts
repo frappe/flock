@@ -44,7 +44,12 @@ export function selectVideoPublishPlan(input: {
     }
     return undefined;
   };
-  const picked = pick(candidates) ?? (input.roomVideoCodecs ? pick(input.roomVideoCodecs) : undefined);
+  const safeFallback = input.roomVideoCodecs?.filter(c => {
+    const low = c.toLowerCase();
+    if (input.transformed && chromium && (low === 'video/h264' || low === 'video/av1')) return false;
+    return true;
+  });
+  const picked = pick(candidates) ?? (input.preference === 'auto' && safeFallback ? pick(safeFallback) : undefined);
   const chosen = picked?.chosen ?? 'video/VP8';
   const codec = picked?.codec ?? (input.sendCaps ? findSendCodec(input.sendCaps, chosen) : undefined);
   const svcLayer = (mode: string): Partial<types.RtpEncodingParameters> => (chromium ? {scalabilityMode: mode} : {});

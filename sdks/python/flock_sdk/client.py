@@ -324,12 +324,12 @@ class FlockClient:
         return self._json("POST", "/v1/rooms/manage", payload)
 
     def get_operation(self, operation_id: str) -> dict[str, Any]:
-        encoded = urllib.parse.quote(operation_id, safe="")
+        encoded = _encode_path_segment(operation_id, "operation_id")
         return self._json("GET", f"/v1/operations/{encoded}")
 
     def get_room(self, project: str, room: str) -> dict[str, Any]:
-        encoded_project = urllib.parse.quote(project, safe="")
-        encoded_room = urllib.parse.quote(room, safe="")
+        encoded_project = _encode_path_segment(project, "project")
+        encoded_room = _encode_path_segment(room, "room")
         return self._json("GET", f"/v1/projects/{encoded_project}/rooms/{encoded_room}")
 
     def download_recording(self, capture: str) -> RecordingArtifact:
@@ -362,6 +362,29 @@ class FlockClient:
         return self._json("POST", "/v1/transcription/ack", {"capture": capture})
 
 
+def _encode_path_segment(value: str, label: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in (".", "..")
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    ):
+        raise ValueError(f"{label} must be a valid path segment")
+    return urllib.parse.quote(value, safe="")
+
+
+def _signed_webhook_event_id(body_bytes: bytes) -> str | None:
+    try:
+        parsed = json.loads(body_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if isinstance(parsed, dict):
+        event_id = parsed.get("id")
+        if isinstance(event_id, str) and event_id:
+            return event_id
+    return None
+
+
 def verify_webhook_signature(
     raw_body: bytes | str,
     headers: Mapping[str, str],
@@ -381,12 +404,13 @@ def verify_webhook_signature(
         valid: bool,
         reason: str | None = None,
         timestamp: int | None = None,
+        resolved_idempotency: str | None = idempotency_key,
     ) -> WebhookVerification:
         return WebhookVerification(
             valid=valid,
             reason=reason,
             timestamp=timestamp,
-            idempotency_key=idempotency_key,
+            idempotency_key=resolved_idempotency,
             key_id=key_id,
         )
 
@@ -421,6 +445,13 @@ def verify_webhook_signature(
             candidate.encode("utf-8"), signed_payload, hashlib.sha256
         ).hexdigest()
         if hmac.compare_digest(expected, provided):
-            return result(True, timestamp=parsed_ts)
+            body_id = _signed_webhook_event_id(body_bytes)
+            if body_id is not None and idempotency_key is not None and idempotency_key != body_id:
+                return result(False, "idempotency_key_mismatch", parsed_ts)
+            return result(
+                True,
+                timestamp=parsed_ts,
+                resolved_idempotency=body_id if body_id is not None else idempotency_key,
+            )
 
     return result(False, "invalid_signature", parsed_ts)

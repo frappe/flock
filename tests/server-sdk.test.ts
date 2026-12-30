@@ -508,4 +508,32 @@ test('verifyWebhookSignature validates string/Buffer payloads, secret rotation, 
     }),
     { valid: false, reason: 'invalid_secret' },
   );
+
+  const signedBody = JSON.stringify({ id: 'evt-signed-1', type: 'room_started' });
+  const signedSig = signWebhook('secret-1', timestamp, signedBody);
+  assert.deepEqual(
+    verifyWebhookSignature({
+      rawBody: signedBody,
+      headers: { 'x-flock-timestamp': timestamp, 'x-flock-signature': signedSig, 'x-flock-idempotency-key': 'forged-key' },
+      secret: 'secret-1',
+      nowSeconds: now,
+    }),
+    { valid: false, reason: 'idempotency_key_mismatch' },
+  );
+  assert.deepEqual(
+    verifyWebhookSignature({
+      rawBody: signedBody,
+      headers: { 'x-flock-timestamp': timestamp, 'x-flock-signature': signedSig },
+      secret: 'secret-1',
+      nowSeconds: now,
+    }),
+    { valid: true, timestamp: now, idempotencyKey: 'evt-signed-1', keyId: null },
+  );
+
+  const sdk = new FlockServerClient({ url: 'https://control.example', secret: 'flbk_test' });
+  for (const bad of ['', '.', '..', 'a\nb']) {
+    assert.throws(() => sdk.getOperation(bad), RangeError);
+    assert.throws(() => sdk.getRoom(bad, 'room'), RangeError);
+    assert.throws(() => sdk.getRoom('proj', bad), RangeError);
+  }
 });
