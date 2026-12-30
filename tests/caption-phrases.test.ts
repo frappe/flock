@@ -106,35 +106,6 @@ test('a phrase is neither sent nor shown without the lease, or after closing',as
  assert.deepEqual([f.shown,f.failures],[[],[]]);
 }));
 
-test('drafts show an unfinished phrase, are replaced by its final text and are not counted',async()=>fixture(async f=>{
- const {standIn,shown,say,phrases}=f;
- standIn.answers.push({text:'the mor'},{status:503},{text:'the morning tr',wait:60},{text:'The morning train.',wait:30},{text:'next'});
- say(10);
- await until(()=>shown.length===1);
- say(10);
- await until(()=>standIn.uploads.length===2);
- await wait(100);
- say(10);
- await until(()=>standIn.uploads.length===3);
- phrases.commit(0);
- await until(()=>standIn.uploads.length===4);
- say(10);
- await until(()=>shown.length===2);
- await wait(60);
- assert.deepEqual(f.texts(),[['the mor',false],['The morning train.',true]]);
- assert.equal(shown[0].id,shown[1].id);
- assert.equal(f.samples,30*FRAME/2);
- standIn.answers.push({text:''});
- say(1);
- await until(()=>shown.length===3);
- assert.equal(shown[2].final,false);
- assert.notEqual(shown[2].id,shown[0].id);
- phrases.commit(0);
- await until(()=>shown.length===4);
- assert.deepEqual(shown[3],{id:shown[2].id,text:'',final:true});
- assert.deepEqual(f.failures,[]);
-},{draftMs:400}));
-
 test('a phrase says when it was spoken',async()=>fixture(async f=>{
  const began=performance.now();
  for(let i=0;i<50;i++){if(i===45)await wait(200);f.phrases.append(i===46?quiet:loud);}
@@ -152,28 +123,14 @@ test('a phrase says when it was spoken',async()=>fixture(async f=>{
 
 test('an answer that repeats the example sentence is asked for again without it',async()=>fixture(async f=>{
  const {standIn,shown,say,phrases}=f;
- standIn.answers.push({text:'Uh, कल की Meeting में.'},{text:'कल की meeting में हमने budget'},{text:'हाँ, ठीक है।'},{text:'आज की meeting में'});
+ standIn.answers.push({text:'कल की meeting में हमने budget'},{text:'हाँ, ठीक है।'},{text:'आज की meeting में'});
  say(10);
- await until(()=>standIn.uploads.length===1);
- await wait(50);
- assert.deepEqual(shown,[]);
  phrases.commit(0);
  await until(()=>shown.length===1);
  say(1);
  phrases.commit(0);
  await until(()=>shown.length===2);
  assert.deepEqual(f.texts(),[['हाँ, ठीक है।',true],['आज की meeting में',true]]);
- assert.deepEqual(standIn.uploads.map(({body})=>body.includes('name="prompt"')),[true,true,false,true]);
+ assert.deepEqual(standIn.uploads.map(({body})=>body.includes('name="prompt"')),[true,false,true]);
  assert.equal(Math.round(f.billed*100),84);
-},{draftMs:400},'कल की meeting में हमने budget discuss किया।'));
-
-test('drafts spread out as a phrase grows',async()=>fixture(async f=>{
- for(let i=0;i<100;i++){
-  f.say(1);
-  await until(()=>f.shown.length===f.standIn.uploads.length);
-  await wait(5);
- }
- const lengths=f.standIn.uploads.map(({seconds})=>seconds),steps=lengths.map((length,i)=>length-(lengths[i-1]??0));
- assert.ok(lengths.length>=4&&lengths.length<=9,String(lengths));
- assert.ok(steps.at(-1)!>=0.7,String(steps));
-},{draftMs:400}));
+},{},'कल की meeting में हमने budget discuss किया।'));

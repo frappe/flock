@@ -1,6 +1,6 @@
 # Caption by the phrase, through the batch API
 
-A realtime session is billed for every second it is open, at about four times the price of the same audio sent to a batch endpoint (OpenAI lists $0.017 against $0.0045 a minute; Pathway's own prices are not published). `FLOCK_CAPTION_MODE=phrases` sends each phrase to `/audio/transcriptions` when it ends and uses `STT_BATCH_MODEL`. It is the default; `FLOCK_CAPTION_MODE=live` goes back to realtime sessions. On Pathway, `phrases` made fewer word errors than `live` in the test below, but with drafts it sends almost three times the audio, so it only costs less where the batch model is much cheaper per minute.
+A realtime session is billed for every second it is open, at about four times the price of the same audio sent to a batch endpoint (OpenAI lists $0.017 against $0.0045 a minute; Pathway's own prices are not published). `FLOCK_CAPTION_MODE=phrases` sends each phrase to `/audio/transcriptions` when it ends and uses `STT_BATCH_MODEL`. It is the default; `FLOCK_CAPTION_MODE=live` goes back to realtime sessions. On Pathway, `phrases` made fewer word errors than `live` in the test below.
 
 The real speech gate over the four headsets of one recorded meeting, ES2004a, 17 minutes long:
 
@@ -9,16 +9,16 @@ The real speech gate over the four headsets of one recorded meeting, ES2004a, 17
 | `live`, with [ADR 0078](0078-close-idle-caption-sessions-sooner.md) | 1,428 | $0.40 |
 | `phrases` | 932 | $0.07 |
 
-- **What a viewer sees without drafts**: a phrase appears complete, about 0.6 s plus the request after the speaker pauses, instead of growing word by word. Half the phrases were under two seconds. Someone who does not pause is cut every twelve seconds, at the quietest moment of the last four.
-- **Drafts**: `FLOCK_CAPTION_DRAFT_MS` sends the unfinished phrase again after each such stretch of speech and shows the answer until the final text replaces it, much as `live` does. It is 1500 by default, because captions that wait up to twelve seconds during a long turn are not live enough; 0 turns it off. A hosted gateway bills every draft: every 1.5 s makes 2.3 times the audio, so the `phrases` costs on this page, which leave drafts out, grow by that much. One draft is outstanding at a time for a speaker, drafts space out when answers slow down and as a phrase grows past 4.5 s, and metering leaves them out.
+- **What a viewer sees**: a phrase appears complete, about 0.6 s plus the request after the speaker pauses, instead of growing word by word. Half the phrases were under two seconds. Someone who does not pause is cut every twelve seconds, at the quietest moment of the last four.
+- **Unfinished text**: we removed drafts, which sent the phrase so far again about every two seconds and showed the answer until the final text. They made text appear sooner, but sent almost three times the audio of `live`. Morph bills the audio sent, at $0.18 an hour for its batch model and $0.198 for its live one in December 2026, so drafts made `phrases` cost about 2.5 times as much as `live`. Without them it costs slightly less. The final text is the same.
 - **Muting**: a speaker's caption stream now stays open while they are muted, in both modes. It used to close at once, which dropped whatever they had just said, and opening it again missed the first words after unmuting. No audio is received during a mute, and nothing is billed: `phrases` sends nothing, and `live` closes its session after a pause as usual. Muted speakers only use places that speakers leave free under `FLOCK_CAPTION_MAX_SPEAKERS`, the latest muted first, and one place always stays free.
 - **Silence**: the gate waits for 0.6 s of silence before it ends a phrase, and only 0.28 s of that is sent.
 - **Order**: phrases are sent as soon as they end, up to eight at once for a speaker, and shown in the order they were spoken.
 - **Failures**: a busy gateway is asked once more after half a second. After that the speaker's captions pause and report their status, as in `live`.
-- **Metering**: counts the samples sent, in steps of one second, because the gateway refuses larger ones. Without drafts it matches the bill, which `live` cannot.
+- **Metering**: counts the samples sent, in steps of one second, because the gateway refuses larger ones. It matches the bill, which `live` cannot.
 - **Hints**: participant names and the title are not sent, as with transcripts.
 
-The table and the 2.3 were measured with the earlier six-second cut.
+The table was measured with the earlier six-second cut.
 
 ## Calls that mix Hindi and English
 
@@ -26,16 +26,16 @@ Pathway's batch model gives different answers to the same audio, and sometimes t
 
 55 clips, nine minutes, played in real time through the caption code to `morph/transcribe` on Pathway's staging service. Word errors, counting a word as right in either script:
 
-| | English | Hindi | Hinglish, airline | Hinglish, bank | Audio sent, with drafts |
-|---|---|---|---|---|---|
-| `phrases` before, 6 s and no prompt | 6.3% | 30.8% | 20.2% | 26.8% | 1,197 s |
-| `phrases` now, 12 s and the default prompt | 5.4% | 6.0% | 12.2% | 12.3% | 1,437 s |
-| `live` | 9.2% | 7.5% | 13.4% | 19.1% | 509 s |
+| | English | Hindi | Hinglish, airline | Hinglish, bank |
+|---|---|---|---|---|
+| `phrases` before, 6 s and no prompt | 6.3% | 30.8% | 20.2% | 26.8% |
+| `phrases` now, 12 s and the default prompt | 5.4% | 6.0% | 12.2% | 12.3% |
+| `live` | 9.2% | 7.5% | 13.4% | 19.1% |
 
-English and Hindi are sentences read aloud from FLEURS. The Hinglish clips are many people speaking the same two scripts, so they say little about vocabulary. Answers vary between runs: Hindi before the change ranged from 11% to 31%. A second run of `phrases` now, with nothing set but the gateway, gave 5.4%, 9.6%, 8.6% and 10.8%, and sent 1,395 s.
+English and Hindi are sentences read aloud from FLEURS. The Hinglish clips are many people speaking the same two scripts, so they say little about vocabulary. Answers vary between runs: Hindi before the change ranged from 11% to 31%. A second run of `phrases` now, with nothing set but the gateway, gave 5.4%, 9.6%, 8.6% and 10.8%.
 
 - **The sentence matters**: one short sentence mixing both languages worked, with two different sentences. A longer one that began in English was copied into captions in 10 of 110 clip runs.
-- **Repeated sentences**: the model can still return the example instead of what was said, which happened once in about 500 clip runs. An answer with four words in a row from the example is dropped if it is a draft, and otherwise asked for again without the prompt.
+- **Repeated sentences**: the model can still return the example instead of what was said, which happened once in about 500 clip runs. An answer with four words in a row from the example is asked for again without the prompt.
 - **Default**: the sentence tested here is sent to `morph/transcribe` when `STT_LANGUAGE` is not set. Another model or a set language gets no example unless `FLOCK_CAPTION_PROMPT` has one, and `none` turns it off. Meetings in languages other than Hindi and English were not tested with it.
 - **Waiting for a pause after six seconds**, up to ten, was no better than cutting at six.
 

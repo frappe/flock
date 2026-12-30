@@ -1,6 +1,6 @@
 import type {CaptionStatus,CaptionText,SpeechHints,Spoken,WorkerEvent} from '@flock/processing-protocol';
 import {AudioTap} from './audio-tap.js';
-import {draftInterval,type CaptionServer} from './config.js';
+import type {CaptionServer} from './config.js';
 import {CaptionConnection} from './connection.js';
 import type {CaptionHealth} from './health.js';
 import {CaptionPhrases} from './phrases.js';
@@ -12,7 +12,6 @@ export type Speech={server:CaptionServer;health:CaptionHealth;billed:(seconds:nu
 
 export const retryBase=(()=>{const value=Number(process.env.FLOCK_STT_RETRY_MS);return Number.isFinite(value)&&value>0?value:3000;})();
 const idleMs=(()=>{const value=Number(process.env.FLOCK_STT_IDLE_MS);return Number.isFinite(value)&&value>0?value:3000;})();
-const draftMs=draftInterval();
 const retryMs=()=>retryBase+Math.random()*retryBase*0.6;
 
 export class LiveSpeechStream {
@@ -38,7 +37,7 @@ export class LiveSpeechStream {
    onRecovery:()=>{this.failure=false;this.settle();},
   } satisfies Partial<ConstructorParameters<typeof CaptionPhrases>[0]>;
   this.connection=speech.server.phrases
-   ?new CaptionPhrases({...events,onUpload:speech.billed,draftMs})
+   ?new CaptionPhrases({...events,onUpload:speech.billed})
    :new CaptionConnection({...events,hints:()=>this.hints,idleMs,
     onDisconnect:connectedMs=>speech.billed(Math.ceil(connectedMs/1000))});
   this.stopHealth=speech.health.subscribe(()=>this.settle());

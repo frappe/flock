@@ -17,7 +17,7 @@ test.describe.configure({mode:'parallel'});
 const wav=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const tick=()=>new Promise(r=>setTimeout(r,100));
 
-async function fixture(browser:Browser,mode='live',draftMs=''){
+async function fixture(browser:Browser,mode='live'){
  const standIn=await captionStandIn();
  const directory=mkdtempSync(resolve(tmpdir(),'caption-fixture-'));
  const env={...process.env};
@@ -32,7 +32,7 @@ async function fixture(browser:Browser,mode='live',draftMs=''){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
     FLOCK_PROCESSING_KEY_FILE:workerKey,
-    FLOCK_CAPTION_MODE:mode,FLOCK_CAPTION_DRAFT_MS:draftMs,FLOCK_STT_RETRY_MS:'400'},
+    FLOCK_CAPTION_MODE:mode,FLOCK_STT_RETRY_MS:'400'},
    stdio:['ignore','pipe','inherit'],
   });
   const stdout=child.stdout!;
@@ -193,8 +193,8 @@ test('caption subscribers receive attributed partials and finals and one process
  }finally{await f.close();}
 });
 
-test('phrase captions without drafts arrive as finals without a realtime session',async({browser})=>{
- const f=await fixture(browser,'phrases','0');
+test('phrase captions arrive as finals without a realtime session',async({browser})=>{
+ const f=await fixture(browser,'phrases');
  try{
   const {a,b}=await listening(f);
   await play(b);
@@ -222,9 +222,7 @@ test('a captioned phrase fills the transcript of the audio it came from',async({
   await a.evaluate(()=>(window as any).finch.toggleTranscription(true));
   await play(b);
   const filled=()=>calls.find(({action})=>action==='transcription-captioned');
-  const finals=async()=>(await events(a)).flatMap(e=>e.type==='text'?[e.caption.final]:[]);
-  await expect.poll(finals,{timeout:15000,intervals:[50]}).toContain(true);
-  expect((await finals())[0]).toBe(false);
+  await expect.poll(async()=>(await state(a)).items.length,{timeout:15000,intervals:[50]}).toBeGreaterThan(0);
   await b.waitForTimeout(2500);
   await play(b);
   await expect.poll(()=>filled()?.body.text,{timeout:20000,intervals:[50]}).toBe('The morning train leaves at seven.');

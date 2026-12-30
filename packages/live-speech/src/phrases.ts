@@ -13,7 +13,6 @@ type Options={
  retryMs:()=>number;
  maxPhraseMs?:number;
  againMs?:number;
- draftMs?:number;
 };
 type Frame={pcm:Buffer;at:number};
 const RATE=24000;
@@ -69,41 +68,17 @@ export class CaptionPhrases {
  private frames:Frame[]=[];
  private bytes=0;
  private count=0;
- private id=this.next();
- private draft?:AbortController;
- private drafted=0;
- private shown?:string;
- private draftTook=0;
  private pending=0;
  private previous=Promise.resolve();
  private retry?:NodeJS.Timeout;
  constructor(private options:Options){}
 
- private next(){return this.prefix+':'+(++this.count);}
-
  append(pcm:Buffer){
   if(this.lifetime.signal.aborted||this.retry||!this.options.leased())return false;
   this.frames.push({pcm:Buffer.from(pcm),at:performance.now()});
   this.bytes+=pcm.length;
-  if(this.bytes<(this.options.maxPhraseMs??12000)*BYTES_PER_MS){this.preview();return true;}
-  this.end(quietest(joined(this.frames)),false);
+  if(this.bytes>=(this.options.maxPhraseMs??12000)*BYTES_PER_MS)this.end(quietest(joined(this.frames)),false);
   return true;
- }
-
- private preview(){
-  const {draftMs,server,leased,onTranscript}=this.options;
-  if(!draftMs||this.draft||this.pending||this.bytes-this.drafted<Math.max(draftMs*BYTES_PER_MS,this.draftTook*3*BYTES_PER_MS,this.drafted/3))return;
-  const {id}=this,draft=this.draft=new AbortController(),asked=performance.now();
-  this.drafted=this.bytes;
-  request(server,wav(joined(this.frames)),draft.signal)
-   .then(text=>{if(text&&!echoes(text,server.prompt)&&this.draft===draft&&!this.pending&&leased()){this.shown=id;onTranscript({id,text,final:false});}},()=>{})
-   .finally(()=>{this.draftTook=performance.now()-asked;if(this.draft===draft)this.draft=undefined;});
- }
-
- private endDraft(){
-  this.draft?.abort();
-  this.draft=undefined;
-  this.drafted=0;
  }
 
  commit(silent=0){
@@ -129,20 +104,18 @@ export class CaptionPhrases {
  }
 
  private upload(frames:Frame[],paused:boolean){
-  this.endDraft();
   const [first]=frames,last=frames.at(-1);
   if(!last||this.lifetime.signal.aborted||this.retry||!this.options.leased())return;
   if(this.pending>=MAX_PENDING){this.fail('overloaded');return;}
   this.pending++;
   const pcm=joined(frames);
   for(let left=pcm.length/2;left>0;left-=RATE)this.options.onSamples(Math.min(left,RATE));
-  const {id}=this,started=first.at-first.pcm.length/BYTES_PER_MS;
-  this.id=this.next();
+  const id=this.prefix+':'+(++this.count),started=first.at-first.pcm.length/BYTES_PER_MS;
   const answer=this.transcribe(wav(pcm),pcm.length/2/RATE),before=this.previous;
   this.previous=(async()=>{
    try{
     const [text]=await Promise.all([answer,before]);
-    if((text||this.shown===id)&&!this.lifetime.signal.aborted&&this.options.leased()){
+    if(text&&!this.lifetime.signal.aborted&&this.options.leased()){
      const now=performance.now();
      this.options.onTranscript({id,text,final:true},{startedMsAgo:now-started,endedMsAgo:now-last.at,paused});
     }
@@ -170,7 +143,6 @@ export class CaptionPhrases {
 
  private fail(status:CaptionStatus){
   if(this.lifetime.signal.aborted||this.retry)return;
-  this.endDraft();
   this.frames=[];
   this.bytes=0;
   this.retry=setTimeout(()=>{this.retry=undefined;this.options.onRecovery();},this.options.retryMs()).unref();
@@ -179,7 +151,6 @@ export class CaptionPhrases {
 
  close(){
   this.lifetime.abort();
-  this.endDraft();
   clearTimeout(this.retry);
   this.frames=[];
   this.bytes=0;

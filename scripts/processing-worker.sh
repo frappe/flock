@@ -26,7 +26,7 @@ case "${1:-status}" in
       "FLOCK_PROCESSING_KEY_FILE=$data/processing-workers/$profile" "STT_URL=$STT_URL" \
       "STT_API_KEY_FILE=$STT_API_KEY_FILE" "STT_MODEL=${STT_MODEL:-}" "STT_LANGUAGE=${STT_LANGUAGE:-}" \
       "STT_BATCH_MODEL=${STT_BATCH_MODEL:-}" "FLOCK_CAPTION_MODE=${FLOCK_CAPTION_MODE:-}" \
-      "FLOCK_CAPTION_DRAFT_MS=${FLOCK_CAPTION_DRAFT_MS:-}" "FLOCK_CAPTION_PROMPT=${FLOCK_CAPTION_PROMPT:-}" \
+      "FLOCK_CAPTION_PROMPT=${FLOCK_CAPTION_PROMPT:-}" \
       "$(command -v node)" "$PWD/packages/live-speech/dist/index.js"
     ;;
   stop) systemctl --user stop "$unit" ;;
