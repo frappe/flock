@@ -356,6 +356,15 @@ class DetectorTests(unittest.TestCase):
         self.addCleanup(detector.close)
         return detector
 
+    def test_the_real_detector_hears_speech(self):
+        detector = Detector()
+        self.addCleanup(detector.close)
+        with wave.open(str(Path(__file__).parents[2] / 'tests/fixtures/captions/english.wav')) as fixture:
+            self.assertEqual(fixture.getparams()[:3], (1, 2, 16000))
+            samples = memoryview(fixture.readframes(fixture.getnframes())).cast('h')
+        marks = detector.voiced(b''.join(struct.pack('<h', samples[i * 2 // 3]) for i in range(len(samples) * 3 // 2)))
+        self.assertGreater(sum(marks), len(marks) // 3)
+
     def test_the_real_detector_ignores_a_tone_and_silence(self):
         detector = Detector()
         self.addCleanup(detector.close)

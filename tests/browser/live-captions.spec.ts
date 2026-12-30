@@ -186,7 +186,7 @@ test('caption subscribers receive attributed partials and finals and one process
  }finally{await f.close();}
 });
 
-test('words around a mute are captioned without reconnecting',async({browser})=>{
+test('the last words before a mute are captioned, and captions stop until unmuted',async({browser})=>{
  const f=await fixture(browser);
  try{
   const a=await f.join('Ada','host'),b=await f.join('Bilal','member');
@@ -198,15 +198,11 @@ test('words around a mute are captioned without reconnecting',async({browser})=>
   await b.waitForTimeout(1500);
   await b.evaluate(()=>(window as any).finch.setMuted('mic',true));
   await expect.poll(finals,{timeout:4500,intervals:[50]}).toEqual(['The morning train leaves at seven.']);
-  await b.waitForTimeout(6000);
-  expect(Object.values((await state(a)).sources)).toEqual(['ready']);
-  expect((await state(a)).items).toHaveLength(1);
-  await expect.poll(()=>f.standIn.active(),{timeout:8000}).toBe(0);
+  await expect.poll(async()=>Object.keys((await state(a)).sources).length,{timeout:8000}).toBe(0);
+  expect(f.standIn.active()).toBe(0);
   await b.evaluate(()=>(window as any).finch.setMuted('mic',false));
   await play(b);
   await expect.poll(finals,{timeout:7000,intervals:[50]}).toEqual(['The morning train leaves at seven.','The morning train leaves at seven.']);
-  expect((await events(a)).filter(e=>e.type==='status').map(e=>e.status).filter(status=>status!=='connecting')).toEqual(['ready']);
-  expect((await events(a)).findLast(e=>e.type==='status')).toMatchObject({status:'ready'});
  }finally{await f.close();}
 });
 

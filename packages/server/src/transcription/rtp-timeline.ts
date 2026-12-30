@@ -1,6 +1,6 @@
 import {rtpPayload} from '@flock/processing-protocol';
 
-const MAX_DRIFT_MS=1000;
+const MAX_LATE_MS=5000;
 const LONG_GAP_MS=2000;
 
 export function rtpTimeline(packet:(opus:Buffer,at:number)=>void,gap:(start:number,end:number)=>void){
@@ -18,7 +18,7 @@ export function rtpTimeline(packet:(opus:Buffer,at:number)=>void,gap:(start:numb
   }else origin={at:arrival,timestamp};
   last={sequence,timestamp,arrival};
   let at=origin.at+((timestamp-origin.timestamp)|0)/48;
-  if(Math.abs(at-arrival)>MAX_DRIFT_MS){origin={at:arrival,timestamp};at=arrival;}
+  if(at>arrival||arrival-at>MAX_LATE_MS){origin={at:arrival,timestamp};at=arrival;}
   const opus=rtpPayload(rtp);
   if(opus)packet(opus,at);
  };

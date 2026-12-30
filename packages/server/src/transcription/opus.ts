@@ -52,7 +52,7 @@ export function oggOpus(packets:readonly Buffer[]):Buffer{
 }
 
 export const opusMs=(packet:Buffer)=>opusSamples(packet)/48;
-export const isSilence=(packet:Buffer)=>packet.length<=2;
+export const isSilence=(packet:Buffer)=>packet.length<=3;
 
 export function silence(like:Buffer,ms:number):Buffer[]{
  const packet=Buffer.from([like[0]&252]);

@@ -84,6 +84,7 @@ type Active={
 const SOURCE_MS=10_000;
 const SOURCE_BYTES=600_000;
 const PAUSE_MS=2000;
+const OVERLAP_MS=1000;
 const CAP_MS=14_400_000;
 
 export class TranscriptionCapture {
@@ -284,10 +285,11 @@ export class TranscriptionCapture {
   const silent=!opusMs(opus)||isSilence(opus),last=track.packets.at(-1);
   if(last){
    const missing=at-track.start-track.length;
+   if(missing<-OVERLAP_MS)return;
    if(missing>PAUSE_MS)this.flush(run,track);
    else if(!silent)for(const packet of silence(last,missing))this.push(track,packet);
   }
-  if(silent)return;
+  if(silent||track.failed)return;
   if(!track.packets.length){
    track.start=Math.max(track.next,Math.floor(at));
    track.observed=Date.now();

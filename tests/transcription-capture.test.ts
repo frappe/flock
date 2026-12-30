@@ -201,7 +201,7 @@ test('a source is the received Opus where control decodes it, and PCM elsewhere'
 });
 
 test('sources keep the time things were said, across short and long silences',async()=>{
- const silent=PACKET.subarray(0,1);
+ const silent=Buffer.from([0xf8,0xff,0xfe]);
  const {sources}=await captured(true,(write,at)=>{
   speak(write,1000,at);
   write(silent,at+1000);
@@ -255,6 +255,27 @@ test('the RTP timeline follows media time, reports lost packets and drops late o
  read(packet(4,500),9000);
  assert.deepEqual(heard,[1000,1020,1080,1480,9000]);
  assert.deepEqual(gaps,[[1090,1150]]);
+});
+
+test('audio that arrives late or overlaps never runs ahead of the call',async()=>{
+ const spokenMs=async(arrives:(media:number)=>number,opus=PACKET)=>{
+  const {sources}=await captured(true,(write,began)=>{
+   const read=rtpTimeline(write,()=>{});
+   for(let sequence=0;sequence<400;sequence++){
+    const header=Buffer.alloc(12),media=sequence*20;
+    header[0]=0x80;
+    header.writeUInt16BE(sequence,2);
+    header.writeUInt32BE(media*48,4);
+    read(Buffer.concat([header,opus]),began+arrives(media));
+   }
+  });
+  return sources.reduce((total,source)=>total+Number(source.samples)/24,0);
+ };
+ const stalledUntil=(end:number)=>(media:number)=>media<1000?media:Math.max(media,end);
+ assert.equal(await spokenMs(stalledUntil(4000)),8000);
+ assert.ok(await spokenMs(stalledUntil(7000))<=9100);
+ const sixtyMs=Buffer.concat([Buffer.from([0x18]),Buffer.alloc(60,1)]);
+ assert.ok(await spokenMs(media=>media,sixtyMs)<=9100);
 });
 
 test('Ogg Opus made from received packets decodes to the stated length',async t=>{

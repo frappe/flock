@@ -221,6 +221,7 @@ jobs:
           echo "6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf  $opus/opus.deb" | sha256sum --check
           dpkg-deb -x "$opus/opus.deb" "$opus"
           LD_LIBRARY_PATH="$opus/usr/lib/x86_64-linux-gnu" python3 tests/scripts/capture-decoder.test.py
+          yarn tsx --test tests/transcription-capture.test.ts
       - name: Run integration suite and control readiness test
         if: matrix.suite == 'Node integration'
         run: |
