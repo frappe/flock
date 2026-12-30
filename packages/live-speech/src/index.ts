@@ -9,7 +9,6 @@ import {
 import {captionConfig} from './config.js';
 import {CaptionHealth} from './health.js';
 import {LiveSpeechStream,retryBase,type Speech} from './stream.js';
-import {WarmSocket} from './warm-socket.js';
 
 type Control={
  claim:()=>Promise<Claim|null>;
@@ -121,7 +120,7 @@ async function handle(claim:Claim,control:Control,speech:Omit<Speech,'billed'>,u
 
 async function main(){
  const {control,capacity,server}=options();
- const speech={server,health:new CaptionHealth(server,{retryMs:retryBase}),warm:new WarmSocket(server.url)};
+ const speech={server,health:new CaptionHealth(server,{retryMs:retryBase})};
  const lifetime=new AbortController();
  for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>lifetime.abort());
  const running=new Set<Promise<void>>();

@@ -1,8 +1,6 @@
-import type {Socket} from 'node:net';
 import {WebSocket,type RawData} from 'ws';
 import {decodeRawData, type CaptionText, type CaptionStatus, type SpeechHints} from '@flock/processing-protocol';
 import type {CaptionServer} from './config.js';
-import type {WarmSocket} from './warm-socket.js';
 type RealtimeEvent={
  type?:unknown;
  session?:{expires_at?:unknown};
@@ -16,7 +14,7 @@ function parseRealtimeEvent(raw:RawData):RealtimeEvent|undefined{
  if(!value||typeof value!=='object'||Array.isArray(value))return undefined;
  return value;
 }
-type ProcessorOptions={server:CaptionServer;warm?:Pick<WarmSocket,'take'>;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;onSettled?:()=>void;onDisconnect?:(connectedMs:number)=>void;timeoutMs?:number;maxBufferedBytes?:number};
+type ProcessorOptions={server:CaptionServer;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;onSettled?:()=>void;onDisconnect?:(connectedMs:number)=>void;timeoutMs?:number;maxBufferedBytes?:number};
 export class CaptionProcessor {
  private socket?:WebSocket;
  private ready=false;
@@ -40,19 +38,14 @@ export class CaptionProcessor {
   address.protocol=address.protocol==='https:'?'wss:':'ws:';
   address.searchParams.set('intent','transcription');
   address.searchParams.set('model',server.model);
-  const handshakeTimeout=this.options.timeoutMs??5000;
-  const timeout=this.timer(()=>this.fail('unavailable'),handshakeTimeout);
-  const dial=(reused?:Socket)=>new Promise<void>((resolve,reject)=>{
+  return new Promise<void>((resolve,reject)=>{
    this.rejectConnect=reject;
-   const ws=this.socket=new WebSocket(address,{headers:{Authorization:`Bearer ${server.key()}`},maxPayload:65536,handshakeTimeout,...(reused&&{createConnection:()=>reused})});
+   const ws=this.socket=new WebSocket(address,{headers:{Authorization:`Bearer ${server.key()}`},maxPayload:65536,handshakeTimeout:this.options.timeoutMs??5000});
+   const timeout=this.timer(()=>this.fail('unavailable'),this.options.timeoutMs??5000);
    ws.on('open',()=>{this.openedAt=performance.now();});
-   ws.on('error',()=>{
-    if(this.closed||this.socket!==ws)return;
-    if(reused&&this.openedAt===undefined)dial().then(resolve,error=>{this.fail('unavailable');reject(error);});
-    else this.fail('unavailable');
-   });
+   ws.on('error',()=>this.fail('unavailable'));
    ws.on('unexpected-response',(_,response)=>{response.resume();console.error('Caption gateway refused a session: HTTP '+response.statusCode);this.fail(response.statusCode===429?'capacity':'unavailable');});
-   ws.on('close',(code)=>{if(!this.closed&&this.socket===ws)this.fail(code===1013?'capacity':code===1000?'expired':'unavailable');});
+   ws.on('close',(code)=>{if(!this.closed)this.fail(code===1013?'capacity':code===1000?'expired':'unavailable');});
    ws.on('message',raw=>{
     if(this.closed)return;
     let e:RealtimeEvent|undefined;try{e=parseRealtimeEvent(raw);}catch{this.fail('unavailable');return;}
@@ -81,7 +74,6 @@ export class CaptionProcessor {
     }
    });
   });
-  return dial(this.options.warm?.take());
  }
  private settle(){
   const timer=this.commits.shift();

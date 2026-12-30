@@ -2,11 +2,9 @@ import {randomUUID} from 'node:crypto';
 import type {CaptionStatus,CaptionText,SpeechHints} from '@flock/processing-protocol';
 import type {CaptionServer} from './config.js';
 import {CaptionProcessor} from './processor.js';
-import type {WarmSocket} from './warm-socket.js';
 
 type Options={
  server:CaptionServer;
- warm?:Pick<WarmSocket,'take'>;
  hints:()=>SpeechHints;
  onTranscript:(text:CaptionText)=>void;
  onSamples:(samples:number)=>void;
@@ -58,9 +56,9 @@ export class CaptionConnection {
 
  private open(){
   const prefix=randomUUID();
-  const {server,warm,hints,onSamples,timeoutMs}=this.options;
+  const {server,hints,onSamples,timeoutMs}=this.options;
   const processor:CaptionProcessor=this.processor=new CaptionProcessor({
-   server,warm,hints,onSamples,timeoutMs,
+   server,hints,onSamples,timeoutMs,
    onTranscript:text=>{if(this.processor===processor)this.options.onTranscript({...text,id:prefix+':'+text.id});},
    onStatus:status=>{if(this.processor===processor&&status!=='connecting'&&status!=='ready')this.fail(status);},
    onSettled:()=>{if(this.processor===processor)this.rest();},
