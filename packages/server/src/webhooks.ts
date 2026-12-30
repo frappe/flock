@@ -1,4 +1,4 @@
-import { lookup } from 'node:dns/promises';
+import { lookup, Resolver } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
@@ -80,6 +80,29 @@ async function resolveWithTimeout(resolveFn: (host: string) => Promise<ResolvedA
   finally { clearTimeout(timer); }
 }
 
+async function resolveDnsCancellable(host: string, allowPrivate: boolean, ms: number): Promise<ResolvedAddress[]> {
+  if (ms <= 0) return [];
+  if (allowPrivate && (host === 'localhost' || host.endsWith('.localhost'))) {
+    return resolveWithTimeout(h => lookup(h, { all: true }), host, ms);
+  }
+  const resolver = new Resolver({ timeout: Math.min(ms, 2000), tries: 1 });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const query = Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]).then(([v4, v6]) => {
+      const out: ResolvedAddress[] = [];
+      if (v4.status === 'fulfilled') for (const address of v4.value) out.push({ address, family: 4 });
+      if (v6.status === 'fulfilled') for (const address of v6.value) out.push({ address, family: 6 });
+      return out;
+    });
+    return await Promise.race([
+      query,
+      new Promise<ResolvedAddress[]>(r => { timer = setTimeout(() => { resolver.cancel(); r([]); }, ms).unref(); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function postWebhook(event: WebhookEvent, opts?: PostWebhookOptions): Promise<boolean> {
   let url: URL;
   try { url = new URL(event.url); } catch { return false; }
@@ -87,7 +110,11 @@ export async function postWebhook(event: WebhookEvent, opts?: PostWebhookOptions
   const allowPrivate = opts?.allowPrivate ?? defaultAllowPrivate(), deadline = performance.now() + (opts?.timeoutMs ?? 3000);
   const host = url.hostname.startsWith('[') && url.hostname.endsWith(']') ? url.hostname.slice(1, -1) : url.hostname;
   const literalFamily = isIP(host);
-  const resolved = literalFamily ? [{ address: host, family: literalFamily }] : await resolveWithTimeout(opts?.resolve ?? (h => lookup(h, { all: true })), host, Math.floor(deadline - performance.now()));
+  const resolved = literalFamily
+    ? [{ address: host, family: literalFamily }]
+    : opts?.resolve
+      ? await resolveWithTimeout(opts.resolve, host, Math.floor(deadline - performance.now()))
+      : await resolveDnsCancellable(host, allowPrivate, Math.floor(deadline - performance.now()));
   if (!resolved.length) return false;
   if (resolved.some(e => isBlockedWebhookIp(e.address, allowPrivate))) {
     console.warn(JSON.stringify({ event: 'webhook_blocked', id: event.id, host, addresses: resolved.map(e => e.address) }));

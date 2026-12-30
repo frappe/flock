@@ -634,6 +634,7 @@ export class ExecutionPool{
   if(shard.lease&&bootMs()>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
   shard.lease=before+(this.options.nativeLeaseMs??60000)-100;
  }
+ private dumpInflight=new WeakMap<mediasoup.types.Worker,Promise<void>>();
  private async dumpWorkerOrEvict(worker:mediasoup.types.Worker,index:number,label:string){
   try{
    await withChannelTimeout(worker.dump(),this.channelTimeoutMs,label,this.pauseGraceMs);
@@ -653,7 +654,11 @@ export class ExecutionPool{
  }
  async dumpOrEvict(shard:ExecutionShard){
   if(shard.worker.closed)throw Error('Native stop proof pending');
-  await this.dumpWorkerOrEvict(shard.worker,shard.index,'worker.dump');
+  const existing=this.dumpInflight.get(shard.worker);
+  if(existing)return existing;
+  const run=this.dumpWorkerOrEvict(shard.worker,shard.index,'worker.dump');
+  this.dumpInflight.set(shard.worker,run);
+  try{await run;}finally{if(this.dumpInflight.get(shard.worker)===run)this.dumpInflight.delete(shard.worker);}
  }
  activeShards(){return [...this.inventory];}
  placementLoad(){return this.slots.map(s=>({videoConsumers:s.videoConsumers,rooms:Object.fromEntries([...s.rooms].map(([room,c])=>[room,{...c}]))}));}

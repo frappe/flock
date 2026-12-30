@@ -62,6 +62,7 @@ type OpenTrack={
  tail:Promise<void>;
  pending:number;
  failed:boolean;
+ lastGapAt:number;
 };
 type Active={
  id:string;
@@ -191,9 +192,11 @@ export class TranscriptionCapture {
   const run=this.active;
   if(!run?.state||run.closing||run.outputs?.transcription===false||run.state.transcription_interrupted)return;
   const ready=new Set<string>();
+  const MAX_ROOM_TRACKS=16;
   for(const source of this.options.sources()){
    const speaker=source.speaker();
    if(!speaker)continue;
+   if(!run.tracks.has(source.id)&&ready.size>=MAX_ROOM_TRACKS)continue;
    ready.add(source.id);
    const existing=run.tracks.get(source.id);
    if(existing){
@@ -204,7 +207,7 @@ export class TranscriptionCapture {
     continue;
    }
    const track:OpenTrack={abort:new AbortController(),speaker,packets:[],bytes:0,length:0,start:0,next:this.offset(run),
-    tail:Promise.resolve(),pending:0,failed:false};
+    tail:Promise.resolve(),pending:0,failed:false,lastGapAt:0};
    run.tracks.set(source.id,track);
    const lost=()=>{
     if(track.abort.signal.aborted||track.failed)return;
@@ -216,7 +219,9 @@ export class TranscriptionCapture {
    void source.tap((opus,at)=>{
     if(this.active===run&&!run.closing&&!track.failed&&source.speaker())this.add(run,track,opus,at-run.started);
    },track.abort.signal,(start,end)=>{
-    if(track.failed||track.pending>=2||track.abort.signal.aborted)return;
+    const now=performance.now();
+    if(track.failed||track.pending>=2||track.abort.signal.aborted||now-track.lastGapAt<1000)return;
+    track.lastGapAt=now;
     this.enqueue(run,track,()=>this.gap(run,Math.max(0,Math.floor(start-run.started)),Math.ceil(end-run.started)));
    }).then(close=>{
     if(track.abort.signal.aborted)close();

@@ -77,6 +77,7 @@ export function acceptRecorder(
  const transports=new Map<string,{transport:types.WebRtcTransport;shard:ExecutionShard;allocation?:VideoAllocation}>();
  const consumers=new Map<string,{consumer:types.Consumer;transport:types.WebRtcTransport;allocation?:VideoAllocation}>();
  const preferredLayers=new Map<string,{spatialLayer:number;temporalLayer:number}>();
+ const seenPublications=new Set<string>();
  const close=()=>{
   if(closed)return;
   closed=true;
@@ -139,6 +140,7 @@ export function acceptRecorder(
    case 'snapshot':
     if(b.rtpCapabilities&&grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
     {
+     for(const p of view.publications)seenPublications.add(p.producer.id);
      const seen=b.since===revision, state={members:view.members,spotlight:view.spotlight,
       activeSpeaker:view.activeSpeaker,stage:view.stage,contentShare:grant?.content_share??null,publications:view.publications.map(({producer,connection,shard})=>({
        id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
@@ -149,7 +151,10 @@ export function acceptRecorder(
     }
    case 'transport': {
     const source=view.publications.find(p=>p.producer.id===b.publication);
-    if(!source)throw reject();
+    if(!source){
+     if(typeof b.publication==='string'&&seenPublications.has(b.publication))throw new AuthError('publication_gone','Publication no longer active');
+     throw reject();
+    }
     let transport=[...transports.values()].find(t=>t.shard===source.shard)?.transport;
     if(!transport){
      if(transports.size>=32)throw reject();
@@ -177,14 +182,18 @@ export function acceptRecorder(
    case 'consume': {
     const owned=transports.get(b.transport??'');
     const source=view.publications.find(p=>p.producer.id===b.publication);
-    if(!b.rtpCapabilities||!owned||source?.shard!==owned.shard||consumers.size>=100
+    if(!source){
+     if(typeof b.publication==='string'&&seenPublications.has(b.publication))throw new AuthError('publication_gone','Publication no longer active');
+     throw reject();
+    }
+    if(!b.rtpCapabilities||!owned||source.shard!==owned.shard||consumers.size>=100
        ||[...consumers.values()].some(c=>c.consumer.producerId===b.publication))throw reject();
     if(grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
     if(!owned.shard.router.canConsume({producerId:source.producer.id,rtpCapabilities:b.rtpCapabilities}))
      throw new AuthError('codec_unsupported','Recorder cannot decode producer codec');
     const consumer=await owned.transport.consume({producerId:source.producer.id,rtpCapabilities:b.rtpCapabilities,paused:true});
     try{
-     if(!current().publications.some(p=>p.producer.id===source.producer.id))throw reject();
+     if(!current().publications.some(p=>p.producer.id===source.producer.id))throw new AuthError('publication_gone','Publication closed');
      await streamDeadlines(owned.transport,consumer.id,Math.min(expires,source.authority),source.shard.lease,source.shard.lease);
      current();
     }catch(error){consumer.close();throw error;}
@@ -208,7 +217,8 @@ export function acceptRecorder(
      }
      return {};
     }
-    if(!owned||!view.publications.some(p=>p.producer.id===owned.consumer.producerId))throw reject();
+    if(!owned)throw reject();
+    if(!view.publications.some(p=>p.producer.id===owned.consumer.producerId))throw new AuthError('publication_gone','Publication closed');
     await owned.consumer.resume();
     owned.allocation?.ready(owned.consumer);
     return {};

@@ -124,7 +124,7 @@ type Peer = {
   rpcRates: Map<string, { at: number; count: number }>;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}> };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}>; roleTail:Promise<void> };
 type StartOptions = { port?: number; rtcPort?: number; fixture?: boolean; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number; node?: NodeIdentity; mode?: 'all' | 'media' };
 type ServerHandle = {
   server: ReturnType<typeof createServer>;
@@ -342,7 +342,7 @@ export async function start(
   const isDirectLoopback=(address:string|undefined,headers:Record<string,string|string[]|undefined>)=>isLoopbackAddress(address)&&!hasProxyHeaders(headers);
   const clientIp=(req:{socket:{remoteAddress?:string};headers:Record<string,string|string[]|undefined>})=>{
     const remote=req.socket.remoteAddress??'';
-    if(isLoopbackAddress(remote)&&(process.env.FLOCK_TRUST_PROXY==='1'||hasProxyHeaders(req.headers))){
+    if(isLoopbackAddress(remote)&&process.env.FLOCK_TRUST_PROXY==='1'){
       const xff=req.headers['x-forwarded-for'];
       const raw=Array.isArray(xff)?xff.join(','):xff;
       const hops=raw?.split(',').map(part=>part.trim()).filter(Boolean);
@@ -1024,8 +1024,54 @@ export async function start(
   const SAFE_RECORDER_RUN = /^[a-f0-9]{32}$/;
   const SAFE_RECORDER_CRED = /^[a-f0-9]{64}$/;
   let preAuthInflight = 0;
+  const preAuthInflightByIp = new Map<string, number>();
   const maxPreAuthInflight = Math.min(32, Math.max(8, admissionConcurrency * 2));
+  const maxPreAuthInflightPerIp = Math.max(4, Math.floor(maxPreAuthInflight / 2));
+  const preAuthFailures = new Map<string, { at: number; count: number }>();
+  const lobbyByToken = new Map<string, WebSocket>();
   const resumeFailures = new Map<string, { at: number; count: number }>();
+  const acquirePreAuth = (ws: WebSocket) => {
+    const ip = socketIp.get(ws) ?? '';
+    const perIp = !isLoopbackAddress(ip);
+    if (perIp) {
+      const fail = preAuthFailures.get(ip);
+      if (fail && performance.now() - fail.at < 60_000 && fail.count >= 12) {
+        setImmediate(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'rate_limited'); });
+        throw new AuthError('rate_limited', 'Too many failed admission attempts');
+      }
+      if ((preAuthInflightByIp.get(ip) ?? 0) >= maxPreAuthInflightPerIp) {
+        throw new AuthError('room_busy', 'Admission queue full; retry with jitter');
+      }
+    }
+    if (preAuthInflight >= maxPreAuthInflight) {
+      throw new AuthError('room_busy', 'Admission queue full; retry with jitter');
+    }
+    preAuthInflight++;
+    if (perIp) preAuthInflightByIp.set(ip, (preAuthInflightByIp.get(ip) ?? 0) + 1);
+    return () => {
+      preAuthInflight--;
+      if (perIp) {
+        const next = (preAuthInflightByIp.get(ip) ?? 1) - 1;
+        if (next > 0) preAuthInflightByIp.set(ip, next); else preAuthInflightByIp.delete(ip);
+      }
+    };
+  };
+  const recordPreAuthFailure = (ws: WebSocket) => {
+    const ip = socketIp.get(ws) ?? '';
+    if (!ip || isLoopbackAddress(ip)) return;
+    const now = performance.now();
+    const cur = preAuthFailures.get(ip);
+    if (!cur || now - cur.at >= 60_000) {
+      preAuthFailures.delete(ip);
+      if (preAuthFailures.size >= 4096) {
+        const oldest = preAuthFailures.keys().next().value;
+        if (oldest !== undefined) preAuthFailures.delete(oldest);
+      }
+      preAuthFailures.set(ip, { at: now, count: 1 });
+    } else {
+      cur.count++;
+    }
+  };
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
       socket.destroy();
@@ -1164,7 +1210,7 @@ export async function start(
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData(),lastActiveAt:Date.now()};
     else cached.lastActiveAt=Date.now();
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map()};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map(),roleTail:Promise.resolve()};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh,'tick');},200);fresh.audioTimer.unref();
     return fresh;
   };
@@ -1278,6 +1324,7 @@ export async function start(
     );
     let lobbyGrant:LobbyGrant|undefined;
     let lobbyTimer:ReturnType<typeof setTimeout>|undefined;
+    let lobbyCalls=0;
     let queue = Promise.resolve();
     let queued=0;
     let readRoster:ReturnType<typeof rosterReader>|undefined;
@@ -1411,24 +1458,30 @@ export async function start(
             const result = await (async () => {
             if(m.method==='enterLobby'){
               if(peer)throw new AuthError('invalid_state','Already joined');
+              if(++lobbyCalls>8)throw new AuthError('rate_limited','Too many lobby requests');
               const lobbyPayload=pickGrantRequest(b);
               if(lobbyGrant && lobbyGrant.token!==lobbyPayload.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
+              const existingLobbyWs=typeof lobbyPayload.token==='string'?lobbyByToken.get(lobbyPayload.token):undefined;
+              if(existingLobbyWs && existingLobbyWs!==ws && existingLobbyWs.readyState===WebSocket.OPEN)throw new AuthError('invalid_state','Grant already waiting in lobby');
               const firstEntry=!lobbyGrant;
-              if(preAuthInflight>=maxPreAuthInflight)throw new AuthError('room_busy','Admission queue full; retry with jitter');
-              preAuthInflight++;
+              const releasePreAuth=acquirePreAuth(ws);
               let lobbyResult:LobbyEnterReply;
-              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);}finally{preAuthInflight--;}
+              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);}
+              catch(error){recordPreAuthFailure(ws);throw error;}
+              finally{releasePreAuth();}
               if(ws.readyState!==WebSocket.OPEN){removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);return lobbyResult;}
-              releaseUnauth(ws);
               if(firstEntry && lobbyResult.status==='waiting')notifyLobby(lobbyPayload.project,lobbyPayload.room);
               if(lobbyResult.status==='waiting'){
+                releaseUnauth(ws);
+                if(typeof lobbyPayload.token==='string')lobbyByToken.set(lobbyPayload.token,ws);
                 addLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
                 lobbySessions.set(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)),{project:String(lobbyPayload.project),room:String(lobbyPayload.room),session:lobbyResult.session,seen:lobbySessions.get(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)))?.seen??new Set()});
+                lobbyGrant={token:lobbyPayload.token,project:lobbyPayload.project,room:lobbyPayload.room,session:lobbyPayload.session,incarnation:lobbyPayload.incarnation};
+                clearTimeout(authDeadline);clearTimeout(lobbyTimer);
+                lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number(lobbyResult.expires_at)*1000)-Date.now()));
+              } else {
+                removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
               }
-              else removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
-              lobbyGrant={token:lobbyPayload.token,project:lobbyPayload.project,room:lobbyPayload.room,session:lobbyPayload.session,incarnation:lobbyPayload.incarnation};
-              clearTimeout(authDeadline);clearTimeout(lobbyTimer);
-              lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number(lobbyResult.expires_at)*1000)-Date.now()));
               return lobbyResult;
             } else if (m.method === "join") {
               pool.assertAuthority();
@@ -1449,19 +1502,19 @@ export async function start(
               if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
               const inspectPayload=pickGrantRequest(b);
               const admissionKey=roomKey(String(inspectPayload.project),String(inspectPayload.room));
-              if (preAuthInflight >= maxPreAuthInflight) throw new AuthError("room_busy", "Admission queue full; retry with jitter");
-              preAuthInflight++;
+              const releasePreAuth = acquirePreAuth(ws);
               let selected:{session:string;connection:string;subject:string};
               try {
                 selected = await store.call<{session:string;connection:string;subject:string}>('inspect-grant', inspectPayload);
               } catch (error) {
+                recordPreAuthFailure(ws);
                 if (error instanceof AuthError && ['replacement_unavailable', 'fence_required'].includes(error.code)) {
                   clearTimeout(authDeadline);
                   ws.close(4003, 'replacement_unavailable');
                 }
                 throw error;
               } finally {
-                preAuthInflight--;
+                releasePreAuth();
               }
               if (ws.readyState !== WebSocket.OPEN) throw new AuthError("room_busy", "Queued admission expired; retry with jitter");
               const reserved=reservations.get(admissionKey)??0;
@@ -1492,6 +1545,7 @@ export async function start(
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID(), turn_requested: turn.health().status === "ready" }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
                 if (lobbyGrant) removeLobbyWaiter(lobbyGrant.project, lobbyGrant.room, ws);
+                if(lobbyGrant && typeof lobbyGrant.token==='string' && lobbyByToken.get(lobbyGrant.token)===ws)lobbyByToken.delete(lobbyGrant.token);
                 clearTimeout(lobbyTimer);lobbyGrant=undefined;
                 pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
@@ -1500,6 +1554,15 @@ export async function start(
                 room=rooms.get(key);
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
                 if(!room){room=createRoom(g,home.shard.router.rtpCapabilities);rooms.set(key,room);}
+                if(b.initialReceiverDemand!==undefined&&room.peers.size>=sharedStageThreshold){
+                  const cameras=new Set<string>();
+                  for(const d of admissionDemand.requests(()=>[])){
+                    const owner=room.videos.get(d.producerId);
+                    if(owner&&isScreenVideo(room,d.producerId))continue;
+                    cameras.add(d.producerId);
+                  }
+                  if(cameras.size>maxVisibleCameras)throw new AuthError('invalid_demand',`Shared stage limit ${maxVisibleCameras}`);
+                }
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;const shardId=home.shard.id;
@@ -1723,6 +1786,7 @@ export async function start(
                   },outputs);
                 }
                 case 'toggleCaptions': {
+                  checkRpcRate(peer, 'toggleCaptions', 20);
                   if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
                   return room.captions.toggle(peer.grant.connection,b.enabled);
                 }
@@ -1773,25 +1837,36 @@ export async function start(
                   return dataResult;
                 }
                 case 'moderateParticipant': {
+                  if(!['host','cohost'].includes(peer.grant.role??''))throw new AuthError('action_denied','Host or cohost required');
+                  checkRpcRate(peer,'lobbyModerate',20);
                   const moderated=await store.call('lobby-moderate',{connection:peer.grant.connection,subject:b.subject,kind:b.kind,operation_id:b.operation_id});
                   for(const target of room.peers)if(target.grant.subject===b.subject){target.captionRevoked=true;room.captions.remove(target.grant.connection);}
                   room.captions.reconcile();
                   pollAuthority();
                   return moderated;
                 }
-                case 'lobbySnapshot': return await store.call('lobby-snapshot',{connection:peer.grant.connection});
+                case 'lobbySnapshot':
+                  if(!['host','cohost'].includes(peer.grant.role??''))throw new AuthError('action_denied','Host or cohost required');
+                  checkRpcRate(peer,'lobbySnapshot',20);
+                  return await store.call('lobby-snapshot',{connection:peer.grant.connection});
                 case 'decideLobby': {
+                  if(!['host','cohost'].includes(peer.grant.role??''))throw new AuthError('action_denied','Host or cohost required');
+                  checkRpcRate(peer,'lobbyDecide',20);
                   const decided=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});
                   pollAuthority();
                   return decided;
                 }
                 case 'setRole': {
+                  if(peer.grant.role!=='host')throw new AuthError('action_denied','Host required');
+                  checkRpcRate(peer,'setRole',20);
                   const currentRoom=room,connection=peer.grant.connection;
-                  return await serializeAuthority(async()=>{
+                  const roleOp=currentRoom.roleTail.then(async()=>{
                     const roleResult=await store.call<{current:NonNullable<Grant['role']>}>('lobby-role',{connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
                     applyRole(currentRoom,b.subject,roleResult.current);
                     return roleResult;
                   });
+                  currentRoom.roleTail=roleOp.then(()=>{},()=>{});
+                  return await roleOp;
                 }
                 case 'createPoll': case 'votePoll': case 'closePoll': case 'pinChat': {
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
@@ -1870,6 +1945,7 @@ export async function start(
                   return renewResult;
                 }
                 case "createTransport": {
+                  checkRpcRate(peer, "createTransport", 10);
                   if (b.direction === "recv") requireAction("subscribe");
                   if (b.direction === "send" && !peer.grant.actions.some(a=>a.startsWith("publish_"))) throw new AuthError("action_denied","publish");
                   const receiveKind = b.receiveKind;
@@ -1888,6 +1964,7 @@ export async function start(
                   return await allocateTransport(peer, b.direction, receiveKind);
                 }
                 case "closeTransport": {
+                  checkRpcRate(peer, "closeTransport", 10);
                   const owned = peer.transports.get(b.transportId);
                   if (!owned) {
                     for (const p of room.peers) if (p !== peer && p.transports.has(b.transportId))
@@ -1897,7 +1974,7 @@ export async function start(
                   const closing = owned.direction === "send" ? [...peer.producers].flatMap(([id,p])=>p.closed?[]:[id]) : [];
                   for(const id of closing) broadcastProducerClosed(room, id, peer);
                   owned.transport.close();
-                  await pool.barrier();
+                  if (!peer.shard.worker.closed) await pool.dumpOrEvict(peer.shard);
                   peer.transports.delete(b.transportId);
                   for (const [id,p] of peer.producers) if(p.closed) {
                     peer.signaling?.invalidateResultId("produce", id);
@@ -1917,6 +1994,7 @@ export async function start(
                   });
                   return {};
                 case "produce": {
+                  checkRpcRate(peer, "produce", 30);
                   requireAction(b.kind === "audio" ? "publish_audio" : b.source === "screen" ? "publish_screen" : "publish_video");
                   if (b.kind === "video" && b.source !== "screen") requireAction("publish_screen");
                   if (!meter.spoolAlive()) throw new AuthError("metering_unavailable", "Metering spool unavailable; retry shortly");
@@ -2034,6 +2112,7 @@ export async function start(
                   return {revision:peer.demand.revision};
                 }
                 case "consume": {
+                  checkRpcRate(peer, "consume", 120);
                   requireAction("subscribe");
                   const rtpCapabilities = b.rtpCapabilities ?? peer.receiveCapabilities;
                   if (!rtpCapabilities) throw new AuthError('capabilities_required', 'Send receive capabilities first');
@@ -2181,6 +2260,7 @@ export async function start(
                     consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused,closed:c.closed,preferredLayers:c.preferredLayers,currentLayers:c.currentLayers})),
                   };
                 case "closeConsumer": {
+                  checkRpcRate(peer, "closeConsumer", 120);
                   const targets = b.consumerId ? [peer.consumers.get(b.consumerId)].filter(Boolean) :
                     [...peer.consumers.values()].filter(c=>c.producerId === b.producerId);
                   if (b.consumerId && !targets.length) {
@@ -2239,6 +2319,7 @@ export async function start(
                   return { id: p.id, paused };
                 }
                 case "closeProducer": {
+                  checkRpcRate(peer, "closeProducer", 30);
                   const p = peer.producers.get(b.producerId);
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
@@ -2289,6 +2370,7 @@ export async function start(
       ownCleanup(queue.finally(() => {
         if (lobbyGrant) {
           const grant = lobbyGrant;
+          if (typeof grant.token === 'string' && lobbyByToken.get(grant.token) === ws) lobbyByToken.delete(grant.token);
           removeLobbyWaiter(grant.project, grant.room, ws);
           ownCleanup(store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{}));
         }
