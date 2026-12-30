@@ -347,6 +347,10 @@ import os, sys
 from urllib.request import Request, OpenerDirector, HTTPHandler, HTTPErrorProcessor, HTTPDefaultErrorHandler
 headers = {}
 token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
+if not token:
+    tf = os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
+    if tf:
+        token = open(tf, encoding='utf8').read().strip()
 if token:
     headers['Authorization'] = 'Bearer ' + token
 opener = OpenerDirector()

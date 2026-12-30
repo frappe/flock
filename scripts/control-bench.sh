@@ -125,6 +125,20 @@ if [[ "${1:-status}" == start && "${FLOCK_CONTROL_SERVICE:-0}" != 1 ]]; then
   done
   exec systemd-run --user --quiet --collect --unit="$control_unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=15s env "${control_env[@]}" "$ROOT/scripts/control-bench.sh" start
 fi
+write_common_config() {
+  local with_creds=${1:-0}
+  "$BENCH/env/bin/python" - "$BENCH" "$with_creds" <<'PY'
+import json, secrets, sys
+from pathlib import Path
+bench = Path(sys.argv[1]).resolve()
+sock = f'unix://{bench}/redis.sock'
+cfg = dict(redis_cache=sock, redis_queue=sock, developer_mode=1)
+if sys.argv[2] == '1':
+    cfg['root_password'] = (bench / 'root-password').read_text(encoding='utf8').strip()
+    cfg['admin_password'] = secrets.token_hex(32)
+(bench / 'sites' / 'common_site_config.json').write_text(json.dumps(cfg))
+PY
+}
 services() {
   require_mariadb
   mkdir -p "$BENCH/mariadb" "$BENCH/logs" "$BENCH/config"
@@ -147,6 +161,13 @@ services() {
   [[ ! -f "$BENCH/root-password" ]] || db_pwd=$(cat "$BENCH/root-password")
   for _ in {1..100}; do MYSQL_PWD="$db_pwd" "$MARIADB_ADMIN_BIN" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
   MYSQL_PWD="$db_pwd" "$MARIADB_ADMIN_BIN" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null
+  if [[ -f "$BENCH/sites/common_site_config.json" ]] && grep -q '"redis://' "$BENCH/sites/common_site_config.json"; then
+    write_common_config 0
+  fi
+  if alive redis && [[ ! -S "$BENCH/redis.sock" ]]; then
+    kill "$(cat "$BENCH/redis.pid")" 2>/dev/null || true
+    for _ in {1..30}; do alive redis || break; sleep .1; done
+  fi
   if ! alive redis; then
     rm -f "$BENCH/redis.pid" "$BENCH/redis.sock"
     (cd "$BENCH"; exec setsid nohup redis-server --port 0 --unixsocket "$BENCH/redis.sock" --unixsocketperm 600 --save '' --appendonly no --pidfile "$BENCH/redis.pid") >"$BENCH/logs/redis.log" 2>&1 < /dev/null &
@@ -192,21 +213,7 @@ init)
   [[ "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" == "$frappe_revision" ]]
   ensure_env
   printf 'frappe\nflock_control\n' > "$BENCH/sites/apps.txt"
-  write_common_config() {
-    "$BENCH/env/bin/python" - "$BENCH" "${1:-}" "${2:-}" <<'PY'
-import json, sys
-from pathlib import Path
-bench = Path(sys.argv[1]).resolve()
-sock = f'unix://{bench}/redis.sock'
-cfg = dict(redis_cache=sock, redis_queue=sock, developer_mode=1)
-if sys.argv[2]:
-    cfg['root_password'] = sys.argv[2]
-if sys.argv[3]:
-    cfg['admin_password'] = sys.argv[3]
-(bench / 'sites' / 'common_site_config.json').write_text(json.dumps(cfg))
-PY
-  }
-  write_common_config
+  write_common_config 0
   services
   if [[ ! -f "$BENCH/root-password" ]]; then
     openssl rand -hex 32 > "$BENCH/root-password"
@@ -216,10 +223,10 @@ ALTER USER 'root'@'localhost' IDENTIFIED BY '$(cat "$BENCH/root-password")';
 SQL
   fi
   if [[ ! -f "$BENCH/sites/control.localhost/.installed" ]]; then
-    trap 'write_common_config' EXIT
-    write_common_config "$(cat "$BENCH/root-password")" "$(openssl rand -hex 32)"
+    trap 'write_common_config 0' EXIT
+    write_common_config 1
     cli new-site control.localhost --db-host 127.0.0.1 --db-port "$CONTROL_DB_PORT" --db-root-username root --install-app flock_control
-    write_common_config
+    write_common_config 0
     trap - EXIT
   fi
   touch "$BENCH/sites/control.localhost/.installed"

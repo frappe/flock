@@ -191,13 +191,26 @@ export class TranscriptionCapture {
  reconcile(){
   const run=this.active;
   if(!run?.state||run.closing||run.outputs?.transcription===false||run.state.transcription_interrupted)return;
-  const ready=new Set<string>();
   const MAX_ROOM_TRACKS=16;
+  const eligible:{source:Track;speaker:Speaker}[]=[];
   for(const source of this.options.sources()){
    const speaker=source.speaker();
-   if(!speaker)continue;
-   if(!run.tracks.has(source.id)&&ready.size>=MAX_ROOM_TRACKS)continue;
-   ready.add(source.id);
+   if(speaker)eligible.push({source,speaker});
+  }
+  const kept=eligible.filter(item=>run.tracks.has(item.source.id)).slice(0,MAX_ROOM_TRACKS);
+  const ready=new Set(kept.map(item=>item.source.id));
+  const selected=[...kept];
+  for(const item of eligible){
+   if(selected.length>=MAX_ROOM_TRACKS)break;
+   if(!ready.has(item.source.id)){ready.add(item.source.id);selected.push(item);}
+  }
+  if(eligible.length>selected.length){
+   const at=this.offset(run);
+   console.warn(JSON.stringify({event:'transcription_track_cap',run:run.id,active:eligible.length,limit:MAX_ROOM_TRACKS}));
+   void this.gap(run,at,at+100).catch(()=>{});
+  }
+  for(const id of run.tracks.keys())if(!ready.has(id))this.detach(run,id);
+  for(const {source,speaker} of selected){
    const existing=run.tracks.get(source.id);
    if(existing){
     if(existing.failed&&existing.pending===0&&!existing.abort.signal.aborted){
@@ -228,7 +241,6 @@ export class TranscriptionCapture {
     else track.abort.signal.addEventListener('abort',close,{once:true});
    },lost);
   }
-  for(const id of run.tracks.keys())if(!ready.has(id))this.detach(run,id);
  }
 
  private tick(run:Active){

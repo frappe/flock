@@ -20,7 +20,6 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
 ProtectProc=invisible
-ProcSubset=pid
 ReadWritePaths=@STATE@/mariadb @STATE@/mariadb-binlog @STATE@/run
 InaccessiblePaths=-@STATE@/data -@STATE@/credentials -@STATE@/control -@STATE@/turn -@ETC@/tls -@ETC@/central-token
 ExecStartPre=/usr/bin/install -m 600 @ETC@/mariadb.cnf @STATE@/run/mariadb.cnf

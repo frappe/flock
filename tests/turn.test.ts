@@ -307,6 +307,12 @@ test('TURN health server drops slowloris trickle connections at the absolute dea
     } finally {
       relay.kill();
     }
+    const missingToken = spawn('python3', ['scripts/turn-health-server.py', '127.0.0.1', String(await freePort()), `${dir}/secret`, `${dir}/health`], {
+      stdio: 'ignore',
+      env: {...process.env, TURN_HEALTH_AUTH_TOKEN_FILE: `${dir}/missing-token`},
+    });
+    const code = await new Promise<number | null>(resolve => missingToken.once('exit', resolve));
+    assert.notEqual(code, 0, 'unreadable TURN_HEALTH_AUTH_TOKEN_FILE must fail startup');
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

@@ -22,7 +22,6 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
 ProtectProc=invisible
-ProcSubset=pid
 ReadWritePaths=@STATE@/control/sites @STATE@/control/logs @STATE@/data @STATE@/recordings @STATE@/run
 InaccessiblePaths=-@STATE@/mariadb -@STATE@/mariadb-binlog -@STATE@/credentials -@STATE@/turn -@ETC@/tls -@ETC@/stt-key
 WorkingDirectory=@STATE@/control/sites

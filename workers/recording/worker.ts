@@ -10,7 +10,7 @@ import {once} from 'node:events';
 import {chromium,type Page} from '@playwright/test';
 import {pinnedEndpointLookup,resolveSafeEndpointAddresses} from '@flock/processing-protocol';
 import {WebSocket,type RawData} from 'ws';
-import {Segments,finalize,missingTail} from './media.js';
+import {Segments,finalize,missingTail,wrapRendererBundle} from './media.js';
 
 type Status={live:boolean;collect:boolean;ended_ms:number|null;stop_reason:string|null;remaining_ms:number};
 type Job=Status&{run:string;attempt:string;credential:string;capture:string;url:string;allowance:number;
@@ -55,7 +55,7 @@ const MAX_CUSTOM_ASSET_BYTES=4*1024*1024;
 const MAX_CUSTOM_JOB_BYTES=16*1024*1024;
 
 function raceTimeout<T>(task:Promise<T>,ms:number,signal?:AbortSignal,reason='renderer_timeout'):Promise<T>{
- if(signal?.aborted)return Promise.reject(Error(reason));
+ if(signal?.aborted){void task.catch(()=>{});return Promise.reject(Error(reason));}
  return new Promise<T>((resolve,reject)=>{
   let settled=false;
   const finish=(fn:()=>void)=>{if(!settled){settled=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);fn();}};
@@ -207,7 +207,7 @@ async function renderer(job:Job,segments:Segments,signal:AbortSignal){
    if(token!==capToken||typeof segment!=='string')throw Error('renderer_origin');
    return segments.write(segment);
   });
-  const wrappedBundle=`(()=>{const __t=${JSON.stringify(capToken)};const __req=window[${JSON.stringify(reqBinding)}];const __seg=window[${JSON.stringify(segBinding)}];delete window[${JSON.stringify(reqBinding)}];delete window[${JSON.stringify(segBinding)}];const recorderRequest=(m,d)=>__req(__t,m,d);const recorderSegment=(s)=>__seg(__t,s);const window=new Proxy(globalThis,{get(t,p){if(p==='recorderRequest')return recorderRequest;if(p==='recorderSegment')return recorderSegment;const v=Reflect.get(t,p);return typeof v==='function'?v.bind(t):v;},set(t,p,v){if(p==='flockCapture'){Object.defineProperty(t,${JSON.stringify(captureKey)},{value:v,configurable:false,writable:false,enumerable:false});return true;}return Reflect.set(t,p,v);}});${bundle}})();`;
+  const wrappedBundle=wrapRendererBundle(bundle,capToken,reqBinding,segBinding,captureKey);
   const callCapture=(op:'start'|'failure'|'stop',ms:number,reason:string)=>raceTimeout(page.evaluate(({key,op})=>{
    const cap:unknown=Object.getOwnPropertyDescriptor(globalThis,key)?.value;
    const fn:unknown=cap&&typeof cap==='object'?Object.getOwnPropertyDescriptor(cap,op)?.value:undefined;

@@ -64,7 +64,7 @@ if (local === '0.0.0.0' || local === '::') {
 }
 const userQuota = (3 + 1) * 3;
 const totalQuota = Math.min(1000 * userQuota, relayPorts.max - relayPorts.min + 1);
-const maxBps = Math.max(0, Number(process.env.TURN_MAX_BPS ?? 1_500_000) || 0);
+const maxBps = Math.max(0, Number(process.env.TURN_MAX_BPS ?? 8_000_000) || 0);
 const bpsCapacity = Math.max(0, Number(process.env.TURN_BPS_CAPACITY ?? 0) || 0);
 const lines = [
  `listening-ip=${local}`, `relay-ip=${relay}`,

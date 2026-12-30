@@ -78,6 +78,11 @@ export function acceptRecorder(
  const consumers=new Map<string,{consumer:types.Consumer;transport:types.WebRtcTransport;allocation?:VideoAllocation}>();
  const preferredLayers=new Map<string,{spatialLayer:number;temporalLayer:number}>();
  const seenPublications=new Set<string>();
+ const closedConsumers=new Set<string>();
+ const remember=(set:Set<string>,id:string)=>{
+  set.delete(id);set.add(id);
+  if(set.size>512){const oldest=set.values().next().value;if(oldest!==undefined)set.delete(oldest);}
+ };
  const close=()=>{
   if(closed)return;
   closed=true;
@@ -140,7 +145,7 @@ export function acceptRecorder(
    case 'snapshot':
     if(b.rtpCapabilities&&grant)hooks?.onCapabilities?.(grant,b.rtpCapabilities);
     {
-     for(const p of view.publications)seenPublications.add(p.producer.id);
+     for(const p of view.publications)remember(seenPublications,p.producer.id);
      const seen=b.since===revision, state={members:view.members,spotlight:view.spotlight,
       activeSpeaker:view.activeSpeaker,stage:view.stage,contentShare:grant?.content_share??null,publications:view.publications.map(({producer,connection,shard})=>({
        id:producer.id,connection,shard:shard.generation,kind:producer.kind,source:producer.appData.source,
@@ -200,6 +205,7 @@ export function acceptRecorder(
     consumers.set(consumer.id,{consumer,transport:owned.transport,allocation:owned.allocation});
     consumer.observer.on('close',()=>{
      consumers.delete(consumer.id);
+     remember(closedConsumers,consumer.id);
      dropPreferredLayer(consumer.producerId);
     });
     const pref=source.producer.kind==='video'?preferredLayers.get(source.producer.id):undefined;
@@ -217,7 +223,10 @@ export function acceptRecorder(
      }
      return {};
     }
-    if(!owned)throw reject();
+    if(!owned){
+     if(typeof b.consumer==='string'&&closedConsumers.has(b.consumer))throw new AuthError('publication_gone','Publication closed');
+     throw reject();
+    }
     if(!view.publications.some(p=>p.producer.id===owned.consumer.producerId))throw new AuthError('publication_gone','Publication closed');
     await owned.consumer.resume();
     owned.allocation?.ready(owned.consumer);

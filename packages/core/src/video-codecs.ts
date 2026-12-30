@@ -30,11 +30,13 @@ export function selectVideoPublishPlan(input: {
 }): VideoPublishPlan {
   const chromium = input.handlerName !== 'Firefox120' && input.handlerName !== 'Safari12';
   const allowed = new Set((input.roomVideoCodecs ?? ['video/VP8']).map(m => m.toLowerCase()));
-  const candidates = input.preference !== 'auto'
+  const e2eeSafe = (c: string) => !(input.transformed && chromium && /^video\/(h264|av1)$/i.test(c));
+  const rawCandidates = input.preference !== 'auto'
     ? (input.preference === 'vp8' ? ['video/VP8'] : [PREFERENCE_MIME[input.preference], 'video/VP8'])
     : input.source === 'screen'
       ? (input.screenSimulcast && !chromium ? ['video/VP8', 'video/H264', 'video/VP9'] : [...(input.av1Screen && !input.screenSimulcast && !input.transformed ? ['video/AV1'] : []), 'video/VP9', 'video/H264', 'video/VP8'])
       : input.handlerName === 'Firefox120' ? ['video/VP8'] : input.handlerName === 'Safari12' ? ['video/H264', 'video/VP8'] : ['video/VP9', 'video/VP8'];
+  const candidates = rawCandidates.filter(e2eeSafe);
   const pick = (list: readonly string[]) => {
     for (const c of list) {
       if (AUX_VIDEO_CODEC.test(c) || !allowed.has(c.toLowerCase())) continue;
@@ -44,12 +46,8 @@ export function selectVideoPublishPlan(input: {
     }
     return undefined;
   };
-  const safeFallback = input.roomVideoCodecs?.filter(c => {
-    const low = c.toLowerCase();
-    if (input.transformed && chromium && (low === 'video/h264' || low === 'video/av1')) return false;
-    return true;
-  });
-  const picked = pick(candidates) ?? (input.preference === 'auto' && safeFallback ? pick(safeFallback) : undefined);
+  const safeFallback = input.roomVideoCodecs?.filter(e2eeSafe);
+  const picked = pick(candidates) ?? (safeFallback ? pick(safeFallback) : undefined);
   const chosen = picked?.chosen ?? 'video/VP8';
   const codec = picked?.codec ?? (input.sendCaps ? findSendCodec(input.sendCaps, chosen) : undefined);
   const svcLayer = (mode: string): Partial<types.RtpEncodingParameters> => (chromium ? {scalabilityMode: mode} : {});

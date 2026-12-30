@@ -136,16 +136,28 @@ def sign(secret, body):
 
 def _load_auth_token():
     token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
-    token_file = '' if token else os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
-    try:
-        return token or (Path(token_file).read_text(encoding='utf8').strip() if token_file else '')
-    except OSError:
+    if token:
+        return token
+    token_file = os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
+    if not token_file:
         return ''
+    try:
+        token = Path(token_file).read_text(encoding='utf8').strip()
+    except OSError as error:
+        raise SystemExit(f'Cannot read TURN_HEALTH_AUTH_TOKEN_FILE: {error}') from None
+    if not token:
+        raise SystemExit('TURN_HEALTH_AUTH_TOKEN_FILE is empty')
+    return token
 
 
-def _allowed_ips():
+def _allowed_ips(bind_host=''):
     raw = os.environ.get('TURN_HEALTH_ALLOWED_IPS', '').strip()
-    return ({'127.0.0.1', '::1', '::ffff:127.0.0.1'} | {p.strip() for p in raw.split(',') if p.strip()}) if raw else None
+    if not raw:
+        return None
+    allowed = {'127.0.0.1', '::1', '::ffff:127.0.0.1'} | {p.strip() for p in raw.split(',') if p.strip()}
+    if bind_host and bind_host not in ('0.0.0.0', '::'):
+        allowed.add(bind_host)
+    return allowed
 
 
 def handler(secret_file, health_file):
@@ -227,7 +239,7 @@ class HealthServer(ThreadingHTTPServer):
         self._lock = threading.Lock()
         self._active = 0
         self._by_ip = {}
-        self._allowed = _allowed_ips()
+        self._allowed = _allowed_ips(address[0])
         super().__init__(address, handler_class)
 
     def _acquire(self, ip):

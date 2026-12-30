@@ -4,8 +4,9 @@ import {existsSync} from 'node:fs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
+import {runInNewContext} from 'node:vm';
 import test from 'node:test';
-import {finalize,missingTail} from '../workers/recording/media.js';
+import {finalize,missingTail,wrapRendererBundle} from '../workers/recording/media.js';
 
 const execute=promisify(execFile);
 
@@ -113,4 +114,26 @@ test('recording finalize copies H.264 video instead of encoding it again',async 
 test('a recording is not missing the seconds its renderer took to start',()=>{
  assert.deepEqual(missingTail(1_000_000,1_001_800,1_039_005,36_900),{start_ms:38_700,end_ms:39_005});
  assert.deepEqual(missingTail(1_000_000,1_001_800,1_060_000,36_900),{start_ms:38_700,end_ms:60_000});
+});
+
+test('wrapRendererBundle evaluates without window TDZ, binds capabilities, and preserves built-in statics',()=>{
+ const calls:unknown[]=[];
+ const sandbox={
+  isArr:false,
+  __req:(t:unknown,m:unknown,d:unknown)=>calls.push(['req',t,m,d]),
+  __seg:(t:unknown,s:unknown)=>calls.push(['seg',t,s]),
+ };
+ const wrapped=wrapRendererBundle(
+  'window.isArr=window.Array.isArray([]);window.recorderRequest("consume",{a:1});window.recorderSegment("abc");window.flockCapture={start:()=>"ok"};',
+  'tok-1','__req','__seg','__cap',
+ );
+ runInNewContext(wrapped,sandbox);
+ assert.equal(sandbox.isArr,true);
+ assert.equal('__req' in sandbox,false);
+ assert.equal('__seg' in sandbox,false);
+ assert.equal(JSON.stringify(calls),JSON.stringify([['req','tok-1','consume',{a:1}],['seg','tok-1','abc']]));
+ const capDesc=Object.getOwnPropertyDescriptor(sandbox,'__cap');
+ assert.equal(capDesc?.writable,false);
+ assert.equal(capDesc?.configurable,false);
+ assert.equal(capDesc?.value.start(),'ok');
 });

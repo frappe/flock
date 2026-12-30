@@ -124,7 +124,7 @@ type Peer = {
   rpcRates: Map<string, { at: number; count: number }>;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}>; roleTail:Promise<void> };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}> };
 type StartOptions = { port?: number; rtcPort?: number; fixture?: boolean; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number; node?: NodeIdentity; mode?: 'all' | 'media' };
 type ServerHandle = {
   server: ReturnType<typeof createServer>;
@@ -1057,7 +1057,11 @@ export async function start(
       if (next > 0) preAuthInflightByIp.set(ip, next); else preAuthInflightByIp.delete(ip);
     };
   };
-  const recordPreAuthFailure = (ws: WebSocket) => bumpFailure(preAuthFailures, socketIp.get(ws) ?? '');
+  const CREDENTIAL_ERRORS = new Set(['invalid_grant', 'grant_expired', 'grant_replayed', 'scope_mismatch', 'invalid_request']);
+  const recordPreAuthFailure = (ws: WebSocket, error: unknown) => {
+    if (error instanceof AuthError && CREDENTIAL_ERRORS.has(error.code)) bumpFailure(preAuthFailures, socketIp.get(ws) ?? '');
+  };
+  const clearPreAuthFailure = (ws: WebSocket) => { const ip = socketIp.get(ws); if (ip) preAuthFailures.delete(ip); };
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://localhost").pathname !== "/signal") {
       socket.destroy();
@@ -1196,7 +1200,7 @@ export async function start(
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData(),lastActiveAt:Date.now()};
     else cached.lastActiveAt=Date.now();
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map(),roleTail:Promise.resolve()};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map()};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh,'tick');},200);fresh.audioTimer.unref();
     return fresh;
   };
@@ -1309,8 +1313,9 @@ export async function start(
       10000,
     );
     let lobbyGrant:LobbyGrant|undefined;
+    let lobbyWaiting=false;
     let lobbyTimer:ReturnType<typeof setTimeout>|undefined;
-    let lobbyCalls=0;
+    let lobbyAt=0,lobbyCalls=0;
     let queue = Promise.resolve();
     let queued=0;
     let readRoster:ReturnType<typeof rosterReader>|undefined;
@@ -1425,30 +1430,41 @@ export async function start(
             const result = await (async () => {
             if(m.method==='enterLobby'){
               if(peer)throw new AuthError('invalid_state','Already joined');
-              if(++lobbyCalls>8)throw new AuthError('rate_limited','Too many lobby requests');
+              const now=performance.now();
+              if(now-lobbyAt>=10_000){lobbyAt=now;lobbyCalls=1;}
+              else if(++lobbyCalls>20)throw new AuthError('rate_limited','Too many lobby requests');
               const lobbyPayload=pickGrantRequest(b);
               if(lobbyGrant && lobbyGrant.token!==lobbyPayload.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
-              const existingLobbyWs=typeof lobbyPayload.token==='string'?lobbyByToken.get(lobbyPayload.token):undefined;
+              const lobbyToken=typeof lobbyPayload.token==='string'?lobbyPayload.token:undefined;
+              const existingLobbyWs=lobbyToken?lobbyByToken.get(lobbyToken):undefined;
               if(existingLobbyWs && existingLobbyWs!==ws && existingLobbyWs.readyState===WebSocket.OPEN)throw new AuthError('invalid_state','Grant already waiting in lobby');
+              const reservedToken=lobbyToken&&existingLobbyWs!==ws?lobbyToken:undefined;
+              if(reservedToken)lobbyByToken.set(reservedToken,ws);
               const firstEntry=!lobbyGrant;
               const releasePreAuth=acquirePreAuth(ws);
               let lobbyResult:LobbyEnterReply;
-              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);}
-              catch(error){recordPreAuthFailure(ws);throw error;}
+              try{lobbyResult=await store.call<LobbyEnterReply>('lobby-enter',lobbyPayload);clearPreAuthFailure(ws);}
+              catch(error){if(reservedToken&&lobbyByToken.get(reservedToken)===ws)lobbyByToken.delete(reservedToken);recordPreAuthFailure(ws,error);throw error;}
               finally{releasePreAuth();}
-              if(ws.readyState!==WebSocket.OPEN){removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);return lobbyResult;}
+              if(ws.readyState!==WebSocket.OPEN){
+                if(lobbyToken&&lobbyByToken.get(lobbyToken)===ws)lobbyByToken.delete(lobbyToken);
+                removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
+                return lobbyResult;
+              }
+              releaseUnauth(ws);
               if(firstEntry && lobbyResult.status==='waiting')notifyLobby(lobbyPayload.project,lobbyPayload.room);
               if(lobbyResult.status==='waiting'){
-                releaseUnauth(ws);
-                if(typeof lobbyPayload.token==='string')lobbyByToken.set(lobbyPayload.token,ws);
+                lobbyWaiting=true;
                 addLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
                 lobbySessions.set(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)),{project:String(lobbyPayload.project),room:String(lobbyPayload.room),session:lobbyResult.session,seen:lobbySessions.get(roomKey(String(lobbyPayload.project),String(lobbyPayload.room)))?.seen??new Set()});
-                lobbyGrant={token:lobbyPayload.token,project:lobbyPayload.project,room:lobbyPayload.room,session:lobbyPayload.session,incarnation:lobbyPayload.incarnation};
-                clearTimeout(authDeadline);clearTimeout(lobbyTimer);
-                lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number(lobbyResult.expires_at)*1000)-Date.now()));
               } else {
+                lobbyWaiting=false;
                 removeLobbyWaiter(lobbyPayload.project,lobbyPayload.room,ws);
               }
+              lobbyGrant={token:lobbyPayload.token,project:lobbyPayload.project,room:lobbyPayload.room,session:lobbyPayload.session,incarnation:lobbyPayload.incarnation};
+              clearTimeout(authDeadline);clearTimeout(lobbyTimer);
+              const ttlMs=lobbyResult.status==='waiting'?Math.max(1,(Number(lobbyResult.expires_at)*1000)-Date.now()):15_000;
+              lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),ttlMs);
               return lobbyResult;
             } else if (m.method === "join") {
               pool.assertAuthority();
@@ -1473,8 +1489,9 @@ export async function start(
               let selected:{session:string;connection:string;subject:string};
               try {
                 selected = await store.call<{session:string;connection:string;subject:string}>('inspect-grant', inspectPayload);
+                clearPreAuthFailure(ws);
               } catch (error) {
-                recordPreAuthFailure(ws);
+                recordPreAuthFailure(ws, error);
                 if (error instanceof AuthError && ['replacement_unavailable', 'fence_required'].includes(error.code)) {
                   clearTimeout(authDeadline);
                   ws.close(4003, 'replacement_unavailable');
@@ -1513,7 +1530,7 @@ export async function start(
                 admitted=g;
                 if (lobbyGrant) removeLobbyWaiter(lobbyGrant.project, lobbyGrant.room, ws);
                 if(lobbyGrant && typeof lobbyGrant.token==='string' && lobbyByToken.get(lobbyGrant.token)===ws)lobbyByToken.delete(lobbyGrant.token);
-                clearTimeout(lobbyTimer);lobbyGrant=undefined;
+                clearTimeout(lobbyTimer);lobbyGrant=undefined;lobbyWaiting=false;
                 pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
@@ -1522,13 +1539,8 @@ export async function start(
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
                 if(!room){room=createRoom(g,home.shard.router.rtpCapabilities);rooms.set(key,room);}
                 if(b.initialReceiverDemand!==undefined&&room.peers.size>=sharedStageThreshold){
-                  const cameras=new Set<string>();
-                  for(const d of admissionDemand.requests(()=>[])){
-                    const owner=room.videos.get(d.producerId);
-                    if(owner&&isScreenVideo(room,d.producerId))continue;
-                    cameras.add(d.producerId);
-                  }
-                  if(cameras.size>maxVisibleCameras)throw new AuthError('invalid_demand',`Shared stage limit ${maxVisibleCameras}`);
+                  const activeRoom=room;
+                  admissionDemand.trimCameras(maxVisibleCameras,id=>Boolean(activeRoom.videos.get(id)&&isScreenVideo(activeRoom,id)));
                 }
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
@@ -1827,13 +1839,11 @@ export async function start(
                   if(peer.grant.role!=='host')throw new AuthError('action_denied','Host required');
                   checkRpcRate(peer,'setRole',20);
                   const currentRoom=room,connection=peer.grant.connection;
-                  const roleOp=currentRoom.roleTail.then(async()=>{
+                  return await serializeAuthority(async()=>{
                     const roleResult=await store.call<{current:NonNullable<Grant['role']>}>('lobby-role',{connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
                     applyRole(currentRoom,b.subject,roleResult.current);
                     return roleResult;
                   });
-                  currentRoom.roleTail=roleOp.then(()=>{},()=>{});
-                  return await roleOp;
                 }
                 case 'createPoll': case 'votePoll': case 'closePoll': case 'pinChat': {
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
@@ -2336,10 +2346,12 @@ export async function start(
       clearTimeout(authDeadline);clearTimeout(lobbyTimer);
       ownCleanup(queue.finally(() => {
         if (lobbyGrant) {
-          const grant = lobbyGrant;
-          if (typeof grant.token === 'string' && lobbyByToken.get(grant.token) === ws) lobbyByToken.delete(grant.token);
+          const grant = lobbyGrant, wasWaiting = lobbyWaiting, token = grant.token;
+          lobbyGrant = undefined; lobbyWaiting = false;
+          const owned = typeof token === 'string' && lobbyByToken.get(token) === ws;
+          if (owned) lobbyByToken.delete(token);
           removeLobbyWaiter(grant.project, grant.room, ws);
-          ownCleanup(store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{}));
+          if (wasWaiting && owned) ownCleanup(store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{}));
         }
         const current = peer, currentRoom = room;
         if (!current || !currentRoom || current.ws !== ws || !currentRoom.peers.has(current)) return;

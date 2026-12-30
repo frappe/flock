@@ -550,6 +550,7 @@ export class Call {
     } finally { if (this.retained.get(source) === track && !this.publications.has(source) && !this.sendReplacement && !this.recovering) { this.retained.delete(source); this.stopUnownedTrack(track); } }
   }
   private codecSwitchHistory = new Map<'camera' | 'screen', number[]>();
+  private codecRetryTimers = new Map<'camera' | 'screen', ReturnType<typeof setTimeout>>();
   private reconcileActiveVideoCodecs(generation: number) {
     if (!this.negotiatedVideoCodecs || generation !== this.generation || this.state !== "joined") return;
     for (const source of ["camera", "screen"] as const) {
@@ -557,7 +558,16 @@ export class Call {
       if (!p || this.isVideoProducerAllowed(p) || this.codecSwitches.has(source)) continue;
       const now = performance.now();
       const recent = (this.codecSwitchHistory.get(source) ?? []).filter(at => now - at < 10_000);
-      if (recent.length >= 6) continue;
+      if (recent.length >= 6) {
+        if (!this.codecRetryTimers.has(source)) {
+          const wait = Math.max(250, 10_000 - (now - recent[0]!) + 50);
+          this.codecRetryTimers.set(source, setTimeout(() => {
+            this.codecRetryTimers.delete(source);
+            this.reconcileActiveVideoCodecs(generation);
+          }, wait));
+        }
+        continue;
+      }
       recent.push(now);
       this.codecSwitchHistory.set(source, recent);
       this.codecSwitches.add(source); const startedVersion = this.roomCodecsVersion;
@@ -2883,7 +2893,7 @@ export class Call {
     this.outgoingScreen?.close();this.outgoingScreen=undefined;this.forgetScreenRetries();this.successions.clear();
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
-    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();for(const timer of this.senderRetries.values())clearTimeout(timer);this.senderRetries.clear();this.serverDemandRevision=0;
+    this.exhaustedSubscriptions.clear();this.subscriptionEvictions.clear();this.clearEvictionTimers();this.policySelection.clear();this.policyStamps.clear();this.policyPaused.clear();this.senderDemand.clear();for(const timer of this.senderRetries.values())clearTimeout(timer);this.senderRetries.clear();for(const timer of this.codecRetryTimers.values())clearTimeout(timer);this.codecRetryTimers.clear();this.codecSwitchHistory.clear();this.serverDemandRevision=0;
     ++this.generation;
     this.lobbyWakePending = false;
     this.lobbyWake?.();

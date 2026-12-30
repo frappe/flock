@@ -497,10 +497,15 @@ def dispatch(action, body):
     arrived = runs.milliseconds()
     decoded = None
     if action == 'append':
-        row = _capture(_key(body))
-        if not row or _run(row.id).gateway != _key(body, 'gateway'):
+        run_id, gateway_id = _key(body), _key(body, 'gateway')
+        preflight = _row(
+            "select c.ended, c.transcribe, c.audio_interrupted, r.gateway from jb_capture c "
+            "join jb_processing_run r on r.id=c.id where c.id=%s and r.pool=%s",
+            (run_id, POOL),
+        )
+        if not preflight or preflight.gateway != gateway_id:
             raise ControlError('not_found')
-        if row.ended is None and row.transcribe and not row.audio_interrupted:
+        if preflight.ended is None and preflight.transcribe and not preflight.audio_interrupted:
             decoded = _segment(body)
     outputs = body.get('outputs')
     if action == 'start' and isinstance(outputs, dict) and outputs.get('video') is True:

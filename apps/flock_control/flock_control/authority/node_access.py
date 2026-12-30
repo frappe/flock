@@ -187,7 +187,8 @@ def _usage(node, b):
         if (not isinstance(row, dict) or not isinstance(row.get('project'), str) or not row['project']
                 or not isinstance(row.get('connection'), str) or not row['connection']):
             raise ControlError('invalid_request')
-        if row.get('leg_type') is not None and row.get('leg_type') not in _NODE_ALLOWED_LEGS:
+        leg = row.get('leg_type')
+        if leg is not None and (not isinstance(leg, str) or leg not in _NODE_ALLOWED_LEGS):
             raise ControlError('scope_mismatch')
         projects.add(row['project'])
         connections.add(row['connection'])

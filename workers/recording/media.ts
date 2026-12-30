@@ -132,7 +132,7 @@ export async function finalize(
    ...(hasAudio?[]:['-shortest']),
    '-t','14460','-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,
   );
-  await execute(tools.ffmpeg,args,{timeout:900_000,signal});
+  await execute(tools.ffmpeg,args,{timeout:copyVideo?900_000:3_600_000,signal});
   const {stdout}=await execute(tools.ffprobe,['-v','error','-protocol_whitelist','file','-show_streams','-show_format','-of','json',temporary],{timeout:15000,signal});
   const probe=JSON.parse(stdout);
   const video=probe.streams.find((s:{codec_name:string})=>s.codec_name==='h264');
@@ -153,4 +153,8 @@ export async function finalize(
 export function missingTail(startedMs:number,beganMs:number,endedMs:number,durationMs:number){
  const end=Math.min(14_400_000,Math.max(0,endedMs-startedMs));
  return {start_ms:Math.min(end,Math.max(0,beganMs-startedMs)+durationMs),end_ms:end};
+}
+
+export function wrapRendererBundle(bundle:string,capToken:string,reqBinding:string,segBinding:string,captureKey:string){
+ return `(()=>{const __t=${JSON.stringify(capToken)};const __req=globalThis[${JSON.stringify(reqBinding)}];const __seg=globalThis[${JSON.stringify(segBinding)}];delete globalThis[${JSON.stringify(reqBinding)}];delete globalThis[${JSON.stringify(segBinding)}];const recorderRequest=(m,d)=>__req(__t,m,d);const recorderSegment=(s)=>__seg(__t,s);const window=new Proxy(globalThis,{get(t,p){if(p==='recorderRequest')return recorderRequest;if(p==='recorderSegment')return recorderSegment;return Reflect.get(t,p);},set(t,p,v){if(p==='flockCapture'){Object.defineProperty(t,${JSON.stringify(captureKey)},{value:v,configurable:false,writable:false,enumerable:false});return true;}return Reflect.set(t,p,v);}});${bundle}})();`;
 }

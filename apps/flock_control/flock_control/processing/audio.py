@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 RATE = 24_000
@@ -44,6 +45,7 @@ def decode(opus: bytes, samples: int) -> bytes:
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
     timed_out = threading.Event()
+    deadline = time.monotonic() + TIMEOUT_SECONDS
     timer = threading.Timer(TIMEOUT_SECONDS, lambda: (timed_out.set(), proc.kill()))
     def _feed():
         try:
@@ -58,7 +60,7 @@ def decode(opus: bytes, samples: int) -> bytes:
             chunks.append(chunk); total += len(chunk)
             if total > max_bytes:
                 proc.kill(); break
-        proc.wait(timeout=2)
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         proc.kill(); proc.wait()
         raise subprocess.TimeoutExpired(proc.args, TIMEOUT_SECONDS) from None

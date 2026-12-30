@@ -35,6 +35,15 @@ export class ReceiverDemand {
     this.video=next;this.pinList=[...dedupedPins.values()];this.revision=revision;return true;
   }
   pins():readonly LayerDemand[]{return this.pinList;}
+  trimCameras(limit:number,isScreen:(producerId:string)=>boolean){
+    if(!this.video)return;
+    let cameras=0;
+    for(const id of this.video.keys()){
+      if(isScreen(id))continue;
+      if(++cameras>limit)this.video.delete(id);
+    }
+    this.pinList=this.pinList.filter(p=>this.video!.has(p.producerId));
+  }
   requests(defaults:()=>string[]):Iterable<Readonly<LayerDemand>>{
     return this.video?.values()??defaults().slice(0,this.maxVisible).map(producerId=>({producerId,spatialLayer:2,temporalLayer:2}));
   }
