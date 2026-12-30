@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto';
 import type {LookupAddress} from 'node:dns';
 import {lookup} from 'node:dns/promises';
 import {access,mkdir,readFile,rm} from 'node:fs/promises';
+import {request as httpRequest} from 'node:http';
+import {request as httpsRequest} from 'node:https';
 import {isIP,type LookupFunction} from 'node:net';
 import {join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -121,7 +123,60 @@ async function resolveSafeGatewayAddresses(url:URL):Promise<LookupAddress[]|unde
 }
 
 const validateControlUrl=(raw:string)=>validateUrl(raw,'https:','http:',['127.0.0.1','[::1]'],'Recording worker needs https or loopback control');
-const validateGatewayUrl=(raw:string)=>validateUrl(raw,'wss:','ws:',['127.0.0.1','localhost','[::1]'],'recording_gateway','/signal');
+const validateGatewayUrl=(raw:string)=>validateUrl(raw,'wss:','ws:',['127.0.0.1','[::1]'],'recording_gateway','/signal');
+const ALLOWED_RECORDER_METHODS=new Set(['snapshot','transport','connect','consume','resume','release','setPreferredLayers']);
+const MAX_CUSTOM_ASSET_BYTES=4*1024*1024;
+const MAX_CUSTOM_JOB_BYTES=16*1024*1024;
+
+function raceTimeout<T>(task:Promise<T>,ms:number,signal?:AbortSignal,reason='renderer_timeout'):Promise<T>{
+ if(signal?.aborted)return Promise.reject(Error(reason));
+ return new Promise<T>((resolve,reject)=>{
+  let settled=false;
+  const finish=(fn:()=>void)=>{if(!settled){settled=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);fn();}};
+  const onAbort=()=>finish(()=>reject(Error(reason)));
+  const timer=setTimeout(()=>finish(()=>reject(Error(reason))),ms);
+  timer.unref?.();
+  signal?.addEventListener('abort',onAbort,{once:true});
+  task.then(v=>finish(()=>resolve(v)),e=>finish(()=>reject(e)));
+ });
+}
+
+function fetchPinnedAsset(url:URL,method:string,addresses:readonly LookupAddress[],budget:{remaining:number}):Promise<{status:number;contentType:string;body:Buffer}>{
+ const host=url.hostname.replace(/^\[|\]$/g,'');
+ const pinned:LookupFunction=(_h,options,cb)=>options.all
+  ?cb(null,addresses.map(e=>({address:e.address,family:e.family})))
+  :cb(null,addresses[0]!.address,addresses[0]!.family);
+ const reqOpts={
+  protocol:url.protocol,hostname:host,port:url.port||undefined,path:`${url.pathname}${url.search}`,
+  method,lookup:pinned,signal:AbortSignal.timeout(3500),
+ };
+ return new Promise((resolve,reject)=>{
+  const req=url.protocol==='https:'
+   ?httpsRequest({...reqOpts,servername:isIP(host)===0?host:undefined},onRes)
+   :httpRequest(reqOpts,onRes);
+  function onRes(res:{statusCode?:number;headers:Record<string,string|string[]|undefined>;on:(e:string,cb:(arg?:unknown)=>void)=>void;destroy:()=>void}){
+   const status=res.statusCode??502;
+   if(status>=300&&status<400){res.destroy();reject(Error('renderer_redirect'));return;}
+   const chunks:Buffer[]=[];
+   let size=0;
+   res.on('data',(chunk:unknown)=>{
+    const buf=Buffer.isBuffer(chunk)?chunk:Buffer.from(String(chunk));
+    size+=buf.length;
+    budget.remaining-=buf.length;
+    if(size>MAX_CUSTOM_ASSET_BYTES||budget.remaining<0){res.destroy();reject(Error('renderer_asset_too_large'));return;}
+    chunks.push(buf);
+   });
+   res.on('end',()=>{
+    const rawCt=res.headers['content-type'];
+    const contentType=Array.isArray(rawCt)?rawCt[0]??'application/octet-stream':rawCt??'application/octet-stream';
+    resolve({status,contentType,body:Buffer.concat(chunks)});
+   });
+   res.on('error',()=>reject(Error('renderer_fetch_failed')));
+  }
+  req.on('error',()=>reject(Error('renderer_fetch_failed')));
+  req.end();
+ });
+}
 
 const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
 const recordingsRoot=resolve(process.env.FLOCK_RECORDINGS_DIR??join(data,'recordings'));
@@ -192,7 +247,7 @@ function openGatewaySocket(url:URL,job:Job,addresses?:LookupAddress[]){
  })};
 }
 
-async function renderer(job:Job,segments:Segments){
+async function renderer(job:Job,segments:Segments,signal:AbortSignal){
  const gatewayUrl=validateGatewayUrl(job.url);
  const addresses=await resolveSafeGatewayAddresses(gatewayUrl);
  if(!browser.isConnected())browser=await chromium.launch(browserOptions);
@@ -210,18 +265,29 @@ async function renderer(job:Job,segments:Segments){
    }
   }
   if(custom!==undefined&&typeof custom!=='string')throw Error('renderer_origin');
+  const allowPrivateCustom=process.env.FLOCK_RECORDING_ALLOW_PRIVATE==='1';
   const url=new URL(custom??'http://127.0.0.1/flock-recorder');
-  if(url.username||url.password||!(url.protocol==='https:' || url.protocol==='http:'&&url.hostname==='127.0.0.1'))
+  if(url.username||url.password||!(url.protocol==='https:' || (url.protocol==='http:'&&url.hostname==='127.0.0.1'&&(!custom||allowPrivateCustom))))
    throw Error('renderer_origin');
+  let customAddresses:LookupAddress[]|undefined;
+  if(custom){
+   if(url.protocol==='https:'){
+    customAddresses=await resolveSafeGatewayAddresses(url);
+   }else{
+    customAddresses=[{address:'127.0.0.1',family:4}];
+   }
+  }
+  const customBudget={remaining:MAX_CUSTOM_JOB_BYTES};
   await context.routeWebSocket(/.*/,ws=>{void ws.close();});
   await context.route('**/*',async route=>{
    const next=new URL(route.request().url());
    if(!custom&&next.href===url.href)return route.fulfill({contentType:'text/html',body:html});
-   if(!custom||next.origin!==url.origin)return route.abort();
+   if(!custom||!customAddresses||next.origin!==url.origin)return route.abort();
+   const reqMethod=route.request().method().toUpperCase();
+   if(reqMethod!=='GET'&&reqMethod!=='HEAD')return route.abort();
    try{
-    const response=await route.fetch({maxRedirects:0});
-    if(response.status()>=300&&response.status()<400)return route.abort();
-    return route.fulfill({response});
+    const asset=await fetchPinnedAsset(next,reqMethod,customAddresses,customBudget);
+    return route.fulfill({status:asset.status,contentType:asset.contentType,body:asset.body});
    }catch{
     return route.abort();
    }
@@ -231,16 +297,44 @@ async function renderer(job:Job,segments:Segments){
    if(source.page!==page||source.frame!==page.mainFrame()||new URL(page.url()).origin!==url.origin)
     throw Error('renderer_origin');
   };
-  await page.exposeBinding('recorderRequest',(source,method,data)=>{main(source);return connection.request(method,data);});
-  await page.exposeBinding('recorderSegment',(source,segment)=>{main(source);return segments.write(segment);});
   await page.goto(url.href,{timeout:3500,waitUntil:'load'});
   await Promise.race([linked,delay(3500).then(()=>{throw Error('recording_gateway_timeout');})]);
-  await page.addScriptTag({content:bundle});
-  await page.evaluate(()=>window.flockCapture.start());
+  const capToken=randomUUID();
+  const reqBinding='__flockReq_'+randomUUID().replaceAll('-','');
+  const segBinding='__flockSeg_'+randomUUID().replaceAll('-','');
+  await page.exposeBinding(reqBinding,(source,token,method,data)=>{
+   main(source);
+   if(token!==capToken||typeof method!=='string'||!ALLOWED_RECORDER_METHODS.has(method))throw Error('renderer_origin');
+   if(data!==undefined&&(typeof data!=='object'||data===null||Array.isArray(data)||JSON.stringify(data).length>32_768))
+    throw Error('renderer_origin');
+   return connection.request(method,data);
+  });
+  await page.exposeBinding(segBinding,(source,token,segment)=>{
+   main(source);
+   if(token!==capToken||typeof segment!=='string')throw Error('renderer_origin');
+   return segments.write(segment);
+  });
+  const captureKey='__flockCap_'+randomUUID().replaceAll('-','');
+  const wrappedBundle=`(()=>{const __t=${JSON.stringify(capToken)};const __req=window[${JSON.stringify(reqBinding)}];const __seg=window[${JSON.stringify(segBinding)}];delete window[${JSON.stringify(reqBinding)}];delete window[${JSON.stringify(segBinding)}];const recorderRequest=(m,d)=>__req(__t,m,d);const recorderSegment=(s)=>__seg(__t,s);const window=new Proxy(globalThis,{get(t,p){if(p==='recorderRequest')return recorderRequest;if(p==='recorderSegment')return recorderSegment;const v=Reflect.get(t,p);return typeof v==='function'?v.bind(t):v;},set(t,p,v){if(p==='flockCapture'){Object.defineProperty(t,${JSON.stringify(captureKey)},{value:v,configurable:false,writable:false,enumerable:false});return true;}return Reflect.set(t,p,v);}});${bundle}})();`;
+  await raceTimeout(page.addScriptTag({content:wrappedBundle}),5000,signal,'renderer_load_timeout');
+  await raceTimeout(page.evaluate(key=>{
+   const cap:unknown=Object.getOwnPropertyDescriptor(globalThis,key)?.value;
+   if(!cap||typeof cap!=='object'||!('start' in cap)||typeof cap.start!=='function')throw Error('renderer_missing_capture');
+   return cap.start();
+  },captureKey),10_000,signal,'renderer_start_timeout');
   return {
    failure:async()=>connection.ws.readyState!==WebSocket.OPEN?'recorder_disconnected':
-    page.evaluate(()=>window.flockCapture.failure()).catch(()=> 'renderer_disconnected'),
-   stop:()=>page.evaluate(()=>window.flockCapture.stop()),
+    raceTimeout(page.evaluate(key=>{
+     const cap:unknown=Object.getOwnPropertyDescriptor(globalThis,key)?.value;
+     if(!cap||typeof cap!=='object'||!('failure' in cap)||typeof cap.failure!=='function')return 'renderer_disconnected';
+     const out:unknown=cap.failure();
+     return typeof out==='string'?out:undefined;
+    },captureKey),3000,signal,'renderer_hung').catch(()=>'renderer_disconnected'),
+   stop:()=>raceTimeout(page.evaluate(key=>{
+    const cap:unknown=Object.getOwnPropertyDescriptor(globalThis,key)?.value;
+    if(!cap||typeof cap!=='object'||!('stop' in cap)||typeof cap.stop!=='function')return Promise.resolve();
+    return cap.stop();
+   },captureKey),10_000,signal,'renderer_stop_timeout'),
    close:async()=>{connection.ws.terminate();await context.close();},
   };
  }catch(error){
@@ -347,7 +441,7 @@ async function work(job:Job){
   if(job.collect){
    capturing=true;
    try{
-    capture=await renderer(job,segments);
+    capture=await renderer(job,segments,abort.signal);
     const rendererReady=performance.now();
     const ready=await call<{began_ms?:number}>('ready',fence);
     if(ready.began_ms!==undefined)beganMs=Math.floor(ready.began_ms-(performance.now()-rendererReady));

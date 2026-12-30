@@ -2,10 +2,12 @@
 
 import hashlib
 import math
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 MAX_SEGMENT_BYTES = 2 * 1024 * 1024
+SAFE_SOURCE_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 
 class WorkError(Exception):
@@ -78,8 +80,11 @@ class Source:
             or value.get("encoding", "pcm_s16le") != "pcm_s16le"
         ):
             raise WorkError("invalid_manifest")
+        source_id = text(value.get("source_id"), maximum=64)
+        if not SAFE_SOURCE_ID.fullmatch(source_id):
+            raise WorkError("invalid_manifest")
         return cls(
-            text(value.get("source_id"), maximum=128),
+            source_id,
             text(value.get("speaker_id"), maximum=256),
             text(value.get("speaker_name"), maximum=200),
             start,

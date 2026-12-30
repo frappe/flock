@@ -14,7 +14,7 @@ from urllib.request import Request, build_opener
 
 from detector import Detector
 from gateway import Gateway, NoRedirect
-from protocol import Source, WorkError, origin
+from protocol import SAFE_SOURCE_ID, Source, WorkError, origin
 
 
 class Control:
@@ -29,6 +29,8 @@ class Control:
     def call(self, action, payload, source=None):
         path = '/internal/v1/transcription-' + action
         if source is not None:
+            if not isinstance(source, str) or not SAFE_SOURCE_ID.fullmatch(source):
+                raise WorkError('invalid_manifest', transient=False)
             path += '/' + source
         req = Request(self.url + path, json.dumps(dict(payload, pool='transcription', worker=self.worker), ensure_ascii=False).encode(),
                       headers={'authorization': 'Bearer ' + self.secret, 'x-flock-protocol': '1',

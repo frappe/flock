@@ -270,7 +270,7 @@ async function refresh(){
  }
  for(const publication of next.publications)if(!feeds.has(publication.id)){
   try{await attach(publication);}
-  catch(error){if(!(error instanceof Error&&error.message==='codec_unsupported'))throw error;}
+  catch(error){if(!(error instanceof Error&&(error.message==='codec_unsupported'||error.message==='publication_gone')))throw error;}
  }
  snapshot=next;
  syncPreferredLayers(next);
@@ -283,7 +283,7 @@ window.flockCapture={
   const initial=[...feeds.values()].flatMap(f=>f.video?[f.video]:[]);
   const deadline=performance.now()+2800;
   while(initial.some(video=>video.readyState<2)){
-   if(performance.now()>deadline)throw Error('projection_timeout');
+   if(performance.now()>deadline)break;
    await new Promise(resolve=>setTimeout(resolve,30));
   }
   frame();

@@ -71,9 +71,7 @@ class VadResampler {
 }
 
 let sharedSession: Promise<ort.InferenceSession> | undefined;
-let runtimeFailure: Error | undefined;
 async function session(): Promise<ort.InferenceSession> {
-	if (runtimeFailure) throw runtimeFailure;
 	sharedSession ??= (async () => {
 		const model = await fs.promises.readFile(MODEL_PATH);
 		if (createHash('sha256').update(model).digest('hex') !== SILERO_SHA256)
@@ -83,7 +81,10 @@ async function session(): Promise<ort.InferenceSession> {
 			intraOpNumThreads: 1,
 			interOpNumThreads: 1,
 		});
-	})();
+	})().catch(error => {
+		sharedSession = undefined;
+		throw error;
+	});
 	return sharedSession;
 }
 
@@ -161,12 +162,9 @@ export class SileroSpeechDetector implements SpeechDetector {
 				speech ||= this.active;
 				probability = Math.max(probability, value);
 			}
-		} catch {
+		} catch (error) {
 			if (generation !== this.generation) return { speech: false };
-			runtimeFailure ??= new Error(
-				'Silero VAD inference failed; restart the SFU after correcting the runtime',
-			);
-			throw runtimeFailure;
+			throw error instanceof Error ? error : new Error('Silero VAD inference failed');
 		}
 		this.pending = input.slice(offset);
 		return { speech, probability };

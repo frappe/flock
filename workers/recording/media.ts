@@ -10,6 +10,7 @@ export class Segments {
  readonly index:string;
  private bytes=0;
  private count=0;
+ private pending=0;
  private queue:Promise<void>=Promise.resolve();
 
  constructor(directory:string,private allowance:number,private floor:number){
@@ -18,7 +19,10 @@ export class Segments {
  }
 
  write(encoded:string):Promise<void>{
-  const task=this.queue.then(()=>this.writeOne(encoded));
+  if(typeof encoded!=='string'||!encoded.length||encoded.length>2_796_208)return Promise.reject(Error('recording_budget'));
+  if(this.pending>=8)return Promise.reject(Error('recording_backpressure'));
+  this.pending++;
+  const task=this.queue.then(()=>this.writeOne(encoded)).finally(()=>{this.pending--;});
   this.queue=task.catch(()=>{});
   return task;
  }
@@ -126,9 +130,9 @@ export async function finalize(
    ]),
    '-c:a','aac','-b:a','64k',
    ...(hasAudio?[]:['-shortest']),
-   '-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,
+   '-t','14460','-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary,
   );
-  await execute(tools.ffmpeg,args,{timeout:3_600_000,signal});
+  await execute(tools.ffmpeg,args,{timeout:900_000,signal});
   const {stdout}=await execute(tools.ffprobe,['-v','error','-protocol_whitelist','file','-show_streams','-show_format','-of','json',temporary],{timeout:15000,signal});
   const probe=JSON.parse(stdout);
   const video=probe.streams.find((s:{codec_name:string})=>s.codec_name==='h264');

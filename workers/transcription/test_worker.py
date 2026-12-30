@@ -16,7 +16,7 @@ from unittest import mock
 
 from detector import Detector
 from gateway import Gateway
-from protocol import WorkError
+from protocol import Source, WorkError
 from worker import Control as HttpControl, check_health, drain, main, process, speech
 
 
@@ -513,6 +513,15 @@ class GatewayTests(ByLoudness):
             with self.assertRaises(WorkError) as caught:
                 control.call('source', {}, source='s')
             self.assertIs(caught.exception.transient, transient)
+        for bad_source in ('../recording-finish', 'a/b', 'x?y=1', ''):
+            with self.assertRaises(WorkError):
+                control.call('source', {}, source=bad_source)
+            with self.assertRaises(WorkError):
+                Source.parse(dict(
+                    source_id=bad_source, speaker_id='u1', speaker_name='Alice',
+                    start_ms=0, end_ms=1000, size=48000, sample_rate=24000,
+                    sha256='0' * 64, encoding='pcm_s16le',
+                ))
 
 
 if __name__ == '__main__':
