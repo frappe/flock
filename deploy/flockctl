@@ -256,6 +256,12 @@ finally:
 ' "$STATE" "$rel" <"$src"
 }
 upload_backup_artifact() {
+  if [[ -f "$ETC/backup.env" && ! -L "$ETC/backup.env" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$ETC/backup.env"
+    set +a
+  fi
   [[ -z "${FLOCK_BACKUP_UPLOAD_CMD:-}" ]] || sh -c "$FLOCK_BACKUP_UPLOAD_CMD" _ "$1" "$2"
 }
 run_migrate() {
@@ -499,7 +505,7 @@ PY
     else
       answer=$(call_control datum-token --max-time 30)
     fi
-    FLOCK_PREFIX=$PREFIX FLOCK_ETC=$ETC "$PREFIX/current/deploy/datum-agent.sh" ${2:+"$2"} <<<"$answer"
+    FLOCK_PREFIX=$PREFIX FLOCK_ETC=$ETC FLOCK_DATUM_URL="${FLOCK_DATUM_URL:-}" "$PREFIX/current/deploy/datum-agent.sh" ${2:+"$2"} <<<"$answer"
     ;;
   backup)
     require_backup_key

@@ -297,6 +297,42 @@ worker_units() {
   fi
   [[ "${FLOCK_RECORDING:-0}" != 1 ]] || echo flock-recording.service
 }
+migrate_flock_secret() {
+  local rel=$1 dest=$2 grp=$3
+  timeout 10 runuser -u flock -- python3 -I - "$STATE/data" "$rel" <<'PY' >"$dest.tmp"
+import os, stat, sys
+cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    parts = [p for p in sys.argv[2].split('/') if p]
+    for p in parts[:-1]:
+        nxt = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+        os.close(cur)
+        cur = nxt
+    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 4096:
+            sys.exit(2)
+        data = os.read(fd, 4097)
+        if not data or len(data) > 4096:
+            sys.exit(2)
+        sys.stdout.buffer.write(data)
+    finally:
+        os.close(fd)
+finally:
+    os.close(cur)
+PY
+  local rc=$?
+  if (( rc == 0 )) && [[ -s "$dest.tmp" ]]; then
+    chown "root:$grp" "$dest.tmp"
+    chmod 640 "$dest.tmp"
+    mv -f "$dest.tmp" "$dest"
+    return 0
+  fi
+  rm -f "$dest.tmp"
+  return 1
+}
+
 configure_workers() {
   local keys=$ETC/worker-keys pool pools=() grp
   systemctl stop 'flock-captions@*.service' 'flock-transcription@*.service'
@@ -315,15 +351,14 @@ configure_workers() {
     grp=flock-speech
     [[ "$pool" != recording ]] || grp=flock-recording
     if [[ ! -s "$keys/$pool" ]]; then
-      if runuser -u flock -- test -f "$STATE/data/processing-workers/$pool" && ! runuser -u flock -- test -L "$STATE/data/processing-workers/$pool"; then
-        (umask 077; runuser -u flock -- cat "$STATE/data/processing-workers/$pool" >"$keys/$pool.tmp")
-        runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool"
+      if migrate_flock_secret "processing-workers/$pool" "$keys/$pool" "$grp"; then
+        runuser -u flock -- rm -f "$STATE/data/processing-workers/$pool" || true
       else
         (umask 077; openssl rand -hex 32 >"$keys/$pool.tmp")
+        chown "root:$grp" "$keys/$pool.tmp"
+        chmod 640 "$keys/$pool.tmp"
+        mv -f "$keys/$pool.tmp" "$keys/$pool"
       fi
-      chown "root:$grp" "$keys/$pool.tmp"
-      chmod 640 "$keys/$pool.tmp"
-      mv -f "$keys/$pool.tmp" "$keys/$pool"
     else
       chown "root:$grp" "$keys/$pool"
       chmod 640 "$keys/$pool"
@@ -348,14 +383,12 @@ sync_service_secrets() {
   fi
   if has tern; then
     if [[ ! -s "$ETC/turn-secret" ]]; then
-      if runuser -u flock -- test -f "$STATE/data/turn-secret" && ! runuser -u flock -- test -L "$STATE/data/turn-secret"; then
-        (umask 077; runuser -u flock -- cat "$STATE/data/turn-secret" >"$ETC/turn-secret.tmp")
-      else
+      if ! migrate_flock_secret "turn-secret" "$ETC/turn-secret" flock-turn; then
         (umask 077; openssl rand -hex 32 >"$ETC/turn-secret.tmp")
+        chown root:flock-turn "$ETC/turn-secret.tmp"
+        chmod 640 "$ETC/turn-secret.tmp"
+        mv -f "$ETC/turn-secret.tmp" "$ETC/turn-secret"
       fi
-      chown root:flock-turn "$ETC/turn-secret.tmp"
-      chmod 640 "$ETC/turn-secret.tmp"
-      mv -f "$ETC/turn-secret.tmp" "$ETC/turn-secret"
     else
       chown root:flock-turn "$ETC/turn-secret"
       chmod 640 "$ETC/turn-secret"
@@ -420,11 +453,8 @@ for fn in (listing.stdout or '').splitlines():
 PY
   fi
   if has control; then
-    if runuser -u flock -- test -f "$STATE/data/fleet-secret" && ! runuser -u flock -- test -L "$STATE/data/fleet-secret"; then
-      (umask 077; runuser -u flock -- cat "$STATE/data/fleet-secret" >"$ETC/fleet-secret.tmp")
-      chown root:flock-fleet "$ETC/fleet-secret.tmp"
-      chmod 640 "$ETC/fleet-secret.tmp"
-      mv -f "$ETC/fleet-secret.tmp" "$ETC/fleet-secret"
+    if [[ ! -s "$ETC/fleet-secret" ]]; then
+      migrate_flock_secret "fleet-secret" "$ETC/fleet-secret" flock-fleet || true
     fi
     if runuser -u flock -- test -d "$STATE/data/recordings" && ! runuser -u flock -- test -L "$STATE/data/recordings"; then
       python3 -I - "$STATE" <<'PY'
@@ -651,7 +681,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$
 for svc_group in flock-services flock-fleet flock-tls flock-media; do
   getent group "$svc_group" >/dev/null 2>&1 || groupadd --system "$svc_group"
 done
-for svc_user in flock flock-gateway flock-recording flock-speech flock-turn; do
+for svc_user in flock flock-gateway flock-recording flock-speech flock-turn flock-turn-health; do
   id "$svc_user" >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin "$svc_user"
   usermod -aG flock-services "$svc_user"
 done
@@ -1014,8 +1044,12 @@ SQL
   sites=$STATE/control/sites
   redis="unix://$STATE/run/redis.sock"
   printf 'frappe\nflock_control\n' | write_as_flock "$sites/apps.txt"
-  if [[ ! -f "$sites/control.localhost/.flock-installed" ]]; then
+  if [[ ! -f "$ETC/.control-site-installed" && -f "$sites/control.localhost/.flock-installed" && -f "$sites/control.localhost/site_config.json" ]]; then
+    (umask 077; : >"$ETC/.control-site-installed")
+  fi
+  if [[ ! -f "$ETC/.control-site-installed" ]]; then
     log 'Creating the control site'
+    systemctl stop flock-control.service 2>/dev/null || true
     trap 'site_config; rm -rf -- "$stage"' EXIT
     site_config ",\"root_password\":\"$(cat "$ETC/mariadb-root-password")\",\"admin_password\":\"$(openssl rand -hex 32)\""
     [[ ! -d "$sites/control.localhost" ]] || as_flock rm -rf -- "$sites/control.localhost"
@@ -1023,6 +1057,7 @@ SQL
       --db-host 127.0.0.1 --db-port 3320 --db-root-username root --force \
       --install-app flock_control) >"$stage/new-site.log" 2>&1 || { tail -n 40 "$stage/new-site.log" >&2; exit 1; }
     as_flock touch "$sites/control.localhost/.flock-installed"
+    (umask 077; : >"$ETC/.control-site-installed")
   fi
   site_config
   trap 'rm -rf -- "$stage"' EXIT

@@ -135,3 +135,15 @@ test('a run in progress does not bring back an agent that is being stopped', asy
   assert.equal(machine.has('active-vector.service') || machine.has('vector/datum.env'), false);
   assert.match(machine.run(good).stderr, /the agent is off/);
 });
+
+test('pinned FLOCK_DATUM_URL rejects mismatched Control endpoint', context => {
+  const machine = host(context);
+  const res = spawnSync('bash', [join(machine.root, 'agent.sh')], {
+    env: { ...machine.env, FLOCK_DATUM_URL: 'https://expected.example.com' },
+    input: good,
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /FLOCK_DATUM_URL/);
+  assert.equal(machine.runs(), 0);
+});

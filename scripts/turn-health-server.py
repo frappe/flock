@@ -134,8 +134,32 @@ def sign(secret, body):
     return hmac.new(derived, body, hashlib.sha256).hexdigest()
 
 
+def _load_auth_token():
+    token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
+    if not token:
+        token_file = os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
+        if token_file:
+            try:
+                token = Path(token_file).read_text(encoding='utf8').strip()
+            except OSError:
+                token = ''
+    return token
+
+
+def _allowed_ips():
+    raw = os.environ.get('TURN_HEALTH_ALLOWED_IPS', '').strip()
+    if not raw:
+        return None
+    allowed = {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
+    for part in raw.split(','):
+        ip = part.strip()
+        if ip:
+            allowed.add(ip)
+    return allowed
+
+
 def handler(secret_file, health_file):
-    auth_token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
+    auth_token = _load_auth_token()
 
     class Health(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
@@ -146,6 +170,13 @@ def handler(secret_file, health_file):
             self.connection.settimeout(REQUEST_TIMEOUT_S)
             self.rfile = _DeadlineFile(self.connection, self._deadline)
             self.wfile = self.connection.makefile('wb', 0)
+
+        def _write_bounded(self, body):
+            left = self._deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError()
+            self.connection.settimeout(max(0.05, left))
+            self.wfile.write(body)
 
         def handle(self):
             self.close_connection = True
@@ -162,7 +193,7 @@ def handler(secret_file, health_file):
                 self.send_header('Content-Type', 'text/plain; version=0.0.4')
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                self._write_bounded(body)
                 return
             if auth_token:
                 header = self.headers.get('Authorization', '')
@@ -188,7 +219,7 @@ def handler(secret_file, health_file):
             self.send_header('X-Flock-Signature', sign(secret, body))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            self.wfile.write(body)
+            self._write_bounded(body)
 
         def log_message(self, format, *args):
             pass
@@ -206,6 +237,7 @@ class HealthServer(ThreadingHTTPServer):
         self._lock = threading.Lock()
         self._active = 0
         self._by_ip = {}
+        self._allowed = _allowed_ips()
         super().__init__(address, handler_class)
 
     def _acquire(self, ip):
@@ -227,6 +259,9 @@ class HealthServer(ThreadingHTTPServer):
 
     def process_request(self, request, client_address):
         ip = client_address[0] if client_address else ''
+        if self._allowed is not None and ip not in self._allowed:
+            self.shutdown_request(request)
+            return
         if not self._acquire(ip):
             self.shutdown_request(request)
             return

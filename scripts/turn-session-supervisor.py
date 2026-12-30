@@ -125,15 +125,55 @@ def parse_listing(listing):
     return rows
 
 
-def login(port, password):
+def verify_cli_listener(port, relay_pid=None):
+    target = f'0100007F:{port:04X}'
+    inodes = set()
+    try:
+        lines = Path('/proc/net/tcp').read_text(encoding='ascii').splitlines()[1:]
+    except OSError:
+        return True
+    my_uid = os.getuid()
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 10:
+            continue
+        if parts[1] == target and parts[3] == '0A':
+            if int(parts[7]) != my_uid:
+                raise Unavailable('CLI listener owned by different user')
+            inodes.add(parts[9])
+    if not inodes:
+        return False
+    if relay_pid is not None:
+        fd_dir = Path(f'/proc/{relay_pid}/fd')
+        try:
+            for entry in fd_dir.iterdir():
+                try:
+                    link = os.readlink(entry)
+                except OSError:
+                    continue
+                if link.startswith('socket:[') and link.endswith(']') and link[8:-1] in inodes:
+                    return True
+        except OSError:
+            raise Unavailable('CLI relay process disappeared') from None
+        raise Unavailable('CLI listener does not belong to supervised turnserver')
+    return True
+
+
+def login(port, password, relay_pid=None):
     retry_until = now_ms() + STARTUP_TIMEOUT
     while True:
+        remaining(retry_until, 'CLI startup deadline missed')
+        if not verify_cli_listener(port, relay_pid):
+            time.sleep(.025)
+            continue
         try:
             sock = socket.create_connection(('127.0.0.1', port), timeout=remaining(retry_until, 'CLI startup deadline missed'))
             break
         except ConnectionRefusedError:
             time.sleep(.025)
     try:
+        if not verify_cli_listener(port, relay_pid):
+            raise Unavailable('CLI listener disappeared before login')
         deadline = now_ms() + SCAN_TIMEOUT
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         receive(sock, LOGIN, deadline)
@@ -146,11 +186,11 @@ def login(port, password):
         raise
 
 
-def supervise(port, password_file):
+def supervise(port, password_file, relay_pid=None):
     pending = {}
     last_scan = None
     os.set_blocking(sys.stdout.fileno(), False)
-    with login(port, private_password(password_file)) as sock:
+    with login(port, private_password(password_file), relay_pid) as sock:
         while True:
             started = now_ms()
             deadline = started + SCAN_TIMEOUT
@@ -212,7 +252,7 @@ def own(args):
         relay = subprocess.Popen([args.binary, '-c', args.config], preexec_fn=lambda: child_of(owner))
         children.append(relay)
         supervisor = subprocess.Popen(
-            [sys.executable, __file__, 'scan', str(args.port), str(args.password_file)],
+            [sys.executable, __file__, 'scan', str(args.port), str(args.password_file), str(relay.pid)],
             stdout=subprocess.PIPE, preexec_fn=lambda: child_of(owner))
         children.append(supervisor)
         os.set_blocking(supervisor.stdout.fileno(), False)
@@ -346,7 +386,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.mode == 'scan':
-            supervise(args.port, args.password_file)
+            relay_pid = int(str(args.health)) if args.health is not None and str(args.health).isdigit() else None
+            supervise(args.port, args.password_file, relay_pid)
         elif args.mode == 'own':
             return own(args)
         else:

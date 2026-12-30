@@ -10,11 +10,15 @@ esac
 unit="flock-recording-$profile"
 case "${1:-status}" in
   start)
-    mkdir -p "$data/processing-workers" "$data/recordings" .dev/recording-renderer
-    chmod 700 "$data/processing-workers" "$data/recordings" .dev/recording-renderer
-    if [[ ! -f "$data/processing-workers/recording" ]]; then
-      (umask 077; openssl rand -hex 32 > "$data/processing-workers/recording")
-    fi
+    (
+      umask 077
+      mkdir -p "$data/processing-workers" "$data/recordings" .dev/recording-renderer
+      chmod 700 "$data/processing-workers" "$data/recordings" .dev/recording-renderer
+      if [[ ! -f "$data/processing-workers/recording" ]]; then
+        set -o noclobber
+        openssl rand -hex 32 > "$data/processing-workers/recording"
+      fi
+    )
     node_modules/.bin/esbuild workers/recording/renderer.ts --bundle --format=iife --outfile=.dev/recording-renderer/renderer.js
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \
       --property=CPUQuota=200% --property=MemoryMax=2G --property=Restart=on-failure \

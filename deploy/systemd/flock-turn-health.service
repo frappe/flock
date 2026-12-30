@@ -6,9 +6,9 @@ After=flock-turn.service network-online.target
 Wants=network-online.target
 
 [Service]
-User=flock-turn
-Group=flock-turn
-SupplementaryGroups=flock-services
+User=flock-turn-health
+Group=flock-turn-health
+SupplementaryGroups=flock-services flock-turn
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
