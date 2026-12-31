@@ -10,10 +10,13 @@ export function parseShard(text) {
   return {index, total};
 }
 
-export function planShards(suite, files, total) {
+const emptyShards = total => Array.from({length: total}, () => ({files: [], seconds: 0}));
+
+export function planShards(suite, files, total, shards = emptyShards(total)) {
   const cost = file => seconds[suite][file] ?? unmeasuredSeconds;
-  const shards = Array.from({length: total}, () => ({files: [], seconds: 0}));
-  for (const file of [...files].sort((a, b) => cost(b) - cost(a) || (a < b ? -1 : 1))) {
+  const planned = new Set(shards.flatMap(shard => shard.files));
+  for (const shard of shards) shard.seconds = shard.files.reduce((sum, file) => sum + cost(file), 0);
+  for (const file of files.filter(file => !planned.has(file)).sort((a, b) => cost(b) - cost(a) || (a < b ? -1 : 1))) {
     const shortest = shards.reduce((a, b) => (b.seconds < a.seconds ? b : a));
     shortest.files.push(file);
     shortest.seconds += cost(file);
@@ -23,7 +26,10 @@ export function planShards(suite, files, total) {
 
 export function planBrowserShards(files, total) {
   const waits = file => file in seconds.browserWaiting;
-  const active = planShards('browser', files.filter(file => !waits(file)), total);
+  const separated = emptyShards(total);
+  for (const [index, bursts] of seconds.browserBursts.entries())
+    separated[index % total].files.push(...bursts.filter(file => files.includes(file)));
+  const active = planShards('browser', files.filter(file => !waits(file)), total, separated);
   const waiting = planShards('browserWaiting', files.filter(waits), total);
   return active.map((shard, index) => [...shard.files, ...waiting[index].files]);
 }

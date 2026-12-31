@@ -39,7 +39,7 @@ if (!assigned.length) {
 const stack = spawnSync('./scripts/check-stack.sh', {cwd: root, stdio: 'inherit'});
 if (stack.status !== 0) process.exit(stack.status ?? 1);
 
-const result = spawnSync('yarn', ['playwright', 'test', ...assigned.map(name => `tests/browser/${name}`), ...extra], {
+const result = spawnSync('yarn', ['playwright', 'test', ...assigned.map(name => 'tests/browser/' + name), ...extra], {
   cwd: root,
   stdio: 'inherit',
 });

@@ -97,5 +97,21 @@
     "room-collaboration.spec.ts": 7,
     "screen-codec.spec.ts": 38,
     "video-demand.spec.ts": 39
-  }
+  },
+  "browserBursts": [
+    [
+      "group-calls-large.spec.ts"
+    ],
+    [
+      "group-calls.spec.ts"
+    ],
+    [
+      "seamless-renewal.spec.ts",
+      "daily-features.spec.ts",
+      "group-join.spec.ts"
+    ],
+    [
+      "guests-lobby.spec.ts"
+    ]
+  ]
 }
