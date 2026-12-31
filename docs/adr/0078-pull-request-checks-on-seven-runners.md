@@ -7,6 +7,7 @@ Pull request CI took a median 3m39s on seven standard 4-core runners. Browser sh
 - **Shards use measured time.** `scripts/test-seconds.json` holds seconds per file. An unlisted file still runs, with an estimate of four seconds.
 - **CPU bursts are kept apart.** `browserPlacement` puts the group-call specs on separate shards, and keeps the Worker crash and first-decode tests away from them.
 - **Media ports are reserved.** Database connections could take a port in 50000–50600 before the gateway started. The kernel no longer assigns those ports automatically.
+- **Node setup runs alone, first.** The runner rewrites its event file at the start of each step, and `setup-node` crashes if it reads the file at that moment (actions/runner issue 4675). The other parallel setup steps do not read it.
 
 ## Why not more workers
 
