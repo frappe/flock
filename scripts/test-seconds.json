@@ -100,7 +100,9 @@
   },
   "browserPlacement": [
     [
-      "group-calls-large.spec.ts"
+      "group-calls-large.spec.ts",
+      "simulcast-fallback.spec.ts",
+      "small-session.spec.ts"
     ],
     [
       "group-calls.spec.ts"
@@ -118,7 +120,8 @@
       "media.spec.ts"
     ],
     [
-      "guests-lobby.spec.ts"
+      "guests-lobby.spec.ts",
+      "worker-failure.spec.ts"
     ]
   ]
 }
