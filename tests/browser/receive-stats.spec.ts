@@ -41,7 +41,7 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
   await expect.poll(()=>b.evaluate(()=>(window as any).answerHeld),{intervals:[20]}).toBe(true);
   let settled=false;
   const reading=sampleInbound(b).finally(()=>{settled=true;});
-  await b.waitForTimeout(100);
+  await b.waitForTimeout(600);
   const settledDuringAnswer=settled;
   await b.evaluate(()=>{(window as any).releaseAnswer();});
   const after=(await reading).find((r:any)=>r.producerId===before.producerId);
