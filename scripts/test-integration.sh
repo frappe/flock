@@ -20,4 +20,8 @@ if [[ ${#files[@]} -eq 0 ]]; then
   exit 1
 fi
 
+selected=$(node scripts/integration-shard.mjs "$@" -- "${files[@]}")
+[[ -n "$selected" ]] || { echo "No integration test files in shard $*" >&2; exit 1; }
+mapfile -t files <<<"$selected"
+
 exec tsx --test --test-concurrency="${NODE_TEST_CONCURRENCY:-4}" --test-reporter=tap "${files[@]}"

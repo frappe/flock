@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   unit-tests:
-    name: Lint, build and unit tests
+    name: Lint, build, unit and Go tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -27,20 +27,35 @@ jobs:
         with:
           node-version-file: .node-version
       - parallel:
-          - name: Install dependencies
-            env:
-              # Use the mediasoup bindings and bundled CPU runtime without extra native downloads.
-              MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
-              ONNXRUNTIME_NODE_INSTALL: skip
-            run: |
-              corepack enable
-              yarn install --frozen-lockfile --non-interactive
+          - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+            with:
+              go-version-file: tools/receivers/go.mod
+              cache-dependency-path: tools/*/go.sum
+          - name: Restore Node and example dependencies
+            id: node-deps-cache
+            uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+            with:
+              path: |
+                node_modules
+                examples/two-person/node_modules
+                examples/react-meeting/node_modules
+                examples/vue-meeting/node_modules
+                .dev/captions
+              key: ci-node-deps-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock', 'packages/*/package.json', 'examples/*/package.json', 'examples/*/package-lock.json', 'scripts/fetch-mediasoup.sh', 'scripts/install-caption-decoder.py') }}
           - name: Install Python linter
             run: |
               python3 -m venv "$RUNNER_TEMP/lint-env"
               "$RUNNER_TEMP/lint-env/bin/python" -m pip install ruff==0.14.10
               if ! command -v shellcheck >/dev/null 2>&1; then "$RUNNER_TEMP/lint-env/bin/python" -m pip install shellcheck-py; fi
               echo "$RUNNER_TEMP/lint-env/bin" >> "$GITHUB_PATH"
+      - run: corepack enable
+      - name: Install dependencies
+        if: steps.node-deps-cache.outputs.cache-hit != 'true'
+        env:
+          # Use the mediasoup bindings and bundled CPU runtime without extra native downloads.
+          MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: yarn install --frozen-lockfile --non-interactive
       - run: yarn build
       - parallel:
           - run: yarn lint
@@ -49,6 +64,17 @@ jobs:
           - run: yarn test:unit
           - run: yarn test:beacon
           - run: python3 -m unittest discover -s sdks/python
+          - name: Check, vet and test Go modules
+            run: |
+              unformatted=$(gofmt -l tools/)
+              if [[ -n "$unformatted" ]]; then
+                printf '%s\n' "$unformatted" >&2
+                exit 1
+              fi
+              for module in tools/*/go.mod; do
+                go -C "$(dirname "$module")" vet -mod=readonly ./...
+                go -C "$(dirname "$module")" test -mod=readonly ./...
+              done
 
   service-tests:
     name: ${{ matrix.suite }} tests${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
@@ -57,26 +83,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [Node integration, Python]
         include:
+          - suite: Python and Node integration
+            node-shards: 3/3
+          - suite: Node integration
+            node-shards: 1/3 2/3
           - suite: Browser
-            shard: 1/3
+            shard: 1/4
           - suite: Browser
-            shard: 2/3
+            shard: 2/4
           - suite: Browser
-            shard: 3/3
+            shard: 3/4
+          - suite: Browser
+            shard: 4/4
     env:
       FLOCK_SERVICE: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
       - parallel:
-          - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-            with:
-              node-version-file: .node-version
           - name: Restore native TURN installation
-            if: matrix.suite != 'Python'
             id: turn-cache
             uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
             with:
@@ -90,17 +120,16 @@ jobs:
                 .dev/ci-control
                 .dev/control-bench
                 .dev/data
-              key: ci-control-snap-v3-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
+              key: ci-control-snap-v5-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
           - name: Restore Playwright Chromium
             id: playwright-cache
             if: matrix.suite == 'Browser'
             uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
             with:
               path: ~/.cache/ms-playwright
-              key: playwright-chromium-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+              key: playwright-chromium-shell-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
           - name: Restore Node and example dependencies
             id: node-deps-cache
-            if: matrix.suite != 'Python'
             uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
             with:
               path: |
@@ -111,35 +140,32 @@ jobs:
                 .dev/captions
               key: ci-node-deps-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock', 'packages/*/package.json', 'examples/*/package.json', 'examples/*/package-lock.json', 'scripts/fetch-mediasoup.sh', 'scripts/install-caption-decoder.py') }}
       - uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
+        if: steps.control-cache.outputs.cache-hit != 'true'
         with:
           enable-cache: false
       - run: corepack enable
+      - name: Reserve media ports from automatic assignment
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=50000-50600
+      - name: Keep a clean control database
+        if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit == 'true'
+        run: ./scripts/ci-control-database.sh keep
       - name: Setup control service
         background: true
         env:
-          CI_CONTROL_STOP_AFTER_INIT: ${{ matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
+          CI_CONTROL_STOP_AFTER_INIT: ${{ matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
           CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bash scripts/ci-control-setup.sh
       - name: Build native TURN
-        if: matrix.suite != 'Python' && steps.turn-cache.outputs.cache-hit != 'true'
+        if: steps.turn-cache.outputs.cache-hit != 'true'
         background: true
         env:
           TURN_USE_SYSTEM_OPENSSL: "1"
           TURN_BUILD_PARENT: ${{ runner.temp }}
         run: ./scripts/build-coturn.sh
       - name: Install caption decoder
-        if: matrix.suite != 'Python'
         background: true
         run: python3 scripts/install-caption-decoder.py
-      # The Python ledger suite starts a TypeScript spool fixture through Node.
-      - name: Install workspace dependencies
-        if: matrix.suite == 'Python'
-        env:
-          MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: yarn install --frozen-lockfile --non-interactive
       - name: Install media dependencies
-        if: matrix.suite != 'Python'
         env:
           MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
           ONNXRUNTIME_NODE_INSTALL: skip
@@ -149,8 +175,9 @@ jobs:
             ./scripts/fetch-mediasoup.sh
           fi
       - name: Build workspace and framework examples
-        if: matrix.suite != 'Python'
         background: true
+        env:
+          CI_NODE_DEPS_CACHED: ${{ steps.node-deps-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           yarn build
           node scripts/framework-examples.mjs
@@ -158,8 +185,8 @@ jobs:
         if: matrix.suite == 'Browser'
         background: true
         run: |
-          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]] || ! compgen -G "${HOME}/.cache/ms-playwright/chromium-*" >/dev/null; then
-            yarn playwright install chromium
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]] || ! compgen -G "${HOME}/.cache/ms-playwright/chromium_headless_shell-*" >/dev/null; then
+            yarn playwright install --only-shell chromium
           fi
       - name: Wait for setup steps
         wait-all: true
@@ -170,20 +197,20 @@ jobs:
           path: .dev/turn
           key: turn-sysossl-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
       - name: Save control snapshot
-        if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: |
             .dev/ci-control
             .dev/control-bench
             .dev/data
-          key: ci-control-snap-v3-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
+          key: ci-control-snap-v5-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
       - name: Save Playwright Chromium
-        if: matrix.suite == 'Browser' && matrix.shard == '1/3' && steps.playwright-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Browser' && matrix.shard == '1/4' && steps.playwright-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
+          key: playwright-chromium-shell-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       - name: Save Node and example dependencies
         if: matrix.suite == 'Node integration' && steps.node-deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
@@ -196,68 +223,52 @@ jobs:
             .dev/captions
           key: ci-node-deps-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock', 'packages/*/package.json', 'examples/*/package.json', 'examples/*/package-lock.json', 'scripts/fetch-mediasoup.sh', 'scripts/install-caption-decoder.py') }}
       - name: Start restored control bench
-        if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit != 'true'
         env:
           CONTROL_SKIP_MIGRATE: "1"
-        run: ./scripts/control-bench.sh start
+        run: |
+          ./scripts/ci-control-database.sh keep
+          ./scripts/control-bench.sh start
+      - parallel:
+          - name: Test Python control app
+            if: matrix.suite == 'Python and Node integration'
+            run: ./scripts/control-bench.sh test
+          - name: Test transcription worker
+            if: matrix.suite == 'Python and Node integration'
+            run: python3 -m unittest discover -s workers/transcription
+          - name: Test capture decoder with FFmpeg and libopus
+            if: matrix.suite == 'Python and Node integration'
+            run: |
+              python3 scripts/install-caption-decoder.py
+              opus="$RUNNER_TEMP/opus"
+              mkdir -p "$opus"
+              curl --fail --silent --show-error --location --retry 3 \
+                https://archive.ubuntu.com/ubuntu/pool/main/o/opus/libopus0_1.4-1build1_amd64.deb -o "$opus/opus.deb"
+              echo "6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf  $opus/opus.deb" | sha256sum --check
+              dpkg-deb -x "$opus/opus.deb" "$opus"
+              LD_LIBRARY_PATH="$opus/usr/lib/x86_64-linux-gnu" python3 tests/scripts/capture-decoder.test.py
+              yarn tsx --test tests/transcription-capture.test.ts
+      - name: Test TURN supervisor
+        if: matrix.suite == 'Python and Node integration'
+        run: python3 tests/turn-supervisor.py
+      - name: Restore the clean control database
+        if: matrix.suite == 'Python and Node integration'
+        env:
+          CONTROL_SKIP_MIGRATE: "1"
+        run: ./scripts/ci-control-database.sh restore
       - name: Start media stack
-        if: matrix.suite != 'Python'
         run: ./scripts/dev.sh start
-      - name: Test Python control app, transcription worker and TURN supervisor
-        if: matrix.suite == 'Python'
-        run: |
-          ./scripts/control-bench.sh test
-          yarn build
-          python3 -m unittest discover -s workers/transcription
-          python3 tests/turn-supervisor.py
-      - name: Test capture decoder with FFmpeg and libopus
-        if: matrix.suite == 'Python'
-        run: |
-          python3 scripts/install-caption-decoder.py
-          opus="$RUNNER_TEMP/opus"
-          mkdir -p "$opus"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://archive.ubuntu.com/ubuntu/pool/main/o/opus/libopus0_1.4-1build1_amd64.deb -o "$opus/opus.deb"
-          echo "6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf  $opus/opus.deb" | sha256sum --check
-          dpkg-deb -x "$opus/opus.deb" "$opus"
-          LD_LIBRARY_PATH="$opus/usr/lib/x86_64-linux-gnu" python3 tests/scripts/capture-decoder.test.py
-          yarn tsx --test tests/transcription-capture.test.ts
-      - name: Run integration suite and control readiness test
-        if: matrix.suite == 'Node integration'
-        run: |
-          yarn test:integration
-          yarn tsx --test tests/scripts/control-start.test.ts
+      - name: Run integration suite
+        if: matrix.node-shards
+        run: yarn test:integration ${{ matrix.node-shards }}
       - name: Run real TURN wire tests
         if: matrix.suite == 'Node integration'
         run: |
           python3 tests/authority-turn.py
           python3 tests/turn-supervisor-wire.py wire
+      - name: Test control readiness
+        if: matrix.suite == 'Python and Node integration'
+        run: yarn tsx --test tests/scripts/control-start.test.ts
       - name: Run Chromium suite
         if: matrix.suite == 'Browser'
         run: node scripts/test-browser-shard.mjs "${{ matrix.shard }}"
-
-  go-tests:
-    name: Go tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
-        with:
-          go-version-file: tools/receivers/go.mod
-          cache-dependency-path: tools/*/go.sum
-      - name: Check Go formatting
-        run: |
-          unformatted=$(gofmt -l tools/)
-          if [[ -n "$unformatted" ]]; then
-            printf '%s\n' "$unformatted" >&2
-            exit 1
-          fi
-      - name: Vet and test each Go module
-        run: |
-          for module in tools/*/go.mod; do
-            go -C "$(dirname "$module")" vet -mod=readonly ./...
-            go -C "$(dirname "$module")" test -mod=readonly ./...
-          done

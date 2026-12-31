@@ -108,12 +108,17 @@ export function groupCallBody(count:number){
     expect(video.length,`receiver ${receiver} video`).toBe(videoCount);
     expect(audio.length,`receiver ${receiver} audio`).toBe(audioCount);
     expect(audio.map((r:any)=>r.producerId).sort((a:string,b:string)=>a.localeCompare(b)),`receiver ${receiver} expected speakers`).toEqual(microphoneIds.filter((id,i)=>id&&i!==receiver).slice(0,3).sort((a,b)=>String(a).localeCompare(String(b))));
-    const pixels=await cameraPixels(p,videoCount);for(const row of pixels){expect(row.width).toBeGreaterThan(0);expect(row.height).toBeGreaterThan(0);expect(row.paused).toBe(false);expect(row.uniqueFrames,`receiver ${receiver} camera ${row.producerId}`).toBeGreaterThan(1);}
     const seconds=(after[0].observation.wall-before[0].observation.wall)/1000;
     const bitrate=after.reduce((sum:number,r:any)=>sum+Math.max(0,r.bytesReceived-(before.find((b:any)=>b.producerId===r.producerId)?.bytesReceived??r.bytesReceived))*8,0)/seconds;
-    return {receiver,video:video.length,audio:audio.length,bitrate,pixels,stats:after};
+    return {receiver,video:video.length,audio:audio.length,bitrate,stats:after};
    })));
   }
+  const pixelBatch=browser.browserType().name()==='chromium'?count:batchSize;
+  for(let start=0;start<count;start+=pixelBatch)await Promise.all(rows.slice(start,start+pixelBatch).map(async row=>{
+   const receiver=row.receiver;
+   const pixels=await cameraPixels(pages[receiver],row.video);for(const row of pixels){expect(row.width).toBeGreaterThan(0);expect(row.height).toBeGreaterThan(0);expect(row.paused).toBe(false);expect(row.uniqueFrames,`receiver ${receiver} camera ${row.producerId}`).toBeGreaterThan(1);}
+   Object.assign(row,{pixels});
+  }));
   console.log('GROUP_RESULT',JSON.stringify({cpu:cpu().map(row=>({pid:row.pid,percent:100*(row.ticks-(cpuStart.find(r=>r.pid===row.pid)?.ticks??row.ticks))/(Date.now()-cpuAt)*10})),browser:browser.browserType().name(),count,joins,microphoneIds,receivers:rows}));
   const promoted=count-1;
   const departingCamera=await pages[1].evaluate(()=>{const s=(window as any).finch.getSnapshot(),connection=s.participants.find((p:any)=>p.subject==='group-'+(s.participants.length-1)).connection;return s.publications.find((p:any)=>p.connection===connection&&p.source==='camera').id;});

@@ -2,13 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-command -v uv >/dev/null || { echo 'Install uv before starting the CI control bench.' >&2; exit 1; }
+bench="$PWD/.dev/control-bench"
+[[ -f "$bench/sites/control.localhost/.installed" ]] || command -v uv >/dev/null || { echo 'Install uv before starting the CI control bench.' >&2; exit 1; }
 
 vendor="$PWD/.dev/ci-control"
 mkdir -p "$vendor"
 stage=$(mktemp -d "$vendor/install.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-bench="$PWD/.dev/control-bench"
 export UV_PYTHON_INSTALL_DIR="$vendor/uv-python"
 export UV_PYTHON_PREFERENCE=only-managed
 
@@ -116,6 +116,9 @@ if [[ "${CI_CONTROL_STOP_AFTER_INIT:-0}" == 1 ]]; then
     strip --strip-unneeded "$CONTROL_MARIADB_HOME/bin/mariadbd" "$CONTROL_MARIADB_HOME/bin/mariadb" 2>/dev/null || true
   fi
   find "$bench/env" -name '*.a' -delete
+  for package in "$bench/env/lib/python3.14/site-packages"/{lancedb,pyarrow,litellm,googleapiclient,typst,onnxruntime,_duckdb.*.so,plutoprint.libs,rapidocr,jedi}; do
+    rm -rf -- "$package"
+  done
 fi
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then

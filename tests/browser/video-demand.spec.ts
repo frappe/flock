@@ -1,7 +1,11 @@
 import {demoOrigin,turnUdpUrl} from './stack-urls';
+import {randomUUID} from 'node:crypto';
 import {test,expect} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
+
+test.describe.configure({mode:'parallel'});
+
 for(const [codec,query] of [['negotiated',''],['VP8','?videoCodec=vp8']] as const)test(`a camera nobody watches stops uploading and a pin restores full demand through the packed SDK with ${codec} video`,async({browser})=>{
  test.skip(codec==='VP8'&&browser.browserType().name()!=='chromium','other browsers already negotiate their simulcast codec');
  const restoreTurn=useTurnEnv(turnUdpUrl);
@@ -15,7 +19,7 @@ for(const [codec,query] of [['negotiated',''],['VP8','?videoCodec=vp8']] as cons
  await context.addInitScript(()=>{const Native=window.RTCPeerConnection;(window as any).testConnections=[];window.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);(window as any).testConnections.push(this);}};});
  const a=await context.newPage(),b=await context.newPage(),c=await context.newPage();
  try{
-  const room='video-demand-'+Date.now();
+  const room='video-demand-'+randomUUID();
   for(const [p,subject] of [[a,'a'],[b,'b'],[c,'thumbnail']] as const){
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});

@@ -292,7 +292,7 @@ else:
     def running(pid):
         try:
             return (Path('/proc') / str(pid) / 'stat').read_text().rsplit(') ', 1)[1][0] != 'Z'
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return False
 
     def wait_for(self, condition, timeout=2):
