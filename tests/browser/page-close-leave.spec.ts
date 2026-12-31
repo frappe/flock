@@ -1,5 +1,8 @@
 import {test,expect,type Browser,type Page} from '@playwright/test';
 import {demoOrigin} from './stack-urls.js';
+
+test.describe.configure({mode:'parallel'});
+
 const exits={
  closing:(page:Page)=>page.close({runBeforeUnload:true}),
  reloading:(page:Page)=>page.reload(),

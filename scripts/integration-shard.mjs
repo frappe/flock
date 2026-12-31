@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import {basename} from 'node:path';
 import {parseShard, planShards} from './shard-plan.mjs';
 
-const [shard, ...files] = process.argv.slice(2);
-const {index, total} = parseShard(shard);
-for (const file of planShards('node', files.map(file => file.replace(/^tests\//, '')), total)[index - 1].files) console.log(`tests/${file}`);
+const {index, total} = parseShard(process.argv[2]);
+const files = process.argv.slice(3).map(file => basename(file));
+process.stdout.write(planShards('node', files, total)[index - 1].files.map(file => 'tests/' + file + '\n').join(''));

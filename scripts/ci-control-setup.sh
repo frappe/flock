@@ -116,7 +116,7 @@ if [[ "${CI_CONTROL_STOP_AFTER_INIT:-0}" == 1 ]]; then
     strip --strip-unneeded "$CONTROL_MARIADB_HOME/bin/mariadbd" "$CONTROL_MARIADB_HOME/bin/mariadb" 2>/dev/null || true
   fi
   find "$bench/env" -name '*.a' -delete
-  for package in "$bench/env/lib/python3.14/site-packages"/{lancedb,pyarrow,litellm,googleapiclient,typst,cv2,opencv_python_headless.libs,onnxruntime,_duckdb.*.so,plutoprint.libs,rapidocr,jedi}; do
+  for package in "$bench/env/lib/python3.14/site-packages"/{lancedb,pyarrow,litellm,googleapiclient,typst,onnxruntime,_duckdb.*.so,plutoprint.libs,rapidocr,jedi}; do
     rm -rf -- "$package"
   done
 fi

@@ -2,6 +2,9 @@ import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
+
+test.describe.configure({mode:'parallel'});
+
 for(const [codec,query] of [['negotiated',''],['VP8','?videoCodec=vp8']] as const)test(`a camera nobody watches stops uploading and a pin restores full demand through the packed SDK with ${codec} video`,async({browser})=>{
  test.skip(codec==='VP8'&&browser.browserType().name()!=='chromium','other browsers already negotiate their simulcast codec');
  const restoreTurn=useTurnEnv(turnUdpUrl);

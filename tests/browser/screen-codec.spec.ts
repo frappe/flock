@@ -2,6 +2,8 @@ import {expect, test, type BrowserContext, type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {demoOrigin} from './stack-urls';
 
+test.describe.configure({mode:'parallel'});
+
 type Signal = {id?: string; method?: string; data?: {replaces?: string; producerId?: string; producerReplacement?: number}};
 const shareScreen = () => {
   navigator.mediaDevices.getDisplayMedia = async () => {

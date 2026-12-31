@@ -6,7 +6,7 @@ const unmeasuredSeconds = 4;
 export function parseShard(text) {
   const match = /^(\d+)\/(\d+)$/.exec(text ?? '');
   const index = Number(match?.[1]), total = Number(match?.[2]);
-  if (!match || index < 1 || index > total) throw new Error(`Invalid shard ${text}; use <index>/<total>`);
+  if (!match || index < 1 || index > total) throw new Error('Invalid shard; use <index>/<total>');
   return {index, total};
 }
 

@@ -120,7 +120,7 @@ jobs:
                 .dev/ci-control
                 .dev/control-bench
                 .dev/data
-              key: ci-control-snap-v4-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
+              key: ci-control-snap-v5-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
           - name: Restore Playwright Chromium
             id: playwright-cache
             if: matrix.suite == 'Browser'
@@ -213,7 +213,7 @@ jobs:
             .dev/ci-control
             .dev/control-bench
             .dev/data
-          key: ci-control-snap-v4-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
+          key: ci-control-snap-v5-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
       - name: Save Playwright Chromium
         if: matrix.suite == 'Browser' && matrix.shard == '1/3' && steps.playwright-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
@@ -261,15 +261,19 @@ jobs:
       - name: Test TURN supervisor
         if: matrix.suite == 'Python'
         run: python3 tests/turn-supervisor.py
+      - name: Test control readiness
+        if: matrix.suite == 'Python'
+        run: yarn tsx --test tests/scripts/control-start.test.ts
       - name: Run integration suite
         if: matrix.suite == 'Node integration'
         run: yarn test:integration "${{ matrix.shard }}"
-      - name: Run control readiness and real TURN wire tests
+      - name: Run real TURN wire tests
         if: matrix.suite == 'Node integration' && matrix.shard == '2/2'
         run: |
-          yarn tsx --test tests/scripts/control-start.test.ts
           python3 tests/authority-turn.py
           python3 tests/turn-supervisor-wire.py wire
       - name: Run Chromium suite
         if: matrix.suite == 'Browser'
+        env:
+          PLAYWRIGHT_WORKERS: "3"
         run: node scripts/test-browser-shard.mjs "${{ matrix.shard }}"

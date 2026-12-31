@@ -1,4 +1,14 @@
 import { defineConfig } from "@playwright/test";
+
+const heavySpecs = [
+  "group-calls-large",
+  "guests-lobby",
+  "seamless-renewal",
+  "daily-features",
+  "group-join",
+  "sharded-media",
+].map((name) => `**/${name}.spec.ts`);
+
 export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
@@ -17,6 +27,10 @@ export default defineConfig({
       url: "http://127.0.0.1:7893/config",
       reuseExistingServer: false,
     },
+  ],
+  projects: [
+    { name: "heavy", testMatch: heavySpecs, workers: 1 },
+    { name: "light", testIgnore: heavySpecs },
   ],
   use: {
     browserName: "chromium",
