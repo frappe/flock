@@ -98,7 +98,7 @@
     "screen-codec.spec.ts": 38,
     "video-demand.spec.ts": 39
   },
-  "browserBursts": [
+  "browserPlacement": [
     [
       "group-calls-large.spec.ts"
     ],
@@ -108,7 +108,14 @@
     [
       "seamless-renewal.spec.ts",
       "daily-features.spec.ts",
-      "group-join.spec.ts"
+      "group-join.spec.ts",
+      "page-close-leave.spec.ts",
+      "recording-card.spec.ts",
+      "lost-join-reply.spec.ts",
+      "moderation.spec.ts",
+      "room-collaboration.spec.ts",
+      "recovery-storm.spec.ts",
+      "media.spec.ts"
     ],
     [
       "guests-lobby.spec.ts"

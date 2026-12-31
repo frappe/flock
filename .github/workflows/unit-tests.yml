@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -144,6 +144,9 @@ jobs:
         with:
           enable-cache: false
       - run: corepack enable
+      - name: Keep a clean control database
+        if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit == 'true'
+        run: ./scripts/ci-control-database.sh keep
       - name: Setup control service
         background: true
         env:
@@ -221,7 +224,9 @@ jobs:
         if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit != 'true'
         env:
           CONTROL_SKIP_MIGRATE: "1"
-        run: ./scripts/control-bench.sh start
+        run: |
+          ./scripts/ci-control-database.sh keep
+          ./scripts/control-bench.sh start
       - parallel:
           - name: Test Python control app
             if: matrix.suite == 'Python and Node integration'
@@ -244,8 +249,13 @@ jobs:
       - name: Test TURN supervisor
         if: matrix.suite == 'Python and Node integration'
         run: python3 tests/turn-supervisor.py
+      - name: Restore the clean control database
+        if: matrix.suite == 'Python and Node integration'
+        env:
+          CONTROL_SKIP_MIGRATE: "1"
+        run: ./scripts/ci-control-database.sh restore
       - name: Start media stack
-        run: ./scripts/dev.sh start
+        run: ./scripts/dev.sh start || { tail -n 50 .dev/server.log .dev/control-bench/logs/control.log; exit 1; }
       - name: Run integration suite
         if: matrix.node-shards
         run: yarn test:integration ${{ matrix.node-shards }}

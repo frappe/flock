@@ -26,10 +26,12 @@ export function planShards(suite, files, total, shards = emptyShards(total)) {
 
 export function planBrowserShards(files, total) {
   const waits = file => file in seconds.browserWaiting;
-  const separated = emptyShards(total);
-  for (const [index, bursts] of seconds.browserBursts.entries())
-    separated[index % total].files.push(...bursts.filter(file => files.includes(file)));
-  const active = planShards('browser', files.filter(file => !waits(file)), total, separated);
-  const waiting = planShards('browserWaiting', files.filter(waits), total);
-  return active.map((shard, index) => [...shard.files, ...waiting[index].files]);
+  const plan = (suite, lane) => {
+    const shards = emptyShards(total);
+    for (const [index, placed] of seconds.browserPlacement.entries())
+      shards[index % total].files.push(...placed.filter(file => lane.includes(file)));
+    return planShards(suite, lane, total, shards);
+  };
+  const waiting = plan('browserWaiting', files.filter(waits));
+  return plan('browser', files.filter(file => !waits(file))).map((shard, index) => [...shard.files, ...waiting[index].files]);
 }
