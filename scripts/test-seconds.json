@@ -98,7 +98,8 @@
   },
   "browserPlacement": [
     [
-      "group-calls-large.spec.ts"
+      "group-calls-large.spec.ts",
+      "video-receive-health.spec.ts"
     ],
     [
       "group-calls.spec.ts",
@@ -113,7 +114,8 @@
     ],
     [
       "guests-lobby.spec.ts",
-      "worker-failure.spec.ts"
+      "worker-failure.spec.ts",
+      "video-health.spec.ts"
     ]
   ]
 }
