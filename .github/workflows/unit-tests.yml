@@ -84,17 +84,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: Python
+          - suite: Python and Node integration
+            node-shards: 3/3
           - suite: Node integration
-            shard: 1/2
-          - suite: Node integration
-            shard: 2/2
+            node-shards: 1/3 2/3
           - suite: Browser
-            shard: 1/3
+            shard: 1/4
           - suite: Browser
-            shard: 2/3
+            shard: 2/4
           - suite: Browser
-            shard: 3/3
+            shard: 3/4
+          - suite: Browser
+            shard: 4/4
     env:
       FLOCK_SERVICE: "1"
     steps:
@@ -106,7 +107,6 @@ jobs:
             with:
               node-version-file: .node-version
           - name: Restore native TURN installation
-            if: matrix.suite != 'Python'
             id: turn-cache
             uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
             with:
@@ -147,29 +147,20 @@ jobs:
       - name: Setup control service
         background: true
         env:
-          CI_CONTROL_STOP_AFTER_INIT: ${{ matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
+          CI_CONTROL_STOP_AFTER_INIT: ${{ matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit != 'true' && '1' || '0' }}
           CONTROL_SKIP_MIGRATE: ${{ steps.control-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bash scripts/ci-control-setup.sh
       - name: Build native TURN
-        if: matrix.suite != 'Python' && steps.turn-cache.outputs.cache-hit != 'true'
+        if: steps.turn-cache.outputs.cache-hit != 'true'
         background: true
         env:
           TURN_USE_SYSTEM_OPENSSL: "1"
           TURN_BUILD_PARENT: ${{ runner.temp }}
         run: ./scripts/build-coturn.sh
       - name: Install caption decoder
-        if: matrix.suite != 'Python'
         background: true
         run: python3 scripts/install-caption-decoder.py
-      # The Python ledger suite starts a TypeScript spool fixture through Node.
-      - name: Install workspace dependencies
-        if: matrix.suite == 'Python' && steps.node-deps-cache.outputs.cache-hit != 'true'
-        env:
-          MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: yarn install --frozen-lockfile --non-interactive
       - name: Install media dependencies
-        if: matrix.suite != 'Python'
         env:
           MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
           ONNXRUNTIME_NODE_INSTALL: skip
@@ -178,12 +169,7 @@ jobs:
             yarn install --frozen-lockfile --non-interactive --check-files
             ./scripts/fetch-mediasoup.sh
           fi
-      - name: Build workspace
-        if: matrix.suite == 'Python'
-        background: true
-        run: yarn build
       - name: Build workspace and framework examples
-        if: matrix.suite != 'Python'
         background: true
         env:
           CI_NODE_DEPS_CACHED: ${{ steps.node-deps-cache.outputs.cache-hit == 'true' && '1' || '0' }}
@@ -200,13 +186,13 @@ jobs:
       - name: Wait for setup steps
         wait-all: true
       - name: Save native TURN installation
-        if: matrix.suite == 'Node integration' && matrix.shard == '1/2' && steps.turn-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Node integration' && steps.turn-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: .dev/turn
           key: turn-sysossl-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
       - name: Save control snapshot
-        if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: |
@@ -215,13 +201,13 @@ jobs:
             .dev/data
           key: ci-control-snap-v5-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci-control-setup.sh', 'scripts/control-bench.sh', 'scripts/control-requirements.lock', 'apps/flock_control/**/*.py', 'apps/flock_control/**/*.json', 'apps/flock_control/pyproject.toml', 'apps/flock_control/flock_control/modules.txt', 'apps/flock_control/flock_control/patches.txt') }}
       - name: Save Playwright Chromium
-        if: matrix.suite == 'Browser' && matrix.shard == '1/3' && steps.playwright-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Browser' && matrix.shard == '1/4' && steps.playwright-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-shell-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock') }}
       - name: Save Node and example dependencies
-        if: matrix.suite == 'Node integration' && matrix.shard == '1/2' && steps.node-deps-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Node integration' && steps.node-deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: |
@@ -232,22 +218,19 @@ jobs:
             .dev/captions
           key: ci-node-deps-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('yarn.lock', 'packages/*/package.json', 'examples/*/package.json', 'examples/*/package-lock.json', 'scripts/fetch-mediasoup.sh', 'scripts/install-caption-decoder.py') }}
       - name: Start restored control bench
-        if: matrix.suite == 'Python' && steps.control-cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit != 'true'
         env:
           CONTROL_SKIP_MIGRATE: "1"
         run: ./scripts/control-bench.sh start
-      - name: Start media stack
-        if: matrix.suite != 'Python'
-        run: ./scripts/dev.sh start
       - parallel:
           - name: Test Python control app
-            if: matrix.suite == 'Python'
+            if: matrix.suite == 'Python and Node integration'
             run: ./scripts/control-bench.sh test
           - name: Test transcription worker
-            if: matrix.suite == 'Python'
+            if: matrix.suite == 'Python and Node integration'
             run: python3 -m unittest discover -s workers/transcription
           - name: Test capture decoder with FFmpeg and libopus
-            if: matrix.suite == 'Python'
+            if: matrix.suite == 'Python and Node integration'
             run: |
               python3 scripts/install-caption-decoder.py
               opus="$RUNNER_TEMP/opus"
@@ -259,21 +242,21 @@ jobs:
               LD_LIBRARY_PATH="$opus/usr/lib/x86_64-linux-gnu" python3 tests/scripts/capture-decoder.test.py
               yarn tsx --test tests/transcription-capture.test.ts
       - name: Test TURN supervisor
-        if: matrix.suite == 'Python'
+        if: matrix.suite == 'Python and Node integration'
         run: python3 tests/turn-supervisor.py
-      - name: Test control readiness
-        if: matrix.suite == 'Python'
-        run: yarn tsx --test tests/scripts/control-start.test.ts
+      - name: Start media stack
+        run: ./scripts/dev.sh start
       - name: Run integration suite
-        if: matrix.suite == 'Node integration'
-        run: yarn test:integration "${{ matrix.shard }}"
+        if: matrix.node-shards
+        run: yarn test:integration ${{ matrix.node-shards }}
       - name: Run real TURN wire tests
-        if: matrix.suite == 'Node integration' && matrix.shard == '2/2'
+        if: matrix.suite == 'Node integration'
         run: |
           python3 tests/authority-turn.py
           python3 tests/turn-supervisor-wire.py wire
+      - name: Test control readiness
+        if: matrix.suite == 'Python and Node integration'
+        run: yarn tsx --test tests/scripts/control-start.test.ts
       - name: Run Chromium suite
         if: matrix.suite == 'Browser'
-        env:
-          PLAYWRIGHT_WORKERS: "3"
         run: node scripts/test-browser-shard.mjs "${{ matrix.shard }}"

@@ -1,7 +1,12 @@
 #!/usr/bin/env node
-import {basename} from 'node:path';
 import {parseShard, planShards} from './shard-plan.mjs';
 
-const {index, total} = parseShard(process.argv[2]);
-const files = process.argv.slice(3).map(file => basename(file));
-process.stdout.write(planShards('node', files, total)[index - 1].files.map(file => 'tests/' + file + '\n').join(''));
+const split = process.argv.indexOf('--');
+const shards = process.argv.slice(2, split);
+const files = process.argv.slice(split + 1).map(file => file.replace(/^tests\//, ''));
+
+const selected = (shards.length ? shards : ['1/1']).flatMap(shard => {
+  const {index, total} = parseShard(shard);
+  return planShards('node', files, total)[index - 1].files;
+});
+process.stdout.write(selected.map(file => 'tests/' + file + '\n').join(''));

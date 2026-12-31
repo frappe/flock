@@ -10,6 +10,7 @@
   "workspaces": {
     ".": {
       "entry": [
+        "scripts/integration-shard.mjs",
         "scripts/check-ports.mjs",
         "scripts/check-stack.mjs",
         "scripts/configure-turn.mjs",

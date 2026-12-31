@@ -26,8 +26,7 @@ if (print) {
   const duplicates = assigned.filter((name, position) => assigned.indexOf(name) !== position);
   const missing = files.filter(name => !assigned.includes(name));
   console.log(`Plan: ${assigned.length}/${files.length} specs assigned, ${duplicates.length} duplicates, ${missing.length} missing`);
-  console.log(`Shard ${index}/${total} (${shards[index - 1].length} specs):`);
-  for (const name of shards[index - 1]) console.log(`  ${name}`);
+  console.log('Shard', shardArg, 'specs:', shards[index - 1].join(' '));
   process.exit(0);
 }
 
