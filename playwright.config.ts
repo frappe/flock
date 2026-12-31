@@ -1,18 +1,15 @@
 import { defineConfig } from "@playwright/test";
+import testSeconds from "./scripts/test-seconds.json" with { type: "json" };
 
-const heavySpecs = [
-  "group-calls-large",
-  "guests-lobby",
-  "seamless-renewal",
-  "daily-features",
-  "group-join",
-  "sharded-media",
-].map((name) => `**/${name}.spec.ts`);
+const waitingSpecs = Object.keys(testSeconds.browserWaiting).map(
+  (name) => `**/${name}`,
+);
+const activeWorkers = Number(process.env.PLAYWRIGHT_WORKERS || 2);
 
 export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
-  workers: Number(process.env.PLAYWRIGHT_WORKERS || 2),
+  workers: activeWorkers + 1,
   reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
     {
@@ -29,8 +26,8 @@ export default defineConfig({
     },
   ],
   projects: [
-    { name: "heavy", testMatch: heavySpecs, workers: 1 },
-    { name: "light", testIgnore: heavySpecs },
+    { name: "active", testIgnore: waitingSpecs, workers: activeWorkers },
+    { name: "waiting", testMatch: waitingSpecs, workers: 1 },
   ],
   use: {
     browserName: "chromium",

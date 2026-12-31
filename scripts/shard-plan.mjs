@@ -20,3 +20,10 @@ export function planShards(suite, files, total) {
   }
   return shards;
 }
+
+export function planBrowserShards(files, total) {
+  const waits = file => file in seconds.browserWaiting;
+  const active = planShards('browser', files.filter(file => !waits(file)), total);
+  const waiting = planShards('browserWaiting', files.filter(waits), total);
+  return active.map((shard, index) => [...shard.files, ...waiting[index].files]);
+}

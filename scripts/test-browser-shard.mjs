@@ -3,7 +3,7 @@ import {readdirSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {parseShard, planShards} from './shard-plan.mjs';
+import {parseShard, planBrowserShards} from './shard-plan.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const specDir = resolve(root, 'tests/browser');
@@ -19,7 +19,7 @@ const {index, total} = parseShard(shardArg);
 const extra = argv.filter(arg => arg !== '--print' && arg !== shardArg);
 
 const files = readdirSync(specDir).filter(name => name.endsWith('.spec.ts')).sort();
-const shards = planShards('browser', files, total).map(shard => shard.files);
+const shards = planBrowserShards(files, total);
 
 if (print) {
   const assigned = shards.flat();
