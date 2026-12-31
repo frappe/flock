@@ -101,7 +101,9 @@
       "group-calls-large.spec.ts"
     ],
     [
-      "group-calls.spec.ts"
+      "group-calls.spec.ts",
+      "simulcast-fallback.spec.ts",
+      "video-demand.spec.ts"
     ],
     [
       "seamless-renewal.spec.ts",
