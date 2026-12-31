@@ -144,6 +144,8 @@ jobs:
         with:
           enable-cache: false
       - run: corepack enable
+      - name: Reserve media ports from automatic assignment
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=50000-50600
       - name: Keep a clean control database
         if: matrix.suite == 'Python and Node integration' && steps.control-cache.outputs.cache-hit == 'true'
         run: ./scripts/ci-control-database.sh keep
@@ -255,7 +257,7 @@ jobs:
           CONTROL_SKIP_MIGRATE: "1"
         run: ./scripts/ci-control-database.sh restore
       - name: Start media stack
-        run: ./scripts/dev.sh start || { tail -n 50 .dev/server.log .dev/control-bench/logs/control.log; exit 1; }
+        run: ./scripts/dev.sh start
       - name: Run integration suite
         if: matrix.node-shards
         run: yarn test:integration ${{ matrix.node-shards }}

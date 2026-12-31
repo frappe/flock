@@ -1,15 +1,8 @@
 import { defineConfig } from "@playwright/test";
-import testSeconds from "./scripts/test-seconds.json" with { type: "json" };
-
-const waitingSpecs = Object.keys(testSeconds.browserWaiting).map(
-  (name) => `**/${name}`,
-);
-const activeWorkers = Number(process.env.PLAYWRIGHT_WORKERS || 2);
-
 export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
-  workers: activeWorkers + 1,
+  workers: Number(process.env.PLAYWRIGHT_WORKERS || 2),
   reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
     {
@@ -24,10 +17,6 @@ export default defineConfig({
       url: "http://127.0.0.1:7893/config",
       reuseExistingServer: false,
     },
-  ],
-  projects: [
-    { name: "active", testIgnore: waitingSpecs, workers: activeWorkers },
-    { name: "waiting", testMatch: waitingSpecs, workers: 1 },
   ],
   use: {
     browserName: "chromium",

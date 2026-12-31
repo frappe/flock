@@ -5,12 +5,12 @@ Pull request CI took a median 3m39s on seven standard 4-core runners. Browser sh
 - **Cached setup.** The control snapshot drops Python packages that Flock never imports and Chromium installs only the headless shell. Framework examples reuse their cached `node_modules`.
 - **Go checks run beside lint and unit tests.** Python and Node integration share a runner, and Node integration starts from a clean copy of the control database. That leaves four runners for browser tests.
 - **Shards use measured time.** `scripts/test-seconds.json` holds seconds per file. An unlisted file still runs, with an estimate of four seconds.
-- **Specs that mostly wait get their own worker.** `browserWaiting` lists specs that use at most half a core. One extra worker runs only those.
-- **CPU bursts are kept apart.** `browserPlacement` puts the group-call specs on separate shards, and only short waiting specs beside `seamless-renewal`.
+- **CPU bursts are kept apart.** `browserPlacement` puts the group-call specs on separate shards, and keeps the Worker crash and first-decode tests away from them.
+- **Media ports are reserved.** Database connections could take a port in 50000–50600 before the gateway started. The kernel no longer assigns those ports automatically.
 
 ## Why not more workers
 
-Three or more general browser workers saturated the four cores. Timing tests then failed: group joins, speaker switches and first decode. Those failures measure the runner, so we keep two general workers and do not relax any budget.
+Four to eight browser workers saturated the four cores. A third worker failed too, even when it ran only specs that mostly wait: it saved about 15 seconds and most runs failed. The failures were timing tests: group joins, speaker switches, renewal gaps and first decode. They measure the runner, so we keep two workers and do not relax any budget.
 
 ## Consequences
 

@@ -43,6 +43,7 @@
     "adaptive-gallery.spec.ts": 8,
     "audio-selection.spec.ts": 18,
     "audio-startup.spec.ts": 4,
+    "authority-wire.spec.ts": 33,
     "camera-publish.spec.ts": 3,
     "codec-negotiation.spec.ts": 2,
     "daily-features.spec.ts": 18,
@@ -62,8 +63,13 @@
     "layer-continuity.spec.ts": 4,
     "lease-fanout.spec.ts": 18,
     "lifecycle.spec.ts": 3,
+    "live-captions.spec.ts": 33,
+    "lost-join-reply.spec.ts": 9,
     "media-health.spec.ts": 12,
+    "media.spec.ts": 3,
     "metering.spec.ts": 24,
+    "moderation.spec.ts": 7,
+    "page-close-leave.spec.ts": 17,
     "permission-renewal.spec.ts": 6,
     "platform-hooks.spec.ts": 8,
     "playback-lifecycle.spec.ts": 1,
@@ -71,38 +77,28 @@
     "readiness.spec.ts": 13,
     "receive-health.spec.ts": 7,
     "receive-stats.spec.ts": 2,
+    "recording-card.spec.ts": 12,
     "recording-restart.spec.ts": 3,
+    "recovery-storm.spec.ts": 5,
+    "recovery.spec.ts": 63,
     "renewal.spec.ts": 5,
     "repair-authority.spec.ts": 25,
+    "room-collaboration.spec.ts": 7,
     "roster.spec.ts": 2,
     "rtp-hooks.spec.ts": 4,
+    "screen-codec.spec.ts": 38,
     "seamless-renewal.spec.ts": 30,
     "sharded-media.spec.ts": 11,
     "simulcast-fallback.spec.ts": 3,
     "small-session.spec.ts": 11,
+    "video-demand.spec.ts": 39,
     "video-health.spec.ts": 100,
     "video-receive-health.spec.ts": 52,
     "worker-failure.spec.ts": 6
   },
-  "browserWaiting": {
-    "authority-wire.spec.ts": 33,
-    "live-captions.spec.ts": 33,
-    "lost-join-reply.spec.ts": 9,
-    "media.spec.ts": 3,
-    "moderation.spec.ts": 7,
-    "page-close-leave.spec.ts": 17,
-    "recording-card.spec.ts": 12,
-    "recovery-storm.spec.ts": 5,
-    "recovery.spec.ts": 63,
-    "room-collaboration.spec.ts": 7,
-    "screen-codec.spec.ts": 38,
-    "video-demand.spec.ts": 39
-  },
   "browserPlacement": [
     [
-      "group-calls-large.spec.ts",
-      "simulcast-fallback.spec.ts",
-      "small-session.spec.ts"
+      "group-calls-large.spec.ts"
     ],
     [
       "group-calls.spec.ts"
@@ -111,13 +107,7 @@
       "seamless-renewal.spec.ts",
       "daily-features.spec.ts",
       "group-join.spec.ts",
-      "page-close-leave.spec.ts",
-      "recording-card.spec.ts",
-      "lost-join-reply.spec.ts",
-      "moderation.spec.ts",
-      "room-collaboration.spec.ts",
-      "recovery-storm.spec.ts",
-      "media.spec.ts"
+      "health-signaling.spec.ts"
     ],
     [
       "guests-lobby.spec.ts",
