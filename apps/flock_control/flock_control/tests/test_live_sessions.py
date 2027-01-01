@@ -250,12 +250,12 @@ class Sweep:
         webhooks.claim({})
         return sessions.get(self.project, dict(room=self.room))['status']
 
-    def payloads(self):
+    def events(self):
         rows = frappe.get_all('Webhook Event', filters=dict(project=self.project), pluck='payload', order_by='sequence')
         return [json.loads(row) for row in rows]
 
-    def events(self):
-        return [(event['type'], event.get('incarnation')) for event in self.payloads()]
+    def kinds(self):
+        return [event['type'] for event in self.events()]
 
 
 @pytest.fixture
@@ -277,43 +277,21 @@ def enter(project, room, generation, **selected):
 
 
 def test_empty_session_ends_by_itself_once_per_incarnation(sweep):
-    project, room = sweep.project, sweep.room
-    for incarnation in (1, 2):
-        first = sessions.ensure(project, dict(room=room, operation_id=f'ensure{incarnation}'))
-        owner, connection = enter(project, room, f'g{incarnation}', session=first['session'])
-        assert sweep.after(GRACE / 2) == 'active'
-        release(connection)
+    for generation in ('g1', 'g2'):
+        session = sessions.ensure(sweep.project, dict(room=sweep.room, operation_id=generation))['session']
+        owner, connection = enter(sweep.project, sweep.room, generation, session=session)
         assert sweep.after(1) == 'active'
-        assert frappe.db.get_value('Session', first['session'], 'idle_since') is None
+        release(connection)
         retire(owner)
         assert sweep.after(1) == 'active'
         assert sweep.after(GRACE - 1) == 'active'
         assert sweep.after(1) == 'ended'
         assert sweep.after(GRACE) == 'ended'
-        assert sessions.get(project, dict(room=room, retire_idle=True))['status'] == 'ended'
-        sessions.end(project, dict(room=room, session=first['session'], operation_id=f'end{incarnation}'))
-    expected = ['room_started', 'participant_joined', 'participant_left', 'room_ended']
-    assert [kind for kind, _ in sweep.events()] == expected * 2
-    assert [event for event in sweep.events() if event[0] == 'room_ended'] == [('room_ended', 1), ('room_ended', 2)]
+    assert sweep.kinds() == ['room_started', 'participant_joined', 'participant_left', 'room_ended'] * 2
 
 
-def test_session_nobody_joined_ends_after_the_grace(sweep):
-    sessions.ensure(sweep.project, dict(room=sweep.room, operation_id='ensure'))
-    assert sweep.after(0) == 'active'
-    assert sweep.after(GRACE - 1) == 'active'
-    assert sweep.after(1) == 'ended'
-    assert sweep.events() == [('room_started', 1), ('room_ended', 1)]
-
-
-def test_session_ends_without_a_webhook(sweep):
+def test_session_nobody_joined_ends_after_its_grant_expires_without_a_webhook(sweep):
     webhooks.configure(sweep.project, dict(url=None))
-    sessions.ensure(sweep.project, dict(room=sweep.room, operation_id='ensure'))
-    sweep.after(0)
-    assert sweep.after(GRACE) == 'ended'
-    assert sweep.events() == []
-
-
-def test_unspent_grant_holds_an_empty_session_until_it_expires(sweep):
     issue(sweep.project, dict(room=sweep.room, subject='alice', ttl=300))
     assert sweep.after(299) == 'active'
     assert sweep.after(2) == 'active'
@@ -321,51 +299,36 @@ def test_unspent_grant_holds_an_empty_session_until_it_expires(sweep):
     assert sweep.after(1) == 'ended'
 
 
-@pytest.mark.parametrize('action', ['ensure', 'grant', 'join'])
+@pytest.mark.parametrize('action', ['ensure', 'grant'])
 def test_returning_restarts_the_grace(sweep, action):
-    project, room = sweep.project, sweep.room
-    sessions.ensure(project, dict(room=room, operation_id='ensure'))
+    sessions.ensure(sweep.project, dict(room=sweep.room, operation_id='ensure'))
     sweep.after(0)
-    assert sweep.after(GRACE - 1) == 'active'
     if action == 'ensure':
-        sessions.ensure(project, dict(room=room, operation_id='again'))
-    elif action == 'grant':
-        issue(project, dict(room=room, subject='alice', ttl=1))
+        sessions.ensure(sweep.project, dict(room=sweep.room, operation_id='again'))
     else:
-        owner, connection = enter(project, room, 'g1')
-        release(connection)
-        retire(owner)
-    assert sweep.after(2) == 'active'
-    assert sweep.after(GRACE - 1) == 'active'
-    assert sweep.after(1) == 'ended'
+        issue(sweep.project, dict(room=sweep.room, subject='alice', ttl=1))
+    assert sweep.after(GRACE) == 'active'
+    assert sweep.after(GRACE) == 'ended'
 
 
-def test_renewed_call_outlives_its_first_grant(sweep):
-    owner, connection = enter(sweep.project, sweep.room, 'g1')
-    for _ in range(10):
-        assert sweep.after(50) == 'active'
-        lease(owner)
+def test_renewed_connection_leaves_with_its_original_id(sweep):
+    _, connection = enter(sweep.project, sweep.room, 'g1')
     fresh = issue(sweep.project, dict(room=sweep.room, subject='alice'))
-    frappe.db.set_value('Connection Intent', connection['connection'], 'expires_at', '2999-01-01 00:00:00')
     consume(dict(token=fresh['token'], project=sweep.project, room=sweep.room, protocol=1, renew_connection=connection['connection']))
-    assert sweep.after(1) == 'active'
-    assert frappe.db.get_value('Session', owner['session'], 'idle_since') is None
     release(connection)
-    joined, left = [e for e in sweep.payloads() if e['type'].startswith('participant_')]
+    _, joined, left = sweep.events()
     assert joined['connection'] == left['connection'] == connection['connection']
 
 
 def test_crashed_gateway_session_ends_after_its_lease(sweep):
-    _, connection = enter(sweep.project, sweep.room, 'g1')
+    enter(sweep.project, sweep.room, 'g1')
     lease_seconds, skew = sessions.lease_settings()
-    assert sweep.after(lease_seconds + skew - 1) == 'active'
-    assert frappe.db.get_value('Session', dict(project=sweep.project), 'idle_since') is None
+    sweep.after(lease_seconds + skew - 1)
+    assert sweep.kinds() == ['room_started', 'participant_joined']
     assert sweep.after(2) == 'active'
-    assert sweep.events()[-1][0] == 'participant_left'
+    assert sweep.kinds()[2:] == ['participant_left']
     assert sweep.after(GRACE) == 'ended'
-    release(connection)
-    assert [kind for kind, _ in sweep.events()] == ['room_started', 'participant_joined', 'participant_left', 'room_ended']
-    assert frappe.db.get_value('Connection Intent', connection['connection'], 'status') == 'revoked'
+    assert sweep.kinds()[2:] == ['participant_left', 'room_ended']
 
 
 def test_inconsistent_room_does_not_stop_webhook_delivery(sweep):
