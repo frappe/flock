@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Wire-level TURN auth and peer denial checks; no credentials printed."""
-import socket
-import struct
-import os
-import hmac
-import hashlib
 import base64
-import time
+import hashlib
+import hmac
+import os
+import socket
 import ssl
+import struct
+import time
+from pathlib import Path
 HOST=os.getenv('PROBE_TURN_HOST','127.0.0.1'); PORT=int(os.getenv('TURN_PORT','3478'))
 COOKIE=0x2112a442
 
@@ -45,7 +46,7 @@ def session(protocol):
             return b
         head=read(20); return parse(head+read(struct.unpack('!H',head[2:4])[0]))
     return s,request
-secret=open(os.getenv('TURN_SECRET_FILE','.dev/data/turn-secret')).read().strip().encode()
+secret = Path(os.getenv('TURN_SECRET_FILE', '.dev/data/turn-secret')).read_text(encoding='utf-8').strip().encode()
 def probe():
     for proto in ['udp','tcp','tls']:
         for scenario in ['anonymous','expired','forged','valid']:

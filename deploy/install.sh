@@ -71,22 +71,7 @@ set +a
 is_private() {
   PYTHONPATH="$(dirname "$here")/apps/flock_control/flock_control" python3 -B -c 'import sys, gunicorn_conf; sys.exit(not gunicorn_conf.is_private(sys.argv[1]))' "$1"
 }
-is_node_url() {
-  PYTHONPATH="$(dirname "$here")/apps/flock_control/flock_control" python3 -B - "$1" "$2" <<'PY'
-import sys
-from urllib.parse import urlsplit
-from gunicorn_conf import is_private
-url, path = sys.argv[1:]
-try:
-    parts = urlsplit(url)
-    host, port = parts.hostname, parts.port
-except ValueError:
-    sys.exit(1)
-private = parts.scheme == 'http' and port and host and is_private(host)
-clean = not any(character in '@?#' or character.isspace() for character in url)
-sys.exit(not (clean and host and port != 0 and parts.path == path and (private or parts.scheme == 'https')))
-PY
-}
+is_node_url() { python3 -I "$here/flock_ops.py" check-node-url "$1" "$2"; }
 release_has_datum_agent() {
   [[ -f "$1/deploy/systemd/flock-datum-agent.timer" ]] || return 1
   [[ "$role" != tern ]] || grep -q FLOCK_DATUM_AGENT "$1/deploy/tern.env.example"
@@ -197,10 +182,12 @@ override() {
   install -d -m 755 "/etc/systemd/system/$1.service.d"
   cat >"/etc/systemd/system/$1.service.d/role.conf"
 }
-install_units() {
+install_flockctl() {
   sed -e "s|^PREFIX=.*|PREFIX=\${FLOCK_PREFIX:-$PREFIX}|" -e "s|^STATE=.*|STATE=\${FLOCK_STATE:-$STATE}|" \
     -e "s|^ETC=.*|ETC=\${FLOCK_ETC:-$ETC}|" "$here/flockctl" >"$stage/flockctl"
   install -m 755 "$stage/flockctl" /usr/local/sbin/flockctl
+}
+install_units() {
   for unit in "$here"/systemd/*; do
     unit_in_role "$(basename "$unit")" || continue
     render "$unit" >"/etc/systemd/system/$(basename "$unit")"
@@ -309,26 +296,7 @@ ensure_users() {
 
 migrate_flock_secret() {
   local rel=$1 dest=$2 grp=$3 rc=0
-  (
-    umask 077
-    timeout 10 runuser -u flock -- python3 -I -c '
-import errno,os,stat,sys
-try:
- c=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-except FileNotFoundError: sys.exit(3)
-try:
- ps=[p for p in sys.argv[2].split("/") if p]
- for p in ps[:-1]: n=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=c); os.close(c); c=n
- f=os.open(ps[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)
- try:
-  st=os.fstat(f); assert stat.S_ISREG(st.st_mode) and 0<st.st_size<=4096
-  d=os.read(f,4097); assert 0<len(d)<=4096; sys.stdout.buffer.write(d)
- finally: os.close(f)
-except OSError as e:
- sys.exit(3 if e.errno==errno.ENOENT else 2)
-finally: os.close(c)
-' "$STATE/data" "$rel" >"$dest.tmp"
-  ) || rc=$?
+  (umask 077; timeout 10 runuser -u flock -- python3 -I "$release/deploy/flock_ops.py" read-secret "$STATE/data" "$rel" >"$dest.tmp") || rc=$?
   if (( rc == 0 )) && [[ -s "$dest.tmp" ]]; then
     if [[ -f "$dest" ]] && cmp -s "$dest.tmp" "$dest"; then
       rm -f "$dest.tmp"
@@ -416,184 +384,14 @@ sync_service_secrets() {
     chmod 750 "$STATE/turn"
   fi
   if [[ "$role" != tern ]]; then
-    python3 -I - "$STATE" <<'PY'
-import os, re, stat, subprocess, sys
-state = sys.argv[1]
-listing = subprocess.run(
-    ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-     'import os,re,stat,sys\n'
-     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-     'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-     'for fn in sorted(os.listdir(d)):\n'
-     ' if re.fullmatch(r"metering-[0-9]+\\.sqlite(?:-(?:wal|shm))?",fn) and stat.S_ISREG(os.lstat(fn,dir_fd=d).st_mode): print(fn)\n',
-     state],
-    capture_output=True, text=True, check=False,
-)
-for fn in (listing.stdout or '').splitlines():
-    reader = subprocess.Popen(
-        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-         'import os,stat,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'f=os.open(sys.argv[2],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=d)\n'
-         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
-         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
-         state, fn],
-        stdout=subprocess.PIPE,
-    )
-    writer = subprocess.Popen(
-        ['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'tmp=f".{sys.argv[2]}.mig.{os.getpid()}"\n'
-         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=g)\n'
-         'with os.fdopen(fd,"wb") as out:\n'
-         ' while b:=sys.stdin.buffer.read(65536): out.write(b)\n'
-         ' out.flush(); os.fsync(out.fileno())\n'
-         'os.replace(tmp,sys.argv[2],src_dir_fd=g,dst_dir_fd=g)\n',
-         state, fn],
-        stdin=reader.stdout,
-    )
-    assert reader.stdout is not None
-    reader.stdout.close()
-    if writer.wait() != 0 or reader.wait() != 0:
-        sys.exit(f'flock install: failed migrating metering spool {fn}')
-    subprocess.run(
-        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'os.unlink(sys.argv[2],dir_fd=d)\n',
-         state, fn],
-        check=True,
-    )
-PY
+    python3 -I "$release/deploy/flock_ops.py" migrate-files "$STATE" flock data flock-gateway gateway 'metering-[0-9]+\.sqlite(?:-(?:wal|shm))?'
   fi
   if has control; then
     local frc=0
     migrate_flock_secret "fleet-secret" "$ETC/fleet-secret" flock-fleet || frc=$?
     (( frc == 0 || frc == 3 )) || exit 1
     if runuser -u flock -- test -d "$STATE/data/recordings" && ! runuser -u flock -- test -L "$STATE/data/recordings"; then
-      python3 -I - "$STATE" <<'PY'
-import os, re, stat, subprocess, sys
-state = sys.argv[1]
-listing = subprocess.run(
-    ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-     'import os,re,stat,sys\n'
-     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-     'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-     'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
-     'for cap in sorted(os.listdir(rec)):\n'
-     ' if not re.fullmatch(r"[0-9a-f]{16,64}",cap): continue\n'
-     ' if not stat.S_ISDIR(os.lstat(cap,dir_fd=rec).st_mode): continue\n'
-     ' cfd=os.open(cap,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-     ' for fn in sorted(os.listdir(cfd)):\n'
-     '  if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}",fn): continue\n'
-     '  if stat.S_ISREG(os.lstat(fn,dir_fd=cfd).st_mode): print(cap+"/"+fn)\n'
-     ' os.close(cfd)\n',
-     state],
-    capture_output=True, text=True, check=True,
-)
-caps = set()
-for rel in (listing.stdout or '').splitlines():
-    cap, fn = rel.split('/', 1)
-    caps.add(cap)
-    reader = subprocess.Popen(
-        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-         'import os,stat,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
-         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-         'f=os.open(sys.argv[3],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)\n'
-         'st=os.fstat(f)\n'
-         'assert stat.S_ISREG(st.st_mode)\n'
-         'print(st.st_size,file=sys.stderr,flush=True)\n'
-         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
-         state, cap, fn],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
-    tmp_name = f'.{fn}.migrate.{os.getpid()}'
-    writer = subprocess.Popen(
-        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'os.umask(0o007)\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'try: os.mkdir(sys.argv[2],0o2770,dir_fd=rec)\n'
-         'except FileExistsError: pass\n'
-         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-         'os.fchmod(c,0o2770)\n'
-         'fd=os.open(sys.argv[3],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o660,dir_fd=c)\n'
-         'written=0\n'
-         'try:\n'
-         ' with os.fdopen(fd,"wb") as out:\n'
-         '  while b:=sys.stdin.buffer.read(65536):\n'
-         '   out.write(b)\n'
-         '   written+=len(b)\n'
-         '  out.flush()\n'
-         '  os.fchmod(out.fileno(),0o660)\n'
-         '  os.fsync(out.fileno())\n'
-         ' print(written,file=sys.stderr,flush=True)\n'
-         'except BaseException:\n'
-         ' try: os.unlink(sys.argv[3],dir_fd=c)\n'
-         ' except OSError: pass\n'
-         ' raise\n',
-         state, cap, tmp_name],
-        stdin=reader.stdout, stderr=subprocess.PIPE,
-    )
-    assert reader.stdout is not None
-    reader.stdout.close()
-    _, w_err = writer.communicate()
-    _, r_err = reader.communicate()
-    if reader.returncode != 0 or writer.returncode != 0 or r_err.strip() != w_err.strip():
-        subprocess.run(
-            ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
-             'import os,sys\n'
-             'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-             'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-             'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-             'try: os.unlink(sys.argv[3],dir_fd=c)\n'
-             'except OSError: pass\n',
-             state, cap, tmp_name],
-            check=False,
-        )
-        sys.exit(f'flock install: failed migrating recording {cap}/{fn}')
-    subprocess.run(
-        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-         'os.replace(sys.argv[3],sys.argv[4],src_dir_fd=c,dst_dir_fd=c)\n',
-         state, cap, tmp_name, fn],
-        check=True,
-    )
-    subprocess.run(
-        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
-         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-         'os.unlink(sys.argv[3],dir_fd=c)\n',
-         state, cap, fn],
-        check=True,
-    )
-for cap in sorted(caps):
-    subprocess.run(
-        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
-         'try: os.rmdir(sys.argv[2],dir_fd=rec)\n'
-         'except OSError: pass\n',
-         state, cap],
-        check=False,
-    )
-PY
+      python3 -I "$release/deploy/flock_ops.py" migrate-files "$STATE" flock data/recordings flock-recording recordings '[A-Za-z0-9._-]{1,128}' --nested
     fi
   fi
 }
@@ -679,6 +477,7 @@ if [[ -n "$activate" ]]; then
     drain_gateway
   fi
   switch_to "$release"
+  install_flockctl
   restart_app
   configure_telemetry
   echo "Flock is running $(basename "$release")"
@@ -1052,7 +851,7 @@ SQL
     mv -f "$ETC/mariadb-root-password.new" "$ETC/mariadb-root-password"
   fi
 
-  [[ -e "$PREFIX/current" ]] || switch_to "$release"
+  [[ -e "$PREFIX/current" ]] || { switch_to "$release"; install_flockctl; }
   ln -sfn "$PREFIX/current/.control/apps" "$STATE/control/apps"
   ln -sfn "$PREFIX/current/.control/env" "$STATE/control/env"
   sites=$STATE/control/sites
@@ -1093,6 +892,7 @@ fi
 log 'Starting Flock'
 previous=$(readlink "$PREFIX/current" || true)
 switch_to "$release"
+install_flockctl
 set +e
 (set -e; ! has control || { restart_changed_database; /usr/local/sbin/flockctl migrate; }; restart_app)
 started=$?

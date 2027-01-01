@@ -10,6 +10,7 @@ cannot extend readiness (ADR 0035).
 The same port serves /metrics to this host itself, for the Datum agent (ADR 0066).
 """
 import argparse
+import contextlib
 import hashlib
 import hmac
 import json
@@ -160,73 +161,76 @@ def _allowed_ips(bind_host=''):
     return allowed
 
 
+class HealthHandler(BaseHTTPRequestHandler):
+    timeout = REQUEST_TIMEOUT_S
+    secret_file: Path
+    health_file: Path
+    auth_token: str
+
+    def setup(self):
+        self.connection = self.request
+        self._deadline = time.monotonic() + REQUEST_TIMEOUT_S
+        self.connection.settimeout(REQUEST_TIMEOUT_S)
+        self.rfile = _DeadlineFile(self.connection, self._deadline)
+        self.wfile = self.connection.makefile('wb', 0)
+
+    def _write_bounded(self, body):
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError()
+        self.connection.settimeout(max(0.05, left))
+        self.wfile.write(body)
+
+    def handle(self):
+        self.close_connection = True
+        with contextlib.suppress(TimeoutError, ValueError, OSError):
+            self.handle_one_request()
+
+    def _send_bytes(self, content_type, body, extra_headers=()):
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        for name, value in extra_headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self._write_bounded(body)
+
+    def _read_secret(self):
+        try:
+            secret = self.secret_file.read_text(encoding='utf8').strip().encode()
+        except OSError:
+            return None
+        return secret if len(secret) >= MIN_SECRET_BYTES else None
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == '/metrics' and from_this_host(self.connection, self.client_address):
+            self._send_bytes('text/plain; version=0.0.4', metrics(self.health_file).encode())
+            return
+        if self.auth_token and not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + self.auth_token):
+            self.send_error(403)
+            return
+        nonce = parse_qs(url.query).get('nonce', [''])[0]
+        if url.path != '/turn-health' or not NONCE.fullmatch(nonce):
+            self.send_error(404)
+            return
+        secret = self._read_secret()
+        if secret is None:
+            self.send_error(503)
+            return
+        body = json.dumps(dict(assess(self.health_file), nonce=nonce), separators=(',', ':')).encode()
+        self._send_bytes('application/json', body, (('X-Flock-Signature', sign(secret, body)), ('Cache-Control', 'no-store')))
+
+    def log_message(self, format, *args):
+        pass
+
+
 def handler(secret_file, health_file):
-    auth_token = _load_auth_token()
-
-    class Health(BaseHTTPRequestHandler):
-        timeout = REQUEST_TIMEOUT_S
-
-        def setup(self):
-            self.connection = self.request
-            self._deadline = time.monotonic() + REQUEST_TIMEOUT_S
-            self.connection.settimeout(REQUEST_TIMEOUT_S)
-            self.rfile = _DeadlineFile(self.connection, self._deadline)
-            self.wfile = self.connection.makefile('wb', 0)
-
-        def _write_bounded(self, body):
-            left = self._deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError()
-            self.connection.settimeout(max(0.05, left))
-            self.wfile.write(body)
-
-        def handle(self):
-            self.close_connection = True
-            try:
-                self.handle_one_request()
-            except (TimeoutError, ValueError, OSError):
-                pass
-
-        def do_GET(self):
-            url = urlsplit(self.path)
-            if url.path == '/metrics' and from_this_host(self.connection, self.client_address):
-                body = metrics(health_file).encode()
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/plain; version=0.0.4')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self._write_bounded(body)
-                return
-            if auth_token:
-                header = self.headers.get('Authorization', '')
-                if not hmac.compare_digest(header, 'Bearer ' + auth_token):
-                    self.send_error(403)
-                    return
-            nonce = parse_qs(url.query).get('nonce', [''])[0]
-            if url.path != '/turn-health' or not NONCE.fullmatch(nonce):
-                self.send_error(404)
-                return
-            try:
-                secret = secret_file.read_text(encoding='utf8').strip().encode()
-            except OSError:
-                self.send_error(503)
-                return
-            if len(secret) < MIN_SECRET_BYTES:
-                self.send_error(503)
-                return
-            body = json.dumps(dict(assess(health_file), nonce=nonce), separators=(',', ':')).encode()
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Content-Length', str(len(body)))
-            self.send_header('X-Flock-Signature', sign(secret, body))
-            self.send_header('Cache-Control', 'no-store')
-            self.end_headers()
-            self._write_bounded(body)
-
-        def log_message(self, format, *args):
-            pass
-
-    return Health
+    return type('Health', (HealthHandler,), {
+        'secret_file': secret_file,
+        'health_file': health_file,
+        'auth_token': _load_auth_token(),
+    })
 
 
 class HealthServer(ThreadingHTTPServer):

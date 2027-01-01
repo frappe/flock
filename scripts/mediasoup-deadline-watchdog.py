@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fail closed when the gateway misses a media deadline or heartbeat."""
+import contextlib
 import json
 import os
 import selectors
@@ -58,10 +59,8 @@ def reply(message):
 def remove(pid, *, kill=False):
     fd, _ = workers.pop(pid)
     if kill:
-        try:
+        with contextlib.suppress(ProcessLookupError):
             signal.pidfd_send_signal(fd, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
     selector.unregister(fd)
     os.close(fd)
 
@@ -71,12 +70,10 @@ def expire(now):
     for pid, (_, deadline) in list(workers.items()):
         if deadline is not None and (late or deadline <= now):
             remove(pid, kill=True)
-            try:
+            with contextlib.suppress(OSError):
                 reason = 'heartbeat' if late else 'deadline'
                 os.write(sys.stderr.fileno(), (f'Media authority {reason} missed, Worker {pid} stopped '
                                                f'at {now} ms (heartbeat={heartbeat}, deadline={deadline})\n').encode())
-            except OSError:
-                pass
 
 
 def accept(message):
@@ -152,10 +149,8 @@ with selectors.DefaultSelector() as selector:
     except EOFError:
         pass
     except OutboxOverflowError as exc:
-        try:
+        with contextlib.suppress(OSError):
             os.write(sys.stderr.fileno(), (f'Media authority watchdog error: {exc}; failing closed\n').encode())
-        except OSError:
-            pass
         sys.exit(2)
     finally:
         for pid in list(workers):

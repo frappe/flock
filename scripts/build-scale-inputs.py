@@ -74,7 +74,7 @@ def existing_inputs_valid(manifest: Path) -> bool:
             if not p.is_file() or p.stat().st_size == 0:
                 return False
         return True
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
