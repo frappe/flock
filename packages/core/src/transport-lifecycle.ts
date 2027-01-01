@@ -25,7 +25,7 @@ type Adapters = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-type RepairBudget = {history: number[]; lastAt: number; consecutive: number};
+type RepairBudget = {blocked: boolean; history: number[]; lastAt: number; consecutive: number};
 type ProducePayload = {
   transportId: string;
   kind: types.MediaKind;
@@ -62,12 +62,12 @@ export class TransportLifecycle {
   private budgetFor(slot: TransportSlot): RepairBudget {
     let state = this.repairBudgets.get(slot);
     if (!state) {
-      state = {history: [], lastAt: 0, consecutive: 0};
+      state = {blocked: false, history: [], lastAt: 0, consecutive: 0};
       this.repairBudgets.set(slot, state);
     }
     const cutoff = this.now() - this.windowMs();
     while (state.history.length && (state.history[0] ?? Infinity) < cutoff) state.history.shift();
-    if (!state.history.length) state.consecutive = 0;
+    if (!state.history.length && !state.blocked) state.consecutive = 0;
     return state;
   }
 
@@ -155,12 +155,14 @@ export class TransportLifecycle {
   }
 
   private canConsumeBudget(state: RepairBudget, now: number): boolean {
+    if (state.blocked && now - state.lastAt < this.cooldownMs(state)) return false;
     if (state.history.length >= this.maxReplacements()) return false;
     return state.lastAt <= 0 || now - state.lastAt >= this.cooldownMs(state);
   }
 
   markHealthy(slot: TransportSlot): void {
-    this.budgetFor(slot);
+    const state = this.budgetFor(slot);
+    if (state.blocked && this.now() - state.lastAt >= this.cooldownMs(state)) state.blocked = false;
   }
 
   async replace(slot: TransportSlot, generation: number, releaseMedia: (retired: types.Transport) => boolean | void) {
@@ -169,9 +171,14 @@ export class TransportLifecycle {
     if (!old && !this.allocatedSlots.has(slot)) return undefined;
     const state = this.budgetFor(slot);
     const now = this.now();
+    if (state.blocked) {
+      if (now - state.lastAt < this.cooldownMs(state)) return undefined;
+      state.blocked = false;
+    }
     if (!this.canConsumeBudget(state, now)) return undefined;
     const prevLastAt = state.lastAt;
     const prevConsecutive = state.consecutive;
+    state.blocked = true;
     state.history.push(now);
     state.lastAt = now;
     state.consecutive++;
@@ -184,6 +191,7 @@ export class TransportLifecycle {
       await this.adapters.request('closeTransport', {transportId: old.id}).catch(() => {});
     }
     const refund = () => {
+      state.blocked = false;
       state.history.pop();
       state.lastAt = prevLastAt;
       state.consecutive = prevConsecutive;

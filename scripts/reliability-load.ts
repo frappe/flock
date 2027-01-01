@@ -40,7 +40,7 @@ async function sampleCapacity(peerTarget: number, pages: Page[], waitMs: number)
   const trackers = pages.map(() => createBrowserTracker());
   await sampleBrowserTrackers(pages, trackers);
   await new Promise(r => setTimeout(r, waitMs));
-  const media = await sampleBrowserTrackers(pages, trackers);
+  const media = await sampleBrowserTrackers(pages, trackers, {promoteNewAudio: true});
   const health = await (await fetch(`${gateway}/health`)).json();
   const gatewayRssMb = Math.round((await scrapeProcessRssBytes(gateway)) / 1024 / 1024) || null;
   const totals = sumWorkers(health.workers);

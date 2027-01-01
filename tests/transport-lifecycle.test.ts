@@ -22,7 +22,7 @@ class ScriptedTransport extends EventEmitter {
   }
 }
 
-function fixture(handlerName: string) {
+function fixture(handlerName: string, clock?: () => number) {
   let generation = 1;
   let nextId = 0;
   let nextAllocation: Promise<{id: string}> | undefined;
@@ -47,6 +47,7 @@ function fixture(handlerName: string) {
     isCurrent: candidate => candidate === generation,
     obsoleteSetup: () => new Error('Media setup superseded'),
     recordPhase: (_id, phase) => phases.push(phase),
+    now: clock,
     request: async (method, data) => {
       wire.push([method, data]);
       if (method === 'createTransport') {
@@ -168,4 +169,29 @@ test('superseded join does not instantiate a late transport', async () => {
   await assert.rejects(joining, /Media setup superseded/);
   assert.deepEqual(wire, [['createTransport', {direction: 'send'}], ['closeTransport', {transportId: 'late'}]]);
   assert.deepEqual(native, []);
+});
+
+test('repair backoff stays escalated across window expiry until slot is marked healthy', async () => {
+  let now = 1_000;
+  const {lifecycle} = fixture('Chrome111', () => now);
+  await lifecycle.prepare(profile, new Set(['publish_audio']), ice, 1);
+
+  assert.ok(await lifecycle.replace('send', 1, () => {}));
+  now += 30_000;
+  assert.ok(await lifecycle.replace('send', 1, () => {}));
+  now += 60_000;
+  assert.ok(await lifecycle.replace('send', 1, () => {}));
+
+  now += 10 * 60_000 + 1_000;
+  assert.ok(await lifecycle.replace('send', 1, () => {}));
+  now += 30_000;
+  assert.equal(lifecycle.canReplace('send'), false);
+  assert.equal(await lifecycle.replace('send', 1, () => {}), undefined);
+
+  now += 210_000;
+  lifecycle.markHealthy('send');
+  now += 10 * 60_000 + 1_000;
+  assert.ok(await lifecycle.replace('send', 1, () => {}));
+  now += 30_000;
+  assert.equal(lifecycle.canReplace('send'), true);
 });

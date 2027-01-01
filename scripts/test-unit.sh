@@ -22,6 +22,7 @@ exec tsx --test --test-reporter=tap \
   tests/datum-agent.test.ts \
   tests/datum-role.test.ts \
   tests/execution-pool-sim.test.ts \
+  tests/flock-ops.test.ts \
   tests/framework-ssr.test.ts \
   tests/framework.test.ts \
   tests/health-feed.test.ts \

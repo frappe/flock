@@ -68,7 +68,7 @@ export function deviceOptions(
 }
 
 export type DeviceStoreSnapshot = {
-  readonly devices: readonly MediaDeviceInfo[];
+  readonly devices: MediaDeviceInfo[];
   readonly loading: boolean;
   readonly error: Error | undefined;
 };

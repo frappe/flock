@@ -395,6 +395,7 @@ function advanceMetric(
   b: number,
   checkB: boolean,
   promote: boolean,
+  promoteNew = false,
 ) {
   const prev = map.get(key);
   if (prev && wasActive) {
@@ -407,7 +408,7 @@ function advanceMetric(
     return {da: advanced ? da : 0, db: advanced ? db : 0, advanced, tracked: true};
   }
   const da = prev ? a - prev.prevA : a, db = prev ? b - prev.prevB : b;
-  const promoted = promote && prev !== undefined && da > 0 && (!checkB || db > 0);
+  const promoted = promote && (prev !== undefined || promoteNew) && da > 0 && (!checkB || db > 0);
   map.set(key, {
     prevA: a, prevB: b,
     seen: (prev?.seen ?? 0) + (promoted ? 1 : 0),
@@ -419,7 +420,12 @@ function advanceMetric(
   return {da: promoted ? da : 0, db: promoted ? db : 0, advanced: promoted, tracked: promoted};
 }
 
-export async function sampleBrowserTrackers(pages: Page[], trackers: BrowserTracker[]) {
+export async function sampleBrowserTrackers(
+  pages: Page[],
+  trackers: BrowserTracker[],
+  options?: {promoteNewAudio?: boolean},
+) {
+  const promoteNewAudio = options?.promoteNewAudio === true;
   let browserVideoDecoders = 0, browserAudioDecoders = 0;
   let trackedVideo = 0, frozenVideo = 0, trackedAudio = 0, frozenAudio = 0;
   for (let i = 0; i < pages.length; i++) {
@@ -437,7 +443,7 @@ export async function sampleBrowserTrackers(pages: Page[], trackers: BrowserTrac
         const pkts = Number(s.packetsReceived ?? 0), energy = Number(s.totalAudioEnergy ?? 0);
         if (s.active !== false) {
           nextAudio.add(key);
-          const r = advanceMetric(t.audio, t.activeAudio.has(key), key, pkts, energy, true, true);
+          const r = advanceMetric(t.audio, t.activeAudio.has(key), key, pkts, energy, true, true, promoteNewAudio && t.initialized);
           aPkts += r.da; aEnergy += r.db;
           if (r.tracked) { trackedAudio++; if (r.advanced) advA++; else { frzA++; frozenAudio++; } }
         } else {

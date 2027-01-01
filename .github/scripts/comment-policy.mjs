@@ -66,15 +66,26 @@ const SCRIPT_KIND = {
 function scanScript(content, offset, language, add, positions) {
   const kind = SCRIPT_KIND[language] ?? ts.ScriptKind.TS
   const file = ts.createSourceFile(`f.${language}`, content, ts.ScriptTarget.Latest, true, kind)
+  const jsxText = []
+  const collectJsxText = (node) => {
+    if (node.kind === ts.SyntaxKind.JsxText || node.kind === ts.SyntaxKind.JsxTextAllWhiteSpaces) {
+      jsxText.push([node.pos, node.end])
+      return
+    }
+    ts.forEachChild(node, collectJsxText)
+  }
+  if (kind === ts.ScriptKind.JSX || kind === ts.ScriptKind.TSX) collectJsxText(file)
+  const inJsxText = (pos) => jsxText.some(([s, e]) => pos >= s && pos < e)
   const seen = new Set()
   const record = (ranges) => {
     for (const r of ranges ?? []) {
-      if (seen.has(r.pos)) continue
+      if (seen.has(r.pos) || inJsxText(r.pos)) continue
       seen.add(r.pos)
       add(offset + (positions?.[r.pos] ?? r.pos), offset + (positions?.[r.end] ?? r.end))
     }
   }
   const visit = (node) => {
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return
     record(ts.getLeadingCommentRanges(content, node.pos))
     record(ts.getTrailingCommentRanges(content, node.end))
     for (const child of node.getChildren(file)) visit(child)

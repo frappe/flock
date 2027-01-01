@@ -139,7 +139,8 @@ db_root() {
 require_backup_key() {
   [[ -r "$BACKUP_KEY" && -s "$BACKUP_KEY" ]] || { echo "flockctl: missing backup key $BACKUP_KEY" >&2; exit 1; }
 }
-FLOCK_OPS=$PREFIX/current/deploy/flock_ops.py
+FLOCK_OPS=$PREFIX/flock_ops.py
+[[ -f "$FLOCK_OPS" ]] || FLOCK_OPS=$PREFIX/current/deploy/flock_ops.py
 backup_crypto() {
   local mode=$1 src=$2 dst=$3 context=${4:-backup} allow_legacy=${5:-0}
   python3 -I "$FLOCK_OPS" crypto "$mode" "$BACKUP_KEY" "$src" "$dst" "$context" "$allow_legacy"

@@ -133,7 +133,7 @@ export function useAdaptiveDelivery(
 ): AdaptiveDeliveryController | null {
   const session = useMeetingSession();
   const enabled = options !== false;
-  const opts = typeof options === "object" ? options : undefined;
+  const opts = options && typeof options === "object" ? options : undefined;
   const optsRef = useRef(opts);
   optsRef.current = opts;
   const [controller, setController] = useState<AdaptiveDeliveryController | null>(null);

@@ -183,6 +183,7 @@ override() {
   cat >"/etc/systemd/system/$1.service.d/role.conf"
 }
 install_flockctl() {
+  install -o root -g root -m 644 "$here/flock_ops.py" "$PREFIX/flock_ops.py"
   sed -e "s|^PREFIX=.*|PREFIX=\${FLOCK_PREFIX:-$PREFIX}|" -e "s|^STATE=.*|STATE=\${FLOCK_STATE:-$STATE}|" \
     -e "s|^ETC=.*|ETC=\${FLOCK_ETC:-$ETC}|" "$here/flockctl" >"$stage/flockctl"
   install -m 755 "$stage/flockctl" /usr/local/sbin/flockctl
@@ -296,7 +297,7 @@ ensure_users() {
 
 migrate_flock_secret() {
   local rel=$1 dest=$2 grp=$3 rc=0
-  (umask 077; timeout 10 runuser -u flock -- python3 -I "$release/deploy/flock_ops.py" read-secret "$STATE/data" "$rel" >"$dest.tmp") || rc=$?
+  (umask 077; timeout 10 runuser -u flock -- python3 -I "$PREFIX/flock_ops.py" read-secret "$STATE/data" "$rel" >"$dest.tmp") || rc=$?
   if (( rc == 0 )) && [[ -s "$dest.tmp" ]]; then
     if [[ -f "$dest" ]] && cmp -s "$dest.tmp" "$dest"; then
       rm -f "$dest.tmp"
@@ -384,14 +385,14 @@ sync_service_secrets() {
     chmod 750 "$STATE/turn"
   fi
   if [[ "$role" != tern ]]; then
-    python3 -I "$release/deploy/flock_ops.py" migrate-files "$STATE" flock data flock-gateway gateway 'metering-[0-9]+\.sqlite(?:-(?:wal|shm))?'
+    python3 -I "$PREFIX/flock_ops.py" migrate-files "$STATE" flock data flock-gateway gateway 'metering-[0-9]+\.sqlite(?:-(?:wal|shm))?'
   fi
   if has control; then
     local frc=0
     migrate_flock_secret "fleet-secret" "$ETC/fleet-secret" flock-fleet || frc=$?
     (( frc == 0 || frc == 3 )) || exit 1
     if runuser -u flock -- test -d "$STATE/data/recordings" && ! runuser -u flock -- test -L "$STATE/data/recordings"; then
-      python3 -I "$release/deploy/flock_ops.py" migrate-files "$STATE" flock data/recordings flock-recording recordings '[A-Za-z0-9._-]{1,128}' --nested
+      python3 -I "$PREFIX/flock_ops.py" migrate-files "$STATE" flock data/recordings flock-recording recordings '[A-Za-z0-9._-]{1,128}' --nested
     fi
   fi
 }

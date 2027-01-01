@@ -113,7 +113,7 @@ def _read_rel_bytes(root: str, rel: str, max_bytes: int | None = None) -> bytes:
         os.close(dir_fd)
 
 
-def _cmd_read_rel(root: str, rel: str, *, secret: bool = False) -> None:
+def _cmd_read_rel(root: str, rel: str, *, secret: bool = False, print_size: bool = False) -> None:
     try:
         if secret:
             sys.stdout.buffer.write(_read_rel_bytes(root, rel, max_bytes=4096))
@@ -125,10 +125,18 @@ def _cmd_read_rel(root: str, rel: str, *, secret: bool = False) -> None:
         try:
             fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
             try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
                     raise SystemExit(f'flock_ops: non-regular file refused: {rel}')
+                sent = 0
                 while chunk := os.read(fd, CHUNK):
                     sys.stdout.buffer.write(chunk)
+                    sent += len(chunk)
+                sys.stdout.buffer.flush()
+                if print_size:
+                    if sent != st.st_size:
+                        raise SystemExit(f'flock_ops: short read on {rel}: {sent} != {st.st_size}')
+                    print(sent, file=sys.stderr, flush=True)
             finally:
                 os.close(fd)
         finally:
@@ -139,33 +147,53 @@ def _cmd_read_rel(root: str, rel: str, *, secret: bool = False) -> None:
         raise SystemExit(1) from exc
 
 
-def _cmd_write_rel(
-    root: str,
-    rel: str,
-    dir_mode: int = 0o700,
-    file_mode: int = 0o600,
-    *,
-    chmod_leaf: bool = False,
-) -> None:
+@dataclass(frozen=True, slots=True)
+class WriteSpec:
+    dir_mode: int = 0o700
+    file_mode: int = 0o600
+    chmod_leaf: bool = False
+    stage_name: str | None = None
+
+
+def _cmd_write_rel(root: str, rel: str, spec: WriteSpec) -> None:
     parts = [p for p in rel.split('/') if p]
     if not parts:
         raise SystemExit('flock_ops: invalid relative path')
-    dir_fd = _open_dir_chain(root, parts[:-1], create_mode=dir_mode, chmod_leaf=chmod_leaf)
-    tmp = f'.{parts[-1]}.tmp.{os.getpid()}'
+    dir_fd = _open_dir_chain(root, parts[:-1], create_mode=spec.dir_mode, chmod_leaf=spec.chmod_leaf)
+    tmp = spec.stage_name or f'.{parts[-1]}.tmp.{os.getpid()}'
+    if '/' in tmp or tmp in ('', '.', '..'):
+        os.close(dir_fd)
+        raise SystemExit('flock_ops: invalid stage name')
+    written = 0
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, file_mode, dir_fd=dir_fd)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, spec.file_mode, dir_fd=dir_fd)
         try:
             with os.fdopen(fd, 'wb') as out:
                 while chunk := sys.stdin.buffer.read(CHUNK):
                     out.write(chunk)
+                    written += len(chunk)
                 out.flush()
-                os.fchmod(out.fileno(), file_mode)
+                os.fchmod(out.fileno(), spec.file_mode)
                 os.fsync(out.fileno())
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp, dir_fd=dir_fd)
             raise
-        os.replace(tmp, parts[-1], src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        if spec.stage_name is not None:
+            print(written, file=sys.stderr, flush=True)
+        else:
+            os.replace(tmp, parts[-1], src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _cmd_commit_rel(root: str, rel: str, stage_name: str) -> None:
+    parts = [p for p in rel.split('/') if p]
+    if not parts or '/' in stage_name or stage_name in ('', '.', '..'):
+        raise SystemExit('flock_ops: invalid commit path')
+    dir_fd = _open_dir_chain(root, parts[:-1])
+    try:
+        os.replace(stage_name, parts[-1], src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     finally:
         os.close(dir_fd)
 
@@ -219,6 +247,47 @@ def _self_cmd(user: str, *args: str) -> list[str]:
     return ['runuser', '-u', user, '--', sys.executable, '-I', os.path.abspath(__file__), *args]
 
 
+def _parse_byte_count(text: str) -> int | None:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines or not lines[-1].isdigit():
+        return None
+    return int(lines[-1])
+
+
+def _migrate_one_file(
+    state: str,
+    src: tuple[str, str],
+    dst: tuple[str, str],
+    rel: str,
+    write_opts: list[str],
+) -> None:
+    src_user, src_sub = src
+    dst_user, dst_sub = dst
+    base_name = rel.rsplit('/', 1)[-1]
+    stage_name = f'.{base_name}.mig.{os.getpid()}'
+    dst_rel = f'{dst_sub}/{rel}'
+    dst_stage_rel = f'{dst_rel.rsplit("/", 1)[0]}/{stage_name}'
+    reader = subprocess.Popen(
+        _self_cmd(src_user, 'read-rel', state, f'{src_sub}/{rel}', '--print-size'),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False,
+    )
+    writer = subprocess.Popen(
+        _self_cmd(dst_user, 'write-rel', state, dst_rel, *write_opts, '--stage', stage_name),
+        stdin=reader.stdout, stderr=subprocess.PIPE, text=False,
+    )
+    assert reader.stdout is not None
+    reader.stdout.close()
+    _, writer_err_b = writer.communicate()
+    _, reader_err_b = reader.communicate()
+    reader_size = _parse_byte_count(reader_err_b.decode('utf-8', errors='replace'))
+    writer_size = _parse_byte_count(writer_err_b.decode('utf-8', errors='replace'))
+    if reader.returncode != 0 or writer.returncode != 0 or reader_size is None or reader_size != writer_size:
+        subprocess.run(_self_cmd(dst_user, 'unlink-rel', state, dst_stage_rel), check=False, capture_output=True)
+        raise SystemExit(f'flock_ops: failed migrating {rel}')
+    subprocess.run(_self_cmd(dst_user, 'commit-rel', state, dst_rel, stage_name), check=True)
+    subprocess.run(_self_cmd(src_user, 'unlink-rel', state, f'{src_sub}/{rel}'), check=True)
+
+
 def _cmd_migrate_files(args: list[str]) -> None:
     state, src_user, src_sub, dst_user, dst_sub, pattern = args[:6]
     nested = '--nested' in args[6:]
@@ -231,21 +300,12 @@ def _cmd_migrate_files(args: list[str]) -> None:
     if listing.returncode != 0:
         sys.stderr.write(listing.stderr or '')
         raise SystemExit(f'flock_ops: failed listing {src_sub} as {src_user} (exit {listing.returncode})')
-    write_extra = ['--chmod-leaf'] if nested and dst_user == 'flock-recording' else []
+    write_opts = [dir_mode, file_mode, *(['--chmod-leaf'] if nested and dst_user == 'flock-recording' else [])]
     caps: set[str] = set()
     for rel in (listing.stdout or '').splitlines():
         if nested:
             caps.add(rel.split('/', 1)[0])
-        reader = subprocess.Popen(_self_cmd(src_user, 'read-rel', state, f'{src_sub}/{rel}'), stdout=subprocess.PIPE)
-        writer = subprocess.Popen(
-            _self_cmd(dst_user, 'write-rel', state, f'{dst_sub}/{rel}', dir_mode, file_mode, *write_extra),
-            stdin=reader.stdout,
-        )
-        assert reader.stdout is not None
-        reader.stdout.close()
-        if writer.wait() != 0 or reader.wait() != 0:
-            raise SystemExit(f'flock_ops: failed migrating {rel}')
-        subprocess.run(_self_cmd(src_user, 'unlink-rel', state, f'{src_sub}/{rel}'), check=True)
+        _migrate_one_file(state, (src_user, src_sub), (dst_user, dst_sub), rel, write_opts)
     for cap in sorted(caps):
         subprocess.run(_self_cmd(src_user, 'rmdir-rel', state, f'{src_sub}/{cap}'), check=False)
 
@@ -357,7 +417,7 @@ def _cmd_crypto(job: CryptoJob) -> None:
 
 def _is_private_ip(host: str) -> bool:
     try:
-        ip = ipaddress.ip_address(host.strip('[]'))
+        ip = ipaddress.ip_address(host)
     except ValueError:
         return False
     return any(ip in net for net in PRIVATE_NETS)
@@ -567,13 +627,22 @@ def _run_crypto_argv(argv: list[str]) -> None:
     _cmd_crypto(CryptoJob(mode, argv[1], argv[2], argv[3], argv[4].encode(), argv[5] == '1'))
 
 
+def _run_write_rel_argv(argv: list[str]) -> None:
+    stage_name = argv[argv.index('--stage') + 1] if '--stage' in argv[2:] else None
+    spec = WriteSpec(
+        dir_mode=int(argv[2], 8) if len(argv) > 2 and not argv[2].startswith('--') else 0o700,
+        file_mode=int(argv[3], 8) if len(argv) > 3 and not argv[3].startswith('--') else 0o600,
+        chmod_leaf='--chmod-leaf' in argv[2:],
+        stage_name=stage_name,
+    )
+    _cmd_write_rel(argv[0], argv[1], spec)
+
+
 COMMANDS: dict[str, Callable[[list[str]], None]] = {
-    'read-rel': lambda a: _cmd_read_rel(a[0], a[1]),
+    'read-rel': lambda a: _cmd_read_rel(a[0], a[1], print_size='--print-size' in a[2:]),
     'read-secret': lambda a: _cmd_read_rel(a[0], a[1], secret=True),
-    'write-rel': lambda a: _cmd_write_rel(
-        a[0], a[1], int(a[2], 8) if len(a) > 2 else 0o700, int(a[3], 8) if len(a) > 3 else 0o600,
-        chmod_leaf='--chmod-leaf' in a[4:],
-    ),
+    'write-rel': _run_write_rel_argv,
+    'commit-rel': lambda a: _cmd_commit_rel(a[0], a[1], a[2]),
     'list-rel': lambda a: _cmd_list_rel(a[0], a[1], a[2], a[3] == '1', missing_ok='--missing-ok' in a[4:]),
     'unlink-rel': lambda a: _cmd_unlink_rel(a[0], a[1], rmdir=False),
     'rmdir-rel': lambda a: _cmd_unlink_rel(a[0], a[1], rmdir=True),

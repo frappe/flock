@@ -96,13 +96,20 @@
   "overrides": [
     {
       "files": [
+        "tests/**"
+      ],
+      "rules": {
+        "anti-slop/require-safety-comment-for-type-assertion": "off"
+      }
+    },
+    {
+      "files": [
         "tests/**",
         "scripts/**",
         "examples/**",
         ".github/scripts/**"
       ],
       "rules": {
-        "anti-slop/require-safety-comment-for-type-assertion": "off",
         "typescript/no-explicit-any": "off",
         "typescript/no-misused-promises": "off",
         "complexity": "off",

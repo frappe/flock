@@ -159,7 +159,7 @@ export function useDevices() {
 }
 
 const adaptiveOptions = (v?: boolean | AdaptiveDeliveryOptions) =>
-  typeof v === "object" ? v : undefined;
+  v && typeof v === "object" ? v : undefined;
 
 export function useAdaptiveDelivery(
   options?: MaybeRefOrGetter<boolean | AdaptiveDeliveryOptions | undefined>,
