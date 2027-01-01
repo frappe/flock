@@ -1,6 +1,13 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["eslint", "typescript", "unicorn", "oxc", "promise", "import"],
+  "plugins": [
+    "eslint",
+    "typescript",
+    "unicorn",
+    "oxc",
+    "promise",
+    "import"
+  ],
   "categories": {
     "correctness": "error"
   },
@@ -22,9 +29,44 @@
           {
             "from": "package",
             "package": "node:test",
-            "name": ["test", "describe", "it"]
+            "name": [
+              "test",
+              "describe",
+              "it"
+            ]
           }
         ]
+      }
+    ],
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-redundant-type-constituents": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-unnecessary-condition": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "complexity": [
+      "error",
+      {
+        "max": 15
+      }
+    ],
+    "max-depth": [
+      "error",
+      {
+        "max": 3
+      }
+    ],
+    "max-lines-per-function": [
+      "error",
+      {
+        "max": 75,
+        "skipBlankLines": true,
+        "skipComments": true
       }
     ],
     "anti-slop/no-array-filter-map": "error",
@@ -53,9 +95,107 @@
   ],
   "overrides": [
     {
-      "files": ["tests/**"],
+      "files": [
+        "tests/**"
+      ],
       "rules": {
         "anti-slop/require-safety-comment-for-type-assertion": "off"
+      }
+    },
+    {
+      "files": [
+        "tests/**",
+        "scripts/**",
+        "examples/**",
+        ".github/scripts/**"
+      ],
+      "rules": {
+        "typescript/no-explicit-any": "off",
+        "typescript/no-misused-promises": "off",
+        "complexity": "off",
+        "max-depth": "off",
+        "max-lines-per-function": "off",
+        "typescript/no-non-null-assertion": "off",
+        "typescript/no-unnecessary-condition": "off",
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-return": "off"
+      }
+    },
+    {
+      "files": [
+        "packages/core/src/adaptive-delivery.ts",
+        "packages/core/src/health-evidence.ts",
+        "packages/core/src/index.ts",
+        "packages/core/src/media-health.ts",
+        "packages/core/src/screen-rate.ts",
+        "packages/core/src/session.ts",
+        "packages/core/src/successors.ts",
+        "packages/core/src/timers.ts",
+        "packages/core/src/uplink-probe.ts",
+        "packages/core/src/video-codecs.ts",
+        "packages/live-speech/src/audio-tap.ts",
+        "packages/live-speech/src/config.ts",
+        "packages/live-speech/src/detect.ts",
+        "packages/live-speech/src/index.ts",
+        "packages/live-speech/src/processor.ts",
+        "packages/live-speech/src/speech-detector.ts",
+        "packages/live-speech/src/speech-gate.ts",
+        "packages/live-speech/src/stream.ts",
+        "packages/processing-protocol/src/index.ts",
+        "packages/processing-protocol/src/opus.ts",
+        "packages/react/src/ui.ts",
+        "packages/server-sdk/src/index.ts",
+        "packages/server/src/authority/native.ts",
+        "packages/server/src/authority/supervisor.ts",
+        "packages/server/src/backend-routes.ts",
+        "packages/server/src/captions/processing.ts",
+        "packages/server/src/captions/rtp-tap.ts",
+        "packages/server/src/daily.ts",
+        "packages/server/src/demand.ts",
+        "packages/server/src/execution.ts",
+        "packages/server/src/health-feed.ts",
+        "packages/server/src/index.ts",
+        "packages/server/src/metering/async-spool.ts",
+        "packages/server/src/metering/gateway.ts",
+        "packages/server/src/metering/processing.ts",
+        "packages/server/src/metering/spool-worker.ts",
+        "packages/server/src/metering/spool.ts",
+        "packages/server/src/pipes.ts",
+        "packages/server/src/recording/receiver.ts",
+        "packages/server/src/renewal.ts",
+        "packages/server/src/room-data.ts",
+        "packages/server/src/roster.ts",
+        "packages/server/src/selection.ts",
+        "packages/server/src/signal-compression.ts",
+        "packages/server/src/signaling-continuity.ts",
+        "packages/server/src/simulcast-ingress.ts",
+        "packages/server/src/stage.ts",
+        "packages/server/src/stall-trace.ts",
+        "packages/server/src/store.ts",
+        "packages/server/src/transcription/capture.ts",
+        "packages/server/src/turn.ts",
+        "packages/server/src/udp.ts",
+        "packages/server/src/video-layer-recovery.ts",
+        "packages/server/src/webhooks.ts",
+        "packages/vue/src/ui.ts",
+        "workers/recording/media.ts",
+        "workers/recording/renderer.ts",
+        "workers/recording/worker.ts"
+      ],
+      "rules": {
+        "complexity": "off",
+        "max-depth": "off",
+        "max-lines-per-function": "off",
+        "typescript/no-non-null-assertion": "off",
+        "typescript/no-unnecessary-condition": "off",
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-return": "off"
       }
     }
   ]

@@ -1,5 +1,50 @@
 target-version = "py314"
 
 [lint]
-select = ["F", "E", "W", "UP", "B", "RUF"]
-ignore = ["E501", "E701", "E702"]
+select = ["F", "E", "W", "UP", "B", "RUF", "C90", "PLR", "PLC", "PLE", "SIM", "RET", "BLE", "PIE", "PGH", "ARG", "TC"]
+ignore = ["E501", "E701", "E702", "PLR2004"]
+
+[lint.mccabe]
+max-complexity = 12
+
+[lint.pylint]
+max-branches = 10
+max-statements = 40
+max-args = 5
+max-returns = 5
+
+[lint.per-file-ignores]
+"**/tests/**" = ["C901", "PLR", "PLC", "SIM", "RET", "BLE", "ARG", "PGH"]
+"tests/**" = ["C901", "PLR", "PLC", "SIM", "RET", "BLE", "ARG", "PGH"]
+"sdks/python/**" = ["C901", "PLR", "PLC", "SIM", "RET", "BLE", "ARG", "TC"]
+"apps/flock_control/flock_control/api.py" = ["ARG001", "BLE001", "C901", "PLC0415", "PLR0912", "PLR0915", "SIM102", "SIM105"]
+"apps/flock_control/flock_control/authority/enforcement.py" = ["C901", "PLR0912", "PLR0915"]
+"apps/flock_control/flock_control/authority/grants.py" = ["C901", "PLC0415", "PLR0912", "PLR0915"]
+"apps/flock_control/flock_control/authority/limits.py" = ["PLR0913"]
+"apps/flock_control/flock_control/authority/lobby.py" = ["C901", "PLC0415", "PLR0913", "PLR0917", "SIM114"]
+"apps/flock_control/flock_control/authority/nodes.py" = ["PLC0415"]
+"apps/flock_control/flock_control/authority/operations.py" = ["PLR0913", "PLR0917"]
+"apps/flock_control/flock_control/authority/sessions.py" = ["PLC0415"]
+"apps/flock_control/flock_control/authority/webhooks.py" = ["PLC0415", "PLR0911", "PLR0913"]
+"apps/flock_control/flock_control/benchmark_cleanup.py" = ["PLC0206", "PLC0415"]
+"apps/flock_control/flock_control/bootstrap.py" = ["PLC0415"]
+"apps/flock_control/flock_control/commands.py" = ["PLC0415"]
+"apps/flock_control/flock_control/gunicorn_conf.py" = ["ARG001", "PLC0415"]
+"apps/flock_control/flock_control/metering/central/__init__.py" = ["ARG002", "BLE001", "C901", "PLC0415", "PLR0912", "PLR0915"]
+"apps/flock_control/flock_control/metering/ledger.py" = ["C901", "PLC0415", "PLR0912", "PLR0915"]
+"apps/flock_control/flock_control/metering/migrations/checkpoint_receipts.py" = ["C901", "PLR0912", "PLR0915"]
+"apps/flock_control/flock_control/metering/quarantine.py" = ["PLC0415", "PLR0912", "PLR0915"]
+"apps/flock_control/flock_control/metering/receipts.py" = ["ARG001"]
+"apps/flock_control/flock_control/metering/retention.py" = ["PLR0913"]
+"apps/flock_control/flock_control/node_fixture_cleanup.py" = ["BLE001", "C901", "PLC0415", "PLR0911", "PLR0912"]
+"apps/flock_control/flock_control/pilot.py" = ["BLE001", "PLC0415"]
+"apps/flock_control/flock_control/processing/audio.py" = ["PLR0915"]
+"apps/flock_control/flock_control/processing/recording.py" = ["C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "RET503", "SIM105"]
+"apps/flock_control/flock_control/processing/runs.py" = ["C901", "PLC0415", "PLR0912", "PLR0913", "PLR0915", "PLR0917"]
+"apps/flock_control/flock_control/processing/transcription.py" = ["C901", "PLC0415", "PLR0911", "PLR0912", "PLR0915"]
+"apps/flock_control/flock_control/provisioning.py" = ["BLE001", "C901", "PLC0415", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "SIM105"]
+"apps/flock_control/flock_control/public_api.py" = ["PLC0415"]
+"apps/flock_control/flock_control/schema.py" = ["PLC0415"]
+"workers/transcription/detector.py" = ["SIM105"]
+"workers/transcription/gateway.py" = ["ARG002", "PLR0913"]
+"workers/transcription/worker.py" = ["BLE001", "C901", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "SIM105"]

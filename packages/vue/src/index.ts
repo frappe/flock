@@ -23,6 +23,8 @@ import {
   type AdaptiveDeliveryOptions,
   type MeetingSnapshot,
 } from "@frappe/finch";
+import { createDeviceStore } from "@frappe/finch/ui-helpers";
+
 export {
   MeetingSession,
   AuthorizationError,
@@ -32,55 +34,7 @@ export {
   DEFAULT_VISIBLE_CAMERA_LIMIT,
   REACTION_EMOJI,
 } from "@frappe/finch";
-export type {
-  ActiveSpeaker,
-  AdaptiveDeliveryController,
-  AdaptiveDeliveryOptions,
-  AdmissionState,
-  CallOptions,
-  Caption,
-  CaptionEvent,
-  CaptionStatus,
-  CaptionsState,
-  CaptureOutputs,
-  ChatMessage,
-  ConnectionQuality,
-  ConnectionQualitySnapshot,
-  DailyState,
-  DataDelta,
-  DataEntry,
-  DataPolicy,
-  DataValue,
-  DataWrite,
-  DeviceStorage,
-  JoinGrant,
-  LayerDemand,
-  LobbyEntry,
-  LobbyState,
-  LocalInput,
-  MediaHealthState,
-  MediaProcessor,
-  MeetingSnapshot,
-  Participant,
-  ParticipantRole,
-  Poll,
-  ProcessorContext,
-  ProcessorError,
-  RaisedHand,
-  Reaction,
-  ReactionEmoji,
-  RemotePublication,
-  RemoteTrack,
-  RoomDataState,
-  SessionCall,
-  SessionIdentity,
-  SessionMediaHealthRow,
-  SharedStageState,
-  Source,
-  State,
-  TranscriptionState,
-  VideoCodecPreference,
-} from "@frappe/finch";
+export type * from "@frappe/finch";
 
 const key: InjectionKey<MeetingSession> = Symbol("flock");
 
@@ -92,9 +46,7 @@ export function createMeetingPlugin(
     install(app) {
       app.provide(key, session);
       if (options.leaveOnUnmount ?? true) {
-        app.onUnmount(() => {
-          void session.leave().catch(session.reportError);
-        });
+        app.onUnmount(() => { void session.leave().catch(session.reportError); });
       }
     },
   };
@@ -106,9 +58,7 @@ export function provideMeeting(
 ) {
   provide(key, session);
   if (options.leaveOnUnmount ?? true) {
-    onUnmounted(() => {
-      void session.leave().catch(session.reportError);
-    });
+    onUnmounted(() => { void session.leave().catch(session.reportError); });
   }
   return session;
 }
@@ -137,10 +87,7 @@ export function useMeetingSelector<T>(
 export function useMeeting() {
   const session = useMeetingSession();
   const snapshot = shallowRef(session.getSnapshot());
-  const stop = session.subscribe(
-    () => (snapshot.value = session.getSnapshot()),
-  );
-  onScopeDispose(stop);
+  onScopeDispose(session.subscribe(() => { snapshot.value = session.getSnapshot(); }));
   return { session, snapshot };
 }
 
@@ -154,34 +101,28 @@ export function useTrack(
 ) {
   const autoplayBlocked = ref(false);
   let detach: ReturnType<typeof attachTrack> | undefined;
+  const clear = () => {
+    detach?.();
+    detach = undefined;
+    autoplayBlocked.value = false;
+    options?.onBlocked?.(false);
+  };
   const stop = watch(
     [element, track],
     () => {
-      detach?.();
-      detach = undefined;
-      autoplayBlocked.value = false;
-      options?.onBlocked?.(false);
+      clear();
       if (element.value && track.value) {
         detach = attachTrack(
           element.value,
           track.value,
           (e) => options?.onError?.(e instanceof Error ? e : new Error(String(e))),
-          (blocked) => {
-            autoplayBlocked.value = blocked;
-            options?.onBlocked?.(blocked);
-          },
+          (blocked) => { autoplayBlocked.value = blocked; options?.onBlocked?.(blocked); },
         );
       }
     },
     { immediate: true, flush: "post" },
   );
-  onScopeDispose(() => {
-    stop();
-    detach?.();
-    detach = undefined;
-    autoplayBlocked.value = false;
-    options?.onBlocked?.(false);
-  });
+  onScopeDispose(() => { stop(); clear(); });
   const retry = async () => {
     const el = element.value;
     if (!el) return;
@@ -203,40 +144,22 @@ export function useTrack(
 
 export function useDevices() {
   const session = useMeetingSession();
-  const devices = shallowRef<MediaDeviceInfo[]>([]);
-  const loading = ref(false);
-  const error = shallowRef<Error | undefined>(undefined);
-  let disposed = false;
-  let seq = 0;
+  const store = createDeviceStore(() => session.devices());
+  const state = shallowRef(store.getSnapshot());
+  const unsub = store.subscribe(() => { state.value = store.getSnapshot(); });
   let stopListening: (() => void) | undefined;
-  const refresh = async () => {
-    const id = ++seq;
-    loading.value = true;
-    try {
-      const list = await session.devices();
-      if (!disposed && id === seq) { devices.value = list; error.value = undefined; }
-      return list;
-    } catch (cause) {
-      const err = cause instanceof Error ? cause : new Error(String(cause));
-      if (!disposed && id === seq) error.value = err;
-      throw err;
-    } finally {
-      if (!disposed && id === seq) loading.value = false;
-    }
+  onMounted(() => { stopListening = store.start(); });
+  onScopeDispose(() => { unsub(); stopListening?.(); stopListening = undefined; });
+  return {
+    devices: computed(() => state.value.devices),
+    loading: computed(() => state.value.loading),
+    error: computed(() => state.value.error),
+    refresh: store.refresh,
   };
-  onMounted(() => {
-    void refresh().catch(() => {});
-    const media = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
-    const onChange = () => { void refresh().catch(() => {}); };
-    media?.addEventListener?.("devicechange", onChange);
-    stopListening = () => media?.removeEventListener?.("devicechange", onChange);
-  });
-  onScopeDispose(() => { disposed = true; stopListening?.(); stopListening = undefined; });
-  return { devices: readonly(devices), loading: readonly(loading), error: readonly(error), refresh };
 }
 
 const adaptiveOptions = (v?: boolean | AdaptiveDeliveryOptions) =>
-  typeof v === "object" && v !== null ? v : undefined;
+  v && typeof v === "object" ? v : undefined;
 
 export function useAdaptiveDelivery(
   options?: MaybeRefOrGetter<boolean | AdaptiveDeliveryOptions | undefined>,

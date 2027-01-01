@@ -1,7 +1,12 @@
 import { computed, defineComponent, h, inject, provide, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type PropType } from "vue";
 import {
+  canLeaveMeeting,
   defaultStrings as baseDefaultStrings,
+  deviceOptions,
+  isHost,
+  isLocalConnection,
   resolveParticipantTile,
+  resolveStrings,
   type Strings,
 } from "@frappe/finch/ui-helpers";
 import {
@@ -18,7 +23,6 @@ import {
 
 export const defaultStrings: Strings = { ...baseDefaultStrings };
 export type { Strings };
-const labels = (strings?: Partial<Strings>) => ({ ...defaultStrings, ...strings });
 export type { AdaptiveDeliveryOptions } from "./index.js";
 const adaptiveKey: InjectionKey<ComputedRef<AdaptiveDeliveryController | null | undefined>> = Symbol("flock-adaptive");
 
@@ -83,7 +87,7 @@ export const Track = defineComponent({
                 ? h(
                     "button",
                     { type: "button", onClick: () => void retry() },
-                    labels(props.strings).enablePlayback ?? "Enable playback",
+                    resolveStrings(props.strings).enablePlayback ?? "Enable playback",
                   )
                 : null,
             ],
@@ -128,7 +132,7 @@ export const Notice = defineComponent({
     return () => {
       const error = snapshot.value.error;
       const code = error?.code ?? "unknown_error";
-      const s = labels(props.strings);
+      const s = resolveStrings(props.strings);
       return error
         ? h("div", { "data-finch-notice": "", "data-code": code }, [
             h("p", { role: "alert", "data-code": code }, s.notice(code, error.message)),
@@ -157,7 +161,7 @@ export const Toolbar = defineComponent({
       }
     };
     return () => {
-      const s = labels(props.strings);
+      const s = resolveStrings(props.strings);
       const leaving = busyKeys.value.has("leave");
       return h("div", { role: "toolbar", "aria-label": s.controls }, [
         ...(["mic", "camera", "screen"] as const).map((source) =>
@@ -182,8 +186,7 @@ export const Toolbar = defineComponent({
           "button",
           {
             type: "button",
-            disabled:
-              leaving || (["idle", "closed"].includes(snapshot.value.state) && snapshot.value.recovery !== "recovering"),
+            disabled: leaving || !canLeaveMeeting(snapshot.value),
             onClick: () => run("leave", session.leave),
           },
           s.leave,
@@ -210,7 +213,7 @@ export const DeviceChooser = defineComponent({
       }
     };
     return () => {
-      const s = labels(props.strings);
+      const s = resolveStrings(props.strings);
       return h(
         "fieldset",
         { disabled: busy.value, "data-finch-devices": "" },
@@ -238,7 +241,7 @@ export const DeviceChooser = defineComponent({
                   },
                   [
                     h("option", { value: "" }, "Default"),
-                    ...devices.value.filter((d) => d.kind === "audiooutput").map((d) => h("option", { key: d.deviceId, value: d.deviceId }, d.label || "Speaker")),
+                    ...deviceOptions(devices.value, "audiooutput", "Speaker", false).map((d) => h("option", { key: d.id, value: d.id }, d.label)),
                   ],
                 ),
               ])
@@ -260,19 +263,9 @@ export const DeviceChooser = defineComponent({
                 },
                 [
                   h("option", { value: "", disabled: true }, s.devices),
-                  ...devices.value
-                    .filter(
-                      (d) =>
-                        d.kind ===
-                        (source === "mic" ? "audioinput" : "videoinput"),
-                    )
-                    .map((d, i) =>
-                      h(
-                        "option",
-                        { value: d.deviceId },
-                        d.label || s[source] + " " + (i + 1),
-                      ),
-                    ),
+                  ...deviceOptions(devices.value, source === "mic" ? "audioinput" : "videoinput", s[source], true).map((d) =>
+                    h("option", { key: d.id, value: d.id }, d.label),
+                  ),
                 ],
               ),
             ]),
@@ -290,7 +283,7 @@ export const Meeting = defineComponent(
     const controller = useAdaptiveDelivery(() => props.adaptiveDelivery);
     provide(adaptiveKey, computed(() => (enabled.value ? controller.value : undefined)));
     return () => {
-      const s = labels(props.strings);
+      const s = resolveStrings(props.strings);
       const state = snapshot.value;
       const remoteParticipants = state.participants.filter((p) => !p.local);
       const tiles = h(
@@ -352,9 +345,9 @@ export const DailyPanel = defineComponent({
         if (text.value === draft) text.value = "";
       }).finally(() => { sending.value = false; }));
     };
-    const host = () => ["host", "cohost"].includes(snapshot.value.admission?.role ?? "");
+    const host = () => isHost(snapshot.value);
     const run = (work: Promise<unknown>) => void work.catch(session.reportError);
-    const isLocal = (connection: string) => snapshot.value.participants.some((p) => p.local && p.connection === connection);
+    const isLocal = (connection: string) => isLocalConnection(snapshot.value, connection);
     return () =>
       h("aside", { "aria-label": "In-call activity", "data-finch-daily": "" }, [
         snapshot.value.daily.pinned ? h("section", { "aria-label": "Pinned message" }, [snapshot.value.daily.pinned.text, host() ? h("button", { onClick: () => run(session.pinChat(null)) }, "Unpin") : null]) : null,

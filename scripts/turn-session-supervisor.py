@@ -91,35 +91,38 @@ def send(sock, data, deadline):
     sock.sendall(data)
 
 
+def _parse_row(line, rows):
+    row = ROW.fullmatch(line)
+    if row:
+        ordinal, sid, expiry, _ = row.groups()
+        if int(ordinal) != len(rows) + 1 or sid in rows:
+            raise Unavailable('duplicate or missing CLI session')
+        rows[sid] = int(expiry)
+        return False
+    if line.startswith(b'      origin: ') and rows:
+        return True
+    if line and (not rows or not DETAIL.match(line)):
+        raise Unavailable('unexpected CLI listing')
+    return False
+
+
 def parse_listing(listing):
     lines = listing[:-len(PROMPT)].split(b'\r\n')
     if len(lines) < 3 or lines[-2:] != [b'', b'']:
         raise Unavailable('malformed CLI listing')
     total = TOTAL.fullmatch(lines[-3])
     rows = {}
-    in_origin = False
-    origin_bytes = 0
+    in_origin, origin_bytes = False, 0
     for line in lines[:-3]:
         if in_origin:
             if STARTED_DETAIL.fullmatch(line):
-                in_origin = False
-                origin_bytes = 0
-                continue
-            origin_bytes += len(line) + 2
-            if origin_bytes > MAX_ORIGIN_CONTINUATION_BYTES:
-                raise Unavailable('oversized CLI origin field')
-            continue
-        row = ROW.fullmatch(line)
-        if row:
-            ordinal, sid, expiry, _ = row.groups()
-            if int(ordinal) != len(rows) + 1 or sid in rows:
-                raise Unavailable('duplicate or missing CLI session')
-            rows[sid] = int(expiry)
-        elif line.startswith(b'      origin: ') and rows:
-            in_origin = True
-            origin_bytes = len(line)
-        elif line and (not rows or not DETAIL.match(line)):
-            raise Unavailable('unexpected CLI listing')
+                in_origin, origin_bytes = False, 0
+            else:
+                origin_bytes += len(line) + 2
+                if origin_bytes > MAX_ORIGIN_CONTINUATION_BYTES:
+                    raise Unavailable('oversized CLI origin field')
+        elif _parse_row(line, rows):
+            in_origin, origin_bytes = True, len(line)
     if in_origin or not total or int(total[1]) != len(rows):
         raise Unavailable('incomplete CLI listing')
     return rows
@@ -222,16 +225,71 @@ def identity(pid):
     return dict(pid=pid, started=fields[19])
 
 
+def _drain_heartbeats(fd, tracker):
+    oldest = None
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except BlockingIOError:
+            break
+        if not chunk:
+            raise Unavailable('supervisor heartbeat closed')
+        tracker['buffer'] += chunk
+        while b'\n' in tracker['buffer']:
+            line, tracker['buffer'] = tracker['buffer'].split(b'\n', 1)
+            beat = HEARTBEAT.fullmatch(line)
+            if not beat:
+                raise Unavailable('invalid supervisor heartbeat')
+            sent, sessions = int(beat[1]), int(beat[2])
+            if sent > now_ms() or sent < tracker['heartbeat']:
+                raise Unavailable(f"invalid supervisor heartbeat time (last={tracker['heartbeat']} sent={sent})")
+            if sent >= tracker['deadline']:
+                raise Unavailable(f"supervisor sent after deadline (last={tracker['heartbeat']} deadline={tracker['deadline']} sent={sent})")
+            if tracker['heartbeat'] >= 0:
+                tracker['max_gap'] = max(tracker['max_gap'], sent - tracker['heartbeat'])
+            oldest = sent if oldest is None else oldest
+            tracker.update(heartbeat=sent, deadline=sent + SCAN_STALL_TIMEOUT, sessions=sessions, scans=tracker['scans'] + 1)
+    if len(tracker['buffer']) > 24:
+        raise Unavailable('invalid supervisor heartbeat')
+    return oldest
+
+
+def _own_loop(selector, timer, fd, state, tracker):
+    health, temp = tracker['health'], tracker['temp']
+    while True:
+        os.timerfd_settime(timer, flags=os.TFD_TIMER_ABSTIME, initial=tracker['deadline'] / 1000)
+        for key, _ in selector.select():
+            if key.data == 'timer':
+                os.read(timer, 8)
+            elif key.data != 'heartbeat':
+                raise Unavailable(f'owned {key.data} process exited')
+        before = tracker['scans']
+        oldest = _drain_heartbeats(fd, tracker)
+        observed = now_ms()
+        if observed >= tracker['deadline']:
+            raise Unavailable(f"supervisor heartbeat timed out (last={tracker['heartbeat']} deadline={tracker['deadline']})")
+        if tracker['scans'] != before:
+            dispatch = observed - oldest
+            tracker['max_dispatch'] = max(tracker['max_dispatch'], dispatch)
+            if dispatch >= REPORT_GAP:
+                state['dispatchDelay'] = dict(age=dispatch, first=oldest, newest=tracker['heartbeat'], observed=observed)
+            state.update(
+                heartbeat=tracker['heartbeat'], deadline=tracker['deadline'], scans=tracker['scans'],
+                sessions=tracker['sessions'], maxScanGap=tracker['max_gap'], maxDispatchDelay=tracker['max_dispatch'],
+            )
+            temp.write_text(json.dumps(state), encoding='ascii')
+            temp.replace(health)
+
+
 def own(args):
     health = args.health
     health.unlink(missing_ok=True)
     generation = uuid.uuid4().hex
     temp = health.with_name(f'{health.name}.{generation}.tmp')
-    owner = os.getpid()
-    children = []
-    max_gap = max_dispatch = scans = 0
+    owner, children = os.getpid(), []
+    tracker = dict(buffer=b'', heartbeat=-1, deadline=now_ms() + STARTUP_TIMEOUT, scans=0, sessions=0, max_gap=0, max_dispatch=0, health=health, temp=temp)
 
-    def stop(signum, frame):
+    def stop(_signum, _frame):
         raise StopRequested
 
     signal.signal(signal.SIGTERM, stop)
@@ -241,7 +299,7 @@ def own(args):
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', args.port))
-        deadline = now_ms() + STARTUP_TIMEOUT
+        tracker['deadline'] = now_ms() + STARTUP_TIMEOUT
         relay = subprocess.Popen([args.binary, '-c', args.config], preexec_fn=lambda: child_of(owner))
         children.append(relay)
         supervisor = subprocess.Popen(
@@ -249,8 +307,6 @@ def own(args):
             stdout=subprocess.PIPE, preexec_fn=lambda: child_of(owner))
         children.append(supervisor)
         os.set_blocking(supervisor.stdout.fileno(), False)
-        buffer = b''
-        heartbeat = -1
         with selectors.DefaultSelector() as selector, ExitStack() as custody:
             selector.register(supervisor.stdout, selectors.EVENT_READ, 'heartbeat')
             timer = os.timerfd_create(time.CLOCK_BOOTTIME)
@@ -262,56 +318,7 @@ def own(args):
                 selector.register(fd, selectors.EVENT_READ, role)
             state = dict(generation=generation, ownerPid=owner, coturnPid=relay.pid, supervisorPid=supervisor.pid,
                          processes=[identity(pid) for pid in (owner, relay.pid, supervisor.pid)])
-            while True:
-                os.timerfd_settime(timer, flags=os.TFD_TIMER_ABSTIME, initial=deadline / 1000)
-                for key, _ in selector.select():
-                    if key.data == 'timer':
-                        os.read(timer, 8)
-                    elif key.data != 'heartbeat':
-                        raise Unavailable(f'owned {key.data} process exited')
-                before = scans
-                oldest = None
-                while True:
-                    try:
-                        chunk = os.read(supervisor.stdout.fileno(), 4096)
-                    except BlockingIOError:
-                        break
-                    if not chunk:
-                        raise Unavailable('supervisor heartbeat closed')
-                    buffer += chunk
-                    while b'\n' in buffer:
-                        line, buffer = buffer.split(b'\n', 1)
-                        beat = HEARTBEAT.fullmatch(line)
-                        if not beat:
-                            raise Unavailable('invalid supervisor heartbeat')
-                        sent, sessions = int(beat[1]), int(beat[2])
-                        if sent > now_ms() or sent < heartbeat:
-                            raise Unavailable(f'invalid supervisor heartbeat time (last={heartbeat} sent={sent})')
-                        if sent >= deadline:
-                            raise Unavailable(f'supervisor sent after deadline (last={heartbeat} '
-                                              f'deadline={deadline} sent={sent})')
-                        if heartbeat >= 0:
-                            max_gap = max(max_gap, sent - heartbeat)
-                        if oldest is None:
-                            oldest = sent
-                        heartbeat = sent
-                        deadline = sent + SCAN_STALL_TIMEOUT
-                        scans += 1
-                if len(buffer) > 24:
-                    raise Unavailable('invalid supervisor heartbeat')
-                observed = now_ms()
-                if observed >= deadline:
-                    raise Unavailable(f'supervisor heartbeat timed out (last={heartbeat} deadline={deadline})')
-                if scans != before:
-                    dispatch = observed - oldest
-                    max_dispatch = max(max_dispatch, dispatch)
-                    if dispatch >= REPORT_GAP:
-                        state['dispatchDelay'] = dict(age=dispatch, first=oldest, newest=heartbeat,
-                                                      observed=observed)
-                    state.update(heartbeat=heartbeat, deadline=deadline, scans=scans, sessions=sessions,
-                                 maxScanGap=max_gap, maxDispatchDelay=max_dispatch)
-                    temp.write_text(json.dumps(state), encoding='ascii')
-                    temp.replace(health)
+            _own_loop(selector, timer, supervisor.stdout.fileno(), state, tracker)
     except StopRequested:
         return 0
     finally:
@@ -321,13 +328,13 @@ def own(args):
             child.kill()
         for child in children:
             child.wait()
-        report(f'owner summary scans={scans} max_scan_gap_ms={max_gap} max_dispatch_ms={max_dispatch}')
+        report(f"owner summary scans={tracker['scans']} max_scan_gap_ms={tracker['max_gap']} max_dispatch_ms={tracker['max_dispatch']}")
 
 
 def run(args):
     stopping = False
 
-    def stop(signum, frame):
+    def stop(_signum, _frame):
         nonlocal stopping
         stopping = True
 

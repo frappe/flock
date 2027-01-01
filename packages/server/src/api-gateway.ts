@@ -32,7 +32,7 @@ export async function startApiGateway(options: { port?: number } = {}) {
     await meter.close().catch(error => console.error('Metering shutdown pending:', String(error)));
   };
 
-  const server = createServer(async (req, res) => {
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader('Content-Type', 'application/json');
     try {
       if (req.url === '/health' || req.url === '/health/ready') {
@@ -65,6 +65,9 @@ export async function startApiGateway(options: { port?: number } = {}) {
     } catch (error) {
       sendError(res, error);
     }
+  };
+  const server = createServer((req, res) => {
+    void handleRequest(req, res);
   });
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;

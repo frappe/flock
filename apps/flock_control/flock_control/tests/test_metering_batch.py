@@ -143,7 +143,7 @@ def test_batch_preserves_project_version_fences_for_new_prefix_and_replays():
     assert len(result['results']) == 3 and result['error']['code'] == 'counter_reset_requires_generation'
     assert accept_batch(dict(checkpoints=[b, b, second, bad])) == result
     with pytest.raises(ControlError, match='version_conflict'):
-        execute(b['project'], 'wrong-version', dict(kind='issue_grant'), initial+1, lambda: {})
+        execute(b['project'], 'wrong-version', dict(kind='issue_grant'), initial+1, dict)
     assert execute(b['project'], 'right-version', dict(kind='issue_grant'), initial+2, lambda: dict(accepted=True)) == dict(accepted=True)
 
 

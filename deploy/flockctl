@@ -139,122 +139,17 @@ db_root() {
 require_backup_key() {
   [[ -r "$BACKUP_KEY" && -s "$BACKUP_KEY" ]] || { echo "flockctl: missing backup key $BACKUP_KEY" >&2; exit 1; }
 }
+FLOCK_OPS=$PREFIX/flock_ops.py
+[[ -f "$FLOCK_OPS" ]] || FLOCK_OPS=$PREFIX/current/deploy/flock_ops.py
 backup_crypto() {
   local mode=$1 src=$2 dst=$3 context=${4:-backup} allow_legacy=${5:-0}
-  python3 -I - "$mode" "$BACKUP_KEY" "$src" "$dst" "$context" "$allow_legacy" <<'PY'
-import hashlib, hmac, os, stat, subprocess, sys
-mode, key_path, src, dst, ctx, allow_legacy = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5].encode(), sys.argv[6] == '1'
-master = open(key_path, 'rb').read().strip()
-if len(master) < 16: sys.exit('flockctl: backup key too short')
-enc_key = hmac.new(master, b'flock-backup-enc-v1', hashlib.sha256).hexdigest().encode()
-mac_key = hmac.new(master, b'flock-backup-mac-v1', hashlib.sha256).digest()
-def run_openssl(args, pw, stdin_fd, stdout_fd):
-    r_fd, w_fd = os.pipe()
-    os.set_inheritable(r_fd, True)
-    try:
-        os.write(w_fd, pw + b'\n'); os.close(w_fd); w_fd = -1
-        subprocess.run(['openssl', 'enc', *args, '-aes-256-cbc', '-pbkdf2', '-iter', '200000', '-pass', f'fd:{r_fd}'], stdin=stdin_fd, stdout=stdout_fd, pass_fds=(r_fd,), check=True)
-    finally:
-        if w_fd >= 0: os.close(w_fd)
-        os.close(r_fd)
-if mode == 'encrypt':
-    tmp = dst + f'.ct.{os.getpid()}'
-    ct_fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    ok = False
-    try:
-        with open(src, 'rb') as fin: run_openssl(['-salt'], enc_key, fin, ct_fd)
-        os.lseek(ct_fd, 0, os.SEEK_SET)
-        mac = hmac.new(mac_key, b'FLOCKAE1' + ctx + b'\0', hashlib.sha256)
-        while c := os.read(ct_fd, 65536): mac.update(c)
-        os.lseek(ct_fd, 0, os.SEEK_SET)
-        with os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as fout:
-            fout.write(b'FLOCKAE1' + mac.digest())
-            while c := os.read(ct_fd, 65536): fout.write(c)
-        ok = True
-    finally:
-        os.close(ct_fd)
-        if os.path.exists(tmp): os.unlink(tmp)
-        if not ok and os.path.exists(dst): os.unlink(dst)
-else:
-    in_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        if not stat.S_ISREG(os.fstat(in_fd).st_mode): sys.exit('flockctl: backup input must be a regular file')
-        head = os.read(in_fd, 40)
-        if head[:8] == b'FLOCKAE1' and len(head) == 40:
-            mac = hmac.new(mac_key, b'FLOCKAE1' + ctx + b'\0', hashlib.sha256)
-            while c := os.read(in_fd, 65536): mac.update(c)
-            if not hmac.compare_digest(mac.digest(), head[8:40]): sys.exit('flockctl: backup integrity verification failed')
-            os.lseek(in_fd, 40, os.SEEK_SET); pw = enc_key
-        elif allow_legacy and head[:8] == b'Salted__':
-            print('flockctl: WARNING restoring unauthenticated legacy backup archive', file=sys.stderr)
-            os.lseek(in_fd, 0, os.SEEK_SET); pw = master
-        else:
-            sys.exit('flockctl: unauthenticated or corrupted backup archive (use --allow-unauthenticated-legacy for pre-MAC backups)')
-        out_fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try: run_openssl(['-d'], pw, in_fd, out_fd)
-        finally: os.close(out_fd)
-    finally:
-        os.close(in_fd)
-PY
+  python3 -I "$FLOCK_OPS" crypto "$mode" "$BACKUP_KEY" "$src" "$dst" "$context" "$allow_legacy"
 }
 encrypt_file() { backup_crypto encrypt "$@"; }
 decrypt_file() { backup_crypto decrypt "$@"; }
-flock_read_rel() {
-  timeout "${2:-30}" runuser -u flock -- python3 -I - "$STATE" "$1" <<'PY'
-import os, stat, sys
-parts = [p for p in sys.argv[2].split('/') if p]
-if not parts or any(p in ('.', '..') for p in parts): sys.exit('flockctl: invalid relative path')
-cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    for part in parts[:-1]:
-        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur); cur = nxt
-    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode): sys.exit(f'flockctl: non-regular file refused: {sys.argv[2]}')
-        while c := os.read(fd, 65536): sys.stdout.buffer.write(c)
-    finally: os.close(fd)
-finally: os.close(cur)
-PY
-}
+flock_read_rel() { timeout "${2:-30}" runuser -u flock -- python3 -I "$FLOCK_OPS" read-rel "$STATE" "$1"; }
 safe_copy_flock_rel() { flock_read_rel "$1" "${3:-30}" >"$2" && chmod 600 "$2"; }
-safe_write_flock_rel() {
-  local src=$1 rel=$2
-  runuser -u flock -- python3 -I -c '
-import os, sys
-root_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-parts = [p for p in sys.argv[2].split("/") if p]
-if not parts or any(p in (".", "..") for p in parts):
-    sys.exit("flockctl: invalid relative path")
-cur = root_fd
-try:
-    for part in parts[:-1]:
-        try:
-            os.mkdir(part, 0o700, dir_fd=cur)
-        except FileExistsError:
-            pass
-        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur)
-        cur = nxt
-    tmp_name = f".{parts[-1]}.tmp.{os.getpid()}"
-    fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=cur)
-    try:
-        with os.fdopen(fd, "wb") as out:
-            while chunk := sys.stdin.buffer.read(65536):
-                out.write(chunk)
-            out.flush()
-            os.fsync(out.fileno())
-    except BaseException:
-        try:
-            os.unlink(tmp_name, dir_fd=cur)
-        except OSError:
-            pass
-        raise
-    os.replace(tmp_name, parts[-1], src_dir_fd=cur, dst_dir_fd=cur)
-finally:
-    os.close(cur)
-' "$STATE" "$rel" <"$src"
-}
+safe_write_flock_rel() { runuser -u flock -- python3 -I "$FLOCK_OPS" write-rel "$STATE" "$2" <"$1"; }
 upload_backup_artifact() {
   if [[ -f "$ETC/backup.env" && ! -L "$ETC/backup.env" ]]; then
     set -a
@@ -297,38 +192,7 @@ call_control() {
     [[ "$endpoint" == health ]] || echo "flockctl: $root/$rel is missing" >&2
     return 1
   fi
-  "${runner[@]}" python3 -I - "$root" "$rel" "$url/internal/v1/$endpoint" "$body" "$timeout_s" "$fail_on_http" <<'PY'
-import os, re, stat, sys
-from urllib.error import HTTPError
-from urllib.parse import urlsplit
-from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw): return None
-cur = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-parts = sys.argv[2].split('/')
-try:
-    for part in parts[:-1]:
-        nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
-        os.close(cur); cur = nxt
-    with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur), 'r', encoding='utf-8') as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): sys.exit(1)
-        token = f.read(4096).strip()
-finally: os.close(cur)
-if not re.fullmatch(r'[A-Za-z0-9._-]{16,512}', token): sys.exit(1)
-parsed = urlsplit(sys.argv[3])
-if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password: sys.exit(1)
-opener = OpenerDirector()
-for h in (HTTPHandler(), HTTPSHandler(), NoRedirect(), HTTPErrorProcessor(), HTTPDefaultErrorHandler()): opener.add_handler(h)
-req = Request(sys.argv[3], data=sys.argv[4].encode(), headers={'Authorization': f'Bearer {token}', 'X-Flock-Protocol': '1', 'Content-Type': 'application/json'}, method='POST')
-fail_on_http = sys.argv[6] == '1'
-try:
-    with opener.open(req, timeout=float(sys.argv[5])) as res:
-        sys.stdout.buffer.write(res.read(1048576))
-        sys.exit(0 if 200 <= res.status < 300 else 1)
-except HTTPError as err:
-    sys.stdout.buffer.write(err.read(1048576))
-    sys.exit(1 if fail_on_http else 0)
-PY
+  "${runner[@]}" python3 -I "$FLOCK_OPS" call-control "$root" "$rel" "$url/internal/v1/$endpoint" "$body" "$timeout_s" "$fail_on_http"
 }
 control_healthy() { call_control health --fail --max-time 5 >/dev/null 2>&1; }
 gateway_healthy() { curl -fsS --max-time 5 "http://127.0.0.1:${SERVER_PORT:-7880}/health" >/dev/null 2>&1; }
@@ -339,31 +203,9 @@ turn_url() {
   echo "http://$host:${TURN_HEALTH_PORT:-3480}"
 }
 turn_healthy() {
-  local nonce url
+  local nonce
   nonce=$(openssl rand -hex 16)
-  url="$(turn_url)/turn-health?nonce=$nonce"
-  python3 -I - "$url" <<'PY' >/dev/null 2>&1
-import os, sys
-from urllib.request import Request, OpenerDirector, HTTPHandler, HTTPErrorProcessor, HTTPDefaultErrorHandler
-headers = {}
-token = os.environ.get('TURN_HEALTH_AUTH_TOKEN', '').strip()
-if not token:
-    tf = os.environ.get('TURN_HEALTH_AUTH_TOKEN_FILE', '').strip()
-    if tf:
-        try:
-            token = open(tf, encoding='utf8').read().strip()
-        except OSError:
-            sys.exit(1)
-if token:
-    headers['Authorization'] = 'Bearer ' + token
-opener = OpenerDirector()
-opener.add_handler(HTTPHandler())
-opener.add_handler(HTTPErrorProcessor())
-opener.add_handler(HTTPDefaultErrorHandler())
-with opener.open(Request(sys.argv[1], headers=headers), timeout=5) as res:
-    body = res.read(4096)
-    sys.exit(0 if res.status == 200 and b'"ready"' in body else 1)
-PY
+  python3 -I "$FLOCK_OPS" turn-health "$(turn_url)/turn-health?nonce=$nonce" >/dev/null 2>&1
 }
 host_healthy() {
   if [[ "$ROLE" == tern ]]; then turn_healthy; else control_healthy && gateway_healthy; fi
@@ -432,28 +274,7 @@ case "${1:-}" in
         node_target=${3:-}
         [[ "$node_target" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage
         shift 3
-        node_kwargs=$(python3 -I - "$node_target" "$@" <<'PY'
-import json, sys
-kwargs = {'node': sys.argv[1]}
-args = sys.argv[2:]
-i = 0
-while i < len(args):
-    flag = args[i]
-    if i + 1 >= len(args):
-        raise SystemExit(2)
-    val = args[i + 1]
-    if flag == '--signaling-url':
-        kwargs['signaling_url'] = val
-    elif flag == '--recording-url':
-        kwargs['recording_url'] = val
-    elif flag == '--max-workers':
-        kwargs['max_workers'] = int(val)
-    else:
-        raise SystemExit(2)
-    i += 2
-print(json.dumps(kwargs))
-PY
-        ) || usage
+        node_kwargs=$(python3 -I "$FLOCK_OPS" node-kwargs "$node_target" "$@") || usage
         if [[ "$node_action" == secret ]]; then
           cli_args=(execute flock_control.authority.node_access.issue_secret --kwargs "$node_kwargs")
         else
@@ -531,47 +352,12 @@ PY
         safe_copy_flock_rel "data/$item" "$stage/data/$item"
       fi
     done
-    timeout 30 runuser -u flock -- python3 -I - "$STATE" <<'PY' >"$stage/identity.list"
-import os, re, stat, sys
-root_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    c_fd = os.open('credentials', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-    try:
-        try:
-            id_fd = os.open('.identity', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=c_fd)
-        except FileNotFoundError:
-            sys.exit(0)
-        try:
-            for name in sorted(os.listdir(id_fd)):
-                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,55}', name):
-                    continue
-                st = os.lstat(name, dir_fd=id_fd)
-                if stat.S_ISREG(st.st_mode):
-                    print(name)
-        finally:
-            os.close(id_fd)
-    finally:
-        os.close(c_fd)
-finally:
-    os.close(root_fd)
-PY
+    timeout 30 runuser -u flock -- python3 -I "$FLOCK_OPS" list-rel "$STATE" credentials/.identity '[A-Za-z0-9][A-Za-z0-9._-]{0,55}' 0 --missing-ok >"$stage/identity.list"
     while IFS= read -r idname; do
       [[ -n "$idname" ]] || continue
       safe_copy_flock_rel "credentials/.identity/$idname" "$stage/credentials-identity/$idname"
     done <"$stage/identity.list"
-    python3 -I - "$stage/db.sql" "$stage/manifest.json" "$db_name" "$(readlink "$PREFIX/current" 2>/dev/null || echo none)" <<'PY'
-import datetime, json, re, sys
-head = open(sys.argv[1], encoding='utf-8', errors='replace').read(8192)
-match = re.search(r"MASTER_LOG_FILE='([^']+)',\s*MASTER_LOG_POS=(\d+)", head)
-manifest = {
-    'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    'release': sys.argv[4],
-    'db_name': sys.argv[3],
-    'binlog_file': match.group(1) if match else '',
-    'binlog_pos': int(match.group(2)) if match else 0,
-}
-open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(manifest, indent=2) + '\n')
-PY
+    python3 -I "$FLOCK_OPS" backup-manifest "$stage/db.sql" "$stage/manifest.json" "$db_name" "$(readlink "$PREFIX/current" 2>/dev/null || echo none)"
     out=$BACKUP_DIR/flock-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.enc
     out_tmp=$out.$$.tmp
     (umask 077; tar -C "$stage" -czf "$stage/archive.tar.gz" control-sites data credentials-identity db.sql manifest.json && encrypt_file "$stage/archive.tar.gz" "$out_tmp" backup)
@@ -589,36 +375,7 @@ PY
     stage=$(mktemp -d)
     chmod 700 "$stage"
     trap 'rm -rf -- "$stage"' EXIT
-    timeout 30 runuser -u flock -- python3 -I - "$STATE" <<'PY' >"$stage/binlogs.list"
-import os, re, stat, sys
-root_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    dir_fd = os.open('mariadb-binlog', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-    try:
-        try:
-            fd = os.open('mariadb-bin.index', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-        except FileNotFoundError:
-            sys.exit(0)
-        with os.fdopen(fd, 'r', encoding='utf-8') as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                sys.exit('flockctl: mariadb-bin.index must be a regular file')
-            lines = [line.strip() for line in f if line.strip()]
-        base = os.path.realpath(os.path.join(sys.argv[1], 'mariadb-binlog'))
-        for entry in lines[:-1]:
-            name = os.path.basename(entry)
-            if not re.fullmatch(r'mariadb-bin\.[0-9]+', name):
-                sys.exit(f'flockctl: invalid binlog entry: {entry}')
-            if os.path.dirname(entry) and os.path.realpath(os.path.dirname(entry)) != base:
-                sys.exit(f'flockctl: binlog entry outside directory: {entry}')
-            st = os.lstat(name, dir_fd=dir_fd)
-            if not stat.S_ISREG(st.st_mode):
-                sys.exit(f'flockctl: non-regular binlog entry: {name}')
-            print(name)
-    finally:
-        os.close(dir_fd)
-finally:
-    os.close(root_fd)
-PY
+    timeout 30 runuser -u flock -- python3 -I "$FLOCK_OPS" list-binlogs "$STATE" >"$stage/binlogs.list"
     while IFS= read -r name; do
       [[ -n "$name" ]] || continue
       out=$BACKUP_DIR/binlogs/$name.gz.enc
@@ -657,50 +414,7 @@ PY
     trap 'rm -rf -- "$stage"' EXIT
     decrypt_file "$archive" "$stage/archive.tar.gz" backup "$allow_legacy"
     mkdir -p "$stage/extract"
-    python3 -I - "$stage/archive.tar.gz" "$stage/extract" <<'PY'
-import os, re, tarfile, sys
-ALLOWED_FILES = re.compile(
-    r'^(?:db\.sql|manifest\.json|control-sites/control\.localhost/site_config\.json'
-    r'|data/(?:fleet-secret|provisioners\.json|metering-operators\.json)'
-    r'|credentials-identity/[A-Za-z0-9][A-Za-z0-9._-]{0,55})$'
-)
-ALLOWED_DIRS = {
-    'control-sites', 'control-sites/control.localhost', 'data', 'credentials-identity',
-}
-dest = os.path.realpath(sys.argv[2])
-total_bytes = 0
-MAX_BYTES = 16 * 1024 * 1024 * 1024
-with tarfile.open(sys.argv[1], 'r:gz') as tf:
-    for m in tf.getmembers():
-        if m.name.startswith('/') or '..' in m.name.split('/'):
-            sys.exit(f'flockctl: disallowed archive path: {m.name}')
-        raw = m.name[2:] if m.name.startswith('./') else m.name
-        if raw == '' or raw == '.':
-            continue
-        if raw.startswith('/') or '..' in raw.split('/'):
-            sys.exit(f'flockctl: disallowed archive path: {m.name}')
-        if m.isdir():
-            if raw.rstrip('/') not in ALLOWED_DIRS:
-                sys.exit(f'flockctl: disallowed archive directory: {m.name}')
-            os.makedirs(os.path.join(dest, raw.rstrip('/')), mode=0o700, exist_ok=True)
-            continue
-        if not m.isfile():
-            sys.exit(f'flockctl: disallowed non-regular archive member: {m.name}')
-        if not ALLOWED_FILES.fullmatch(raw):
-            sys.exit(f'flockctl: disallowed archive member: {m.name}')
-        total_bytes += m.size
-        if total_bytes > MAX_BYTES:
-            sys.exit('flockctl: backup archive exceeds size limit')
-        out_path = os.path.join(dest, raw)
-        os.makedirs(os.path.dirname(out_path), mode=0o700, exist_ok=True)
-        src = tf.extractfile(m)
-        if src is None:
-            sys.exit(f'flockctl: unreadable archive member: {m.name}')
-        fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with src, os.fdopen(fd, 'wb') as fout:
-            while chunk := src.read(65536):
-                fout.write(chunk)
-PY
+    python3 -I "$FLOCK_OPS" restore-extract "$stage/archive.tar.gz" "$stage/extract"
     site_cfg=$stage/extract/control-sites/control.localhost/site_config.json
     [[ -f "$stage/extract/db.sql" && ! -L "$stage/extract/db.sql" && -f "$site_cfg" && ! -L "$site_cfg" ]] || { echo 'flockctl: invalid backup archive' >&2; exit 1; }
     db_name=$(credential_field "$site_cfg" db_name)
@@ -718,28 +432,7 @@ PY
     if [[ -n "$binlog_dir" ]]; then
       [[ -n "$binlog_file" ]] || { echo 'flockctl: --binlog-dir requested but backup manifest has no binlog_file' >&2; exit 1; }
       mkdir -p "$stage/binlogs"
-      python3 -I - "$binlog_dir" "$binlog_file" <<'PY' >"$stage/restore-binlogs.list"
-import os, re, sys
-names = []
-for entry in sorted(os.listdir(sys.argv[1])):
-    if not re.fullmatch(r'mariadb-bin\.[0-9]+\.gz\.enc', entry):
-        continue
-    base = entry[:-7]
-    if base < sys.argv[2]:
-        continue
-    names.append((int(base.split('.')[1]), base, os.path.join(sys.argv[1], entry)))
-names.sort()
-if not names:
-    sys.exit(f'flockctl: no matching binlog archives found in {sys.argv[1]} starting at {sys.argv[2]}')
-start_seq = int(sys.argv[2].split('.')[1])
-if names[0][0] != start_seq:
-    sys.exit(f'flockctl: missing starting binlog {sys.argv[2]}')
-for prev, cur in zip(names, names[1:]):
-    if cur[0] != prev[0] + 1:
-        sys.exit(f'flockctl: binlog sequence gap between {prev[1]} and {cur[1]}')
-for _, base, path in names:
-    print(f'{base}\t{path}')
-PY
+      python3 -I "$FLOCK_OPS" restore-binlogs "$binlog_dir" "$binlog_file" >"$stage/restore-binlogs.list"
       while IFS=$'\t' read -r base enc; do
         [[ -n "$base" ]] || continue
         decrypt_file "$enc" "$stage/binlogs/$base.gz" "binlog:$base" "$allow_legacy"
@@ -754,20 +447,7 @@ PY
     for _ in {1..150}; do db_root mariadb-admin ping >/dev/null 2>&1 && break; sleep .2; done
     db_root mariadb-admin ping >/dev/null
 
-    RESTORE_DB_PASS="$db_password" python3 -I - "$db_name" <<'PY' | db_root mariadb --sandbox
-import os, sys
-name, pwd = sys.argv[1], os.environ['RESTORE_DB_PASS']
-if any(ord(ch) < 32 for ch in pwd):
-    sys.exit('flockctl: invalid db_password')
-pwd = pwd.replace('\\', '\\\\').replace("'", "\\'")
-print(f"DROP DATABASE IF EXISTS `{name}`;")
-print(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
-for host in ('localhost', '127.0.0.1'):
-    print(f"CREATE USER IF NOT EXISTS '{name}'@'{host}' IDENTIFIED BY '{pwd}';")
-    print(f"ALTER USER '{name}'@'{host}' IDENTIFIED BY '{pwd}';")
-    print(f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'{host}';")
-print("FLUSH PRIVILEGES;")
-PY
+    RESTORE_DB_PASS="$db_password" python3 -I "$FLOCK_OPS" restore-sql "$db_name" | db_root mariadb --sandbox
     db_root mariadb --sandbox <"$stage/extract/db.sql"
     for base in ${binlog_files[@]+"${binlog_files[@]}"}; do
       if [[ "$base" == "$binlog_file" && "$binlog_pos" -gt 0 ]]; then
@@ -785,31 +465,7 @@ PY
     if [[ -f "$stage/extract/data/fleet-secret" && ! -L "$stage/extract/data/fleet-secret" ]]; then
       install -o root -g flock-fleet -m 640 "$stage/extract/data/fleet-secret" "$ETC/fleet-secret"
     fi
-    runuser -u flock -- python3 -I - "$STATE" <<'PY'
-import os, shutil, stat, sys
-root_fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    c_fd = os.open('credentials', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-    try:
-        try:
-            id_fd = os.open('.identity', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=c_fd)
-        except FileNotFoundError:
-            os.mkdir('.identity', 0o700, dir_fd=c_fd)
-            sys.exit(0)
-        try:
-            for name in os.listdir(id_fd):
-                st = os.lstat(name, dir_fd=id_fd)
-                if stat.S_ISDIR(st.st_mode):
-                    shutil.rmtree(os.path.join(sys.argv[1], 'credentials', '.identity', name))
-                else:
-                    os.unlink(name, dir_fd=id_fd)
-        finally:
-            os.close(id_fd)
-    finally:
-        os.close(c_fd)
-finally:
-    os.close(root_fd)
-PY
+    runuser -u flock -- python3 -I "$FLOCK_OPS" clear-identities "$STATE"
     if [[ -d "$stage/extract/credentials-identity" && ! -L "$stage/extract/credentials-identity" ]]; then
       for idfile in "$stage/extract/credentials-identity"/*; do
         [[ ! -f "$idfile" || -L "$idfile" ]] || safe_write_flock_rel "$idfile" "credentials/.identity/$(basename "$idfile")"
@@ -901,112 +557,10 @@ PY
     if ! grep -q '^User=flock-turn$' "$previous/deploy/systemd/flock-turn.service" 2>/dev/null; then
       systemctl stop flock-recording.service flock-gateway.service 2>/dev/null || true
       if [[ "$ROLE" != tern && -d "$STATE/gateway" ]]; then
-        python3 -I - "$STATE" <<'PY'
-import os, re, stat, subprocess, sys
-state = sys.argv[1]
-listing = subprocess.run(
-    ['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c',
-     'import os,re,stat,sys\n'
-     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-     'g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-     'for fn in sorted(os.listdir(g)):\n'
-     ' if re.fullmatch(r"metering-[0-9]+\\.sqlite(?:-(?:wal|shm))?",fn) and stat.S_ISREG(os.lstat(fn,dir_fd=g).st_mode): print(fn)\n',
-     state],
-    capture_output=True, text=True, check=False,
-)
-for fn in (listing.stdout or '').splitlines():
-    reader = subprocess.Popen(
-        ['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c',
-         'import os,stat,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'f=os.open(sys.argv[2],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=g)\n'
-         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
-         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
-         state, fn],
-        stdout=subprocess.PIPE,
-    )
-    writer = subprocess.Popen(
-        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'tmp=f".{sys.argv[2]}.rb.{os.getpid()}"\n'
-         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=d)\n'
-         'with os.fdopen(fd,"wb") as out:\n'
-         ' while b:=sys.stdin.buffer.read(65536): out.write(b)\n'
-         ' out.flush(); os.fsync(out.fileno())\n'
-         'os.replace(tmp,sys.argv[2],src_dir_fd=d,dst_dir_fd=d)\n',
-         state, fn],
-        stdin=reader.stdout,
-    )
-    assert reader.stdout is not None
-    reader.stdout.close()
-    if writer.wait() != 0 or reader.wait() != 0:
-        sys.exit(f'flockctl: failed restoring metering spool {fn}')
-    subprocess.run(['runuser', '-u', 'flock-gateway', '--', 'python3', '-I', '-c', 'import os,sys; r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW); g=os.open("gateway",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r); os.unlink(sys.argv[2],dir_fd=g)', state, fn], check=True)
-PY
+        python3 -I "$FLOCK_OPS" migrate-files "$STATE" flock-gateway gateway flock data 'metering-[0-9]+\.sqlite(?:-(?:wal|shm))?'
       fi
       if has control && [[ -d "$STATE/recordings" ]]; then
-        python3 -I - "$STATE" <<'PY'
-import os, re, stat, subprocess, sys
-state = sys.argv[1]
-listing = subprocess.run(
-    ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
-     'import os,re,stat,sys\n'
-     'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-     'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-     'for cap in sorted(os.listdir(rec)):\n'
-     ' if not re.fullmatch(r"[0-9a-f]{16,64}",cap): continue\n'
-     ' if not stat.S_ISDIR(os.lstat(cap,dir_fd=rec).st_mode): continue\n'
-     ' cfd=os.open(cap,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-     ' for fn in sorted(os.listdir(cfd)):\n'
-     '  if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}",fn): continue\n'
-     '  if stat.S_ISREG(os.lstat(fn,dir_fd=cfd).st_mode): print(cap+"/"+fn)\n'
-     ' os.close(cfd)\n',
-     state],
-    capture_output=True, text=True, check=False,
-)
-for rel in (listing.stdout or '').splitlines():
-    cap, fn = rel.split('/', 1)
-    reader = subprocess.Popen(
-        ['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c',
-         'import os,stat,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-         'f=os.open(sys.argv[3],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=c)\n'
-         'assert stat.S_ISREG(os.fstat(f).st_mode)\n'
-         'while b:=os.read(f,65536): sys.stdout.buffer.write(b)\n',
-         state, cap, fn],
-        stdout=subprocess.PIPE,
-    )
-    writer = subprocess.Popen(
-        ['runuser', '-u', 'flock', '--', 'python3', '-I', '-c',
-         'import os,sys\n'
-         'r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)\n'
-         'd=os.open("data",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r)\n'
-         'try: os.mkdir("recordings",0o700,dir_fd=d)\n'
-         'except FileExistsError: pass\n'
-         'rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=d)\n'
-         'try: os.mkdir(sys.argv[2],0o700,dir_fd=rec)\n'
-         'except FileExistsError: pass\n'
-         'c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec)\n'
-         'tmp=f".{sys.argv[3]}.rb.{os.getpid()}"\n'
-         'fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=c)\n'
-         'with os.fdopen(fd,"wb") as out:\n'
-         ' while b:=sys.stdin.buffer.read(65536): out.write(b)\n'
-         ' out.flush(); os.fsync(out.fileno())\n'
-         'os.replace(tmp,sys.argv[3],src_dir_fd=c,dst_dir_fd=c)\n',
-         state, cap, fn],
-        stdin=reader.stdout,
-    )
-    assert reader.stdout is not None
-    reader.stdout.close()
-    if writer.wait() != 0 or reader.wait() != 0:
-        sys.exit(f'flockctl: failed restoring recording {cap}/{fn}')
-    subprocess.run(['runuser', '-u', 'flock-recording', '--', 'python3', '-I', '-c', 'import os,sys; r=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW); rec=os.open("recordings",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=r); c=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rec); os.unlink(sys.argv[3],dir_fd=c)', state, cap, fn], check=True)
-PY
+        python3 -I "$FLOCK_OPS" migrate-files "$STATE" flock-recording recordings flock data/recordings '[A-Za-z0-9._-]{1,128}' --nested
       fi
       chown root:flock "$STATE"
       [[ ! -d "$STATE/turn" ]] || chown -hR flock:flock "$STATE/turn"

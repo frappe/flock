@@ -59,7 +59,7 @@ for (const action of ['disconnect', 'leave'] as const) {
           });
         }
 
-        send(data: Parameters<WebSocket['send']>[0]) {
+        override send(data: Parameters<WebSocket['send']>[0]) {
           if (typeof data === 'string') {
             const request = JSON.parse(data);
             if (request.method === 'join' && ++joins === 2) this.heldRequestId = request.id;

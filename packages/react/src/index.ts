@@ -1,7 +1,6 @@
 import {
   createContext,
   createElement,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -17,6 +16,8 @@ import {
   type AdaptiveDeliveryOptions,
   type MeetingSnapshot,
 } from "@frappe/finch";
+import { createDeviceStore } from "@frappe/finch/ui-helpers";
+
 export {
   MeetingSession,
   AuthorizationError,
@@ -26,55 +27,7 @@ export {
   DEFAULT_VISIBLE_CAMERA_LIMIT,
   REACTION_EMOJI,
 } from "@frappe/finch";
-export type {
-  ActiveSpeaker,
-  AdaptiveDeliveryController,
-  AdaptiveDeliveryOptions,
-  AdmissionState,
-  CallOptions,
-  Caption,
-  CaptionEvent,
-  CaptionStatus,
-  CaptionsState,
-  CaptureOutputs,
-  ChatMessage,
-  ConnectionQuality,
-  ConnectionQualitySnapshot,
-  DailyState,
-  DataDelta,
-  DataEntry,
-  DataPolicy,
-  DataValue,
-  DataWrite,
-  DeviceStorage,
-  JoinGrant,
-  LayerDemand,
-  LobbyEntry,
-  LobbyState,
-  LocalInput,
-  MediaHealthState,
-  MediaProcessor,
-  MeetingSnapshot,
-  Participant,
-  ParticipantRole,
-  Poll,
-  ProcessorContext,
-  ProcessorError,
-  RaisedHand,
-  Reaction,
-  ReactionEmoji,
-  RemotePublication,
-  RemoteTrack,
-  RoomDataState,
-  SessionCall,
-  SessionIdentity,
-  SessionMediaHealthRow,
-  SharedStageState,
-  Source,
-  State,
-  TranscriptionState,
-  VideoCodecPreference,
-} from "@frappe/finch";
+export type * from "@frappe/finch";
 
 const Context = createContext<MeetingSession | null>(null);
 
@@ -131,11 +84,7 @@ export function useMeetingSelector<T>(
 
 export function useMeeting() {
   const session = useMeetingSession();
-  const snapshot = useSyncExternalStore(
-    session.subscribe,
-    session.getSnapshot,
-    session.getSnapshot,
-  );
+  const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   return { session, snapshot };
 }
 
@@ -173,35 +122,10 @@ export const useConnectionQuality = () => useMeetingSelector(selectConnectionQua
 
 export function useDevices() {
   const session = useMeetingSession();
-  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | undefined>(undefined);
-  const mounted = useRef(false);
-  const seq = useRef(0);
-  const refresh = useCallback(async () => {
-    const id = ++seq.current;
-    setLoading(true);
-    try {
-      const list = await session.devices();
-      if (mounted.current && id === seq.current) { setDevices(list); setError(undefined); }
-      return list;
-    } catch (cause) {
-      const err = cause instanceof Error ? cause : new Error(String(cause));
-      if (mounted.current && id === seq.current) setError(err);
-      throw err;
-    } finally {
-      if (mounted.current && id === seq.current) setLoading(false);
-    }
-  }, [session]);
-  useEffect(() => {
-    mounted.current = true;
-    void refresh().catch(() => {});
-    const media = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
-    const onChange = () => { void refresh().catch(() => {}); };
-    media?.addEventListener?.("devicechange", onChange);
-    return () => { mounted.current = false; media?.removeEventListener?.("devicechange", onChange); };
-  }, [refresh]);
-  return { devices, loading, error, refresh };
+  const store = useMemo(() => createDeviceStore(() => session.devices()), [session]);
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  useEffect(() => store.start(), [store]);
+  return { devices: state.devices, loading: state.loading, error: state.error, refresh: store.refresh };
 }
 
 export function useAdaptiveDelivery(
@@ -209,7 +133,7 @@ export function useAdaptiveDelivery(
 ): AdaptiveDeliveryController | null {
   const session = useMeetingSession();
   const enabled = options !== false;
-  const opts = typeof options === "object" && options !== null ? options : undefined;
+  const opts = options && typeof options === "object" ? options : undefined;
   const optsRef = useRef(opts);
   optsRef.current = opts;
   const [controller, setController] = useState<AdaptiveDeliveryController | null>(null);

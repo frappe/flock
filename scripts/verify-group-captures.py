@@ -2,14 +2,15 @@
 """Decode native receiver captures; encoded progression alone cannot pass."""
 import argparse
 import ctypes
-from collections import deque
 import hashlib
+import importlib
 import json
 import math
 from pathlib import Path
 import struct
 import sys
 import tempfile
+from collections import deque
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -67,7 +68,7 @@ def audio(path, retired=False):
 
 
 def video(path):
-    import cv2
+    cv2 = importlib.import_module('cv2')
     packets = list(frames(path))
     if not packets or len(packets[0]) < 10 or packets[0][3:6] != b'\x9d\x01\x2a':
         raise ValueError('video must start at a complete VP8 keyframe')

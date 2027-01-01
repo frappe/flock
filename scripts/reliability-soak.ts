@@ -4,24 +4,10 @@ import {randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {chromium, type Browser, type BrowserContext, type Page} from '@playwright/test';
 import {
-  connectSignaling,
-  createChildFarm,
-  joinBrowserMediaPeer,
-  openGatewayMemory,
-  leaveBrowserPeers,
-  linearSlopeMbPerMin,
-  MEDIA_BROWSER_ARGS,
-  mint as mintGrant,
-  readInboundStats,
-  readSecret,
-  readWorkerRssBytes,
-  scrapeProcessRssBytes,
-  spawnPionWave,
-  startGrantProxy,
-  waitForDrain,
-  waitForVideoDecode,
-  type PionInput,
-  type SignalPeer,
+  connectSignaling, createBrowserTracker, createChildFarm, joinBrowserMediaPeer, leaveBrowserPeers,
+  linearSlopeMbPerMin, MEDIA_BROWSER_ARGS, mint as mintGrant, openGatewayMemory, readSecret,
+  readWorkerRssBytes, sampleBrowserTrackers, scrapeProcessRssBytes, spawnPionWave, startGrantProxy,
+  sumWorkers, waitForDrain, waitForVideoDecode, type BrowserTracker, type PionInput, type SignalPeer,
 } from './reliability-harness.js';
 
 const gateway = process.env.SOAK_GATEWAY ?? 'http://127.0.0.1:7880';
@@ -38,26 +24,14 @@ const maxWorkerRssGrowthMb = Number(process.env.SOAK_MAX_WORKER_RSS_GROWTH_MB ??
 const maxSteadyStateSlopeMbPerMin = Number(process.env.SOAK_MAX_RSS_SLOPE_MB_PER_MIN ?? 5);
 const secret = readSecret();
 
-const requireMedia = process.env.SOAK_REQUIRE_MEDIA === '1';
 const runMedia = process.env.SOAK_MEDIA !== '0';
-const hasNativePion =
-  runMedia &&
-  existsSync('.dev/scale-batch-6/publishers') &&
-  existsSync('.dev/scale-batch-6/inputs.json') &&
-  existsSync('.dev/scale-batch-2/receivers');
-if (requireMedia && !hasNativePion) {
-  throw new Error('SOAK_REQUIRE_MEDIA=1 set, but Pion media binaries (.dev/scale-batch-6/publishers, .dev/scale-batch-2/receivers) are missing');
-}
+const hasNativePion = runMedia && existsSync('.dev/scale-batch-6/publishers') && existsSync('.dev/scale-batch-6/inputs.json') && existsSync('.dev/scale-batch-2/receivers');
+if (process.env.SOAK_REQUIRE_MEDIA === '1' && !hasNativePion) throw new Error('SOAK_REQUIRE_MEDIA=1 set, but Pion media binaries are missing');
 const mediaBrowsers = runMedia ? Math.max(2, Number(process.env.SOAK_MEDIA_BROWSERS ?? (hasNativePion ? 2 : 4))) : 0;
 const mediaPublishers = hasNativePion ? Math.max(2, Number(process.env.SOAK_MEDIA_PUBLISHERS ?? 4)) : 0;
 const mediaReceivers = hasNativePion ? Math.max(4, Number(process.env.SOAK_MEDIA_RECEIVERS ?? 14)) : 0;
 
-type Client = SignalPeer & {
-  room: string;
-  subject: string;
-  joinedAt: number;
-  resumeKey?: string;
-};
+type Client = SignalPeer & {room: string; subject: string; joinedAt: number; resumeKey?: string};
 
 async function connectPeer(room: string, subject: string): Promise<Client> {
   const peer = await connectSignaling(signalUrl);
@@ -69,15 +43,7 @@ async function connectPeer(room: string, subject: string): Promise<Client> {
   if (tx.error) throw new Error(`createTransport failed: ${tx.error.code}`);
   const replay = await peer.request('createTransport', {direction: 'recv'}, opId);
   assert.equal(replay.result?.id, tx.result?.id, 'opId replay mismatch during soak');
-  return {
-    ws: peer.ws,
-    request: peer.request,
-    close: peer.close,
-    room,
-    subject,
-    joinedAt: Date.now(),
-    resumeKey: joined.result?.signalingResumeKey,
-  };
+  return {...peer, room, subject, joinedAt: Date.now(), resumeKey: joined.result?.signalingResumeKey};
 }
 
 async function scrapeHealth() {
@@ -88,10 +54,8 @@ async function scrapeHealth() {
 
 const baselineHealth = await scrapeHealth();
 const baselinePids: number[] = baselineHealth.workers.map((w: any) => w.pid);
-const baselineResources = baselineHealth.workers.reduce(
-  (acc: number, w: any) => acc + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0),
-  0,
-);
+const baseTotals = sumWorkers(baselineHealth.workers);
+const baselineResources = baseTotals.transports + baseTotals.consumers + baseTotals.producers;
 const gatewayMemory = await openGatewayMemory(gateway);
 const baselineMemory = await gatewayMemory.read();
 const postGc = baselineMemory.heapUsedBytes !== null;
@@ -103,19 +67,12 @@ const gatewaySampleMs = postGc ? Math.min(60_000, Math.max(10_000, Math.floor((d
 let lastGatewaySampleAt = 0;
 const gatewayRssSeries: {tMs: number; bytes: number}[] = [];
 const workerRssSeries: {tMs: number; bytes: number}[] = [];
-console.log(
-  JSON.stringify({
-    event: 'soak_start',
-    durationSec,
-    roomCount,
-    peersPerRoom,
-    mediaBearingPeers: mediaBrowsers + mediaPublishers + mediaReceivers,
-    targetPeers: roomCount * peersPerRoom + mediaBrowsers + mediaPublishers + mediaReceivers,
-    workers: baselinePids.length,
-    baselineRssMb: Math.round(baselineRss / 1024 / 1024),
-    baselineWorkerRssMb: Math.round(baselineWorkerRss / 1024 / 1024),
-  }),
-);
+console.log(JSON.stringify({
+  event: 'soak_start', durationSec, roomCount, peersPerRoom,
+  mediaBearingPeers: mediaBrowsers + mediaPublishers + mediaReceivers,
+  targetPeers: roomCount * peersPerRoom + mediaBrowsers + mediaPublishers + mediaReceivers,
+  workers: baselinePids.length, baselineRssMb: Math.round(baselineRss / 1024 / 1024), baselineWorkerRssMb: Math.round(baselineWorkerRss / 1024 / 1024),
+}));
 
 const rooms = Array.from({length: roomCount}, (_, i) => `soak-${i}-${randomUUID().slice(0, 8)}`);
 const active: Client[] = [];
@@ -124,215 +81,23 @@ let proxy: Awaited<ReturnType<typeof startGrantProxy>> | undefined;
 let browser: Browser | undefined;
 let context: BrowserContext | undefined;
 const pages: Page[] = [];
-let joins = 0;
-let leaves = 0;
-let kicks = 0;
-let maxLagObserved = 0;
-let maxRssObserved = baselineRss;
-let peakConsumers = 0;
-let peakProducers = 0;
-
-type ConsumerProgress = {
-  prevFrames: number;
-  seenSamples: number;
-  progressSamples: number;
-  consecutiveStalls: number;
-  maxConsecutiveStalls: number;
-  totalFramesDelta: number;
-};
-
-type AudioConsumerProgress = {
-  prevPackets: number;
-  prevEnergy: number;
-  seenSamples: number;
-  progressSamples: number;
-  consecutiveStalls: number;
-  maxConsecutiveStalls: number;
-  totalPacketsDelta: number;
-  totalEnergyDelta: number;
-};
-
-type BrowserMediaTracker = {
-  videoConsumers: Map<string, ConsumerProgress>;
-  activeVideoIds: Set<string>;
-  audioConsumers: Map<string, AudioConsumerProgress>;
-  activeAudioIds: Set<string>;
-  initialized: boolean;
-  totalVideoFramesDelta: number;
-  totalAudioPacketsDelta: number;
-  totalAudioEnergyDelta: number;
-  videoProgressSamples: number;
-  audioProgressSamples: number;
-  consecutiveVideoStalls: number;
-  consecutiveAudioStalls: number;
-  maxConsecutiveVideoStalls: number;
-  maxConsecutiveAudioStalls: number;
-};
-const mediaTrackers: BrowserMediaTracker[] = [];
-
-async function sampleBrowserMediaProgress() {
-  for (let i = 0; i < pages.length; i++) {
-    const tracker = mediaTrackers[i];
-    const stats = await readInboundStats(pages[i]);
-    let videoDelta = 0;
-    let audioPacketsDelta = 0;
-    let audioEnergyDelta = 0;
-    const currentVideoIds = new Set<string>();
-    const currentAudioIds = new Set<string>();
-    for (const s of stats) {
-      const key = String(s.consumerId ?? s.statsId ?? s.producerId);
-      if (s.kind === 'video') {
-        const frames = Number(s.framesDecoded ?? 0);
-        currentVideoIds.add(key);
-        const existing = tracker.videoConsumers.get(key);
-        if (existing && tracker.activeVideoIds.has(key)) {
-          const d = frames - existing.prevFrames;
-          existing.seenSamples++;
-          if (d > 0) {
-            existing.totalFramesDelta += d;
-            existing.progressSamples++;
-            existing.consecutiveStalls = 0;
-            videoDelta += d;
-          } else {
-            existing.consecutiveStalls++;
-            existing.maxConsecutiveStalls = Math.max(existing.maxConsecutiveStalls, existing.consecutiveStalls);
-          }
-          existing.prevFrames = frames;
-        } else {
-          tracker.videoConsumers.set(key, {
-            prevFrames: frames,
-            seenSamples: existing?.seenSamples ?? 0,
-            progressSamples: existing?.progressSamples ?? 0,
-            consecutiveStalls: 0,
-            maxConsecutiveStalls: existing?.maxConsecutiveStalls ?? 0,
-            totalFramesDelta: existing?.totalFramesDelta ?? 0,
-          });
-        }
-      } else if (s.kind === 'audio') {
-        const pkts = Number(s.packetsReceived ?? 0);
-        const energy = Number(s.totalAudioEnergy ?? 0);
-        const isActive = s.active !== false;
-        const existing = tracker.audioConsumers.get(key);
-        if (isActive) {
-          currentAudioIds.add(key);
-          if (existing && tracker.activeAudioIds.has(key)) {
-            const dp = pkts - existing.prevPackets;
-            const de = energy - existing.prevEnergy;
-            existing.seenSamples++;
-            if (dp > 0 && de > 0) {
-              existing.totalPacketsDelta += dp;
-              existing.totalEnergyDelta += de;
-              existing.progressSamples++;
-              existing.consecutiveStalls = 0;
-              audioPacketsDelta += dp;
-              audioEnergyDelta += de;
-            } else {
-              existing.consecutiveStalls++;
-              existing.maxConsecutiveStalls = Math.max(existing.maxConsecutiveStalls, existing.consecutiveStalls);
-            }
-            existing.prevPackets = pkts;
-            existing.prevEnergy = energy;
-          } else {
-            const dp = existing ? pkts - existing.prevPackets : pkts;
-            const de = existing ? energy - existing.prevEnergy : energy;
-            const promotedProgress = existing !== undefined && dp > 0 && de > 0;
-            if (promotedProgress) {
-              audioPacketsDelta += dp;
-              audioEnergyDelta += de;
-            }
-            tracker.audioConsumers.set(key, {
-              prevPackets: pkts,
-              prevEnergy: energy,
-              seenSamples: (existing?.seenSamples ?? 0) + (promotedProgress ? 1 : 0),
-              progressSamples: (existing?.progressSamples ?? 0) + (promotedProgress ? 1 : 0),
-              consecutiveStalls: 0,
-              maxConsecutiveStalls: existing?.maxConsecutiveStalls ?? 0,
-              totalPacketsDelta: (existing?.totalPacketsDelta ?? 0) + (promotedProgress ? dp : 0),
-              totalEnergyDelta: (existing?.totalEnergyDelta ?? 0) + (promotedProgress ? de : 0),
-            });
-          }
-        } else if (existing) {
-          existing.prevPackets = pkts;
-          existing.prevEnergy = energy;
-          existing.consecutiveStalls = 0;
-        } else {
-          tracker.audioConsumers.set(key, {
-            prevPackets: pkts,
-            prevEnergy: energy,
-            seenSamples: 0,
-            progressSamples: 0,
-            consecutiveStalls: 0,
-            maxConsecutiveStalls: 0,
-            totalPacketsDelta: 0,
-            totalEnergyDelta: 0,
-          });
-        }
-      }
-    }
-    tracker.activeVideoIds = currentVideoIds;
-    tracker.activeAudioIds = currentAudioIds;
-    if (!tracker.initialized) {
-      tracker.initialized = true;
-      continue;
-    }
-    tracker.totalVideoFramesDelta += videoDelta;
-    tracker.totalAudioPacketsDelta += audioPacketsDelta;
-    tracker.totalAudioEnergyDelta += audioEnergyDelta;
-    if (videoDelta > 0) {
-      tracker.videoProgressSamples++;
-      tracker.consecutiveVideoStalls = 0;
-    } else {
-      tracker.consecutiveVideoStalls++;
-      tracker.maxConsecutiveVideoStalls = Math.max(tracker.maxConsecutiveVideoStalls, tracker.consecutiveVideoStalls);
-    }
-    if (audioPacketsDelta > 0 && audioEnergyDelta > 0) {
-      tracker.audioProgressSamples++;
-      tracker.consecutiveAudioStalls = 0;
-    } else {
-      tracker.consecutiveAudioStalls++;
-      tracker.maxConsecutiveAudioStalls = Math.max(tracker.maxConsecutiveAudioStalls, tracker.consecutiveAudioStalls);
-    }
-  }
-}
+const mediaTrackers: BrowserTracker[] = [];
+let joins = 0, leaves = 0, kicks = 0, maxLagObserved = 0, maxRssObserved = baselineRss, peakConsumers = 0, peakProducers = 0;
 
 try {
-  let mediaRoom = '';
-  let mediaInput: PionInput | undefined;
-  let lastMediaWaveAt = 0;
-  let mediaWave = 0;
-  async function stopMediaChildren() {
-    await farm.stop(farm.children.splice(0, farm.children.length));
-  }
-  async function startMediaWave() {
+  let mediaRoom = '', mediaInput: PionInput | undefined, lastMediaWaveAt = 0, mediaWave = 0;
+  const startMediaWave = async () => {
     if (!proxy || !mediaInput) return;
-    mediaWave++;
-    lastMediaWaveAt = Date.now();
-    const holdArg = `${Math.min(240, durationSec + 60)}s`;
-    await spawnPionWave(farm, proxy.url, mediaRoom, mediaInput, mediaPublishers, mediaReceivers, `soak-w${mediaWave}-rx`, holdArg);
-  }
+    mediaWave++; lastMediaWaveAt = Date.now();
+    await spawnPionWave(farm, proxy.url, mediaRoom, mediaInput, mediaPublishers, mediaReceivers, `soak-w${mediaWave}-rx`, `${Math.min(240, durationSec + 60)}s`);
+  };
   if (runMedia) {
     mediaRoom = 'soak-media-' + randomUUID().slice(0, 8);
     browser = await chromium.launch({headless: true, args: MEDIA_BROWSER_ARGS});
     context = await browser.newContext({permissions: ['camera', 'microphone']});
     for (let i = 0; i < mediaBrowsers; i++) {
       const page = await context.newPage();
-      pages.push(page);
-      mediaTrackers.push({
-        videoConsumers: new Map(),
-        activeVideoIds: new Set(),
-        audioConsumers: new Map(),
-        activeAudioIds: new Set(),
-        initialized: false,
-        totalVideoFramesDelta: 0,
-        totalAudioPacketsDelta: 0,
-        totalAudioEnergyDelta: 0,
-        videoProgressSamples: 0,
-        audioProgressSamples: 0,
-        consecutiveVideoStalls: 0,
-        consecutiveAudioStalls: 0,
-        maxConsecutiveVideoStalls: 0,
-        maxConsecutiveAudioStalls: 0,
-      });
+      pages.push(page); mediaTrackers.push(createBrowserTracker());
       await joinBrowserMediaPeer(page, `${demoUrl}?recovery=1`, mediaRoom, `soak-browser-${i}`);
     }
     if (hasNativePion) {
@@ -341,54 +106,37 @@ try {
       await startMediaWave();
     }
     await waitForVideoDecode(pages, 20_000);
-    await sampleBrowserMediaProgress();
+    await sampleBrowserTrackers(pages, mediaTrackers);
   }
 
-  const batchSize = 25;
-  const targets: {room: string; subject: string}[] = [];
-  for (const room of rooms) {
-    for (let p = 0; p < peersPerRoom; p++) targets.push({room, subject: `p-${p}`});
-  }
-  for (let i = 0; i < targets.length; i += batchSize) {
-    const chunk = await Promise.all(targets.slice(i, i + batchSize).map(t => connectPeer(t.room, t.subject)));
-    active.push(...chunk);
-    joins += chunk.length;
+  const targets = rooms.flatMap(room => Array.from({length: peersPerRoom}, (_, p) => ({room, subject: `p-${p}`})));
+  for (let i = 0; i < targets.length; i += 25) {
+    const chunk = await Promise.all(targets.slice(i, i + 25).map(t => connectPeer(t.room, t.subject)));
+    active.push(...chunk); joins += chunk.length;
   }
 
   const endAt = Date.now() + durationSec * 1000;
-  let lastMediaSampleAt = Date.now();
-  let iter = 0;
+  let lastMediaSampleAt = Date.now(), iter = 0;
   while (Date.now() < endAt) {
     iter++;
     if (hasNativePion && Date.now() - lastMediaWaveAt >= 210_000) {
-      await stopMediaChildren();
+      await farm.stop(farm.children.splice(0, farm.children.length));
       await startMediaWave();
     }
     active.sort((a, b) => a.joinedAt - b.joinedAt);
-    const churnCount = Math.max(2, Math.floor(active.length * 0.1));
-    const leaving = active.splice(0, churnCount);
-    await Promise.all(
-      leaving.map(async c => {
-        await c.request('leave').catch(() => {});
-        c.close();
-        leaves++;
-      }),
-    );
+    const leaving = active.splice(0, Math.max(2, Math.floor(active.length * 0.1)));
+    await Promise.all(leaving.map(async c => { await c.request('leave').catch(() => {}); c.close(); leaves++; }));
     const replacements = await Promise.all(leaving.map(c => connectPeer(c.room, `${c.subject.replace(/-[rk]\d+$/, '')}-r${iter}`)));
-    active.push(...replacements);
-    joins += replacements.length;
+    active.push(...replacements); joins += replacements.length;
 
     const victim = active.shift();
     if (victim) {
-      const opId = `soak-kick-${randomUUID()}`;
       const res = await fetch(`${gateway}/v1/moderation`, {
-        method: 'POST',
-        headers: {authorization: `Bearer ${secret}`},
-        body: JSON.stringify({kind: 'remove_participant', room: victim.room, subject: victim.subject, operation_id: opId}),
+        method: 'POST', headers: {authorization: `Bearer ${secret}`},
+        body: JSON.stringify({kind: 'remove_participant', room: victim.room, subject: victim.subject, operation_id: `soak-kick-${randomUUID()}`}),
       });
       assert.equal(res.status, 200);
-      victim.close();
-      kicks++;
+      victim.close(); kicks++;
       active.push(await connectPeer(victim.room, `${victim.subject.replace(/-[rk]\d+$/, '')}-k${iter}`));
       joins++;
     }
@@ -396,84 +144,52 @@ try {
     const h = await scrapeHealth();
     assert.equal(h.status, 'ok', `Gateway degraded during soak: ${h.status}`);
     assert.deepEqual(h.workers.map((w: any) => w.pid), baselinePids, 'Worker PID changed during soak');
+    const totals = sumWorkers(h.workers);
     maxLagObserved = Math.max(maxLagObserved, h.eventLoopLagMs?.p99 ?? 0);
-    peakConsumers = Math.max(peakConsumers, h.workers.reduce((n: number, w: any) => n + (w.consumers ?? 0), 0));
-    peakProducers = Math.max(peakProducers, h.workers.reduce((n: number, w: any) => n + (w.producers ?? 0), 0));
+    peakConsumers = Math.max(peakConsumers, totals.consumers);
+    peakProducers = Math.max(peakProducers, totals.producers);
     const rss = await scrapeProcessRssBytes(gateway);
     maxRssObserved = Math.max(maxRssObserved, rss);
-    const workerRss = readWorkerRssBytes(baselinePids);
     const nowMs = Date.now();
     if (nowMs - startedAt >= warmupMs) {
-      workerRssSeries.push({tMs: nowMs, bytes: workerRss});
+      workerRssSeries.push({tMs: nowMs, bytes: readWorkerRssBytes(baselinePids)});
       if (nowMs - lastGatewaySampleAt >= gatewaySampleMs) {
         gatewayRssSeries.push({tMs: nowMs, bytes: postGc ? (await gatewayMemory.read()).rssBytes : rss});
         lastGatewaySampleAt = nowMs;
       }
     }
     if (pages.length > 0 && nowMs - lastMediaSampleAt >= 5000) {
-      await sampleBrowserMediaProgress();
+      await sampleBrowserTrackers(pages, mediaTrackers);
       lastMediaSampleAt = nowMs;
     }
     await new Promise(r => setTimeout(r, 500));
   }
 
   if (pages.length > 0) {
-    if (Date.now() - lastMediaSampleAt < 2000) {
-      await new Promise(r => setTimeout(r, 2000));
-    }
-    await sampleBrowserMediaProgress();
+    if (Date.now() - lastMediaSampleAt < 2000) await new Promise(r => setTimeout(r, 2000));
+    await sampleBrowserTrackers(pages, mediaTrackers);
     const minExpectedVideo = mediaBrowsers - 1 + mediaPublishers;
     for (let i = 0; i < pages.length; i++) {
       const t = mediaTrackers[i];
-      const persistentVideo = [...t.videoConsumers.entries()].filter(([, c]) => c.seenSamples >= 1);
-      const persistentAudio = [...t.audioConsumers.entries()].filter(([, c]) => c.seenSamples >= 1);
-      assert.ok(
-        persistentVideo.length >= minExpectedVideo && t.totalVideoFramesDelta > 0 && t.videoProgressSamples >= 1,
-        `Browser ${i} video failed to track/advance all expected cameras (tracked=${persistentVideo.length}, expected>=${minExpectedVideo}, framesDelta=${t.totalVideoFramesDelta})`,
-      );
-      for (const [cid, c] of persistentVideo) {
-        assert.ok(
-          c.progressSamples >= 1 && c.totalFramesDelta > 0,
-          `Browser ${i} video consumer ${cid} froze with 0 advancing frames across ${c.seenSamples} intervals`,
-        );
-        assert.ok(
-          c.maxConsecutiveStalls <= 1,
-          `Browser ${i} video consumer ${cid} experienced sustained freeze (${c.maxConsecutiveStalls} consecutive 5s intervals with 0 frames decoded)`,
-        );
+      const pv = [...t.video.entries()].filter(([, c]) => c.seen >= 1);
+      const pa = [...t.audio.entries()].filter(([, c]) => c.seen >= 1);
+      assert.ok(pv.length >= minExpectedVideo && t.videoFramesDelta > 0 && t.videoProgress >= 1, `Browser ${i} video failed`);
+      for (const [cid, c] of pv) {
+        assert.ok(c.progress >= 1 && c.deltaA > 0, `Browser ${i} video consumer ${cid} froze`);
+        assert.ok(c.maxStalls <= 1, `Browser ${i} video consumer ${cid} sustained freeze (${c.maxStalls})`);
       }
-      assert.ok(
-        persistentAudio.length >= 1 && t.totalAudioPacketsDelta > 0 && t.totalAudioEnergyDelta > 0 && t.audioProgressSamples >= 1,
-        `Browser ${i} active audio consumers failed to advance across soak intervals (tracked=${persistentAudio.length}, packetsDelta=${t.totalAudioPacketsDelta}, energyDelta=${t.totalAudioEnergyDelta})`,
-      );
-      for (const [cid, c] of persistentAudio) {
-        assert.ok(
-          c.progressSamples >= 1 && c.totalPacketsDelta > 0 && c.totalEnergyDelta > 0,
-          `Browser ${i} active audio consumer ${cid} froze (packetsDelta=${c.totalPacketsDelta}, energyDelta=${c.totalEnergyDelta})`,
-        );
-        assert.ok(
-          c.maxConsecutiveStalls <= 1,
-          `Browser ${i} active audio consumer ${cid} experienced sustained stall (${c.maxConsecutiveStalls} consecutive 5s intervals)`,
-        );
+      assert.ok(pa.length >= 1 && t.audioPacketsDelta > 0 && t.audioEnergyDelta > 0 && t.audioProgress >= 1, `Browser ${i} audio failed`);
+      for (const [cid, c] of pa) {
+        assert.ok(c.progress >= 1 && c.deltaA > 0 && c.deltaB > 0, `Browser ${i} audio consumer ${cid} froze`);
+        assert.ok(c.maxStalls <= 1, `Browser ${i} audio consumer ${cid} sustained stall (${c.maxStalls})`);
       }
-      assert.ok(
-        t.maxConsecutiveVideoStalls <= 1,
-        `Browser ${i} experienced sustained page-level video freeze (${t.maxConsecutiveVideoStalls} consecutive 5s intervals)`,
-      );
-      assert.ok(
-        t.maxConsecutiveAudioStalls <= 1,
-        `Browser ${i} experienced sustained page-level audio stall (${t.maxConsecutiveAudioStalls} consecutive 5s intervals with 0 audio progress)`,
-      );
+      assert.ok(t.maxVideoStalls <= 1, `Browser ${i} page-level video freeze (${t.maxVideoStalls})`);
+      assert.ok(t.maxAudioStalls <= 1, `Browser ${i} page-level audio stall (${t.maxAudioStalls})`);
     }
   }
 } finally {
   await farm.stopAll();
-  await Promise.all(
-    active.map(async c => {
-      await c.request('leave').catch(() => {});
-      c.close();
-      leaves++;
-    }),
-  );
+  await Promise.all(active.map(async c => { await c.request('leave').catch(() => {}); c.close(); leaves++; }));
   await leaveBrowserPeers(pages);
   if (context) await context.close();
   if (browser) await browser.close();
@@ -490,67 +206,34 @@ const rssGrowthMb = Math.round((finalRss - baselineRss) / 1024 / 1024);
 const workerRssGrowthMb = Math.round((finalWorkerRss - baselineWorkerRss) / 1024 / 1024);
 const steadyStateRssSlopeMbPerMin = linearSlopeMbPerMin(gatewayRssSeries);
 const steadyStateWorkerRssSlopeMbPerMin = linearSlopeMbPerMin(workerRssSeries);
-const peakWorkerRssMb = Math.round(
-  Math.max(baselineWorkerRss, finalWorkerRss, ...workerRssSeries.map(s => s.bytes)) / 1024 / 1024,
-);
+const peakWorkerRssMb = Math.round(Math.max(baselineWorkerRss, finalWorkerRss, ...workerRssSeries.map(s => s.bytes)) / 1024 / 1024);
 
 const summary = {
-  event: 'soak_complete',
-  durationSec,
-  mediaBearingPeers: mediaBrowsers + mediaPublishers + mediaReceivers,
-  peakConsumers,
-  peakProducers,
-  joins,
-  leaves,
-  kicks,
-  status: finalHealth.status,
+  event: 'soak_complete', durationSec, mediaBearingPeers: mediaBrowsers + mediaPublishers + mediaReceivers,
+  peakConsumers, peakProducers, joins, leaves, kicks, status: finalHealth.status,
   workersStable: JSON.stringify(finalHealth.workers.map((w: any) => w.pid)) === JSON.stringify(baselinePids),
-  leakedNativeResources: Math.max(0, totalLeaked - baselineResources),
-  leakedPipes: finalHealth.pipes,
-  eventLoopLagMs: finalHealth.eventLoopLagMs,
-  maxObservedLagP99Ms: maxLagObserved,
-  memoryMode: postGc ? 'post_gc' : 'raw',
-  baselineHeapMb: heapMb(baselineMemory),
-  finalHeapMb: heapMb(finalMemory),
-  baselineRssMb: Math.round(baselineRss / 1024 / 1024),
-  peakRssMb: Math.round(maxRssObserved / 1024 / 1024),
-  finalRssMb: Math.round(finalRss / 1024 / 1024),
-  rssGrowthMb,
-  steadyStateRssSlopeMbPerMin,
-  baselineWorkerRssMb: Math.round(baselineWorkerRss / 1024 / 1024),
-  peakWorkerRssMb,
-  finalWorkerRssMb: Math.round(finalWorkerRss / 1024 / 1024),
-  workerRssGrowthMb,
-  steadyStateWorkerRssSlopeMbPerMin,
+  leakedNativeResources: Math.max(0, totalLeaked - baselineResources), leakedPipes: finalHealth.pipes,
+  eventLoopLagMs: finalHealth.eventLoopLagMs, maxObservedLagP99Ms: maxLagObserved,
+  memoryMode: postGc ? 'post_gc' : 'raw', baselineHeapMb: heapMb(baselineMemory), finalHeapMb: heapMb(finalMemory),
+  baselineRssMb: Math.round(baselineRss / 1024 / 1024), peakRssMb: Math.round(maxRssObserved / 1024 / 1024),
+  finalRssMb: Math.round(finalRss / 1024 / 1024), rssGrowthMb, steadyStateRssSlopeMbPerMin,
+  baselineWorkerRssMb: Math.round(baselineWorkerRss / 1024 / 1024), peakWorkerRssMb,
+  finalWorkerRssMb: Math.round(finalWorkerRss / 1024 / 1024), workerRssGrowthMb, steadyStateWorkerRssSlopeMbPerMin,
   steadyStateSamples: gatewayRssSeries.length,
   browserMediaProgress: mediaTrackers.map((t, i) => {
-    const persistentVideo = [...t.videoConsumers.values()].filter(c => c.seenSamples >= 1);
-    const persistentAudio = [...t.audioConsumers.values()].filter(c => c.seenSamples >= 1);
-    const frozenVideoConsumers = persistentVideo.filter(c => c.progressSamples === 0 || c.maxConsecutiveStalls > 1).length;
-    const frozenAudioConsumers = persistentAudio.filter(c => c.progressSamples === 0 || c.maxConsecutiveStalls > 1).length;
-    const maxPerConsumerVideoStalls = persistentVideo.reduce((m, c) => Math.max(m, c.maxConsecutiveStalls), 0);
-    const maxPerConsumerAudioStalls = persistentAudio.reduce((m, c) => Math.max(m, c.maxConsecutiveStalls), 0);
+    const pv = [...t.video.values()].filter(c => c.seen >= 1), pa = [...t.audio.values()].filter(c => c.seen >= 1);
     return {
-      browser: i,
-      trackedVideoConsumers: persistentVideo.length,
-      frozenVideoConsumers,
-      maxPerConsumerVideoStalls,
-      trackedAudioConsumers: persistentAudio.length,
-      frozenAudioConsumers,
-      maxPerConsumerAudioStalls,
-      videoFramesDelta: t.totalVideoFramesDelta,
-      videoProgressSamples: t.videoProgressSamples,
-      maxConsecutiveVideoStalls: t.maxConsecutiveVideoStalls,
-      audioPacketsDelta: t.totalAudioPacketsDelta,
-      audioEnergyDelta: Math.round(t.totalAudioEnergyDelta * 10000) / 10000,
-      audioProgressSamples: t.audioProgressSamples,
-      maxConsecutiveAudioStalls: t.maxConsecutiveAudioStalls,
+      browser: i, trackedVideoConsumers: pv.length, frozenVideoConsumers: pv.filter(c => c.progress === 0 || c.maxStalls > 1).length,
+      maxPerConsumerVideoStalls: pv.reduce((m, c) => Math.max(m, c.maxStalls), 0),
+      trackedAudioConsumers: pa.length, frozenAudioConsumers: pa.filter(c => c.progress === 0 || c.maxStalls > 1).length,
+      maxPerConsumerAudioStalls: pa.reduce((m, c) => Math.max(m, c.maxStalls), 0),
+      videoFramesDelta: t.videoFramesDelta, videoProgressSamples: t.videoProgress, maxConsecutiveVideoStalls: t.maxVideoStalls,
+      audioPacketsDelta: t.audioPacketsDelta, audioEnergyDelta: Math.round(t.audioEnergyDelta * 10000) / 10000,
+      audioProgressSamples: t.audioProgress, maxConsecutiveAudioStalls: t.maxAudioStalls,
     };
   }),
 };
-if (process.env.SOAK_REPORT_PATH) {
-  writeFileSync(process.env.SOAK_REPORT_PATH, JSON.stringify(summary, null, 2) + '\n');
-}
+if (process.env.SOAK_REPORT_PATH) writeFileSync(process.env.SOAK_REPORT_PATH, JSON.stringify(summary, null, 2) + '\n');
 console.log(JSON.stringify(summary, null, 2));
 
 assert.equal(finalHealth.status, 'ok');
@@ -558,20 +241,11 @@ assert.equal(summary.workersStable, true, 'Worker replacements occurred during s
 assert.ok(totalLeaked <= baselineResources, `Leaked native resources after soak: ${totalLeaked - baselineResources}`);
 assert.equal(finalHealth.pipes.references, 0, 'Leaked pipe references after soak');
 assert.ok(finalHealth.eventLoopLagMs.p99 < maxLagP99Ms, `Event loop p99 ${finalHealth.eventLoopLagMs.p99}ms >= ${maxLagP99Ms}ms`);
-assert.ok(
-  finalHealth.eventLoopLagMs.lifetimeMax < maxLifetimeLagMs,
-  `Event loop lifetimeMax ${finalHealth.eventLoopLagMs.lifetimeMax}ms >= ${maxLifetimeLagMs}ms`,
-);
+assert.ok(finalHealth.eventLoopLagMs.lifetimeMax < maxLifetimeLagMs, `Event loop lifetimeMax ${finalHealth.eventLoopLagMs.lifetimeMax}ms >= ${maxLifetimeLagMs}ms`);
 assert.ok(rssGrowthMb < maxRssGrowthMb, `RSS grew by ${rssGrowthMb} MiB >= ${maxRssGrowthMb} MiB`);
 if (postGc) assert.ok(heapMb(finalMemory)! - heapMb(baselineMemory)! < maxHeapGrowthMb, `Retained heap grew >= ${maxHeapGrowthMb} MiB`);
 assert.ok(workerRssGrowthMb < maxWorkerRssGrowthMb, `Worker RSS grew by ${workerRssGrowthMb} MiB >= ${maxWorkerRssGrowthMb} MiB`);
 if (durationSec >= 120) {
-  assert.ok(
-    steadyStateRssSlopeMbPerMin < maxSteadyStateSlopeMbPerMin,
-    `Gateway steady-state RSS slope ${steadyStateRssSlopeMbPerMin} MiB/min >= ${maxSteadyStateSlopeMbPerMin} MiB/min`,
-  );
-  assert.ok(
-    steadyStateWorkerRssSlopeMbPerMin < maxSteadyStateSlopeMbPerMin,
-    `Worker steady-state RSS slope ${steadyStateWorkerRssSlopeMbPerMin} MiB/min >= ${maxSteadyStateSlopeMbPerMin} MiB/min`,
-  );
+  assert.ok(steadyStateRssSlopeMbPerMin < maxSteadyStateSlopeMbPerMin, `Gateway RSS slope ${steadyStateRssSlopeMbPerMin} >= ${maxSteadyStateSlopeMbPerMin}`);
+  assert.ok(steadyStateWorkerRssSlopeMbPerMin < maxSteadyStateSlopeMbPerMin, `Worker RSS slope ${steadyStateWorkerRssSlopeMbPerMin} >= ${maxSteadyStateSlopeMbPerMin}`);
 }
