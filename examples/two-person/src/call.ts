@@ -1,4 +1,4 @@
-import { Call, CallError, type GrantRequest, type JoinGrant, type VideoSource } from "@frappe/finch/next";
+import { Call, CallError, type GrantRequest, type JoinGrant } from "@frappe/finch/next";
 
 const params = new URLSearchParams(location.search);
 const find = <T extends Element>(selector: string): T => {
@@ -28,8 +28,8 @@ async function getGrant({ clientId, signal }: GrantRequest): Promise<JoinGrant> 
 
 function renderTiles() {
   const wanted = call.snapshot.participants.flatMap(({ id, screen }) => [
-    { key: `${id}:camera`, id, source: "camera" as VideoSource },
-    ...(screen.enabled ? [{ key: `${id}:screen`, id, source: "screen" as VideoSource }] : []),
+    { key: `${id}:camera`, id, source: "camera" as const },
+    ...(screen.enabled ? [{ key: `${id}:screen`, id, source: "screen" as const }] : []),
   ]);
   const keys = new Set(wanted.map((tile) => tile.key));
   for (const [key, tile] of tiles) {
