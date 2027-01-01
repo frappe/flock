@@ -262,9 +262,13 @@ test('people who come and go are announced, and others keep their object', {time
   gateway.send('rosterDelta', {cursor: 2, participant: {connection: 'c-carol', subject: 'carol', name: 'Carol', role: 'guest'}});
   await until(() => call.snapshot.participants.length === 3);
   assert.equal(call.snapshot.participants[1], before);
+  assert.equal(call.snapshot.participantCount, 3);
   gateway.send('rosterDelta', {cursor: 3, removed: 'c-carol'});
   await until(() => call.snapshot.participants.length === 2);
-  assert.deepEqual(events.map(([name, payload]) => [name, (payload as CallEvents['participantLeft']).participant.name]), [['participantJoined', 'Carol'], ['participantLeft', 'Carol']]);
+  gateway.send('rosterDelta', {cursor: 4, removed: 'c-bob'});
+  await until(() => call.snapshot.participants.length === 1);
+  assert.equal(call.snapshot.participantCount, 1);
+  assert.deepEqual(events.map(([name, payload]) => [name, (payload as CallEvents['participantLeft']).participant.name]), [['participantJoined', 'Carol'], ['participantLeft', 'Carol'], ['participantLeft', 'bob']]);
 });
 
 test('participants show remote media, speaking and raised hands', {timeout}, async t => {

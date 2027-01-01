@@ -849,7 +849,7 @@ export class Call {
     const participant=isParticipant(rawParticipant)?rawParticipant:undefined;
     if(typeof removed==='string')this.rosterMembers.delete(removed);
     else if(participant)this.rosterMembers.set(participant.connection,{...participant,local:participant.connection===this.localConnection});
-    this.rosterCursor=cursor;this.emitParticipants();
+    this.rosterCursor=cursor;this.rosterCount=this.rosterMembers.size;this.emitParticipants();
     this.onParticipantDelta?.({cursor,removed:typeof removed==='string'?removed:undefined,participant:participant?this.rosterMembers.get(participant.connection):undefined});
     return true;
   }
@@ -1402,10 +1402,12 @@ export class Call {
         if(!this.applyRosterDelta(m.data))this.kickRosterSync();
       } else if (m.event === "rosterSummary") {
         const d=m.data??{};
-        if(typeof d.count==='number'&&Number.isSafeInteger(d.count)&&d.count>=0)this.rosterCount=d.count;
+        const setCount=()=>{if(typeof d.count==='number'&&Number.isSafeInteger(d.count)&&d.count>=0)this.rosterCount=d.count;};
+        setCount();
         if(this.rosterSync){this.rosterDirty=true;return;}
         let gap=false;
         for(const r of (Array.isArray(d.recent)?d.recent:[]))if(!this.applyRosterDelta(r)){gap=true;break;}
+        setCount();
         if(gap||(typeof d.cursor==='number'&&d.cursor>this.rosterCursor))this.kickRosterSync();
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
