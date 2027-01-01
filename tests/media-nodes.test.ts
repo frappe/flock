@@ -24,7 +24,7 @@ async function setStatus(node:string,status:string){
 
 async function startNode(node:typeof nodes[number]){
  const child=spawn(process.execPath,['--import','tsx',resolve('packages/server/src/index.ts'),'--fixture-ports'],{
-  env:{...process.env,FLOCK_NODE_ID:node.id,FLOCK_SIGNALING_URL:urlOf(node),SERVER_PORT:String(node.port),RTC_PORT:String(node.rtc),FLOCK_TEST_NATIVE_LEASE_MS:'6000'},
+  env:{...process.env,FLOCK_MEDIA_NODES:'1',FLOCK_NODE_ID:node.id,FLOCK_SIGNALING_URL:urlOf(node),SERVER_PORT:String(node.port),RTC_PORT:String(node.rtc),FLOCK_TEST_NATIVE_LEASE_MS:'6000'},
   stdio:['ignore','pipe','pipe']});
  await new Promise<void>((ready,reject)=>{
   let log='';

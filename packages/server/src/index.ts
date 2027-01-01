@@ -272,6 +272,7 @@ export async function start(
   const turn = turnAuthority();
   const store = openStore();
   const node = {id: nodeId(options.node?.id), signalingUrl: options.node?.signalingUrl ?? process.env.FLOCK_SIGNALING_URL?.trim()};
+  const reportsToControl = mode==='media' || process.env.FLOCK_MEDIA_NODES==='1' || Boolean(options.node?.signalingUrl);
   const remoteRecorderUrl=process.env.FLOCK_RECORDING_SIGNAL_URL?.trim()||(mode==='media'?node.signalingUrl:undefined);
   const processing=process.env.FLOCK_PROCESSING_POOL?await ProcessingGateway.start(store,{
     pool:process.env.FLOCK_PROCESSING_POOL,
@@ -897,7 +898,7 @@ export async function start(
     return {p50, p99, max, lifetimeMax, alarm};
   };
   const readMeterHealth=()=>meter.health();
-  const backend=backendRoutes(store,pollAuthority);
+  const backend=backendRoutes(store,pollAuthority,node.signalingUrl);
   const server = createServer((req, res) => {
     void (async () => {
     res.setHeader("Content-Type", "application/json");
@@ -2384,7 +2385,7 @@ export async function start(
   console.log(
     `Flock signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
-  const stopHeartbeat = await startHeartbeat(store, node, () => ({
+  const stopHeartbeat = await startHeartbeat(store, reportsToControl ? node : { id: node.id }, () => ({
     participants: [...rooms.values()].reduce((total, room) => total + room.peers.size + room.inflight, 0),
     workers: pool.authorityAvailable ? pool.slotStates().filter(slot => slot.available).length : 0,
   }));

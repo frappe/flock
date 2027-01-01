@@ -65,7 +65,7 @@ The browser needs a WebSocket URL that reaches the gateway's `/signal` path. Bec
 - The grant travels inside the `join` message, never in the URL. Do not add it as a query parameter.
 - Use `wss://` when your page is served over HTTPS.
 
-If your Flock runs several Media Nodes, each grant names the node that runs the session in `signaling_url`. Browsers must connect to that URL, so connect them directly or forward each one to the node its grant names. If you proxy signaling, remove `signaling_url` from the grant you give the browser, because Finch reconnects to it.
+Each grant names the WebSocket URL to connect to in `signaling_url`. With several Media Nodes it names the node that runs the session. Browsers must then connect to that URL, so connect them directly or forward each one to the node its grant names. If you proxy signaling, remove `signaling_url` from the grant you give the browser, because Finch reconnects to it.
 
 ## Endpoints
 
@@ -125,10 +125,11 @@ Response (pass it to the SDK unchanged):
 
 ```json
 {"token": "<opaque>", "project": "alpha", "room": "standup", "session": "<opaque id>",
- "incarnation": 1, "protocol": 1, "lobbyProtocol": 1}
+ "incarnation": 1, "protocol": 1, "lobbyProtocol": 1,
+ "signaling_url": "wss://flock.example.com/signal"}
 ```
 
-With several Media Nodes, the response also has `"signaling_url": "wss://media-1.example.com/signal"`.
+`signaling_url` is the node that runs the session when there are several Media Nodes, and the `FLOCK_SIGNALING_URL` of your Flock otherwise. It is missing if that setting and `FLOCK_DOMAIN` are both empty.
 
 Admission rules for roles:
 
