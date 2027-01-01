@@ -78,3 +78,24 @@ test('/v1/health gives up on a Control that hangs before Beacon does', { timeout
   assert.equal(response.status, 503);
   assert.ok(performance.now() - started < 10_000);
 });
+
+test('operation and room lookups decode the IDs in their URLs', async context => {
+  const calls: unknown[] = [];
+  const routes = backendRoutes({
+    async call<T>(method: string, body: unknown) {
+      calls.push([method, body]);
+      // SAFETY: the routes only serialize this answer.
+      return {} as T;
+    },
+  });
+  const server = createServer((req, res) => void routes(req, res));
+  await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));
+  context.after(() => server.close());
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  await (await fetch(`${base}/v1/operations/${encodeURIComponent('room:a/b')}`)).text();
+  await (await fetch(`${base}/v1/projects/p/rooms/${encodeURIComponent('team sync')}`)).text();
+  assert.deepEqual(calls, [
+    ['operation', {backend_authorization: undefined, operation_id: 'room:a/b'}],
+    ['room', {backend_authorization: undefined, project: 'p', room: 'team sync'}],
+  ]);
+});
