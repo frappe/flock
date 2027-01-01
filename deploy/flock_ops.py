@@ -254,6 +254,20 @@ def _parse_byte_count(text: str) -> int | None:
     return int(lines[-1])
 
 
+def _fail_migration(
+    state: str,
+    dst_user: str,
+    dst_stage_rel: str,
+    msg: str,
+    *stderrs: str,
+) -> None:
+    for err in stderrs:
+        if err.strip():
+            sys.stderr.write(err if err.endswith('\n') else f'{err}\n')
+    subprocess.run(_self_cmd(dst_user, 'unlink-rel', state, dst_stage_rel), check=False, capture_output=True)
+    raise SystemExit(msg)
+
+
 def _migrate_one_file(
     state: str,
     src: tuple[str, str],
@@ -279,12 +293,18 @@ def _migrate_one_file(
     reader.stdout.close()
     _, writer_err_b = writer.communicate()
     _, reader_err_b = reader.communicate()
-    reader_size = _parse_byte_count(reader_err_b.decode('utf-8', errors='replace'))
-    writer_size = _parse_byte_count(writer_err_b.decode('utf-8', errors='replace'))
+    reader_err = reader_err_b.decode('utf-8', errors='replace')
+    writer_err = writer_err_b.decode('utf-8', errors='replace')
+    reader_size = _parse_byte_count(reader_err)
+    writer_size = _parse_byte_count(writer_err)
     if reader.returncode != 0 or writer.returncode != 0 or reader_size is None or reader_size != writer_size:
-        subprocess.run(_self_cmd(dst_user, 'unlink-rel', state, dst_stage_rel), check=False, capture_output=True)
-        raise SystemExit(f'flock_ops: failed migrating {rel}')
-    subprocess.run(_self_cmd(dst_user, 'commit-rel', state, dst_rel, stage_name), check=True)
+        _fail_migration(state, dst_user, dst_stage_rel, f'flock_ops: failed migrating {rel}', reader_err, writer_err)
+    commit = subprocess.run(
+        _self_cmd(dst_user, 'commit-rel', state, dst_rel, stage_name),
+        capture_output=True, text=True, check=False,
+    )
+    if commit.returncode != 0:
+        _fail_migration(state, dst_user, dst_stage_rel, f'flock_ops: failed committing {rel}', commit.stderr or '')
     subprocess.run(_self_cmd(src_user, 'unlink-rel', state, f'{src_sub}/{rel}'), check=True)
 
 

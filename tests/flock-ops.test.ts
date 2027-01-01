@@ -129,6 +129,7 @@ test('migrate-files does not publish truncated file or delete source when reader
 shift 3
 if [[ "$4" == "read-rel" ]]; then
   printf 'FULL-'
+  echo "simulated read error" >&2
   exit 1
 fi
 exec "$@"
@@ -139,9 +140,32 @@ exec "$@"
     { env },
   );
   assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /simulated read error/);
   assert.equal(readFileSync(join(state, 'data/recordings', cap, 'clip.mp4'), 'utf8'), 'FULL-RECORDING-CONTENT');
   assert.equal(existsSync(join(state, 'recordings', cap, 'clip.mp4')), false);
   assert.deepEqual(readdirSync(join(state, 'recordings', cap)), []);
+});
+
+test('migrate-files cleans up staged file and keeps source if commit-rel fails', (t) => {
+  const root = makeTempDir(t);
+  const state = join(root, 'state');
+  const cap = '0123456789abcdef';
+  mkdirSync(join(state, 'data/recordings', cap), { recursive: true });
+  mkdirSync(join(state, 'recordings', cap, 'clip.mp4'), { recursive: true });
+  writeFileSync(join(state, 'data/recordings', cap, 'clip.mp4'), 'FULL-RECORDING-CONTENT');
+
+  const env = installStubRunuser(
+    join(root, 'bin'),
+    '#!/usr/bin/env bash\nshift 3\nexec "$@"\n',
+  );
+  const res = runOps(
+    ['migrate-files', state, 'flock', 'data/recordings', 'flock-recording', 'recordings', '[A-Za-z0-9._-]{1,128}', '--nested'],
+    { env },
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /failed committing/);
+  assert.equal(readFileSync(join(state, 'data/recordings', cap, 'clip.mp4'), 'utf8'), 'FULL-RECORDING-CONTENT');
+  assert.deepEqual(readdirSync(join(state, 'recordings', cap)), ['clip.mp4']);
 });
 
 test('migrate-files fails closed when listing fails', (t) => {
