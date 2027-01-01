@@ -88,7 +88,7 @@ Response:
 {"project": "alpha", "room": "standup", "session": "<opaque id>", "incarnation": 1, "status": "active"}
 ```
 
-While the session is active, every call returns the same session (`caption_title` is write-once backfillable while still empty on an active session; subsequent non-empty titles do not overwrite it). After the session has ended, `ensure` starts the next incarnation (`incarnation` + 1). While a session is still shutting down, `ensure` fails with `session_ending`. Retry after a short delay.
+While the session is active, every call returns the same session (`caption_title` is write-once backfillable while still empty on an active session; subsequent non-empty titles do not overwrite it). After the session has ended, `ensure` starts the next incarnation (`incarnation` + 1). A session that stays empty ends by itself: see [Empty sessions](#empty-sessions). While a session is still shutting down, `ensure` fails with `session_ending`. Retry after a short delay.
 
 ### `POST /v1/grants`
 
@@ -139,6 +139,17 @@ Admission rules for roles:
 ### `POST /v1/sessions/get`
 
 Reads the current session without creating one: `{"room": "standup"}` returns the session object, or `null` if the Room has no session yet. The Room itself must exist (`not_found` otherwise). Pass `"retire_idle": true` to end an active session that has no live media and whose last grant expired more than 60 seconds ago.
+
+#### Empty sessions
+
+Flock ends a session about 75 seconds after it becomes empty, and sends `room_ended` if the Project has a webhook. You do not need a cleanup job. A session is empty when nobody is connected and it has no unused grant that is still valid.
+
+- Someone whose connection drops keeps their place for 75 seconds first, so `room_ended` can come about 2.5 minutes after the last person vanished.
+- An unused grant keeps the session open until it expires, at most 5 minutes.
+- A session that nobody joins ends the same way, so call `ensure` when someone is about to join. Calling `ensure` restarts the 75 seconds. To only look at the session, use `get`.
+- To end a call sooner, use `/v1/sessions/end`.
+
+If a grant request fails with `session_ended`, call `ensure` again with a new `operation_id` and use the session it returns. Use the time of the last `participant_left`, not of `room_ended`, to work out how long a call lasted.
 
 ### `POST /v1/sessions/end`
 
