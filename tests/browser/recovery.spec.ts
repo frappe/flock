@@ -101,7 +101,7 @@ test('muting while a fresh grant is delayed prevents microphone recapture', asyn
       const w = window as any;
       const previous = w.finch.onRecoveryChange;
       w.finch.onRecoveryChange = (state: string) => {
-        w.recoveryPhase = state;
+        (w.recoveryPhases ??= []).push(state ?? 'done');
         previous?.(state);
       };
     });
@@ -115,7 +115,7 @@ test('muting while a fresh grant is delayed prevents microphone recapture', asyn
     await page.evaluate(() => (window as any).finch.unpublish('mic'));
     release();
     await expect(page.locator('#status')).toHaveText('joined');
-    await expect.poll(() => page.evaluate(() => (window as any).recoveryPhase)).toBe('media_pending');
+    await expect.poll(() => page.evaluate(() => (window as any).recoveryPhases)).toEqual(expect.arrayContaining(['media_pending', 'done']));
     expect(await page.evaluate(() => (window as any).micRequests)).toBe(1);
     expect(await inventory()).toEqual([]);
   } finally {

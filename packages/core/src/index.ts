@@ -74,6 +74,8 @@ function errorName(error: unknown): string | undefined {
     : undefined;
 }
 const EMPTY_LIST: readonly never[] = Object.freeze([]);
+const stopLive = (track?: MediaStreamTrack | null) => { if (track && track.readyState !== "ended") track.stop(); };
+const RENEWAL_GRANT_TIMEOUT_MS = 15_000;
 const EMPTY_DAILY: DailyState = Object.freeze({messages:EMPTY_LIST,hands:EMPTY_LIST,reactions:EMPTY_LIST,polls:EMPTY_LIST,pinned:null});
 const REPORT_STAT_TYPES = ['inbound-rtp','outbound-rtp','remote-inbound-rtp'];
 const REPORT_STAT_FIELDS = ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'] as const;
@@ -356,7 +358,10 @@ export class Call {
   async lobbySnapshot():Promise<LobbyState>{const state=await this.request<LobbyState>('lobbySnapshot');return Object.freeze({...state,waiting:Object.freeze(state.waiting.map(e=>Object.freeze({...e})))});}
   decideLobby(decision:'admit'|'deny',entries:readonly LobbyEntry[]){return this.action('decideLobby',{decision,entries:entries.map(e=>({id:e.id,revision:e.revision}))});}
   moderateParticipant(subject:string,kind:'remove_participant'|'ban_subject'){return this.action('moderateParticipant',{subject,kind},subject);}
-  admitAll(){return this.actionsInFlight.run('admitAll',{},async()=>this.decideLobby('admit',(await this.lobbySnapshot()).waiting));}
+  admitAll(){return this.actionsInFlight.run('admitAll',{},async()=>{
+    const {waiting}=await this.lobbySnapshot();
+    for(let offset=0;offset<waiting.length;offset+=100)await this.decideLobby('admit',waiting.slice(offset,offset+100));
+  });}
   setRole(subject:string,role:'member'|'cohost'){return this.action('setRole',{subject,role},subject);}
 
   daily:DailyState=EMPTY_DAILY;
@@ -434,7 +439,7 @@ export class Call {
   private successions = new Map<string, {id: string; closed: boolean}>();
   private codecSwitches = new Set<"camera" | "screen">();
   get roomVideoCodecs(): readonly string[] { return Object.freeze([...(this.negotiatedVideoCodecs ?? [])]); }
-  private republishSource(source: Source) { return source === "screen" ? this.publish("screen", this.screenSimulcastActive ? {simulcast: true} : undefined) : this.publish(source); }
+  private republishSource(source: Source) { return this.startPublish(source, source === "screen" && this.screenSimulcastActive ? {simulcast: true} : undefined); }
   private isVideoProducerAllowed(p: types.Producer): boolean {
     const mime = this.negotiatedVideoCodecs ? producerVideoMimeType(p)?.toLowerCase() : undefined;
     return !mime || this.negotiatedVideoCodecs!.some(c => c.toLowerCase() === mime);
@@ -731,21 +736,21 @@ export class Call {
   private previewIntents = new Map<"mic" | "camera", symbol>();
   devices() { return navigator.mediaDevices.enumerateDevices(); }
   async preview(source: "mic" | "camera", deviceId?: string): Promise<MediaStreamTrack> {
-    if (this.state !== 'idle' && this.state !== 'closed') throw new FinchError('invalid_state','Preview requires an idle call');
+    if (this.state === 'joined') throw new FinchError('invalid_state','Preview is only available before joining');
     const intent=Symbol(source);this.previewIntents.set(source,intent);
-    const remembered=deviceId ?? await this.options.deviceStorage?.get(source);
+    const remembered=deviceId ?? await this.readStoredDevice(source);
     const devices=await this.devices();
     const selected=remembered && devices.some(d=>d.deviceId===remembered && d.kind===(source==='mic'?'audioinput':'videoinput')) ? remembered : '';
     const stream=await navigator.mediaDevices.getUserMedia({audio:source==='mic'?(selected?{deviceId:{exact:selected}}:true):false,video:source==='camera'?cameraVideoConstraints(selected || undefined):false});
     const track=stream.getTracks()[0];
-    if(this.previewIntents.get(source)!==intent || (this.state!=='idle'&&this.state!=='closed')){
+    if(this.previewIntents.get(source)!==intent || this.currentState==='joined'){
       stream.getTracks().forEach(t=>t.stop());throw new FinchError('obsolete_capture','Preview cancelled');
     }
     const old=this.previews.get(source),oldProcessing=this.processing.get(source);const output=await this.processInput(source,track,()=>this.previewIntents.get(source)===intent);
     if(this.previewIntents.get(source)!==intent){this.releaseProcessing(source);track.stop();throw new FinchError('obsolete_capture','Preview cancelled');}
     this.previews.set(source,output);if(oldProcessing){this.disposeProcessor(source,oldProcessing);if(oldProcessing.raw!==track)oldProcessing.raw.stop();}old?.stop();
     this.emitLocalTracks();
-    await this.options.deviceStorage?.set(source,track.getSettings().deviceId ?? '');
+    await this.rememberDevice(source, track.getSettings().deviceId ?? '');
     return this.previews.get(source)!;
   }
   releasePreview() {
@@ -1442,11 +1447,12 @@ export class Call {
   }
   private failAuthority(error: AuthorizationError) {
     this.rebuildController?.abort(error);
+    this.desired.clear();
     this.clearMuteState();
     this.clearDemandState();
     this.socket?.close(4003, "authority_closed");
     this.dispose(error);
-    this.onRecoveryChange?.("authority_required");
+    this.setRecovery("authority_required");
     this.reportError(error);
   }
   private async resumeSignal(sources: Source[]) {
@@ -1455,7 +1461,7 @@ export class Call {
     const wasRenewing = !!this.renewing;
     clearTimeout(this.renewalTimer);
     this.suspendPendingForResume(new FinchError("connection_closed", "Signaling interrupted"));
-    this.onRecoveryChange?.("recovering");
+    this.setRecovery("recovering");
     const deadline = Date.now() + 65_000;
     try {
       for (let attempt = 0; epoch === this.recoveryEpoch && Date.now() < deadline; attempt++) {
@@ -1502,7 +1508,7 @@ export class Call {
           if (epoch !== this.recoveryEpoch || socket.readyState !== WebSocket.OPEN) continue;
           this.resumingSignal = this.replayingSignal = false;
           socket.onclose = event => this.signalClosed(socket!, event);
-          this.onRecoveryChange?.(undefined);
+          this.setRecovery(undefined);
           void this.syncReceiveCapabilities(this.generation, true);
           this.scheduleRenewal(this.authorityDeadline, wasRenewing ? 1 : undefined);
           return;
@@ -1927,7 +1933,7 @@ export class Call {
           this.rememberReportError(error);
           this.scheduleRenewal(this.authorityDeadline, Math.min(4000, Math.max(250, (retryDelay ?? 125) * 2)));
         } else if (!this.isRelayRefreshFailure(error)) {
-          this.onRecoveryChange?.("authority_required");
+          this.setRecovery("authority_required");
           this.reportError(error);
         }
       });
@@ -1940,6 +1946,18 @@ export class Call {
     void work.finally(() => { if (this.renewing === work) this.renewing = undefined; }).catch(() => {});
     return work;
   }
+  private renewalController?: AbortController;
+  private async freshRenewalGrant(freshGrant: (reason: "renew", signal: AbortSignal) => Promise<JoinGrant>): Promise<JoinGrant> {
+    const controller = this.renewalController = new AbortController(), {signal} = controller;
+    const timer = setTimeout(() => controller.abort(new FinchError("request_timeout", "Fresh grant timed out")), RENEWAL_GRANT_TIMEOUT_MS);
+    const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), {once: true}));
+    try {
+      return await Promise.race([freshGrant("renew", signal), stopped]);
+    } finally {
+      clearTimeout(timer);
+      if (this.renewalController === controller) this.renewalController = undefined;
+    }
+  }
   private async renewAuthority() {
     if (this.state !== "joined" || !this.options.recovery)
       throw new FinchError("invalid_state", "Joined call and fresh-grant callback required");
@@ -1947,7 +1965,7 @@ export class Call {
     let renewed!: MediaRenewalReply & {roomVideoCodecs?: string[]};
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const grant = await this.options.recovery.freshGrant("renew");
+        const grant = await this.freshRenewalGrant(this.options.recovery.freshGrant);
         if (generation !== this.generation) return;
         this.validateRecoveryGrant(grant);
         this.renewReplyPolicy=undefined;
@@ -2382,16 +2400,33 @@ export class Call {
       });
     }
   }
+  private selectedDevices = new Map<"mic" | "camera", string>();
+  async rememberDevice(source: "mic" | "camera", deviceId: string): Promise<void> {
+    this.selectedDevices.set(source, deviceId);
+    try { await this.options.deviceStorage?.set(source, deviceId); } catch {}
+  }
   private async readStoredDevice(source: "mic" | "camera") {
+    const selected = this.selectedDevices.get(source);
+    if (selected !== undefined) return selected || undefined;
     try { const id = await this.options.deviceStorage?.get(source); return typeof id === "string" && id ? id : undefined; }
     catch { return undefined; }
   }
   private async saveStoredDevice(source: "mic" | "camera", deviceId?: string) {
-    if (deviceId && this.options.deviceStorage) try { await this.options.deviceStorage.set(source, deviceId); } catch {}
+    if (deviceId) await this.rememberDevice(source, deviceId);
   }
   publish(source: "screen", opts?: ScreenPublishOptions): Promise<MediaStreamTrack>;
   publish(source: Source, deviceId?: string): Promise<MediaStreamTrack>;
   publish(source: Source, deviceIdOrOpts?: string | ScreenPublishOptions): Promise<MediaStreamTrack> {
+    const pending = this.publishing.get(source);
+    if (pending) return pending;
+    const restoring = this.recovering && this.desired.has(source);
+    const work = this.startPublish(source, deviceIdOrOpts), intent = this.sourceIntents.get(source);
+    void work.catch(() => {
+      if (!restoring && this.sourceIntents.get(source) === intent && !this.publications.has(source)) this.desired.delete(source);
+    });
+    return work;
+  }
+  private startPublish(source: Source, deviceIdOrOpts?: string | ScreenPublishOptions): Promise<MediaStreamTrack> {
     const pending = this.publishing.get(source);
     if (pending) return pending;
     this.desired.add(source);
@@ -2773,6 +2808,36 @@ export class Call {
     });
   }
   private rebuild?: Promise<Error | undefined>;
+  private recoveryPhase: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
+  private setRecovery(phase: Parameters<NonNullable<Call['onRecoveryChange']>>[0]) {
+    this.recoveryPhase = phase;
+    this.onRecoveryChange?.(phase);
+  }
+  private async settleRecovery(generation: number) {
+    const pending = () => generation === this.generation && this.recoveryPhase === "media_pending";
+    await this.subscriptions.catch(() => {});
+    while (pending()) {
+      const needed = new Set([...this.consumers.values()].map(consumer => this.transports.receive(consumer.kind)));
+      if (this.publications.size) needed.add(this.transports.send);
+      if ([...needed].every(transport => transport?.connectionState === "connected")) {
+        this.setRecovery(undefined);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
+  private async recaptureSource(source: Source) {
+    const generation = this.generation;
+    try {
+      await this.republishSource(source);
+    } catch (error) {
+      const interrupted = error instanceof FinchError && ["not_connected", "connection_closed", "request_timeout"].includes(error.code);
+      if (interrupted || generation !== this.generation || this.state !== "joined") throw error;
+      if (!this.desired.has(source)) return;
+      this.desired.delete(source);
+      this.reportError(error);
+    }
+  }
   private joiningDemand?: InitialDemand;
   private resumeSettled?: () => void;
   private async recover(sources: Source[], takeover: boolean): Promise<Error | undefined> {
@@ -2814,11 +2879,12 @@ export class Call {
           check();
           if (config.recapture) {
             for (const source of sources) {
-              if (this.desired.has(source)) await this.republishSource(source);
+              if (this.desired.has(source)) await this.recaptureSource(source);
               check();
             }
           }
-          this.onRecoveryChange?.("media_pending");
+          this.setRecovery("media_pending");
+          void this.settleRecovery(this.generation);
           return;
         } catch (error) {
           check();
@@ -2831,18 +2897,19 @@ export class Call {
     try {
       this.socket?.close(4008, "rebuild");
       this.dispose();
-      this.onRecoveryChange?.("recovering");
+      this.setRecovery("recovering");
       await Promise.race([stopped, rebuild()]);
       if (signal.reason !== expired) signal.throwIfAborted();
       return undefined;
     } catch (error) {
       if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired))
         return signal.reason instanceof AuthorizationError ? signal.reason : new FinchError("obsolete_activation", "Join superseded");
+      this.desired.clear();
       this.clearMuteState();
       this.screenSimulcastActive = false;
       this.clearDemandState();
       this.socket?.close(); this.dispose();
-      this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
+      this.setRecovery(error instanceof AuthorizationError ? "authority_required" : "exhausted");
       this.reportError(error);
       return error instanceof Error ? error : new FinchError("unknown_error", String(error));
     } finally {
@@ -2855,6 +2922,13 @@ export class Call {
   }
   leave() {
     return this.actionsInFlight.run('leave',{},()=>this.leaveOnce());
+  }
+  private stopLocalMedia() {
+    this.releasePreview();
+    this.releaseProcessing("camera"); this.releaseProcessing("mic");
+    for (const track of [...this.pendingLocalTracks.values(), ...this.retained.values()]) stopLive(track);
+    for (const producer of this.publications.values()) stopLive(producer.track);
+    stopLive(this.outgoingScreen?.track);
   }
   private async leaveOnce() {
     this.rebuildController?.abort();
@@ -2869,6 +2943,7 @@ export class Call {
     this.lobbyWakePending = false;
     const joined = this.state === "joined";
     ++this.generation;
+    this.stopLocalMedia();
     try {
       if (joined && this.socket?.readyState === WebSocket.OPEN) await this.request("leave");
     } finally {
@@ -2918,7 +2993,7 @@ export class Call {
     const supersededError=new FinchError("obsolete_activation", "Media setup superseded");
     for(const queued of supersededConsumers)queued.reject(supersededError);
     for(const queued of this.resumeQueue.splice(0))queued.reject(supersededError);
-    if (!this.recovering) { this.clearMuteState(); this.clearDemandState(); }
+    if (!this.recovering) { this.desired.clear(); this.clearMuteState(); this.clearDemandState(); }
     this.socket = undefined;
     this.resumeKey = undefined;
     if (!this.recovering) ++this.recoveryEpoch;
@@ -2927,10 +3002,12 @@ export class Call {
     this.deferredPhantomReconcile = false;
     this.signalCursor = 0;
     this.authorityDeadline = 0;
+    this.renewing = undefined;
+    this.renewalController?.abort(new FinchError("obsolete_activation", "Renewal superseded"));
     clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
-    for (const track of this.retained.values()) track.stop();
+    for (const track of this.retained.values()) stopLive(track);
     this.retained.clear();
-    for (const p of this.publications.values()) {p.close();p.track?.stop();}
+    for (const p of this.publications.values()) {p.close();stopLive(p.track);}
     for (const c of this.consumers.values()) c.close();
     this.pendingLocalTracks.clear();
     this.publications.clear();this.emitLocalTracks();this.onMediaHealth?.([]);

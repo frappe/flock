@@ -262,7 +262,7 @@ test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
   const recovered = gate<void>();
   call.onRecoveryChange = state => {
     states.push(state);
-    if (state === 'media_pending') recovered.resolve();
+    if (state === undefined) recovered.resolve();
   };
   await assert.rejects(call.renew(), {code: 'ice_refresh_failed'});
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -273,7 +273,7 @@ test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
   } finally {
     clearTimeout(timeout);
   }
-  assert.deepEqual(states, ['recovering', 'media_pending']);
+  assert.deepEqual(states, ['recovering', 'media_pending', undefined]);
   assert.deepEqual(grantRequests, ['renew', 'reconnect']);
   assert.equal(call.state, 'joined');
 });

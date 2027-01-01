@@ -76,7 +76,7 @@ All publishing requires state `joined` and the matching grant action.
 | `publish(source, deviceId?)` | `Promise<MediaStreamTrack>` | Concurrent calls for the same source share one capture |
 | `unpublish(source)` | `Promise<void>` | Stops the track and the server Producer |
 | `replaceInput("mic" \| "camera", deviceId)` | `Promise<MediaStreamTrack>` | Switches device without republishing |
-| `preview("mic" \| "camera", deviceId?)` | `Promise<MediaStreamTrack>` | Captures before joining (state `idle` or `closed`). Publishing later reuses this exact track |
+| `preview("mic" \| "camera", deviceId?)` | `Promise<MediaStreamTrack>` | Captures before joining, including while waiting in the lobby. Publishing later reuses this exact track |
 | `releasePreview()` | `void` | Stops preview tracks |
 | `devices()` | `Promise<MediaDeviceInfo[]>` | `navigator.mediaDevices.enumerateDevices()` |
 | `localTracks()` | record of live local tracks | Also delivered by `onLocalTracks` |
@@ -104,7 +104,7 @@ Browsers can block autoplay with sound. Start playback from a user gesture, or l
 | --- | --- |
 | `onStateChange(state)` | Every state transition |
 | `onError(error)` | Asynchronous failures that are not the result of a method call, including the reason a call was closed |
-| `onRecoveryChange(state)` | `"recovering"`, `"media_pending"`, `"exhausted"`, `"authority_required"` or `undefined` |
+| `onRecoveryChange(state)` | `"recovering"`, `"media_pending"`, `"exhausted"`, `"authority_required"` or `undefined`. `undefined` means the call is working again: signaling resumed, or media is connected after `"media_pending"` |
 | `onMediaHealth(rows)` | Per-Producer/Consumer health. `mediaHealth()` returns the same data on demand |
 | `onProcessorError({code, source, cause})` | A media processor failed |
 
@@ -122,7 +122,7 @@ See [Errors and limits](errors-and-limits.md#sdk-and-signaling-codes) for the co
 | Method | Notes |
 | --- | --- |
 | `lobbySnapshot()` | `{role, waiting: LobbyEntry[]}`. `onLobbyChanged` fires when it should be read again |
-| `decideLobby("admit" \| "deny", entries)`, `admitAll()` | Decide waiting entries |
+| `decideLobby("admit" \| "deny", entries)`, `admitAll()` | Decide waiting entries. `decideLobby` takes 1 to 100 entries; `admitAll` has no limit |
 | `moderateParticipant(subject, "remove_participant" \| "ban_subject")` | Remove or ban a Subject |
 | `setRole(subject, "member" \| "cohost")` | Change a role during the call |
 
@@ -175,7 +175,8 @@ The constructor takes `Call` options (or an existing `Call`). `subscribe(listene
 | `localTracks` | `{mic?, camera?, screen?}` |
 | `remoteTracks` | `{id, track, connection?}[]` |
 | `error` | Last error from any action or callback. Errors are also thrown from the failing method |
-| `recovery`, `mediaHealth`, `admission`, `daily`, `unreadChat`, `roomData`, `sharedStage`, `visibleCameraLimit` | As on `Call` (`mediaHealth` omits volatile `packets` counters to avoid per-tick re-renders; call `session.mediaHealth()` for live packet counts) |
+| `unreadChat` | Messages from other people since you joined, while chat is closed. Earlier history is not counted |
+| `recovery`, `mediaHealth`, `admission`, `daily`, `roomData`, `sharedStage`, `visibleCameraLimit` | As on `Call` (`mediaHealth` omits volatile `packets` counters to avoid per-tick re-renders; call `session.mediaHealth()` for live packet counts) |
 
 Methods mirror `Call`, with these differences:
 
@@ -183,7 +184,7 @@ Methods mirror `Call`, with these differences:
 | --- | --- |
 | `join(url, grant)` | `connect` + `join` in one call |
 | `setSource(source, enabled, deviceId?)` | Publishes or unpublishes `"mic"`, `"camera"` or `"screen"` |
-| `selectDevice(source, deviceId)` | Switches device; works before and during a call |
+| `selectDevice(source, deviceId)` | Switches device; works before and during a call. While the source is off, it only remembers the device for the next time it turns on |
 | `selectSpeaker(deviceId)` | Audio output, where the browser supports `setSinkId` (`speakerSupported`) |
 | `reportError(error)` | Puts an error from your own code into the snapshot |
 | `leave()` | Also clears the snapshot |

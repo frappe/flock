@@ -48,11 +48,14 @@ Set `recovery.reconnectBudgetMs` to override it. Forward the optional
 abort signal to your grant request so Leave and the deadline can cancel the
 fetch. Map a denied or expired login to `AuthorizationError` to stop immediately
 with `authority_required`. A deadline produces `exhausted`. Success produces
-`media_pending` while the browser establishes media delivery.
+`media_pending` while the browser establishes media delivery, then `undefined`
+once the transports in use are connected. With `recapture`, a source that cannot
+restart is reported through `onError` and stays off; the call continues.
 
 The same callback supplies proactive renewal. `renew()` is also public and
 single-flight. Renewal starts 30 seconds before expiry, or halfway through the
-remaining lifetime for short grants. One transient retry obtains another grant.
+remaining lifetime for short grants. Each grant request is aborted after 15
+seconds, or when the call ends. One transient retry obtains another grant.
 Successful renewal retains the Participant Connection and its transports,
 refreshes the ICE servers and restarts ICE on those transports. Denied sources
 are stopped and newly authorized directions can open.

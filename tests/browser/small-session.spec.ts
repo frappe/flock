@@ -80,8 +80,9 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
    await expect(p.getByRole('button',{name:'Enable playback',exact:true})).toHaveCount(0);
    if(browser.browserType().name()==='chromium')await p.getByRole('button',{name:'Screen share',exact:true}).click();
    await p.locator('#room').fill('edited-room-must-not-recover');
-   await p.evaluate(()=>{const w=window as any;w.testSocket.close(4008, 'Owned activation loss');});
-   await expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().recovery)).toBe('media_pending');
+   await p.evaluate(()=>{const w=window as any;w.recoveryPhases=[];w.finch.subscribe(()=>w.recoveryPhases.push(w.finch.getSnapshot().recovery));w.testSocket.close(4008, 'Owned activation loss');});
+   await expect.poll(()=>p.evaluate(()=>(window as any).recoveryPhases)).toContain('media_pending');
+   await expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().recovery??null)).toBeNull();
    await expect(p.getByLabel('Connection state')).toHaveText('joined');
    expect(await p.evaluate(()=>(window as any).finch.getSnapshot().localTracks.screen)).toBeUndefined();
    await progress(pages[1-i]);
