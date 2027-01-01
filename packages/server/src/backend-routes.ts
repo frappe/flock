@@ -182,8 +182,8 @@ export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
     const authorization = { backend_authorization: req.headers.authorization };
     const operation = path.match(/^\/v1\/operations\/([^/]+)$/);
     const room = path.match(/^\/v1\/projects\/([^/]+)\/rooms\/([^/]+)$/);
-    if (operation) res.end(JSON.stringify(await store.call('operation', { ...authorization, operation_id: operation[1] })));
-    else if (room) res.end(JSON.stringify(await store.call('room', { ...authorization, project: room[1], room: room[2] })));
+    if (operation) res.end(JSON.stringify(await store.call('operation', { ...authorization, operation_id: decodeURIComponent(operation[1]) })));
+    else if (room) res.end(JSON.stringify(await store.call('room', { ...authorization, project: decodeURIComponent(room[1]), room: decodeURIComponent(room[2]) })));
     else return false;
     return true;
   };

@@ -81,14 +81,14 @@ export class RoomDataClient {
 
   async configure(channel: string, policy: DataPolicy): Promise<DataDelta> {
     const result = await this.request('roomDataConfigure', {channel, policy});
-    await this.sync();
+    await this.sync().catch(() => {});
     // SAFETY: Server roomDataConfigure RPC returns a DataDelta payload.
     return result as DataDelta;
   }
 
   async write(write: DataWrite): Promise<DataEntry> {
     const result = await this.request('roomDataWrite', write);
-    await this.sync();
+    await this.sync().catch(() => {});
     // SAFETY: Server roomDataWrite RPC returns a DataEntry payload.
     return result as DataEntry;
   }

@@ -19,6 +19,13 @@ from uuid import uuid4
 _TIMESTAMP_RE = re.compile(r"[0-9]{1,12}")
 
 
+_RETRYABLE_BY_CODE = {
+    "control_unavailable": True,
+    "session_ending": True,
+    "project_budget_exceeded": False,
+}
+
+
 class FlockError(Exception):
     """Error returned by a Flock gateway or control endpoint."""
 
@@ -34,7 +41,7 @@ class FlockError(Exception):
         self.status = status
         self.message = message or code
         self.retryable = (
-            status >= 500 or status == 429 or code == "control_unavailable"
+            _RETRYABLE_BY_CODE.get(code, status >= 500 or status == 429)
             if retryable is None
             else retryable
         )
@@ -65,6 +72,9 @@ class WebhookVerification:
     timestamp: int | None = None
     idempotency_key: str | None = None
     key_id: str | None = None
+
+    def __bool__(self) -> bool:
+        return self.valid
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -430,12 +440,12 @@ def verify_webhook_signature(
 
     body_bytes = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
     signed_payload = ts.encode("ascii") + b"." + body_bytes
-    provided = signature.strip().lower()
+    provided = signature.strip().lower().encode("utf-8", "replace")
 
     for candidate in candidates:
         expected = hmac.new(
             candidate.encode("utf-8"), signed_payload, hashlib.sha256
-        ).hexdigest()
+        ).hexdigest().encode("ascii")
         if hmac.compare_digest(expected, provided):
             body_id = _signed_webhook_event_id(body_bytes)
             if body_id is not None and idempotency_key is not None and idempotency_key != body_id:

@@ -263,3 +263,75 @@ test("devices() returns empty array when navigator or mediaDevices is unavailabl
   try { assert.deepEqual(await new MeetingSession({ state: "idle" } as never).devices(), []); }
   finally { if (prev) Object.defineProperty(globalThis, "navigator", prev); else delete (globalThis as Record<string, unknown>).navigator; }
 });
+
+test("leaving while the grant is pending allows joining again, and the old join cannot disturb the new one", async () => {
+  const joins: string[] = [];
+  let leaves = 0;
+  const call: any = {
+    state: "idle",
+    async connect() {},
+    async join(grant: { token: string }) { joins.push(grant.token); this.onStateChange("joined"); },
+    async leave() { leaves++; this.onStateChange("closed"); },
+  };
+  const session = new MeetingSession(call);
+  const grant = { token: "new", project: "p", room: "r", session: "s", incarnation: 1 };
+  const old = Promise.withResolvers<typeof grant>();
+  const first = session.join("ws://fake", old.promise);
+  await session.leave();
+  await session.join("ws://fake", grant);
+  old.resolve({ ...grant, token: "old" });
+  await assert.rejects(first, { code: "activation_cancelled" });
+  assert.deepEqual(joins, ["new"]);
+  assert.equal(leaves, 1);
+  assert.equal(session.getSnapshot().state, "joined");
+});
+
+test("a subscriber that throws does not stop other subscribers or leaving", async t => {
+  const call: any = { state: "idle", left: false, async leave() { this.left = true; this.onStateChange("closed"); } };
+  const session = new MeetingSession(call);
+  const reported: Array<() => void> = [];
+  t.mock.method(globalThis, "queueMicrotask", (report: () => void) => { reported.push(report); });
+  let updates = 0;
+  session.subscribe(() => { throw new Error("broken subscriber"); });
+  session.subscribe(() => updates++);
+  await session.leave();
+  assert.equal(call.left, true);
+  assert.equal(session.getSnapshot().state, "closed");
+  assert.ok(updates > 0);
+  assert.throws(() => reported[0]!(), /broken subscriber/);
+});
+
+test("unread chat counts only new messages from other people", async () => {
+  const call: any = {
+    state: "idle",
+    async connect() {},
+    async join() {
+      say("old-1", "bob");
+      this.onParticipants([{ connection: "c1", subject: "me", local: true }]);
+      this.onStateChange("joined");
+    },
+    async leave() { this.onStateChange("closed"); },
+  };
+  let messages: Array<{ id: string; connection: string; subject: string; text: string; time: number }> = [];
+  const show = (next: typeof messages) => call.onDaily({ messages: next, hands: [], reactions: [], polls: [], pinned: null });
+  const say = (id: string, subject: string) => show(messages = [...messages, { id, connection: subject, subject, text: id, time: 1 }]);
+  const session = new MeetingSession(call);
+  const unread = () => session.getSnapshot().unreadChat;
+  await session.join("ws://fake", { token: "t", project: "p", room: "r", session: "s", incarnation: 1 });
+  assert.equal(unread(), 0);
+  say("mine", "me");
+  assert.equal(unread(), 0);
+  say("new-1", "bob");
+  assert.equal(unread(), 1);
+  show([]);
+  call.onStateChange("closed");
+  call.onRecoveryChange("recovering");
+  assert.equal(unread(), 1);
+  say("missed", "bob");
+  call.onStateChange("joined");
+  assert.equal(unread(), 2);
+  session.setChatOpen(true);
+  say("read", "bob");
+  session.setChatOpen(false);
+  assert.equal(unread(), 0);
+});

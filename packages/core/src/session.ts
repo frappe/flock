@@ -46,7 +46,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'|'onActiveSpeakers'|'onConnectionQuality'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'|'rememberDevice'|'onActiveSpeakers'|'onConnectionQuality'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -109,6 +109,16 @@ export class MeetingSession {
   private listeners = new Set<() => void>();
   private busy = false;
   private chatOpen=false;
+  private seenChat = new Set<string>();
+  private unread = 0;
+  private entered = false;
+  private ownSubject?: string;
+  private resetChat() {
+    this.seenChat.clear();
+    this.unread = 0;
+    this.entered = false;
+    this.ownSubject = undefined;
+  }
   private speakerId='';
   private readonly delivery: ReturnType<typeof createAdaptiveDeliveryManager>;
   get speakerSupported(){return typeof HTMLMediaElement!=='undefined' && 'setSinkId' in HTMLMediaElement.prototype;}
@@ -148,6 +158,7 @@ export class MeetingSession {
   private readonly call: SessionCall;
   constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
     const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
+    this.entered = call.state === "joined";
     call.onCaptions=captions=>this.update({captions});
     call.onTranscription=transcription=>this.update({transcription});
     if(call.roomData)call.roomData.onChange=roomData=>this.update({roomData});
@@ -155,11 +166,14 @@ export class MeetingSession {
     call.onLobbyChanged=()=>this.update({lobbyRevision:(this.snapshot.lobbyRevision??0)+1});
     call.onAdmission=admission=>this.update({admission});
     call.onDaily = daily => {
-      const previousIds = new Set(this.snapshot.daily.messages.map(p => p.id));
-      let added = 0; for (const m of daily.messages) if (!previousIds.has(m.id)) added++;
-      this.update({daily, unreadChat: daily.messages.length ? (this.chatOpen ? 0 : this.snapshot.unreadChat + added) : 0});
+      for (const message of daily.messages) {
+        if (this.seenChat.has(message.id)) continue;
+        this.seenChat.add(message.id);
+        if (this.entered && !this.chatOpen && message.subject !== this.ownSubject) this.unread++;
+      }
+      this.update({daily, unreadChat: this.unread});
     };
-    call.onRecoveryChange = recovery => this.update({recovery});
+    call.onRecoveryChange = recovery => this.update({recovery, unreadChat: this.unread});
     const withMuted = (patch: Partial<MeetingSnapshot>) => { const mutedSources = this.syncMutedSources(); return mutedSources ? {...patch, mutedSources} : patch; };
     call.onLocalTracks = localTracks => this.update(withMuted({localTracks}));
     call.onMediaHealth = mediaHealth => {
@@ -180,7 +194,7 @@ export class MeetingSession {
         this.update({ connectionQuality: Object.freeze({ quality: q.quality, score: q.score }) });
     };
     call.onStateChange = (state) => {
-      if (state === "joined") { this.bindDeviceChange(true); this.update(withMuted({ state, visibleCameraLimit: this.visibleCameraLimit })); return; }
+      if (state === "joined") { this.entered = true; this.bindDeviceChange(true); this.update(withMuted({ state, visibleCameraLimit: this.visibleCameraLimit })); return; }
       else if (state === "closed") {
         this.bindDeviceChange(false);
         this.update({
@@ -196,7 +210,10 @@ export class MeetingSession {
     call.onError = (error) => this.reportError(error);
     call.onSharedStage = (sharedStage) => this.update({ sharedStage });
     call.onPublications=(publications)=>this.update({publications});
-    call.onParticipants = (participants) => this.update({ participants });
+    call.onParticipants = (participants) => {
+      this.ownSubject = participants.find(participant => participant.local)?.subject ?? this.ownSubject;
+      this.update({ participants });
+    };
     call.onTrack = (track, id, connection) => {
       trackSinks.set(track,this.speakerId);
       this.update({
@@ -238,7 +255,10 @@ export class MeetingSession {
       visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
       sharedStage: "sharedStage" in patch ? patch.sharedStage : this.snapshot.sharedStage,
     });
-    this.listeners.forEach((fn) => fn());
+    for (const listener of this.listeners) {
+      try { listener(); }
+      catch (error) { queueMicrotask(() => { throw error; }); }
+    }
   }
   reportError = (error: unknown) =>
     this.update({
@@ -270,7 +290,7 @@ export class MeetingSession {
   sendChat(text:string){return this.action(()=>this.call.sendChat(text));}
   setHand(raised:boolean,connection?:string){return this.action(()=>this.call.setHand(raised,connection));}
   react(emoji:ReactionEmoji){return this.action(()=>this.call.react(emoji));}
-  setChatOpen(open:boolean){this.chatOpen=open;if(open)this.update({unreadChat:0});}
+  setChatOpen(open:boolean){this.chatOpen=open;if(open){this.unread=0;this.update({unreadChat:0});}}
   setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.delivery.manualDemand(...args));}
   setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.delivery.setPins(...args));}
   createAdaptiveDelivery(options?: AdaptiveDeliveryOptions): AdaptiveDeliveryController {
@@ -302,6 +322,7 @@ export class MeetingSession {
       throw new FinchError("invalid_state", "Leave before joining");
     }
     this.busy = true;
+    this.resetChat();
     this.delivery.onJoinStart();
     const activation = ++this.activation;
     this.update({ error: undefined, recovery: undefined, sharedStage: undefined });
@@ -314,11 +335,10 @@ export class MeetingSession {
             this.call.connect(url),
           ]);
         } catch (error) {
-          await this.call.leave().catch(() => {});
+          if (activation === this.activation) await this.call.leave().catch(() => {});
           throw error;
         }
         if (activation !== this.activation) {
-          await this.call.leave();
           throw new FinchError(
             "activation_cancelled",
             "Activation was cancelled",
@@ -330,7 +350,7 @@ export class MeetingSession {
         this.update({ visibleCameraLimit: this.visibleCameraLimit, sharedStage: this.call.sharedStage });
       });
     } finally {
-      this.busy = false;
+      if (activation === this.activation) this.busy = false;
     }
   }
   setProcessor(...args:Parameters<Call["setProcessor"]>){return this.action(()=>this.call.setProcessor(...args));}
@@ -391,7 +411,12 @@ export class MeetingSession {
     });
   }
   async selectDevice(source: "mic" | "camera", deviceId: string) {
-    await this.action(() => (this.snapshot.state==='idle'||this.snapshot.state==='closed')?this.call.preview(source,deviceId):this.call.replaceInput(source, deviceId));
+    await this.action(async () => {
+      const live = this.snapshot.localTracks[source] !== undefined;
+      if (!live && this.call.rememberDevice) await this.call.rememberDevice(source, deviceId);
+      else if (this.snapshot.state === "joined") await this.call.replaceInput(source, deviceId);
+      else await this.call.preview(source, deviceId);
+    });
   }
   async devices() {
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return [];
@@ -402,6 +427,8 @@ export class MeetingSession {
     this.delivery.onLeave();
     this.bindDeviceChange(false);
     this.activation++;
+    this.busy = false;
+    this.resetChat();
     this.update({...closedBasePatch(), recovery: undefined, mediaHealth: []});
     return this.action(() => this.call.leave());
   };
