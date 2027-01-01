@@ -27,7 +27,6 @@
     "test:packages": "node scripts/framework-examples.mjs && tsx --test --test-reporter=tap tests/session.test.ts tests/framework*.test.ts"
   },
   "devDependencies": {
-    "@babel/parser": "8.1.5",
     "@oxlint/plugins": "1.91.0",
     "@playwright/test": "1.58.2",
     "@types/node": "24.10.0",

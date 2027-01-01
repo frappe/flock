@@ -4,20 +4,9 @@ import {randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {chromium, type BrowserContext, type Page} from '@playwright/test';
 import {
-  connectSignaling,
-  createChildFarm,
-  joinBrowserMediaPeer,
-  leaveBrowserPeers,
-  MEDIA_BROWSER_ARGS,
-  mint as mintGrant,
-  readInboundStats,
-  readSecret,
-  scrapeProcessRssBytes,
-  spawnPionWave,
-  startGrantProxy,
-  waitForDrain,
-  waitForVideoDecode,
-  type SignalPeer,
+  connectSignaling, createBrowserTracker, createChildFarm, joinBrowserMediaPeer, leaveBrowserPeers,
+  MEDIA_BROWSER_ARGS, mint as mintGrant, readSecret, sampleBrowserTrackers, scrapeProcessRssBytes,
+  spawnPionWave, startGrantProxy, sumWorkers, waitForDrain, waitForVideoDecode, type SignalPeer,
 } from './reliability-harness.js';
 
 const gateway = process.env.LOAD_GATEWAY ?? 'http://127.0.0.1:7880';
@@ -25,22 +14,19 @@ const demoUrl = process.env.LOAD_DEMO_URL ?? 'http://127.0.0.1:7881';
 const signalUrl = gateway.replace(/^http/, 'ws') + '/signal';
 const secret = readSecret();
 
-const requireMedia = process.env.LOAD_REQUIRE_MEDIA === '1';
 const hasNativeMedia =
   process.env.LOAD_FORCE_SYNTHETIC !== '1' &&
   existsSync('.dev/scale-batch-6/publishers') &&
   existsSync('.dev/scale-batch-6/inputs.json') &&
   existsSync('.dev/scale-batch-2/receivers');
-if (requireMedia && !hasNativeMedia) {
-  throw new Error('LOAD_REQUIRE_MEDIA=1 set, but Pion media binaries (.dev/scale-batch-6/publishers, .dev/scale-batch-2/receivers) are missing');
+if (process.env.LOAD_REQUIRE_MEDIA === '1' && !hasNativeMedia) {
+  throw new Error('LOAD_REQUIRE_MEDIA=1 set, but Pion media binaries are missing');
 }
 
 const browserPeers = Math.max(2, Number(process.env.LOAD_BROWSERS ?? (hasNativeMedia ? 4 : 6)));
 const maxLifetimeLagMs = Number(process.env.LOAD_MAX_LIFETIME_LAG_MS ?? 400);
 
-type SynthPeer = SignalPeer;
-
-async function joinSynthetic(room: string, subject: string): Promise<SynthPeer> {
+async function joinSynthetic(room: string, subject: string): Promise<SignalPeer> {
   const peer = await connectSignaling(signalUrl);
   const grant = await mintGrant(gateway, secret, room, subject);
   const joined = await peer.request('join', {...grant, protocol: 1, signalingContinuity: 1});
@@ -50,146 +36,59 @@ async function joinSynthetic(room: string, subject: string): Promise<SynthPeer> 
   return peer;
 }
 
-async function readBrowserCounters(pages: Page[]) {
-  const perPage: {
-    video: Map<string, number>;
-    audioPackets: Map<string, number>;
-    audioEnergy: Map<string, number>;
-    audioActive: Set<string>;
-  }[] = [];
-  for (const p of pages) {
-    const stats = await readInboundStats(p);
-    const video = new Map<string, number>();
-    const audioPackets = new Map<string, number>();
-    const audioEnergy = new Map<string, number>();
-    const audioActive = new Set<string>();
-    for (const s of stats) {
-      const key = String(s.consumerId ?? s.statsId ?? s.producerId);
-      if (s.kind === 'video') video.set(key, Number(s.framesDecoded ?? 0));
-      else if (s.kind === 'audio') {
-        audioPackets.set(key, Number(s.packetsReceived ?? 0));
-        audioEnergy.set(key, Number(s.totalAudioEnergy ?? 0));
-        if (s.active !== false) audioActive.add(key);
-      }
-    }
-    perPage.push({video, audioPackets, audioEnergy, audioActive});
-  }
-  return perPage;
-}
-
-async function sampleCapacity(
-  peerTarget: number,
-  pages: Page[],
-  beforeCounters: Awaited<ReturnType<typeof readBrowserCounters>>,
-) {
+async function sampleCapacity(peerTarget: number, pages: Page[], waitMs: number) {
+  const trackers = pages.map(() => createBrowserTracker());
+  await sampleBrowserTrackers(pages, trackers);
+  await new Promise(r => setTimeout(r, waitMs));
+  const media = await sampleBrowserTrackers(pages, trackers);
   const health = await (await fetch(`${gateway}/health`)).json();
   const gatewayRssMb = Math.round((await scrapeProcessRssBytes(gateway)) / 1024 / 1024) || null;
-  const afterCounters = await readBrowserCounters(pages);
-  let browserVideoDecoders = 0;
-  let browserAudioDecoders = 0;
-  let totalTrackedVideoConsumers = 0;
-  let totalFrozenVideoConsumers = 0;
-  let totalTrackedAudioConsumers = 0;
-  let totalFrozenAudioConsumers = 0;
-  for (let i = 0; i < pages.length; i++) {
-    let advancingVideoConsumers = 0;
-    let frozenVideoConsumers = 0;
-    let advancingAudioConsumers = 0;
-    let frozenAudioConsumers = 0;
-    for (const [k, v] of afterCounters[i].video) {
-      const prev = beforeCounters[i]?.video.get(k);
-      if (prev === undefined) continue;
-      totalTrackedVideoConsumers++;
-      if (v > prev) advancingVideoConsumers++;
-      else {
-        frozenVideoConsumers++;
-        totalFrozenVideoConsumers++;
-      }
-    }
-    for (const k of afterCounters[i].audioActive) {
-      const pkts = afterCounters[i].audioPackets.get(k) ?? 0;
-      const energy = afterCounters[i].audioEnergy.get(k) ?? 0;
-      const prevPkts = beforeCounters[i]?.audioPackets.get(k) ?? 0;
-      const prevEnergy = beforeCounters[i]?.audioEnergy.get(k) ?? 0;
-      const wasActive = beforeCounters[i]?.audioActive.has(k) ?? false;
-      const advanced = pkts > prevPkts && energy > prevEnergy;
-      if (wasActive) {
-        totalTrackedAudioConsumers++;
-        if (advanced) advancingAudioConsumers++;
-        else {
-          frozenAudioConsumers++;
-          totalFrozenAudioConsumers++;
-        }
-      } else if (advanced) {
-        totalTrackedAudioConsumers++;
-        advancingAudioConsumers++;
-      }
-    }
-    if (advancingVideoConsumers >= pages.length - 1 && frozenVideoConsumers === 0) browserVideoDecoders++;
-    if (advancingAudioConsumers > 0 && frozenAudioConsumers === 0) browserAudioDecoders++;
-  }
-  const totals = health.workers.reduce(
-    (acc: any, w: any) => {
-      acc.participants += w.participants ?? 0;
-      acc.transports += w.transports ?? 0;
-      acc.producers += w.producers ?? 0;
-      acc.consumers += w.consumers ?? 0;
-      return acc;
-    },
-    {participants: 0, transports: 0, producers: 0, consumers: 0},
-  );
+  const totals = sumWorkers(health.workers);
   return {
-    peers: peerTarget,
-    status: health.status,
-    gatewayRssMb,
-    eventLoopLagMs: health.eventLoopLagMs,
-    browserVideoDecoders,
-    browserAudioDecoders,
-    trackedVideoConsumers: totalTrackedVideoConsumers,
-    frozenVideoConsumers: totalFrozenVideoConsumers,
-    trackedAudioConsumers: totalTrackedAudioConsumers,
-    frozenAudioConsumers: totalFrozenAudioConsumers,
-    totals,
+    peers: peerTarget, status: health.status, gatewayRssMb, eventLoopLagMs: health.eventLoopLagMs,
+    ...media, totals,
     workers: health.workers.map((w: any) => ({
-      index: w.index,
-      participants: w.participants,
-      transports: w.transports,
-      consumers: w.consumers,
-      producers: w.producers,
+      index: w.index, participants: w.participants, transports: w.transports, consumers: w.consumers, producers: w.producers,
       cpuPercent: w.cpu?.percent === null ? null : Math.round(w.cpu.percent * 10) / 10,
       maxRssMb: w.maxRssKiB ? Math.round(w.maxRssKiB / 1024) : null,
     })),
   };
 }
 
+function assertPointHealthy(point: Awaited<ReturnType<typeof sampleCapacity>>, pagesCount: number, label: number) {
+  assert.equal(point.status, 'ok', `Gateway degraded at ${label} peers`);
+  assert.equal(point.frozenVideoConsumers, 0, `${point.frozenVideoConsumers} frozen video consumer(s) at ${label} peers`);
+  assert.equal(point.frozenAudioConsumers, 0, `${point.frozenAudioConsumers} frozen active audio consumer(s) at ${label} peers`);
+  assert.equal(point.browserVideoDecoders, pagesCount, `Browser video decode stalled at ${label} peers`);
+  assert.equal(point.browserAudioDecoders, pagesCount, `Browser audio decode/energy stalled at ${label} peers`);
+}
+
 async function waitForPeerCount(minAdded: number, baselinePeers: number, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const health = await (await fetch(`${gateway}/health`)).json();
-    const total = health.workers.reduce((n: number, w: any) => n + (w.participants ?? 0), 0);
-    if (total - baselinePeers >= minAdded) return total - baselinePeers;
+    const added = sumWorkers(health.workers).participants - baselinePeers;
+    if (added >= minAdded) return added;
     await new Promise(r => setTimeout(r, 250));
   }
   const health = await (await fetch(`${gateway}/health`)).json();
-  return health.workers.reduce((n: number, w: any) => n + (w.participants ?? 0), 0) - baselinePeers;
+  return sumWorkers(health.workers).participants - baselinePeers;
 }
 
 const baseline = await (await fetch(`${gateway}/health`)).json();
 const baselinePids = baseline.workers.map((w: any) => w.pid);
-const baselinePeers = baseline.workers.reduce((n: number, w: any) => n + (w.participants ?? 0), 0);
-const baselineResources = baseline.workers.reduce(
-  (n: number, w: any) => n + (w.transports ?? 0) + (w.consumers ?? 0) + (w.producers ?? 0),
-  0,
-);
+const baseTotals = sumWorkers(baseline.workers);
+const baselinePeers = baseTotals.participants;
+const baselineResources = baseTotals.transports + baseTotals.consumers + baseTotals.producers;
 
 const browser = await chromium.launch({headless: true, args: MEDIA_BROWSER_ARGS});
 const context: BrowserContext = await browser.newContext({permissions: ['camera', 'microphone']});
 const pages: Page[] = [];
-const synths: SynthPeer[] = [];
+const synths: SignalPeer[] = [];
 const farm = createChildFarm();
 let proxy: Awaited<ReturnType<typeof startGrantProxy>> | undefined;
 const mediaRoom0 = 'load-media-0-' + randomUUID().slice(0, 8);
-const curve: any[] = [];
+const curve: Awaited<ReturnType<typeof sampleCapacity>>[] = [];
 
 try {
   for (let i = 0; i < browserPeers; i++) {
@@ -211,63 +110,34 @@ try {
       await spawnPionWave(farm, proxy.url, step.room, input, step.pubs, step.recvs, `load-r${idx}`, '180s');
       const actualAdded = await waitForPeerCount(step.target, baselinePeers, 35_000);
       if (actualAdded < step.target) {
-        for (const [ci, c] of farm.children.entries()) {
-          console.error(`CHILD[${ci}] exit=${c.exitCode}:\n${(farm.output.get(c) ?? '').slice(-1500)}`);
-        }
+        for (const [ci, c] of farm.children.entries()) console.error(`CHILD[${ci}] exit=${c.exitCode}:\n${(farm.output.get(c) ?? '').slice(-1500)}`);
       }
       assert.ok(actualAdded >= step.target, `Expected >= ${step.target} media peers, got ${actualAdded}`);
-      const beforeCounters = await readBrowserCounters(pages);
-      await new Promise(r => setTimeout(r, 3000));
-      const point = await sampleCapacity(actualAdded, pages, beforeCounters);
+      const point = await sampleCapacity(actualAdded, pages, 3000);
       curve.push(point);
-      assert.equal(point.status, 'ok', `Gateway degraded at ${actualAdded} real media peers`);
-      assert.equal(point.frozenVideoConsumers, 0, `${point.frozenVideoConsumers} frozen video consumer(s) at ${actualAdded} peers`);
-      assert.equal(point.frozenAudioConsumers, 0, `${point.frozenAudioConsumers} frozen active audio consumer(s) at ${actualAdded} peers`);
-      assert.equal(point.browserVideoDecoders, pages.length, `Browser video decode stalled at ${actualAdded} peers`);
-      assert.equal(point.browserAudioDecoders, pages.length, `Browser audio decode/energy stalled at ${actualAdded} peers`);
+      assertPointHealthy(point, pages.length, actualAdded);
       assert.ok(point.totals.consumers >= actualAdded * 2, `Expected real RTP consumers >= ${actualAdded * 2}, got ${point.totals.consumers}`);
     }
   } else {
-    const steps = (process.env.LOAD_STEPS ?? '25,50,100,150,200')
-      .split(',')
-      .map(s => Number(s.trim()))
-      .filter(n => Number.isFinite(n) && n >= browserPeers);
+    const steps = (process.env.LOAD_STEPS ?? '25,50,100,150,200').split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n >= browserPeers);
     const synthRooms = Array.from({length: 10}, (_, i) => `load-room-${i}-${randomUUID().slice(0, 6)}`);
     let nextSynthIdx = 0;
     for (const target of steps) {
       const needed = target - (pages.length + synths.length);
-      const batch = 25;
-      for (let added = 0; added < needed; added += batch) {
-        const count = Math.min(batch, needed - added);
-        const chunk = await Promise.all(
-          Array.from({length: count}, () => {
-            const idx = nextSynthIdx++;
-            return joinSynthetic(synthRooms[idx % synthRooms.length], `synth-${idx}`);
-          }),
-        );
-        synths.push(...chunk);
+      for (let added = 0; added < needed; added += 25) {
+        const count = Math.min(25, needed - added);
+        synths.push(...await Promise.all(Array.from({length: count}, () => { const idx = nextSynthIdx++; return joinSynthetic(synthRooms[idx % synthRooms.length], `synth-${idx}`); })));
       }
-      const beforeCounters = await readBrowserCounters(pages);
-      await new Promise(r => setTimeout(r, 1500));
-      const point = await sampleCapacity(pages.length + synths.length, pages, beforeCounters);
-      const totalWorkerPeers = point.workers.reduce((n: number, w: any) => n + w.participants, 0);
-      assert.equal(totalWorkerPeers - baselinePeers, target, `Expected ${target} added worker peers, got ${totalWorkerPeers - baselinePeers}`);
+      const point = await sampleCapacity(pages.length + synths.length, pages, 1500);
+      const addedPeers = point.workers.reduce((n: number, w: any) => n + w.participants, 0) - baselinePeers;
+      assert.equal(addedPeers, target, `Expected ${target} added worker peers, got ${addedPeers}`);
       curve.push(point);
-      assert.equal(point.status, 'ok', `Gateway degraded at ${target} peers`);
-      assert.equal(point.frozenVideoConsumers, 0, `${point.frozenVideoConsumers} frozen video consumer(s) at ${target} peers`);
-      assert.equal(point.frozenAudioConsumers, 0, `${point.frozenAudioConsumers} frozen active audio consumer(s) at ${target} peers`);
-      assert.equal(point.browserVideoDecoders, pages.length, `Browser video decode stalled at ${target} peers`);
-      assert.equal(point.browserAudioDecoders, pages.length, `Browser audio decode/energy stalled at ${target} peers`);
+      assertPointHealthy(point, pages.length, target);
     }
   }
 } finally {
   await farm.stopAll();
-  await Promise.all(
-    synths.map(async s => {
-      await s.request('leave').catch(() => {});
-      s.close();
-    }),
-  );
+  await Promise.all(synths.map(async s => { await s.request('leave').catch(() => {}); s.close(); }));
   await leaveBrowserPeers(pages);
   await context.close();
   await browser.close();
@@ -275,34 +145,21 @@ try {
 }
 
 const {health: finalHealth, leaked} = await waitForDrain(gateway, baselineResources);
-
 const report = {
-  event: 'load_curve_complete',
-  mode: hasNativeMedia ? 'real_media_webrtc' : 'browser_plus_synthetic',
-  browserPeers,
-  maxPeers: curve.at(-1)?.peers ?? 0,
+  event: 'load_curve_complete', mode: hasNativeMedia ? 'real_media_webrtc' : 'browser_plus_synthetic',
+  browserPeers, maxPeers: curve.at(-1)?.peers ?? 0,
   peakConsumers: Math.max(...curve.map(c => c.totals.consumers), 0),
   peakProducers: Math.max(...curve.map(c => c.totals.producers), 0),
   workersStable: JSON.stringify(finalHealth.workers.map((w: any) => w.pid)) === JSON.stringify(baselinePids),
   leakedNativeResources: Math.max(0, leaked - baselineResources),
-  leakedPipes: finalHealth.pipes,
-  finalEventLoopLagMs: finalHealth.eventLoopLagMs,
-  curve,
+  leakedPipes: finalHealth.pipes, finalEventLoopLagMs: finalHealth.eventLoopLagMs, curve,
 };
-if (process.env.LOAD_REPORT_PATH) {
-  writeFileSync(process.env.LOAD_REPORT_PATH, JSON.stringify(report, null, 2) + '\n');
-}
+if (process.env.LOAD_REPORT_PATH) writeFileSync(process.env.LOAD_REPORT_PATH, JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify(report, null, 2));
 
 assert.equal(finalHealth.status, 'ok');
 assert.deepEqual(finalHealth.workers.map((w: any) => w.pid), baselinePids, 'Worker PID changed during load run');
-assert.ok(
-  leaked <= baselineResources,
-  `Leaked native resources after load run: ${leaked - baselineResources} (total ${leaked}, baseline ${baselineResources})`,
-);
+assert.ok(leaked <= baselineResources, `Leaked native resources after load run: ${leaked - baselineResources}`);
 assert.equal(finalHealth.pipes.references, 0, 'Leaked pipe references after load run');
 assert.ok(finalHealth.eventLoopLagMs.p99 < 50, `Event loop p99 ${finalHealth.eventLoopLagMs.p99}ms >= 50ms`);
-assert.ok(
-  finalHealth.eventLoopLagMs.lifetimeMax < maxLifetimeLagMs,
-  `Event loop lifetimeMax ${finalHealth.eventLoopLagMs.lifetimeMax}ms >= ${maxLifetimeLagMs}ms`,
-);
+assert.ok(finalHealth.eventLoopLagMs.lifetimeMax < maxLifetimeLagMs, `Event loop lifetimeMax ${finalHealth.eventLoopLagMs.lifetimeMax}ms >= ${maxLifetimeLagMs}ms`);

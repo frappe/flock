@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
-import { parse as parseJavaScript } from '@babel/parser'
 import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/decode'
 import { parse as parseHtml } from 'parse5'
 import { Input } from 'postcss'
@@ -14,10 +13,6 @@ const skipped = /^tools\/oxlint\/anti-slop\//
 const supported = (path) =>
   !skipped.test(path) && (scriptExtensions.has(extname(path)) || /\.(py|vue|html|css)$/.test(path))
 
-function git(...args) {
-  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-}
-
 function pythonComments(files) {
   if (!files.length) return {}
   return JSON.parse(
@@ -25,32 +20,18 @@ function pythonComments(files) {
       'python3',
       [
         '-c',
-        `
-import io
-import json
-import sys
-import tokenize
-
-result = {}
-for path, source in json.load(sys.stdin):
-    lines = io.StringIO(source).readlines()
+        `import io, json, sys, tokenize
+out = {}
+for p, src in json.load(sys.stdin):
+    lines = io.StringIO(src).readlines()
     try:
-        result[path] = [
-            [token.start[0], token.start[0], token.string,
-             not lines[token.start[0] - 1][:token.start[1]].strip()]
-            for token in tokenize.generate_tokens(iter(lines).__next__)
-            if token.type == tokenize.COMMENT
-        ]
-    except (tokenize.TokenError, IndentationError) as error:
-        raise SystemExit(f"{path}: {error}")
-json.dump(result, sys.stdout)
-`,
+        out[p] = [[t.start[0], t.start[0], t.string, not lines[t.start[0] - 1][:t.start[1]].strip()]
+                  for t in tokenize.generate_tokens(iter(lines).__next__) if t.type == tokenize.COMMENT]
+    except (tokenize.TokenError, IndentationError) as err:
+        raise SystemExit(f"{p}: {err}")
+json.dump(out, sys.stdout)`,
       ],
-      {
-        input: JSON.stringify(files),
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-      },
+      { input: JSON.stringify(files), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
     ),
   )
 }
@@ -59,24 +40,46 @@ function decodeExpression(source, mode) {
   const positions = []
   let content = ''
   let decoded = ''
-  const decoder = new EntityDecoder(htmlDecodeTree, (codePoint) => {
-    decoded += String.fromCodePoint(codePoint)
-  })
-  for (let index = 0; index < source.length;) {
+  const decoder = new EntityDecoder(htmlDecodeTree, (cp) => { decoded += String.fromCodePoint(cp) })
+  for (let i = 0; i < source.length;) {
     let length = 0
     decoded = ''
-    if (source[index] === '&') {
+    if (source[i] === '&') {
       decoder.startEntity(mode)
-      length = decoder.write(source, index + 1)
+      length = decoder.write(source, i + 1)
       if (length < 0) length = decoder.end()
     }
-    if (!length) decoded = source[index]
+    if (!length) decoded = source[i]
     content += decoded
-    for (let unit = 0; unit < decoded.length; unit++) positions.push(index)
-    index += length || 1
+    for (let u = 0; u < decoded.length; u++) positions.push(i)
+    i += length || 1
   }
   positions.push(source.length)
   return { content, positions }
+}
+
+const SCRIPT_KIND = {
+  js: ts.ScriptKind.JS, mjs: ts.ScriptKind.JS, cjs: ts.ScriptKind.JS,
+  jsx: ts.ScriptKind.JSX, ts: ts.ScriptKind.TS, mts: ts.ScriptKind.TS, cts: ts.ScriptKind.TS, tsx: ts.ScriptKind.TSX,
+}
+
+function scanScript(content, offset, language, add, positions) {
+  const kind = SCRIPT_KIND[language] ?? ts.ScriptKind.TS
+  const file = ts.createSourceFile(`f.${language}`, content, ts.ScriptTarget.Latest, true, kind)
+  const seen = new Set()
+  const record = (ranges) => {
+    for (const r of ranges ?? []) {
+      if (seen.has(r.pos)) continue
+      seen.add(r.pos)
+      add(offset + (positions?.[r.pos] ?? r.pos), offset + (positions?.[r.end] ?? r.end))
+    }
+  }
+  const visit = (node) => {
+    record(ts.getLeadingCommentRanges(content, node.pos))
+    record(ts.getTrailingCommentRanges(content, node.end))
+    for (const child of node.getChildren(file)) visit(child)
+  }
+  visit(file)
 }
 
 function scan(path, source) {
@@ -86,9 +89,9 @@ function scan(path, source) {
     let low = 0
     let high = lineStarts.length
     while (low + 1 < high) {
-      const middle = (low + high) >>> 1
-      if (lineStarts[middle] <= offset) low = middle
-      else high = middle
+      const mid = (low + high) >>> 1
+      if (lineStarts[mid] <= offset) low = mid
+      else high = mid
     }
     return low + 1
   }
@@ -100,141 +103,65 @@ function scan(path, source) {
       !source.slice(end, lineStarts[last] ?? source.length).trim()
     comments.push([first, last, source.slice(start, end), standalone])
   }
-  const fragment = (content, offset, positions) => {
-    const file = ts.createSourceFile('fragment.ts', content, ts.ScriptTarget.Latest)
-    const scanner = ts.createScanner(
-      ts.ScriptTarget.Latest,
-      false,
-      ts.LanguageVariant.Standard,
-      content,
-    )
-    const seen = new Set()
-    const visit = (node) => {
-      if (node.kind <= ts.SyntaxKind.LastToken) {
-        scanner.resetTokenState(node.getFullStart())
-        const end = node.getStart(file)
-        while (scanner.getTextPos() < end) {
-          const kind = scanner.scan()
-          if (kind === ts.SyntaxKind.EndOfFileToken) break
-          const start = scanner.getTokenStart()
-          if (
-            (kind === ts.SyntaxKind.SingleLineCommentTrivia ||
-              kind === ts.SyntaxKind.MultiLineCommentTrivia) &&
-            !seen.has(start)
-          ) {
-            seen.add(start)
-            add(
-              offset + (positions?.[start] ?? start),
-              offset + (positions?.[scanner.getTextPos()] ?? scanner.getTextPos()),
-            )
-          }
-        }
-        return
-      }
-      for (const child of node.getChildren(file)) visit(child)
-    }
-    visit(file)
-  }
-  const script = (content, offset, language) => {
-    const plugins = ['decorators-legacy']
-    if (/^(ts|tsx|mts|cts)$/.test(language)) plugins.push('typescript')
-    if (/^(jsx|tsx)$/.test(language)) plugins.push('jsx')
-    const parsed = parseJavaScript(content, {
-      sourceType: 'unambiguous',
-      plugins,
-      allowUndeclaredExports: true,
-      errorRecovery: true,
-    })
-    for (const comment of parsed.comments) add(offset + comment.start, offset + comment.end)
-  }
   const style = (content, offset) => {
-    const tokenizer = tokenizeCss(new Input(content))
-    while (!tokenizer.endOfFile()) {
-      const [type, , start, end] = tokenizer.nextToken()
+    const tok = tokenizeCss(new Input(content))
+    while (!tok.endOfFile()) {
+      const [type, , start, end] = tok.nextToken()
       if (type === 'comment') add(offset + start, offset + end + 1)
     }
   }
   const html = (node, markup) => {
-    const location = node.sourceCodeLocation
-    if (node.nodeName === '#comment') add(location.startOffset, location.endOffset)
-    if (location?.endTag && (node.tagName === 'script' || node.tagName === 'style')) {
-      const start = location.startTag.endOffset
-      const content = markup.slice(start, location.endTag.startOffset)
+    const loc = node.sourceCodeLocation
+    if (node.nodeName === '#comment') add(loc.startOffset, loc.endOffset)
+    if (loc?.endTag && (node.tagName === 'script' || node.tagName === 'style')) {
+      const start = loc.startTag.endOffset
+      const content = markup.slice(start, loc.endTag.startOffset)
       const type = node.attrs.find(({ name }) => name === 'type')?.value
       if (node.tagName === 'style' && (!type || type === 'text/css')) style(content, start)
-      if (
-        node.tagName === 'script' &&
-        (!type || /^(module|(?:text|application)\/(?:java|ecma)script)$/.test(type))
-      ) {
-        try {
-          script(content, start, 'js')
-        } catch (error) {
-          if (
-            !path.startsWith('apps/flock_control/') ||
-            !source.slice(start, location.endTag.startOffset).includes('{%')
-          ) {
-            throw error
-          }
-          fragment(content, start)
-        }
+      if (node.tagName === 'script' && (!type || /^(module|(?:text|application)\/(?:java|ecma)script)$/.test(type))) {
+        scanScript(content, start, 'js', add)
       }
     }
     for (const child of node.childNodes ?? []) html(child, markup)
     if (node.content) html(node.content, markup)
   }
-  const extension = extname(path)
-  if (extension === '.vue') {
+
+  const ext = extname(path)
+  if (ext === '.vue') {
     const { descriptor } = parseVue(source, { filename: path })
-    for (const block of [descriptor.script, descriptor.scriptSetup]) {
-      if (block) script(block.content, block.loc.start.offset, block.lang ?? 'js')
+    for (const b of [descriptor.script, descriptor.scriptSetup]) {
+      if (b) scanScript(b.content, b.loc.start.offset, b.lang ?? 'js', add)
     }
-    for (const block of descriptor.styles) {
-      style(block.content, block.loc.start.offset)
+    for (const b of descriptor.styles) style(b.content, b.loc.start.offset)
+    const expr = (part, mode) => {
+      if (!part) return
+      const { source: raw, start } = part.loc
+      if (mode !== undefined && raw.includes('&')) {
+        const { content, positions } = decodeExpression(raw, mode)
+        scanScript(content, start.offset, 'ts', add, positions)
+      } else scanScript(raw, start.offset, 'ts', add)
     }
-    const template = (node) => {
+    const walkTemplate = (node) => {
       if (node.type === 3) add(node.loc.start.offset, node.loc.end.offset)
-      const expression = (part, mode) => {
-        if (!part) return
-        const { source: raw, start } = part.loc
-        if (mode !== undefined && raw.includes('&')) {
-          const { content, positions } = decodeExpression(raw, mode)
-          fragment(content, start.offset, positions)
-        } else {
-          fragment(raw, start.offset)
-        }
-      }
-      if (node.type === 5) expression(node.content, DecodingMode.Legacy)
+      if (node.type === 5) expr(node.content, DecodingMode.Legacy)
       for (const prop of node.props ?? []) {
         if (prop.type !== 7) continue
-        expression(prop.exp, DecodingMode.Attribute)
-        if (prop.arg?.isStatic === false) expression(prop.arg)
+        expr(prop.exp, DecodingMode.Attribute)
+        if (prop.arg?.isStatic === false) expr(prop.arg)
       }
-      for (const child of node.children ?? []) {
-        if (typeof child === 'object') template(child)
-      }
+      for (const child of node.children ?? []) if (typeof child === 'object') walkTemplate(child)
     }
-    if (descriptor.template?.ast) template(descriptor.template.ast)
-    const blocks = [
-      descriptor.template,
-      descriptor.script,
-      descriptor.scriptSetup,
-      ...descriptor.styles,
-      ...descriptor.customBlocks,
-    ].filter(Boolean)
-    const topLevel = parseHtml(source, { sourceCodeLocationInfo: true })
-    const visit = (node) => {
+    if (descriptor.template?.ast) walkTemplate(descriptor.template.ast)
+    const blocks = [descriptor.template, descriptor.script, descriptor.scriptSetup, ...descriptor.styles, ...descriptor.customBlocks].filter(Boolean)
+    const walkTop = (node) => {
       if (node.nodeName === '#comment') {
         const { startOffset, endOffset } = node.sourceCodeLocation
-        if (
-          !blocks.some(({ loc }) => startOffset >= loc.start.offset && endOffset <= loc.end.offset)
-        ) {
-          add(startOffset, endOffset)
-        }
+        if (!blocks.some(({ loc }) => startOffset >= loc.start.offset && endOffset <= loc.end.offset)) add(startOffset, endOffset)
       }
-      for (const child of node.childNodes ?? []) visit(child)
+      for (const child of node.childNodes ?? []) walkTop(child)
     }
-    visit(topLevel)
-  } else if (extension === '.html') {
+    walkTop(parseHtml(source, { sourceCodeLocationInfo: true }))
+  } else if (ext === '.html') {
     const markup = path.startsWith('apps/flock_control/')
       ? source.replace(/{#[\s\S]*?#}|{%[\s\S]*?%}|{{[\s\S]*?}}/g, (tag, start) => {
           if (tag.startsWith('{#')) add(start, start + tag.length)
@@ -243,55 +170,27 @@ function scan(path, source) {
         })
       : source
     html(parseHtml(markup, { sourceCodeLocationInfo: true }), markup)
-  } else if (extension === '.css') style(source, 0)
-  else script(source, 0, extension.slice(1))
+  } else if (ext === '.css') style(source, 0)
+  else scanScript(source, 0, ext.slice(1), add)
   return comments.sort((a, b) => a[0] - b[0])
 }
 
-function inventory(files) {
-  const python = pythonComments(files.filter(([path]) => path.endsWith('.py')))
-  return files.map(([path, source]) => {
-    try {
-      return [path, python[path] ?? scan(path, source)]
-    } catch (error) {
-      throw new Error(`${path}: ${error.message}`, { cause: error })
-    }
-  })
-}
+const ALLOWED_DIRECTIVE = /^(?:SAFETY:\s*\S|@ts-(?:expect-error|ignore|check|nocheck)\b|(?:eslint|oxlint)-(?:disable(?:-line|-next-line)?|enable)\b|(?:eslint|oxlint)\s|biome-ignore\b|prettier-ignore\b|[#@]__PURE__\b|@vite-ignore\b|[#@]\s*sourceMappingURL=)/
+const ALLOWED_PY = /^(?:type:\s|noqa\b|fmt:|isort:|coding[:=]|(?:begin|end): auto-generated types$|This code is auto-generated\.)/
+const ALLOWED_JSDOC = /(?:^|\n)\s*\/?\*+\s*@(?:type|param|returns?|typedef|template|satisfies|implements|extends|overload|this|import|enum|constructor|deprecated)\b/
 
 function requiredComment(path, start, text) {
   if (start === 1 && text.startsWith('#!')) return true
-  if (
-    /^<!--\s*(?:\[if\b|<!\[endif\]|\[endif\]|app-html\b|app-head\b|preload-links\b)/i.test(text)
-  ) {
-    return true
-  }
+  if (/^<!--\s*(?:\[if\b|<!\[endif\]|\[endif\]|app-html\b|app-head\b|preload-links\b)/i.test(text)) return true
   if (text.startsWith('/*!') || /@license\b|SPDX-License-Identifier:/.test(text)) return true
   const body = text.replace(/^(?:\/\/|#|\/\*+)[ \t]*/, '')
-  if (/^(?:Copyright \(c\) |(?:For license information, please see|See) (?:license\.txt|LICENSE))/.test(body)) {
-    return true
-  }
+  if (/^(?:Copyright \(c\) |(?:For license information, please see|See) (?:license\.txt|LICENSE))/.test(body)) return true
   if (start === 1 && /^Generated from .*\. Do not edit\.$/.test(body)) return true
-  if (path.endsWith('.py')) {
-    return /^(?:type:\s|noqa\b|fmt:|isort:|coding[:=]|(?:begin|end): auto-generated types$|This code is auto-generated\.)/.test(
-      body,
-    )
-  }
+  if (path.endsWith('.py')) return ALLOWED_PY.test(body)
   if (/^\/\/\/\s*<reference\s/.test(text)) return true
   if (start <= 2 && /^@vitest-environment\b/.test(body)) return true
-  if (
-    /^(?:SAFETY:\s*\S|@ts-(?:expect-error|ignore|check|nocheck)\b|(?:eslint|oxlint)-(?:disable(?:-line|-next-line)?|enable)\b|(?:eslint|oxlint)\s|biome-ignore\b|prettier-ignore\b|[#@]__PURE__\b|@vite-ignore\b|[#@]\s*sourceMappingURL=)/.test(
-      body,
-    )
-  ) {
-    return true
-  }
-  return (
-    text.startsWith('/**') &&
-    /(?:^|\n)\s*\/?\*+\s*@(?:type|param|returns?|typedef|template|satisfies|implements|extends|overload|this|import|enum|constructor|deprecated)\b/.test(
-      text,
-    )
-  )
+  if (ALLOWED_DIRECTIVE.test(body)) return true
+  return text.startsWith('/**') && ALLOWED_JSDOC.test(text)
 }
 
 const [mode, ...requestedPaths] = process.argv.slice(2)
@@ -302,31 +201,20 @@ if ((mode !== 'inventory' && mode !== 'check') || (mode === 'inventory' && reque
 
 const candidates = requestedPaths.length
   ? requestedPaths
-  : git('ls-files', '-z', '--cached').split('\0')
-const paths = [...new Set(candidates)].filter(supported)
-const currentFiles = paths.flatMap((path) => {
-  try {
-    return [[path, readFileSync(path, 'utf8')]]
-  } catch (error) {
-    if (error.code === 'ENOENT') return []
-    throw error
-  }
+  : execFileSync('git', ['ls-files', '-z', '--cached'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).split('\0')
+const currentFiles = [...new Set(candidates)].filter(supported).flatMap((p) => {
+  try { return [[p, readFileSync(p, 'utf8')]] } catch (err) { if (err.code === 'ENOENT') return []; throw err }
 })
 
-const current = inventory(currentFiles)
-if (mode === 'inventory') {
-  for (const [path, comments] of current) {
-    for (const [start, end, text, standalone] of comments) {
-      console.log(JSON.stringify({ path, start, end, text, standalone }))
-    }
-  }
-} else {
-  for (const [path, comments] of current) {
-    for (const [start, , text] of comments) {
-      if (!requiredComment(path, start, text)) {
-        console.error(path + ':' + start + ': ordinary code comments are prohibited')
-        process.exitCode = 1
-      }
+const python = pythonComments(currentFiles.filter(([p]) => p.endsWith('.py')))
+for (const [path, source] of currentFiles) {
+  let comments
+  try { comments = python[path] ?? scan(path, source) } catch (err) { throw new Error(`${path}: ${err.message}`, { cause: err }) }
+  for (const [start, end, text, standalone] of comments) {
+    if (mode === 'inventory') console.log(JSON.stringify({ path, start, end, text, standalone }))
+    else if (!requiredComment(path, start, text)) {
+      console.error(`${path}:${start}: ordinary code comments are prohibited`)
+      process.exitCode = 1
     }
   }
 }
