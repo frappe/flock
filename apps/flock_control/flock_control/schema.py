@@ -33,6 +33,7 @@ def after_migrate():
     for doctype, fields in [
         ('Room', ['has_waiting', 'project']),
         ('Session', ['status', 'project']),
+        ('Session', ['status', 'room', 'idle_since']),
         ('Session', ['project', 'room', 'incarnation']),
         ('Usage Ledger Entry', ['project', 'session']),
         ('Usage Ledger Entry', ['project', 'period']),

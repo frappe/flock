@@ -188,6 +188,7 @@ def consume(b):
                 raise ControlError('authority_expired')
             frappe.db.set_value('Connection Intent', old.name, dict(expires_at=grant.expires_at, grant=gid))
             claims['connection'] = old.name
+            frappe.db.set_value('Grant', gid, 'claims', json.dumps(dict(json.loads(grant.claims), connection=old.name)))
             claims['turn_allocated'] = bool(old.turn_allocated)
             return claims
         insert('Connection Intent', claims['connection'], ignore_links=True, project=grant.project, session=grant.session,

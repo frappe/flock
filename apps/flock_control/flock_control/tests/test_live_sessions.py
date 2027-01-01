@@ -250,9 +250,12 @@ class Sweep:
         webhooks.claim({})
         return sessions.get(self.project, dict(room=self.room))['status']
 
-    def events(self):
+    def payloads(self):
         rows = frappe.get_all('Webhook Event', filters=dict(project=self.project), pluck='payload', order_by='sequence')
-        return [(event['type'], event.get('incarnation')) for event in map(json.loads, rows)]
+        return [json.loads(row) for row in rows]
+
+    def events(self):
+        return [(event['type'], event.get('incarnation')) for event in self.payloads()]
 
 
 @pytest.fixture
@@ -302,6 +305,14 @@ def test_session_nobody_joined_ends_after_the_grace(sweep):
     assert sweep.events() == [('room_started', 1), ('room_ended', 1)]
 
 
+def test_session_ends_without_a_webhook(sweep):
+    webhooks.configure(sweep.project, dict(url=None))
+    sessions.ensure(sweep.project, dict(room=sweep.room, operation_id='ensure'))
+    sweep.after(0)
+    assert sweep.after(GRACE) == 'ended'
+    assert sweep.events() == []
+
+
 def test_unspent_grant_holds_an_empty_session_until_it_expires(sweep):
     issue(sweep.project, dict(room=sweep.room, subject='alice', ttl=300))
     assert sweep.after(299) == 'active'
@@ -339,6 +350,9 @@ def test_renewed_call_outlives_its_first_grant(sweep):
     consume(dict(token=fresh['token'], project=sweep.project, room=sweep.room, protocol=1, renew_connection=connection['connection']))
     assert sweep.after(1) == 'active'
     assert frappe.db.get_value('Session', owner['session'], 'idle_since') is None
+    release(connection)
+    joined, left = [e for e in sweep.payloads() if e['type'].startswith('participant_')]
+    assert joined['connection'] == left['connection'] == connection['connection']
 
 
 def test_crashed_gateway_session_ends_after_its_lease(sweep):
@@ -347,6 +361,7 @@ def test_crashed_gateway_session_ends_after_its_lease(sweep):
     assert sweep.after(lease_seconds + skew - 1) == 'active'
     assert frappe.db.get_value('Session', dict(project=sweep.project), 'idle_since') is None
     assert sweep.after(2) == 'active'
+    assert sweep.events()[-1][0] == 'participant_left'
     assert sweep.after(GRACE) == 'ended'
     release(connection)
     assert [kind for kind, _ in sweep.events()] == ['room_started', 'participant_joined', 'participant_left', 'room_ended']
@@ -370,7 +385,6 @@ def test_idle_sweep_races_admission_without_ending_a_joined_call(storm_room, act
     request = dict(room=room, subject='alice')
     if action == 'admit':
         grant = issue(project, request)
-        lease(dict(project=project, session=first['session'], generation='owner', node_id='n', worker_id='w'))
     frappe.db.set_value('Session', first['session'], 'idle_since', datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1))
     frappe.db.commit()
     frappe.destroy()
@@ -382,6 +396,7 @@ def test_idle_sweep_races_admission_without_ending_a_joined_call(storm_room, act
     def arrive():
         if action == 'issue':
             return issue(project, request)
+        lease(dict(project=project, session=first['session'], generation='owner', node_id='n', worker_id='w'))
         return admit(dict(token=grant['token'], project=project, room=room, protocol=1, generation='owner'))
 
     swept, arrived = run_concurrent([sweep_room, arrive])

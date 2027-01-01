@@ -35,8 +35,8 @@ so the 75 seconds start again.
 
 The sweep holds the Room and Session locks and checks again before it ends
 anything. An admission racing it either keeps the session or gets `session_ended`.
-Ending closes connections that a crashed gateway never released, so their
-`participant_left` events come before `room_ended`. The sweep runs in the
+Connections that a crashed gateway never released are closed when the 75 seconds
+start, so their `participant_left` events come 75 seconds before `room_ended`. The sweep runs in the
 gateway's webhook loop (modes `all` and `api`), so nothing ends while that gateway
 or Control is down. A call cut off by the outage still gets its 75 seconds after
 the gateway returns.
@@ -55,7 +55,7 @@ For existing protocol-1 consumers, unbound issuance and join are restricted to i
 
 Gateway privately resolves the opaque grant's saved identity before placement, then admits transactionally against that session's assignment. Participant counts remain observations. Placement, deadlines, moderation targets and meter connection attribution retain the authoritative session; late historical meter evidence remains attributed to the old session. Participant removal/spotlight require explicit session after incarnation 1; durable bans/end_room keep Room semantics. Retained old moderation operations replay their historical targets, and explicit stale selection rejects.
 
-No destructive migration/backfill is needed. Existing incarnation-1 Session rows are selected under the Room lock without changing identity or history. `control-bench.sh migrate` adds only the `(project,room,incarnation)` lookup index. Contradictory multiple active/ending rows, unknown statuses and exhausted incarnation bounds fail closed; operators must investigate rather than silently relabeling data. Provisioning and Suite integration are separate batches.
+No destructive migration/backfill is needed. Existing incarnation-1 Session rows are selected under the Room lock without changing identity or history. `control-bench.sh migrate` adds `Session.idle_since` and the lookup indexes. Contradictory multiple active/ending rows, unknown statuses and exhausted incarnation bounds fail closed; operators must investigate rather than silently relabeling data. Provisioning and Suite integration are separate batches.
 
 ## Endpoint departure and removal for the Suite pilot
 

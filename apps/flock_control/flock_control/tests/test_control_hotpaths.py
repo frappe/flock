@@ -72,14 +72,14 @@ def test_bind_and_finish_waiters_skip_unchanged_saves(monkeypatch):
 def test_claim_housekeeping_room_lock_order_and_cursors(monkeypatch):
     waiting = [frappe._dict(room_name=f'r{i}', project='p1', room_id=f'room-{i}') for i in (2, 3, 4)]
     ending = [frappe._dict(room_name=f'r{i}', project='p1', room_id=f'room-{i}') for i in (1, 3)]
-    idle = [frappe._dict(room_name='r2', project='p1', room_id='room-2')]
+    idle = [frappe._dict(room_name=f'r{i}', project='p1', room_id=f'room-{i}') for i in (2, 4)]
     def fake_sql(q, params=None, as_dict=False):
         if 'r.has_waiting=1' in q: return [r for r in waiting if r.room_name > params[0]][:params[1]]
         if "s.status='ending'" in q: return [r for r in ending if r.room_name > params[0]][:params[1]]
         if "s.status='active'" in q: return [r for r in idle if r.room_name > params[-2]][:params[-1]]
         return []
     monkeypatch.setattr(frappe.local, 'db', SimpleNamespace(sql=fake_sql), raising=False)
-    for attr, val in [('WAITING_SWEEP_LIMIT', 2), ('ENDING_SWEEP_LIMIT', 1), ('_waiting_cursor', ''), ('_ending_cursor', ''), ('_idle_cursor', '')]:
+    for attr, val in [('WAITING_SWEEP_LIMIT', 2), ('ENDING_SWEEP_LIMIT', 1), ('IDLE_SWEEP_LIMIT', 1), ('_waiting_cursor', ''), ('_ending_cursor', ''), ('_idle_cursor', '')]:
         monkeypatch.setattr(webhooks, attr, val)
     monkeypatch.setattr(limits, 'sweep_budget_alerts', lambda: None)
     events, rec = [], [('r1', 'i1', frappe._dict(project='p1', name='i1'), dict(room='room-1')), ('r4', 'i4', frappe._dict(project='p1', name='i4'), dict(room='room-4'))]
@@ -91,13 +91,13 @@ def test_claim_housekeeping_room_lock_order_and_cursors(monkeypatch):
     monkeypatch.setattr(sessions, 'sweep_idle', lambda p, r: events.append(('idle', r)))
     webhooks.claim({})
     assert events == [('reconcile', 'room-1'), ('lock', 'room-1'), ('ending', 'room-1'), ('lock', 'room-2'), ('waiters', 'room-2'), ('lock', 'room-2'), ('idle', 'room-2'), ('lock', 'room-3'), ('waiters', 'room-3'), ('reconcile', 'room-4')]
-    assert (webhooks._waiting_cursor, webhooks._ending_cursor) == ('r3', 'r1')
+    assert (webhooks._waiting_cursor, webhooks._ending_cursor, webhooks._idle_cursor) == ('r3', 'r1', 'r2')
     events.clear(); rec.clear(); webhooks.claim({})
-    assert events == [('lock', 'room-2'), ('idle', 'room-2'), ('lock', 'room-3'), ('ending', 'room-3'), ('lock', 'room-4'), ('waiters', 'room-4')]
-    assert (webhooks._waiting_cursor, webhooks._ending_cursor) == ('', 'r3')
+    assert events == [('lock', 'room-3'), ('ending', 'room-3'), ('lock', 'room-4'), ('waiters', 'room-4'), ('lock', 'room-4'), ('idle', 'room-4')]
+    assert (webhooks._waiting_cursor, webhooks._ending_cursor, webhooks._idle_cursor) == ('', 'r3', 'r4')
     events.clear(); webhooks.claim({})
     assert events == [('lock', 'room-1'), ('ending', 'room-1'), ('lock', 'room-2'), ('waiters', 'room-2'), ('lock', 'room-2'), ('idle', 'room-2'), ('lock', 'room-3'), ('waiters', 'room-3')]
-    assert (webhooks._waiting_cursor, webhooks._ending_cursor) == ('r3', 'r1')
+    assert (webhooks._waiting_cursor, webhooks._ending_cursor, webhooks._idle_cursor) == ('r3', 'r1', 'r2')
 
 
 def test_warm_worker_tolerates_db_failure(monkeypatch):

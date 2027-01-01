@@ -142,7 +142,7 @@ Reads the current session without creating one: `{"room": "standup"}` returns th
 
 #### Empty sessions
 
-Flock ends a session about 75 seconds after it becomes empty, and sends `room_ended` if the Project has a webhook. You do not need a cleanup job. A session is empty when nobody is connected and it has no unused grant that is still valid.
+Flock ends a session about 75 seconds after it becomes empty, and sends `room_ended` if the Project has a webhook. You do not need a cleanup job. A session is empty when no gateway is running media for it and it has no unused grant that is still valid.
 
 - Someone whose connection drops keeps their place for 75 seconds first, so `room_ended` can come about 2.5 minutes after the last person vanished.
 - An unused grant keeps the session open until it expires, at most 5 minutes.

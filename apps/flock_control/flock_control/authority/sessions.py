@@ -18,9 +18,9 @@ IDLE_GRACE_SECONDS = 75
 UNHELD = """not exists(select 1 from `tabExecution Assignment` a where a.project=s.project and a.session=s.name
         and a.status!='retired' and (a.lease_expires_at is null or a.lease_expires_at>%s))
     and not exists(select 1 from `tabGrant` g where g.session=s.name and g.consumed_at is null and g.expires_at>%s)"""
-IDLE_ROOMS = f"""select r.name as room_name,s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room
+IDLE_ROOMS = f"""select s.room as room_name,s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room
     where s.status='active' and (s.idle_since<=%s or (s.idle_since is null and {UNHELD}))
-    and r.name>%s order by r.name limit %s"""
+    and s.room>%s order by s.room limit %s"""
 
 
 def lease_settings():
@@ -113,10 +113,10 @@ def keep_open(session):
     frappe.db.sql('update `tabSession` set idle_since=null where name=%s and idle_since is not null', session)
 
 
-def close_connections(project, session):
+def close_connections(project, session, statuses=('intended', 'active')):
     from .webhooks import participant
     connections = frappe.get_all('Connection Intent', filters=dict(project=project, session=session,
-                                 status=['in', ['intended', 'active']]), fields=['name', 'generation', 'grant', 'status'])
+                                 status=['in', statuses]), fields=['name', 'generation', 'grant', 'status'])
     for c in connections:
         if c.status == 'active': participant(json.loads(frappe.db.get_value('Grant', c.grant, 'claims')), 'participant_left')
         frappe.db.set_value('Connection Intent', c.name, 'status', 'revoked')
@@ -141,6 +141,7 @@ def sweep_idle(project, room):
     idle_since = frappe.db.get_value('Session', row.name, 'idle_since')
     now = time.time()
     if idle_since is None:
+        close_connections(project, row.name, ('active',))
         frappe.db.set_value('Session', row.name, 'idle_since', _utc(now))
     elif get_datetime(idle_since) <= _utc(now - IDLE_GRACE_SECONDS):
         _retire(project, room, row)
