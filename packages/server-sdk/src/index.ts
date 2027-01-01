@@ -274,6 +274,12 @@ export type VerifyWebhookResult =
   | { valid: true; timestamp: number; idempotencyKey: string | null; keyId: string | null }
   | { valid: false; reason: VerifyWebhookFailureReason };
 
+const RETRYABLE_BY_CODE = new Map([
+  ['control_unavailable', true],
+  ['session_ending', true],
+  ['project_budget_exceeded', false],
+]);
+
 export class FlockServerError extends Error {
   readonly code: string;
   readonly status: number;
@@ -284,7 +290,7 @@ export class FlockServerError extends Error {
     this.name = 'FlockServerError';
     this.code = code;
     this.status = status;
-    this.retryable = retryable ?? (status >= 500 || status === 429 || code === 'control_unavailable');
+    this.retryable = retryable ?? RETRYABLE_BY_CODE.get(code) ?? (status >= 500 || status === 429);
   }
 }
 

@@ -537,3 +537,11 @@ test('verifyWebhookSignature validates string/Buffer payloads, secret rotation, 
     assert.throws(() => sdk.getRoom('proj', bad), RangeError);
   }
 });
+
+test('FlockServerError says whether trying again can help', () => {
+  const retryable = (code: string, status: number) => new FlockServerError(code, status).retryable;
+  assert.equal(retryable('session_ending', 403), true);
+  assert.equal(retryable('project_budget_exceeded', 429), false);
+  assert.equal(retryable('project_room_limit', 429), true);
+  assert.equal(retryable('action_denied', 403), false);
+});

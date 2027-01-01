@@ -428,6 +428,28 @@ class WebhookVerificationTests(unittest.TestCase):
         res_str = verify_webhook_signature(body_str, headers, secret, now=ts - 10)
         self.assertTrue(res_str.valid)
 
+    def test_failed_verification_is_falsy(self) -> None:
+        secret = "s" * 32
+        ts = 1_700_000_000
+        headers = {"x-flock-timestamp": str(ts), "x-flock-signature": _sign(b"{}", secret, ts)}
+        self.assertTrue(verify_webhook_signature(b"{}", headers, secret, now=ts))
+        self.assertFalse(verify_webhook_signature(b"{}", headers, "wrong", now=ts))
+
+    def test_signature_with_non_ascii_text_is_rejected(self) -> None:
+        for signature in ("\u00e9" * 64, "\udcff"):
+            result = verify_webhook_signature(
+                b"{}",
+                {"x-flock-timestamp": "1700000000", "x-flock-signature": signature},
+                "secret",
+                now=1_700_000_000,
+            )
+            self.assertEqual(result.reason, "invalid_signature")
+
+    def test_retryable_follows_the_error_code(self) -> None:
+        self.assertTrue(FlockError("session_ending", 403).retryable)
+        self.assertFalse(FlockError("project_budget_exceeded", 429).retryable)
+        self.assertTrue(FlockError("project_room_limit", 429).retryable)
+
     def test_rotated_secret_sequence(self) -> None:
         old_secret = "old-" + "x" * 32
         new_secret = "new-" + "y" * 32
