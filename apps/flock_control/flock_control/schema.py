@@ -33,6 +33,7 @@ def after_migrate():
     for doctype, fields in [
         ('Room', ['has_waiting', 'project']),
         ('Session', ['status', 'project']),
+        ('Session', ['status', 'room', 'idle_since']),
         ('Session', ['project', 'room', 'incarnation']),
         ('Usage Ledger Entry', ['project', 'session']),
         ('Usage Ledger Entry', ['project', 'period']),
@@ -50,6 +51,7 @@ def after_migrate():
         ('Connection Intent', ['project', 'status', 'expires_at']),
         ('Connection Intent', ['status', 'expires_at']),
         ('Grant', ['project']),
+        ('Grant', ['session', 'consumed_at', 'expires_at']),
         ('Backend Credential', ['project']),
         ('Webhook Event', ['room', 'delivered', 'sequence']),
         ('Webhook Event', ['delivered', 'next_at', 'lease_until']),

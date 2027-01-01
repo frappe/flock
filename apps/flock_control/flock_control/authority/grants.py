@@ -71,6 +71,7 @@ def issue(project, b):
         if ('manage_data' in actions and role not in ('host', 'cohost')) or (role == 'guest' and 'moderate_hands' in actions): raise ControlError('action_denied')
         granted = [a for a in actions if role in ('host', 'cohost') or a not in ('capture_video', 'capture_transcription')]
         endpoints.require_open(project, sid, subject, endpoint)
+        sessions.keep_open(sid)
         signaling_url = nodes.place(project, sid)
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
@@ -187,6 +188,7 @@ def consume(b):
                 raise ControlError('authority_expired')
             frappe.db.set_value('Connection Intent', old.name, dict(expires_at=grant.expires_at, grant=gid))
             claims['connection'] = old.name
+            frappe.db.set_value('Grant', gid, 'claims', json.dumps(dict(json.loads(grant.claims), connection=old.name)))
             claims['turn_allocated'] = bool(old.turn_allocated)
             return claims
         insert('Connection Intent', claims['connection'], ignore_links=True, project=grant.project, session=grant.session,
