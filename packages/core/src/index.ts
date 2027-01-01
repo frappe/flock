@@ -743,7 +743,7 @@ export class Call {
     const selected=remembered && devices.some(d=>d.deviceId===remembered && d.kind===(source==='mic'?'audioinput':'videoinput')) ? remembered : '';
     const stream=await navigator.mediaDevices.getUserMedia({audio:source==='mic'?(selected?{deviceId:{exact:selected}}:true):false,video:source==='camera'?cameraVideoConstraints(selected || undefined):false});
     const track=stream.getTracks()[0];
-    if(this.previewIntents.get(source)!==intent || this.currentState==='joined'){
+    if(this.previewIntents.get(source)!==intent){
       stream.getTracks().forEach(t=>t.stop());throw new FinchError('obsolete_capture','Preview cancelled');
     }
     const old=this.previews.get(source),oldProcessing=this.processing.get(source);const output=await this.processInput(source,track,()=>this.previewIntents.get(source)===intent);
@@ -873,7 +873,7 @@ export class Call {
             let next:string|null=null,snapPages=0;
             do {
               const page:RosterSnapshotPage=await this.request<RosterSnapshotPage>("rosterSnapshot",next?{next}:{});
-              for(const p of page.items)members.set(p.connection,p);
+              for(const p of page.items)members.set(p.connection,{...p,local:p.connection===this.localConnection});
               next=page.next;cursor=page.cursor;snapPages++;
             }while(next&&snapPages<128);
             snapshotted=true;
@@ -1005,6 +1005,14 @@ export class Call {
     finally{this.recordHealthPhase(id,phase,at,activation);}
   }
   mediaHealth() {return this.health.snapshot();}
+  mediaOwner(id: string): {connection: string; source: Source} | undefined {
+    for (const [source, producer] of this.publications) if (producer.id === id && this.localConnection) return {connection: this.localConnection, source};
+    for (const [producerId, consumer] of this.consumers) {
+      const publication = this.announced.get(producerId);
+      if ((consumer.id === id || producerId === id) && publication?.connection && publication.source) return {connection: publication.connection, source: publication.source};
+    }
+    return undefined;
+  }
   private recordHealth(id:string, action:string) {
     this.healthEvents.push({at:Date.now(),activation:this.generation,id,action});
     if(this.healthEvents.length>60)this.healthEvents.shift();
@@ -1130,7 +1138,15 @@ export class Call {
   private renewalTimer?: ReturnType<typeof setTimeout>;
   private renewing?: Promise<void>;
   private retained = new Map<Source, MediaStreamTrack>();
-  private actions = new Set<string>();
+  private actions: ReadonlySet<string> = new Set<string>();
+  onActions?: (actions: ReadonlySet<string>) => void;
+  get grantedActions(): ReadonlySet<string> { return this.actions; }
+  private setActions(actions: readonly string[]) {
+    this.actions = new Set(actions);
+    this.onActions?.(this.actions);
+  }
+  get localConnectionId(): string | undefined { return this.localConnection; }
+  get restoring(): boolean { return this.recovering || this.resumingSignal; }
   private desired = new Set<Source>();
   state: State = "idle";
   onPublications?: (publications:readonly RemotePublication[])=>void;
@@ -1840,7 +1856,7 @@ export class Call {
     this.registerPublications(joined.producers??[],true);
     if(typeof joined.maxVisibleCameras==='number'&&Number.isSafeInteger(joined.maxVisibleCameras)&&joined.maxVisibleCameras>=1&&joined.maxVisibleCameras<=49)this.visibleCameraLimit=joined.maxVisibleCameras;
     this.applySharedStage(joined.sharedStage);
-    this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
+    this.setActions(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
     const ice = {iceServers:this.renewalIceServers(joined.iceServers??[]), iceTransportPolicy:this.options.iceTransportPolicy};
     this.localConnection=joined.connection;
     if(this.actions.size===0){
@@ -2026,7 +2042,7 @@ export class Call {
     clearTimeout(this.renewalTimer);
     for (const source of this.publications.keys()) this.sourceIntents.delete(source);
     const subscribed=this.actions.has("subscribe");
-    this.actions = new Set(actions);
+    this.setActions(actions);
     for (const source of Array.from(this.desired)) {
       const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
       if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) continue;

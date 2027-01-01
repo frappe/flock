@@ -1,6 +1,8 @@
 import type { LayerDemand, RemotePublication, SharedStageState } from "./index.js";
 import type { MeetingSnapshot } from "./session.js";
 
+export type DeliverySnapshot = Pick<MeetingSnapshot, "state" | "recovery" | "publications" | "sharedStage" | "visibleCameraLimit" | "remoteTracks">;
+
 export interface AdaptiveDeliveryOptions {
   readonly debounceMs?: number;
   readonly pauseWhenHidden?: boolean;
@@ -15,7 +17,7 @@ export interface AdaptiveDeliveryController {
 }
 
 interface Host {
-  getSnapshot(): MeetingSnapshot;
+  getSnapshot(): DeliverySnapshot;
   subscribe(listener: () => void): () => void;
   currentRevision(): number;
   sendReceiverDemand(revision: number, selection: { visible: LayerDemand[]; pins?: LayerDemand[] }): Promise<{ revision: number }>;
@@ -65,7 +67,7 @@ function bindPipWindow(event: Event, onResize: () => void) {
   };
 }
 
-function buildMetrics(observations: ReadonlyMap<Element, Obs>, doc: Document | undefined, snap: MeetingSnapshot) {
+function buildMetrics(observations: ReadonlyMap<Element, Obs>, doc: Document | undefined, snap: DeliverySnapshot) {
   const pipEl = doc?.pictureInPictureElement ?? null;
   const pipIds = new Set<string>();
   if (pipEl && "srcObject" in pipEl && typeof MediaStream !== "undefined" && pipEl.srcObject instanceof MediaStream) {
@@ -114,7 +116,7 @@ export function createAdaptiveDeliveryManager(host: Host) {
   let pipWindow: ReturnType<typeof bindPipWindow>;
 
   const syncRev = (r: number | undefined) => { if (typeof r === "number" && Number.isSafeInteger(r) && r > revision) revision = r; };
-  const canSend = (snap: MeetingSnapshot) => !leaving && snap.state === "joined" && snap.recovery !== "recovering";
+  const canSend = (snap: DeliverySnapshot) => !leaving && snap.state === "joined" && snap.recovery !== "recovering";
   const resetRun = () => {
     epoch += 1;
     clearTimeout(timer);
@@ -196,7 +198,7 @@ export function createAdaptiveDeliveryManager(host: Host) {
     }
   };
 
-  const plan = (snap: MeetingSnapshot, adaptive: boolean) => {
+  const plan = (snap: DeliverySnapshot, adaptive: boolean) => {
     const limit = Math.min(clampLimit(snap.visibleCameraLimit), adaptive && options.maxVisibleCameras !== undefined ? clampLimit(options.maxVisibleCameras) : MAX_VISIBLE);
     const hidden = adaptive && doc?.visibilityState === "hidden" && (options.pauseWhenHidden ?? true);
     const metrics = adaptive ? buildMetrics(observations, doc, snap) : undefined;
@@ -403,6 +405,12 @@ export function createAdaptiveDeliveryManager(host: Host) {
       const res = await host.sendPins(nextPins);
       syncRev(res?.revision);
       return res;
+    },
+    sendDefaults() {
+      teardownActive();
+      resetRun();
+      mode = "fallback";
+      refresh();
     },
     onJoinStart: () => stopDemand(false),
     onLeave: () => stopDemand(true),
