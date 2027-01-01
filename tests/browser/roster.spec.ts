@@ -7,8 +7,8 @@ test('SDK repairs a dropped roster departure without retaining a ghost connectio
   await a.addInitScript(()=>{
    const Native=WebSocket,w=window as any;
    w.WebSocket=class extends Native {
-    set onmessage(fn:any){super.onmessage=(e:MessageEvent)=>{const m=JSON.parse(e.data);if(w.dropRoster&&m.event==='rosterDelta'){w.dropRoster=false;w.delayedRoster=()=>fn?.call(this,e);return;}fn?.call(this,e);if(m.event==='rosterDelta'&&w.delayedRoster){const replay=w.delayedRoster;delete w.delayedRoster;setTimeout(()=>{replay();w.rosterReplayed=true;},200);}};}
-    get onmessage(){return super.onmessage;}
+    override set onmessage(fn:any){super.onmessage=(e:MessageEvent)=>{const m=JSON.parse(e.data);if(w.dropRoster&&m.event==='rosterDelta'){w.dropRoster=false;w.delayedRoster=()=>fn?.call(this,e);return;}fn?.call(this,e);if(m.event==='rosterDelta'&&w.delayedRoster){const replay=w.delayedRoster;delete w.delayedRoster;setTimeout(()=>{replay();w.rosterReplayed=true;},200);}};}
+    override get onmessage(){return super.onmessage;}
    };
   });
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){

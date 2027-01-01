@@ -19,7 +19,7 @@ export async function directIce(context:BrowserContext){
     for(const event of ['icegatheringstatechange','iceconnectionstatechange','connectionstatechange'])this.addEventListener(event,()=>history.push({event,ice:this.iceConnectionState,gathering:this.iceGatheringState,state:this.connectionState}));
     (window as any).directIceConfigurations.push(this.getConfiguration());
    }
-   setConfiguration(config:RTCConfiguration){super.setConfiguration({...config,iceServers:[]});}
+   override setConfiguration(config:RTCConfiguration){super.setConfiguration({...config,iceServers:[]});}
   };
  });
 }

@@ -130,7 +130,7 @@ type ServerHandle = {
   server: ReturnType<typeof createServer>;
   store: ReturnType<typeof openStore>;
   close: () => Promise<void>;
-  testKillSpoolWorker?: () => void;
+  testKillSpoolWorker?: () => Promise<void>;
 };
 type SignalMessage =
   | ContinuityMessage
@@ -898,7 +898,8 @@ export async function start(
   };
   const readMeterHealth=()=>meter.health();
   const backend=backendRoutes(store,pollAuthority);
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     res.setHeader("Content-Type", "application/json");
     try {
       if (req.url === "/health" || req.url === "/health/ready") {
@@ -991,6 +992,7 @@ export async function start(
     } catch (e) {
       sendError(res, e);
     }
+    })();
   });
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
