@@ -112,6 +112,7 @@ def lease(b):
         if get_datetime(old.lease_expires_at) <= datetime.now(UTC).replace(tzinfo=None): raise ControlError('lease_expired')
         frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+lease_seconds, UTC).replace(tzinfo=None))
     else:
+        sessions.keep_open(session)
         insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol,status='active',lease_expires_at=datetime.fromtimestamp(now+lease_seconds, UTC).replace(tzinfo=None))
     return dict(expires_at=now+lease_seconds,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
 

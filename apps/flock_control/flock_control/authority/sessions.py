@@ -3,16 +3,24 @@
 Operation receipts are historical outcomes. Only get() observes current stop proof.
 No roster, request timeout or moderation acceptance is evidence of native stop.
 """
+import json
 import math
 import os
 import time
 import unicodedata
-from datetime import UTC
+from datetime import UTC, datetime
 import frappe
 from frappe.utils import get_datetime
 from .operations import ControlError, digest, insert, execute_fast, lock_room, lock_session
 
 MAX_INCARNATION = 2147483647
+IDLE_GRACE_SECONDS = 75
+UNHELD = """not exists(select 1 from `tabExecution Assignment` a where a.project=s.project and a.session=s.name
+        and a.status!='retired' and (a.lease_expires_at is null or a.lease_expires_at>%s))
+    and not exists(select 1 from `tabGrant` g where g.session=s.name and g.consumed_at is null and g.expires_at>%s)"""
+IDLE_ROOMS = f"""select r.name as room_name,s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room
+    where s.status='active' and (s.idle_since<=%s or (s.idle_since is null and {UNHELD}))
+    and r.name>%s order by r.name limit %s"""
 
 
 def lease_settings():
@@ -86,6 +94,58 @@ def mark_ended(project, room, row):
     emit(project, room, 'room_ended', dict(session=row.name, incarnation=row.incarnation))
 
 
+def _utc(timestamp):
+    return datetime.fromtimestamp(timestamp, UTC).replace(tzinfo=None)
+
+
+def _unheld_params():
+    _, skew = lease_settings()
+    now = time.time()
+    return _utc(now - skew), _utc(now)
+
+
+def idle_rooms_params():
+    return _utc(time.time() - IDLE_GRACE_SECONDS), *_unheld_params()
+
+
+def keep_open(session):
+    """Caller holds the Room and Session locks. Restarts the idle grace."""
+    frappe.db.sql('update `tabSession` set idle_since=null where name=%s and idle_since is not null', session)
+
+
+def close_connections(project, session):
+    from .webhooks import participant
+    connections = frappe.get_all('Connection Intent', filters=dict(project=project, session=session,
+                                 status=['in', ['intended', 'active']]), fields=['name', 'generation', 'grant', 'status'])
+    for c in connections:
+        if c.status == 'active': participant(json.loads(frappe.db.get_value('Grant', c.grant, 'claims')), 'participant_left')
+        frappe.db.set_value('Connection Intent', c.name, 'status', 'revoked')
+    return connections
+
+
+def _retire(project, room, row):
+    from .lobby import finish_waiters
+    finish_waiters(project, room, session=row.name)
+    close_connections(project, row.name)
+    mark_ended(project, room, row)
+
+
+def sweep_idle(project, room):
+    """Caller holds the Room lock. Starts an empty session's idle grace, or ends it once the grace is over."""
+    row = _current(project, room)
+    if not row or row.status != 'active':
+        return
+    if not frappe.db.sql(f'select 1 from `tabSession` s where s.name=%s and {UNHELD}', (row.name, *_unheld_params())):
+        keep_open(row.name)
+        return
+    idle_since = frappe.db.get_value('Session', row.name, 'idle_since')
+    now = time.time()
+    if idle_since is None:
+        frappe.db.set_value('Session', row.name, 'idle_since', _utc(now))
+    elif get_datetime(idle_since) <= _utc(now - IDLE_GRACE_SECONDS):
+        _retire(project, room, row)
+
+
 def reconnect_grace_elapsed(project, session):
     grants = frappe.get_all('Grant', filters=dict(project=project, session=session),
                             pluck='expires_at', order_by='expires_at desc', limit_page_length=1)
@@ -123,6 +183,7 @@ def ensure(project, b):
                 raise ControlError('session_policy_mismatch')
             if title and not policy['caption_title']:
                 frappe.db.set_value('Session', selected['session'], 'caption_title', title)
+            keep_open(selected['session'])
             return selected
         return create(project, room, selected, title=title)
     return execute_fast(project, b.get('operation_id'), dict(kind='ensure_session', payload=b), apply)
@@ -164,9 +225,7 @@ def get(project, b):
     if (row and row.status == 'active' and retire_idle
             and reconnect_grace_elapsed(project, row.name)
             and execution_stopped(project, row.name)):
-        from .lobby import finish_waiters
-        finish_waiters(project, room, session=row.name)
-        mark_ended(project, room, row)
+        _retire(project, room, row)
     return row and dict(project=project, room=room, session=row.name, incarnation=row.incarnation, status=row.status)
 
 
@@ -182,14 +241,9 @@ def end(project, b):
             frappe.db.set_value('Session', sid, 'status', 'ending')
         from .lobby import finish_waiters
         finish_waiters(project,room,session=sid)
-        connections = frappe.get_all('Connection Intent', filters=dict(project=project, session=sid,
-                                      status=['in',['intended','active']]), fields=['name','generation','grant','status'])
+        connections = close_connections(project, sid)
         assignments, unassigned = {}, []
         for c in connections:
-            import json
-            from .webhooks import participant
-            if c.status=='active': participant(json.loads(frappe.db.get_value('Grant',c.grant,'claims')),'participant_left')
-            frappe.db.set_value('Connection Intent', c.name, 'status', 'revoked')
             if c.generation: assignments.setdefault(c.generation, []).append(c.name)
             else: unassigned.append(c.name)
         return dict(**current(project, room), accepted=True, reason='end_session',
@@ -200,7 +254,6 @@ def end(project, b):
 def inspect_grant(b):
     """Trusted placement lookup, never consumption or authority resurrection."""
     import hashlib
-    import json
     token = b.get('token')
     if not isinstance(token, str) or len(token) > 4096: raise ControlError('invalid_grant')
     raw = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, 'claims')

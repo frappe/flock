@@ -50,6 +50,7 @@ def after_migrate():
         ('Connection Intent', ['project', 'status', 'expires_at']),
         ('Connection Intent', ['status', 'expires_at']),
         ('Grant', ['project']),
+        ('Grant', ['session', 'consumed_at', 'expires_at']),
         ('Backend Credential', ['project']),
         ('Webhook Event', ['room', 'delivered', 'sequence']),
         ('Webhook Event', ['delivered', 'next_at', 'lease_until']),

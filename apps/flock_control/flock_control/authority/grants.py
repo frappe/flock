@@ -71,6 +71,7 @@ def issue(project, b):
         if ('manage_data' in actions and role not in ('host', 'cohost')) or (role == 'guest' and 'moderate_hands' in actions): raise ControlError('action_denied')
         granted = [a for a in actions if role in ('host', 'cohost') or a not in ('capture_video', 'capture_transcription')]
         endpoints.require_open(project, sid, subject, endpoint)
+        sessions.keep_open(sid)
         signaling_url = nodes.place(project, sid)
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())

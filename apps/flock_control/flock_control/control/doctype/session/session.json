@@ -59,6 +59,11 @@
       "fieldname": "node",
       "label": "Node",
       "fieldtype": "Data"
+    },
+    {
+      "fieldname": "idle_since",
+      "label": "Idle Since",
+      "fieldtype": "Datetime"
     }
   ],
   "permissions": [],

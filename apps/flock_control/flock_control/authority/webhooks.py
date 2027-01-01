@@ -7,6 +7,7 @@ import os
 import socket
 import time
 import uuid
+from contextlib import suppress
 from datetime import datetime, UTC
 from urllib.parse import urlparse
 import frappe
@@ -159,34 +160,43 @@ def participant(claims,kind):
     emit(claims['project'],claims['room'],kind,{k:claims.get(k) for k in ('session','subject','connection','role')} | dict(guest=claims.get('role')=='guest'),digest([claims['project'],claims.get('presence',claims.get('connection')) if kind.startswith('lobby_') else claims.get('connection'),kind]) if kind.startswith(('participant_','lobby_')) else None)
 
 
-WAITING_SWEEP_LIMIT, ENDING_SWEEP_LIMIT, _waiting_cursor, _ending_cursor = 100, 20, '', ''
+WAITING_SWEEP_LIMIT, ENDING_SWEEP_LIMIT, IDLE_SWEEP_LIMIT = 100, 20, 20
+_waiting_cursor = _ending_cursor = _idle_cursor = ''
 
 
-def _sweep_rooms(query, cursor, limit):
-    rows = frappe.db.sql(query, (cursor, limit), as_dict=True)
-    if not rows and cursor: rows = frappe.db.sql(query, ('', limit), as_dict=True)
+def _sweep_rooms(query, cursor, limit, params=()):
+    rows = frappe.db.sql(query, (*params, cursor, limit), as_dict=True)
+    if not rows and cursor: rows = frappe.db.sql(query, (*params, '', limit), as_dict=True)
     return rows, (rows[-1].room_name if len(rows) == limit else '')
 
 
+def _observe_room(phase, project, room):
+    from . import sessions, lobby
+    sessions.room_lock(project, room)
+    if phase == 1: lobby.finish_waiters(project, room, expired=True)
+    elif phase == 2: sessions.current(project, room)
+    else:
+        with suppress(ControlError): sessions.sweep_idle(project, room)
+
+
 def claim(b):
-    global _waiting_cursor, _ending_cursor
+    global _waiting_cursor, _ending_cursor, _idle_cursor
     if (b or {}).get('housekeeping', True) is not False:
         from . import sessions, enforcement, limits
-        from .lobby import finish_waiters
         reconcile_now, intents = enforcement.reconcile_candidates(dict(webhooks=True))
         waiting, _waiting_cursor = _sweep_rooms("select r.name as room_name,r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.has_waiting=1 and r.name>%s order by r.name limit %s", _waiting_cursor, WAITING_SWEEP_LIMIT)
         ending, _ending_cursor = _sweep_rooms("select distinct r.name as room_name,s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room join `tabWebhook Subscription` w on w.project=s.project where s.status='ending' and w.url!='' and r.name>%s order by r.name limit %s", _ending_cursor, ENDING_SWEEP_LIMIT)
+        idle, _idle_cursor = _sweep_rooms(sessions.IDLE_ROOMS, _idle_cursor, IDLE_SWEEP_LIMIT, sessions.idle_rooms_params())
         tasks = sorted(
             [(rn, 0, iname, (item, claims)) for rn, iname, item, claims in intents]
             + [(r.room_name, 1, '', r) for r in waiting]
-            + [(r.room_name, 2, '', r) for r in ending],
+            + [(r.room_name, 2, '', r) for r in ending]
+            + [(r.room_name, 3, '', r) for r in idle],
             key=lambda e: (e[0], e[1], e[2]),
         )
         for _rn, phase, _k, target in tasks:
             if phase == 0: enforcement.apply_reconcile_item(target[0], target[1], reconcile_now)
-            else:
-                sessions.room_lock(target.project, target.room_id)
-                finish_waiters(target.project, target.room_id, expired=True) if phase == 1 else sessions.current(target.project, target.room_id)
+            else: _observe_room(phase, target.project, target.room_id)
         limits.sweep_budget_alerts()
     now=time.time()
     rows=frappe.db.sql('''select e.name, e.project, e.payload from `tabWebhook Event` e
