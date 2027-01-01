@@ -3,6 +3,7 @@ import {selectCandidatePair} from './media-health.js';
 
 type RefreshTransport = Pick<types.Transport, 'id' | 'closed' | 'getStats' | 'updateIceServers' | 'restartIce'>;
 type SenderRepair = {done: Promise<void>; renewed: boolean};
+type RelayInfo = {id: string; ufrag?: string; port?: number; relay: boolean};
 
 export type MediaRenewalReply = {
   actions: string[];
@@ -32,6 +33,41 @@ type RenewalAdapters = {
   reportError(error: Error): void;
 };
 
+const isClosed = (t: RefreshTransport) => t.closed;
+
+function isFreshRelay(previous: RelayInfo, current: RelayInfo): boolean {
+  if (previous.port && current.port) return previous.port !== current.port;
+  if (previous.ufrag && current.ufrag) return previous.ufrag !== current.ufrag;
+  return previous.id !== current.id;
+}
+
+async function waitForFreshRelay(transport: RefreshTransport, previous: RelayInfo, adapters: RenewalAdapters): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (adapters.isCurrent() && !isClosed(transport)) {
+    const current = await relayState(transport);
+    if (current?.relay && isFreshRelay(previous, current)) return;
+    if (Date.now() >= deadline) throw adapters.selectionFailed();
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+
+async function refreshTransport(
+  transport: RefreshTransport | undefined,
+  adapters: RenewalAdapters,
+  waitBefore?: Promise<unknown>,
+): Promise<void> {
+  if (waitBefore) await waitBefore;
+  if (!adapters.isCurrent() || !transport || isClosed(transport)) return;
+  const previous = await relayState(transport);
+  if (!adapters.isCurrent() || isClosed(transport)) return;
+  await transport.updateIceServers({iceServers: adapters.transports.ice.iceServers});
+  if (!adapters.isCurrent() || isClosed(transport)) return;
+  const iceParameters = await adapters.restartIce(transport.id);
+  if (!adapters.isCurrent() || isClosed(transport)) return;
+  await transport.restartIce({iceParameters});
+  if (previous?.relay) await waitForFreshRelay(transport, previous, adapters);
+}
+
 export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdapters) {
   const {isCurrent, transports} = adapters;
   const subscribed = adapters.applyActions(reply.actions);
@@ -44,43 +80,21 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
       return repair.done;
     });
     const blockedSender = repairs.length > 0;
-    const refresh = transports.all().map(async (transport, index) => {
-      if (!refreshIce) return;
-      if (index === 0 && blockedSender) await Promise.all(repairs);
-      if (!isCurrent() || !transport || transport.closed) return;
-      const previous = await relayState(transport);
-      if (!isCurrent() || transport.closed) return;
-      await transport.updateIceServers({iceServers: transports.ice.iceServers});
-      if (!isCurrent() || transport.closed) return;
-      const iceParameters = await adapters.restartIce(transport.id);
-      if (!isCurrent() || transport.closed) return;
-      await transport.restartIce({iceParameters});
-      if (previous?.relay) {
-        const deadline = Date.now() + 5000;
-        while (isCurrent() && !transport.closed) {
-          const current = await relayState(transport);
-          if (current?.relay) {
-            const fresh = previous.port && current.port
-              ? previous.port !== current.port
-              : previous.ufrag && current.ufrag
-                ? previous.ufrag !== current.ufrag
-                : previous.id !== current.id;
-            if (fresh) break;
-          }
-          if (Date.now() >= deadline) throw adapters.selectionFailed();
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-      }
-    });
-    if (blockedSender) {
-      void refresh[0].catch(error => {
+    const tasks = refreshIce
+      ? transports.all().map((t, i) => refreshTransport(t, adapters, i === 0 && blockedSender ? Promise.all(repairs) : undefined))
+      : [];
+    const sendTask = tasks.at(0);
+    if (blockedSender && sendTask !== undefined) {
+      void sendTask.catch(error => {
         if (isCurrent()) {
           adapters.close();
-          adapters.reportError(error instanceof Error ? error : Error(String(error)));
+          adapters.reportError(error instanceof Error ? error : new Error(String(error)));
         }
       });
-      await Promise.all(refresh.slice(1));
-    } else await Promise.all(refresh);
+      await Promise.all(tasks.slice(1));
+    } else {
+      await Promise.all(tasks);
+    }
 
     if (!isCurrent()) return;
     await adapters.expand(reply);
@@ -93,7 +107,7 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
   }
 }
 
-async function relayState(transport: RefreshTransport): Promise<{id: string; ufrag?: string; port?: number; relay: boolean} | undefined> {
+async function relayState(transport: RefreshTransport): Promise<RelayInfo | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stats: RTCStatsReport | undefined;
   try {

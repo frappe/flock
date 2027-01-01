@@ -1,7 +1,12 @@
 import { createContext, createElement as h, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  canLeaveMeeting,
   defaultStrings as baseDefaultStrings,
+  deviceOptions,
+  isHost,
+  isLocalConnection,
   resolveParticipantTile,
+  resolveStrings,
   type Strings,
 } from "@frappe/finch/ui-helpers";
 import {
@@ -18,7 +23,6 @@ import {
 
 export const defaultStrings: Strings = { ...baseDefaultStrings };
 export type { Strings };
-const labels = (strings?: Partial<Strings>) => ({ ...defaultStrings, ...strings });
 export type { AdaptiveDeliveryOptions } from "./index.js";
 const AdaptiveContext = createContext<AdaptiveDeliveryController | null | undefined>(undefined);
 
@@ -73,7 +77,7 @@ export function Track({
 }) {
   const [blocked, setBlocked] = useState(false);
   const ref = useTrack<HTMLMediaElement>(track, { onBlocked: setBlocked });
-  const s = labels(strings);
+  const s = resolveStrings(strings);
   return track
     ? h(
         "span",
@@ -124,7 +128,7 @@ export function ParticipantTile({
 
 export function Notice({ strings }: Labels) {
   const { session, snapshot } = useMeeting();
-  const s = labels(strings);
+  const s = resolveStrings(strings);
   const code = snapshot.error?.code ?? "unknown_error";
   return snapshot.error
     ? h(
@@ -138,7 +142,7 @@ export function Notice({ strings }: Labels) {
 
 export function Toolbar({ strings }: Labels) {
   const { session, snapshot } = useMeeting();
-  const s = labels(strings);
+  const s = resolveStrings(strings);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const run = (key: string, fn: () => Promise<unknown>) => {
     setBusyKeys((prev) => new Set(prev).add(key));
@@ -174,8 +178,7 @@ export function Toolbar({ strings }: Labels) {
       "button",
       {
         type: "button",
-        disabled:
-          leaving || snapshot.state === "idle" || (snapshot.state === "closed" && snapshot.recovery !== "recovering"),
+        disabled: leaving || !canLeaveMeeting(snapshot),
         onClick: () => run("leave", session.leave),
       },
       s.leave,
@@ -185,7 +188,7 @@ export function Toolbar({ strings }: Labels) {
 
 export function DeviceChooser({ strings }: Labels) {
   const { session, snapshot } = useMeeting();
-  const s = labels(strings);
+  const s = resolveStrings(strings);
   const { devices, refresh } = useDevices();
   const [busy, setBusy] = useState(false);
   const run = async (fn: () => Promise<unknown>) => {
@@ -222,7 +225,7 @@ export function DeviceChooser({ strings }: Labels) {
               onChange: (e: React.ChangeEvent<HTMLSelectElement>) => void run(() => session.selectSpeaker(e.target.value)),
             },
             h("option", { value: "" }, "Default"),
-            ...devices.filter((d) => d.kind === "audiooutput").map((d) => h("option", { key: d.deviceId, value: d.deviceId }, d.label || "Speaker")),
+            ...deviceOptions(devices, "audiooutput", "Speaker", false).map((d) => h("option", { key: d.id, value: d.id }, d.label)),
           ),
         )
       : null,
@@ -245,18 +248,9 @@ export function DeviceChooser({ strings }: Labels) {
               ),
           },
           h("option", { value: "", disabled: true }, s.devices),
-          ...devices
-            .filter(
-              (d) =>
-                d.kind === (source === "mic" ? "audioinput" : "videoinput"),
-            )
-            .map((d, i) =>
-              h(
-                "option",
-                { key: d.deviceId, value: d.deviceId },
-                d.label || s[source] + " " + (i + 1),
-              ),
-            ),
+          ...deviceOptions(devices, source === "mic" ? "audioinput" : "videoinput", s[source], true).map((d) =>
+            h("option", { key: d.id, value: d.id }, d.label),
+          ),
         ),
       ),
     ),
@@ -273,7 +267,7 @@ export function Meeting({
   adaptiveDelivery?: boolean | AdaptiveDeliveryOptions;
 }): ReactNode {
   const { snapshot } = useMeeting();
-  const s = labels(strings);
+  const s = resolveStrings(strings);
   const enabled = adaptiveDelivery !== false;
   const controller = useAdaptiveDelivery(adaptiveDelivery);
   const remoteParticipants = snapshot.participants.filter((p) => !p.local);
@@ -330,9 +324,9 @@ export function DailyPanel() {
     setSending(true);
     run(session.sendChat(text).then(() => setText(current => current === text ? "" : current)).finally(() => { pending.current.chat = false; setSending(false); }));
   };
-  const host = ["host", "cohost"].includes(snapshot.admission?.role ?? "");
+  const host = isHost(snapshot);
   const run = (work: Promise<unknown>) => void work.catch(session.reportError);
-  const isLocal = (connection: string) => snapshot.participants.some((p) => p.local && p.connection === connection);
+  const isLocal = (connection: string) => isLocalConnection(snapshot, connection);
   return h(
     "aside",
     { "aria-label": "In-call activity", "data-finch-daily": "" },

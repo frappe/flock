@@ -37,6 +37,92 @@ export const defaultStrings: Strings = {
     })[code] ?? message,
 };
 
+export function resolveStrings(strings?: Partial<Strings>): Strings {
+  return { ...defaultStrings, ...strings };
+}
+
+export function isHost(snapshot: MeetingSnapshot): boolean {
+  return snapshot.admission?.role === "host" || snapshot.admission?.role === "cohost";
+}
+
+export function isLocalConnection(snapshot: MeetingSnapshot, connection: string): boolean {
+  return snapshot.participants.some((p) => p.local && p.connection === connection);
+}
+
+export function canLeaveMeeting(snapshot: MeetingSnapshot): boolean {
+  return snapshot.state !== "idle" && !(snapshot.state === "closed" && snapshot.recovery !== "recovering");
+}
+
+export function deviceOptions(
+  devices: readonly MediaDeviceInfo[],
+  kind: MediaDeviceKind,
+  fallbackPrefix: string,
+  indexed: boolean,
+): Array<{ id: string; label: string }> {
+  const out: Array<{ id: string; label: string }> = [];
+  for (const d of devices) {
+    if (d.kind !== kind) continue;
+    out.push({ id: d.deviceId, label: d.label || (indexed ? `${fallbackPrefix} ${out.length + 1}` : fallbackPrefix) });
+  }
+  return out;
+}
+
+export type DeviceStoreSnapshot = {
+  readonly devices: readonly MediaDeviceInfo[];
+  readonly loading: boolean;
+  readonly error: Error | undefined;
+};
+
+export function createDeviceStore(listDevices: () => Promise<MediaDeviceInfo[]>) {
+  let state: DeviceStoreSnapshot = { devices: [], loading: false, error: undefined };
+  let seq = 0;
+  let disposed = false;
+  const listeners = new Set<() => void>();
+  const emit = () => { for (const fn of listeners) fn(); };
+
+  const refresh = async (): Promise<MediaDeviceInfo[]> => {
+    const id = ++seq;
+    state = { ...state, loading: true };
+    emit();
+    try {
+      const list = await listDevices();
+      if (!disposed && id === seq) {
+        state = { devices: list, loading: false, error: undefined };
+        emit();
+      }
+      return list;
+    } catch (cause) {
+      const err = cause instanceof Error ? cause : new Error(String(cause));
+      if (!disposed && id === seq) {
+        state = { ...state, loading: false, error: err };
+        emit();
+      }
+      throw err;
+    }
+  };
+
+  return {
+    getSnapshot: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    refresh,
+    start(): () => void {
+      disposed = false;
+      void refresh().catch(() => {});
+      const media: Partial<Pick<MediaDevices, "addEventListener" | "removeEventListener">> | undefined =
+        typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+      const onChange = () => { void refresh().catch(() => {}); };
+      media?.addEventListener?.("devicechange", onChange);
+      return () => {
+        disposed = true;
+        media?.removeEventListener?.("devicechange", onChange);
+      };
+    },
+  };
+}
+
 export function resolveParticipantTile(
   snapshot: MeetingSnapshot,
   participant: Participant,
