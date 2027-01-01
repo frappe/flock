@@ -21,7 +21,7 @@ for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands,
   for(const p of pages){await expect.poll(async()=>(await snapshot(p)).daily.messages.length).toBe(1);latencies.push(await p.evaluate(()=>(window as any).chatEvents[0].at)-sent);}
   const late=await join(size-1);await expect.poll(async()=>(await snapshot(late)).daily.messages[0]?.text).toBe(text);
   for(let i=0;i<3;i++)await pages[0].evaluate(i=>(window as any).finch.sendChat('ordered-'+i),i);
-  for(const p of pages){await expect.poll(async()=>(await snapshot(p)).daily.messages.map((m:any)=>m.text)).toEqual([text,'ordered-0','ordered-1','ordered-2']);expect((await snapshot(p)).unreadChat).toBeGreaterThan(0);await p.getByRole('button',{name:/^Chat/}).click();expect((await snapshot(p)).unreadChat).toBe(0);await expect(p.getByRole('region',{name:'Chat',exact:true})).toContainText(text);expect(await p.locator('img[src="x"]').count()).toBe(0);}
+  for(const p of pages){await expect.poll(async()=>(await snapshot(p)).daily.messages.map((m:any)=>m.text)).toEqual([text,'ordered-0','ordered-1','ordered-2']);expect((await snapshot(p)).unreadChat).toBe(p===pages[0]?0:p===late?3:4);await p.getByRole('button',{name:/^Chat/}).click();expect((await snapshot(p)).unreadChat).toBe(0);await expect(p.getByRole('region',{name:'Chat',exact:true})).toContainText(text);expect(await p.locator('img[src="x"]').count()).toBe(0);}
   await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finch.setHand(true))));
   for(const p of pages)await expect.poll(async()=>(await snapshot(p)).daily.hands.length).toBe(size);
   const hands=(await snapshot(pages[0])).daily.hands;
