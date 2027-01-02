@@ -1,4 +1,4 @@
-import { AuthorizationError } from "@frappe/finch";
+import { AuthorizationError } from "@frappe/finch/legacy";
 import { createElement as h, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MeetingProvider, MeetingSession, useMeeting } from "@frappe/finch-react";

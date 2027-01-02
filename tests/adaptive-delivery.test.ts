@@ -4,7 +4,7 @@ import React from "react";
 import { renderToString } from "react-dom/server";
 import { createRenderer, createSSRApp, h as vueH } from "vue";
 import { renderToString as renderVue } from "@vue/server-renderer";
-import { MeetingSession, type LayerDemand, type RemotePublication, type SharedStageState } from "@frappe/finch";
+import { MeetingSession, type LayerDemand, type RemotePublication, type SharedStageState } from "@frappe/finch/legacy";
 import { MeetingProvider } from "@frappe/finch-react";
 import { Meeting as ReactMeeting } from "@frappe/finch-react/ui";
 import { createMeetingPlugin } from "@frappe/finch-vue";

@@ -74,13 +74,13 @@ export function startDemoBackend(defaultPort, portEnv = "DEMO_PORT") {
       const path = new URL(req.url, "http://localhost").pathname;
       if (
         req.method !== "GET" ||
-        !(path === "/" || /^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))
+        !(path === "/" || path === "/call" || /^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))
       ) {
         res.writeHead(404);
         res.end();
         return;
       }
-      const file = resolve("dist", path === "/" ? "index.html" : path.slice(1));
+      const file = resolve("dist", path === "/" ? "index.html" : path === "/call" ? "call.html" : path.slice(1));
       res.setHeader(
         "content-type",
         { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" }[

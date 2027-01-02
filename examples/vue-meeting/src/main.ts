@@ -1,4 +1,4 @@
-import { AuthorizationError } from "@frappe/finch";
+import { AuthorizationError } from "@frappe/finch/legacy";
 import { createApp, h, ref } from "vue";
 import {
   createMeetingPlugin,

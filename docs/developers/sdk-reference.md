@@ -2,6 +2,8 @@
 
 Finch is the browser SDK. `@frappe/finch` holds all media, signaling and recovery logic. `@frappe/finch-react` and `@frappe/finch-vue` provide thin bindings over the same `MeetingSession` plus optional ready-made UI components under `/ui` and `/style.css`. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
 
+> This page describes the old classes in `@frappe/finch/legacy`, which React and Vue still use. `@frappe/finch` exports the new `Call`, described in the [Call API specification](../specs/sdk-call-api.md). The old classes will be removed.
+
 Two levels of API:
 
 - **`Call`**: one participant attachment with callbacks. Use it directly for custom UIs without a framework.
@@ -12,7 +14,7 @@ Both are safe to import during server-side rendering. They touch browser APIs on
 ## `Call`
 
 ```ts
-import { Call, AuthorizationError, FinchError } from "@frappe/finch";
+import { Call, AuthorizationError, FinchError } from "@frappe/finch/legacy";
 
 const call = new Call({ /* options, see below */ });
 ```
@@ -157,7 +159,7 @@ Channel `mode` is `"append"` (log) or `"state"` (one entry per `key`) and cannot
 ## `MeetingSession`
 
 ```ts
-import { MeetingSession } from "@frappe/finch";
+import { MeetingSession } from "@frappe/finch/legacy";
 
 const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
 const stop = session.subscribe(() => render(session.getSnapshot()));

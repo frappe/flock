@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter, once} from 'node:events';
 import {test, type TestContext} from 'node:test';
 import {WebSocketServer} from 'ws';
-import {AuthorizationError, Call, MeetingSession, type JoinGrant} from '@frappe/finch';
+import {AuthorizationError, Call, MeetingSession, type JoinGrant} from '@frappe/finch/legacy';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 const grant: JoinGrant = {token: 'token', project: 'p', room: 'r', session: 's', incarnation: 1};

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer, WebSocket} from 'ws';
-import {Call} from '@frappe/finch';
+import {Call} from '@frappe/finch/legacy';
 
 test('roster resync stays bounded during a summary storm', async () => {
   let snapshots = 0, deltas = 0;

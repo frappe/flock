@@ -28,7 +28,7 @@ import {
   useMeetingSession as useVueMeetingSession,
   useTrack as useVueTrack,
 } from "@frappe/finch-vue";
-import { AuthorizationError, FinchError, MeetingSession, type AdaptiveDeliveryController, type AdaptiveDeliveryOptions } from "@frappe/finch";
+import { AuthorizationError, FinchError, MeetingSession, type AdaptiveDeliveryController, type AdaptiveDeliveryOptions } from "@frappe/finch/legacy";
 test("React hook receives fake call state and provider unmount leaves its session", async () => {
   const { act, create } = await import("react-test-renderer");
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,7 +60,7 @@ test("React hook receives fake call state and provider unmount leaves its sessio
     call.onStateChange("joined");
     call.onParticipants([{ connection: "c", subject: "alice" }]);
     call.onError(
-      new (await import("@frappe/finch")).AuthorizationError(
+      new (await import("@frappe/finch/legacy")).AuthorizationError(
         "banned",
         "Banned",
       ),

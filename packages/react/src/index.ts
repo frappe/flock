@@ -15,7 +15,7 @@ import {
   type AdaptiveDeliveryController,
   type AdaptiveDeliveryOptions,
   type MeetingSnapshot,
-} from "@frappe/finch";
+} from "@frappe/finch/legacy";
 import { createDeviceStore } from "@frappe/finch/ui-helpers";
 
 export {
@@ -26,8 +26,8 @@ export {
   attachTrack,
   DEFAULT_VISIBLE_CAMERA_LIMIT,
   REACTION_EMOJI,
-} from "@frappe/finch";
-export type * from "@frappe/finch";
+} from "@frappe/finch/legacy";
+export type * from "@frappe/finch/legacy";
 
 const Context = createContext<MeetingSession | null>(null);
 

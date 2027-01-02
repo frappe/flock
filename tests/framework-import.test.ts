@@ -31,7 +31,7 @@ for (const framework of ["react", "vue"])
           `
  await import('${framework}');
  for(const key of ['WebSocket','navigator','localStorage','window','document','fetch','RTCPeerConnection','Worker','EventSource','XMLHttpRequest','indexedDB'])Object.defineProperty(globalThis,key,{get(){throw Error('SSR effect: '+key)},configurable:true});
- const {MeetingSession}=await import('@frappe/finch');new MeetingSession();
+ const {MeetingSession}=await import('@frappe/finch/legacy');new MeetingSession();
  ${code}`,
         ],
         { cwd, stdio: "pipe", env: { ...process.env, NODE_ENV: "production" } },
