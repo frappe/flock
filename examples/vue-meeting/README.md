@@ -4,7 +4,7 @@ From the repository root, run `yarn build && node scripts/framework-examples.mjs
 Start the local stack with `./scripts/dev.sh start`, then
 `cd examples/vue-meeting && npm start`. Open http://127.0.0.1:7893.
 Use the same Room in the React example at port 7892, distinct Subjects, and click
-Join, Microphone and Camera. No device capture occurs before those actions.
+Join, Unmute and Start video. No device capture occurs before those actions.
 
 This example is outside Yarn workspaces. `npm ci && npm run build` installs the
 packed packages using its own lockfile (generate tarballs first). Only the backend

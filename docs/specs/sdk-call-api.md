@@ -1,6 +1,6 @@
 # The Call API
 
-Status: proposed in [ADR 0080](../adr/0080-one-call-object-for-apps.md). `Call` is built and exported from `@frappe/finch`. The old classes stay in `@frappe/finch/legacy` until React, Vue and the examples have moved. Its types are in [`packages/core/src/call/types.ts`](../../packages/core/src/call/types.ts). The rest is not built.
+Status: proposed in [ADR 0080](../adr/0080-one-call-object-for-apps.md). `Call` is built and exported from `@frappe/finch`. React and Vue use it. The old classes stay in `@frappe/finch/legacy` until the remaining browser tests have moved. Its types are in [`packages/core/src/call/types.ts`](../../packages/core/src/call/types.ts). The rest is not built.
 
 ## Joining
 
@@ -65,7 +65,7 @@ Status: proposed in [ADR 0080](../adr/0080-one-call-object-for-apps.md). `Call` 
 - In React, actions keep their identity between renders. `onClick={mic.toggleMute}` works, but the `no-misused-promises` lint rule asks for `onClick={() => void mic.toggleMute()}`.
 - In Vue, hooks with one value return a ref. Hooks with several return one reactive object, which loses reactivity when destructured, like a Pinia store.
 - `useCallSelector()` reads anything else from the snapshot. React does not require a stable selector.
-- `<Meeting>` has a default layout. Its children replace that layout and can be the ready-made parts or the app's own. `ParticipantGrid` takes a render function in React and a scoped slot in Vue.
+- `<Meeting>` has a default layout. Its children replace that layout and can be the ready-made parts or the app's own. `ParticipantGrid` takes a render function in React and a scoped slot in Vue. By default it shows the local user first and a full-width tile for each shared screen.
 - The ready-made mic button mutes. All text comes from `strings`.
 
 ## Server SDKs
