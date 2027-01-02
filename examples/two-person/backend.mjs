@@ -83,7 +83,7 @@ export function startDemoBackend(defaultPort, portEnv = "DEMO_PORT") {
       const file = resolve("dist", path === "/" ? "index.html" : path.slice(1));
       res.setHeader(
         "content-type",
-        { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" }[
+        { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" }[
           extname(file)
         ] ?? "application/octet-stream",
       );
