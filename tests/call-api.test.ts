@@ -246,6 +246,18 @@ test('an action cut short by leaving is cancelled and leaves no error', {timeout
   assert.deepEqual([call.snapshot.status, call.snapshot.endReason, call.snapshot.error, events.length], ['ended', 'left', undefined, 0]);
 });
 
+test('a background request cut short by leaving leaves no error', {timeout}, async t => {
+  const {call, join, gateway, events, record} = await setup(t);
+  await join();
+  record('error');
+  for (const method of ['roomDataReplay', 'roomDataSnapshot']) gateway.held.add(method);
+  gateway.send('roomDataChanged', {});
+  while (!gateway.requests.some(({method}) => method.startsWith('roomData'))) await new Promise(resolve => setImmediate(resolve));
+  await call.leave();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([call.snapshot.status, call.snapshot.endReason, call.snapshot.error, events.length], ['ended', 'left', undefined, 0]);
+});
+
 test('chat counts only new messages from others, across a reconnect', {timeout}, async t => {
   const history = [message('old', 'bob')];
   const {call, join, gateway, events, record, until, reconnect} = await setup(t, {join: {daily: {messages: history, hands: [], polls: [], pinned: null}}});

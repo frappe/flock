@@ -348,7 +348,7 @@ export class Call {
       const error = errors.length ? toCallError(errors.at(-1)) : undefined;
       this.releaseDevices();
       this.finish(endReasonOf(error), error);
-    } else for (const error of errors) this.fail(error);
+    } else for (const error of errors.map(cause => toCallError(cause))) if (this.attempt || error.detail !== 'connection_closed') this.fail(error);
     this.statusSettled();
     const { participants } = this.snapshot;
     this.playback.sync(participants);
