@@ -77,13 +77,14 @@ def _prefetch(checkpoints, cache):
     Malformed later checkpoints are left to ordered validation. Missing rows
     fall through to the existing scope checks; no metadata is shared by requests.
     """
-    candidates=[]; gids=[]
+    candidates=[]; gids=[]; candidate_identities=[]
     for b in checkpoints:
         try: gid,_,_=_checkpoint_values(b)
         except (ControlError,KeyError,TypeError,ValueError): continue
-        candidates.append(b); gids.append(gid)
-    identities = tuple(dict.fromkeys(digest([gid, b['sequence']]) for gid, b in zip(gids, candidates, strict=True)))
+        candidates.append(b); gids.append(gid); candidate_identities.append(digest([gid, b['sequence']]))
+    identities = tuple(dict.fromkeys(candidate_identities))
     cache['receipts'] = receipts.load(identities)
+    fresh_candidates=[b for b,identity in zip(candidates,candidate_identities,strict=True) if identity not in cache['receipts']]
     gids=list(dict.fromkeys(gids)); names=list({b['connection'] for b in candidates})
     def rows(kind, names, fields):
         return frappe.get_all(kind,filters=dict(name=['in',names]),fields=fields) if names else []
@@ -110,8 +111,47 @@ def _prefetch(checkpoints, cache):
         for row in previous: cache[('previous',row.usage_generation)]=[row]
     for name in names: cache[('quarantine',name)]=[]
     if names:
-        for row in frappe.get_all('Usage Quarantine Receipt',filters=dict(project=checkpoints[0]['project'],connection=['in',names]),fields=['connection','payload']):
+        project=checkpoints[0]['project']
+        for row in frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project,connection=['in',names]),fields=['connection','payload']):
             cache[('quarantine',row.connection)].append(row)
+        periods=[]
+        for b in fresh_candidates:
+            try:
+                end_dt=get_datetime(b['window_end'])
+                if end_dt is None: continue
+                period=end_dt.strftime('%Y-%m')
+            except (AttributeError,KeyError,TypeError,ValueError): continue
+            if period not in periods: periods.append(period)
+        for period in periods: cache[('seals',period)]=[]
+        if periods:
+            for row in frappe.get_all('Usage Revision',filters=dict(project=project,period=['in',periods],sealed=1),fields=['period','payload']):
+                cache[('seals',row.period)].append(row)
+        unwaived=[b for b in fresh_candidates if not b.get('waived')]
+        caption_conns=list({b['connection'] for b in unwaived if b['leg_type']=='caption'})
+        if caption_conns:
+            for conn in caption_conns: cache[('caption_sum',conn)]=0
+            c_marks=','.join(['%s']*len(caption_conns))
+            for conn,total in frappe.db.sql(
+                f"""SELECT connection, COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0)
+                    FROM `tabUsage Ledger Entry`
+                    WHERE project=%s AND connection IN ({c_marks}) AND leg_type='caption' AND disposition='measured'
+                    GROUP BY connection""",
+                (project,*caption_conns),
+            ):
+                cache[('caption_sum',conn)]=int(total or 0)
+        octet_pairs=list({(b['connection'],b['leg_type']) for b in unwaived if b['leg_type'] in ('direct','turn','sfu_egress')})
+        if octet_pairs:
+            for conn,leg in octet_pairs: cache[('octet_sum',conn,leg)]=0
+            o_conns=list({conn for conn,_ in octet_pairs})
+            o_marks=','.join(['%s']*len(o_conns))
+            for conn,leg,total in frappe.db.sql(
+                f"""SELECT connection, leg_type, COALESCE(SUM(CAST(quantity AS DECIMAL(65, 0))), 0)
+                    FROM `tabUsage Ledger Entry`
+                    WHERE project=%s AND connection IN ({o_marks}) AND leg_type IN ('direct','turn','sfu_egress') AND disposition='measured'
+                    GROUP BY connection, leg_type""",
+                (project,*o_conns),
+            ):
+                cache[('octet_sum',conn,leg)]=int(total or 0)
 
     intervals=[]
     for b in candidates:
@@ -153,8 +193,9 @@ def _accept(b, values, cache, write):
     if result is not None:
         return result, False
     unit={'sfu_egress':'sfu_egress_octets','duration':'connected_milliseconds','caption':'caption_audio_samples','transcription':'transcription_audio_samples','recording':'recording_milliseconds'}.get(b['leg_type'],'inner_transport_octets')
-    start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
-    if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
+    try: start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
+    except (KeyError,TypeError,ValueError) as exc: raise ControlError('ambiguous_window') from exc
+    if start is None or end is None or end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
     period=end.strftime('%Y-%m')
     duration=b['leg_type']=='duration'
     if duration: _duration_observations(b,start,end)
@@ -173,16 +214,14 @@ def _accept(b, values, cache, write):
     else:
         created_utc=get_datetime(connection.creation).replace(tzinfo=ZoneInfo(get_system_timezone())).astimezone(UTC).replace(tzinfo=None)
     if start<created_utc-timedelta(seconds=60): raise ControlError('outside_authority')
-    if cached(('generation',gid),lambda:frappe.db.exists('Usage Generation',gid)):
+    has_generation=bool(cached(('generation',gid),lambda:frappe.db.exists('Usage Generation',gid)))
+    if has_generation:
         g=cached(('generation_doc',gid),lambda:frappe.get_doc('Usage Generation',gid))
         if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
+        rows=cached(('previous',gid),lambda:frappe.db.sql("""SELECT sequence,cumulative,window_end,disposition,reason FROM `tabUsage Ledger Entry`
+            WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1""", (gid,), as_dict=True))
     else:
-        generation=write('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
-        cache[('generation',gid)]=True
-        cache[('generation_doc',gid)]=generation
-        cache[('previous',gid)]=[]
-    rows=cached(('previous',gid),lambda:frappe.db.sql("""SELECT sequence,cumulative,window_end,disposition,reason FROM `tabUsage Ledger Entry`
-        WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1""", (gid,), as_dict=True))
+        rows=[]
     previous=rows[0] if rows else None
     quantity=total
     if previous:
@@ -238,6 +277,10 @@ def _accept(b, values, cache, write):
     request_digest = digest(b)
     disposition = 'waived' if waived else 'measured'
     result = receipts.accepted(identity, str(quantity), disposition)
+    if not has_generation:
+        generation=write('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
+        cache[('generation',gid)]=True
+        cache[('generation_doc',gid)]=generation
     write('Usage Sequence', identity, generation=gid, sequence=b['sequence'],
           request_digest=request_digest, accepted_quantity=str(quantity), accepted_disposition=disposition)
     write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit=unit,window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
@@ -344,31 +387,32 @@ def accept_batch(b):
     except ControlError as error:
         return dict(results=[],error=dict(code=error.code))
     _prefetch(checkpoints,cache)
+    now_str=frappe.utils.now()
+    user=frappe.session.user
     def write(kind, name, **fields):
-        if kind=='Usage Generation':
-            return _append_checkpoint_document(kind,name,**fields)
-        doc=frappe.get_doc(dict(doctype=kind,name=name,**fields))
-        doc.creation=doc.modified=frappe.utils.now()
-        doc.owner=doc.modified_by=frappe.session.user
-        pending.setdefault(kind,[]).append(doc.get_valid_dict(convert_dates_to_str=True,ignore_virtual=True))
-        if kind=='Usage Ledger Entry' and fields['leg_type']=='duration' and fields['disposition']=='measured':
-            cache.setdefault(('pending_intervals',fields['connection']),[]).append(frappe._dict(window_start=fields['window_start'],window_end=fields['window_end']))
-        return doc
+        row=dict(name=name,creation=now_str,modified=now_str,owner=user,modified_by=user,docstatus=0,idx=0,**fields)
+        if kind=='Usage Ledger Entry':
+            if isinstance(row.get('window_start'),datetime): row['window_start']=str(row['window_start'])
+            if isinstance(row.get('window_end'),datetime): row['window_end']=str(row['window_end'])
+            if fields['leg_type']=='duration' and fields['disposition']=='measured':
+                cache.setdefault(('pending_intervals',fields['connection']),[]).append(frappe._dict(window_start=fields['window_start'],window_end=fields['window_end']))
+        pending.setdefault(kind,[]).append(row)
+        return frappe._dict(row)
     def finish(error=None):
-        for kind,rows in pending.items():
+        for kind in ('Usage Generation','Usage Sequence','Usage Ledger Entry'):
+            rows=pending.get(kind)
+            if not rows: continue
             fields=tuple(rows[0])
             frappe.db.bulk_insert(kind,fields=fields,values=[tuple(row.get(key) for key in fields) for row in rows])
         if advances:
             frappe.db.set_value('Project', project, 'resource_version', version + advances)
         return dict(results=results,**(dict(error=dict(code=error.code)) if error else {}))
     for checkpoint in checkpoints:
-        frappe.db.savepoint('checkpoint_acceptance')
         try:
             result, written = _accept(checkpoint, _checkpoint_values(checkpoint), cache, write)
             advances += written
             results.append(result)
         except ControlError as error:
-            frappe.db.rollback(save_point='checkpoint_acceptance')
             return finish(error)
     return finish()
 
@@ -438,8 +482,7 @@ def retirement(b):
     sources=b.get('sources')
     if not isinstance(sources,list) or not 1<=len(sources)<=128:
         raise ControlError('invalid_request')
-    retired=[]
-    quarantines_by_project={}
+    parsed=[]
     for row in sources:
         try:
             identity=json.loads(row['identity'])
@@ -447,9 +490,28 @@ def retirement(b):
             uint(row['sequence'])
         except (KeyError, TypeError, ValueError) as exc:
             raise ControlError('invalid_request') from exc
-        gid=digest(identity)
-        latest=frappe.db.sql("SELECT sequence,disposition,reason FROM `tabUsage Ledger Entry` WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1",(gid,),as_dict=True)
-        if not latest or latest[0].sequence!=row['sequence'] or latest[0].disposition!='waived' or latest[0].reason not in ('gateway_restart','unprovable_close_tail'): continue
+        parsed.append((row,identity,digest(identity)))
+    gids=list(dict.fromkeys(gid for _,_,gid in parsed))
+    latest_by_gid={}
+    if gids:
+        marks=','.join(['%s']*len(gids))
+        heads=frappe.db.sql(f"""SELECT usage_generation,MAX(CAST(sequence AS UNSIGNED))
+            FROM `tabUsage Ledger Entry` WHERE usage_generation IN ({marks})
+            GROUP BY usage_generation""",tuple(gids))
+        if heads:
+            pairs=','.join(['(%s,%s)']*len(heads))
+            for entry in frappe.db.sql(
+                f"""SELECT usage_generation,sequence,disposition,reason
+                    FROM `tabUsage Ledger Entry` WHERE (usage_generation,sequence) IN ({pairs})""",
+                tuple(value for gid,seq in heads for value in (gid,str(seq))),
+                as_dict=True,
+            ):
+                latest_by_gid[entry.usage_generation]=entry
+    retired=[]
+    quarantines_by_project={}
+    for row,identity,gid in parsed:
+        latest=latest_by_gid.get(gid)
+        if not latest or latest.sequence!=row['sequence'] or latest.disposition!='waived' or latest.reason not in ('gateway_restart','unprovable_close_tail'): continue
         project=identity[0]
         if project not in quarantines_by_project:
             rows=frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project),fields=['payload'])
