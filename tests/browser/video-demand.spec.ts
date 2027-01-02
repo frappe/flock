@@ -1,4 +1,4 @@
-import {demoOrigin,turnUdpUrl} from './stack-urls';
+import {enginePage,turnUdpUrl} from './stack-urls';
 import {randomUUID} from 'node:crypto';
 import {test,expect} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
@@ -23,7 +23,7 @@ for(const [codec,query] of [['negotiated',''],['VP8','?videoCodec=vp8']] as cons
   for(const [p,subject] of [[a,'a'],[b,'b'],[c,'thumbnail']] as const){
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto(demoOrigin+query);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
+   await p.goto(enginePage+query);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   await c.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
   await a.locator('#camera').click();

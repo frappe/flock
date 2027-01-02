@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {attachTrack} from '../packages/core/src/session.js';
+import {attachTrack} from '../packages/core/src/attach-track.js';
 class BrowserEvents {
  listeners=new Map<string,Set<(event:any)=>void>>();
  visibilityState='visible';

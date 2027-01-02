@@ -6,11 +6,10 @@ import {chromium, type BrowserContext, type Page} from '@playwright/test';
 import {
   connectSignaling, createBrowserTracker, createChildFarm, joinBrowserMediaPeer, leaveBrowserPeers,
   MEDIA_BROWSER_ARGS, mint as mintGrant, readSecret, sampleBrowserTrackers, scrapeProcessRssBytes,
-  spawnPionWave, startGrantProxy, sumWorkers, waitForDrain, waitForVideoDecode, type SignalPeer,
+  spawnPionWave, startEnginePage, startGrantProxy, sumWorkers, waitForDrain, waitForVideoDecode, type SignalPeer,
 } from './reliability-harness.js';
 
 const gateway = process.env.LOAD_GATEWAY ?? 'http://127.0.0.1:7880';
-const demoUrl = process.env.LOAD_DEMO_URL ?? 'http://127.0.0.1:7881';
 const signalUrl = gateway.replace(/^http/, 'ws') + '/signal';
 const secret = readSecret();
 
@@ -81,6 +80,7 @@ const baseTotals = sumWorkers(baseline.workers);
 const baselinePeers = baseTotals.participants;
 const baselineResources = baseTotals.transports + baseTotals.consumers + baseTotals.producers;
 
+const enginePage = await startEnginePage();
 const browser = await chromium.launch({headless: true, args: MEDIA_BROWSER_ARGS});
 const context: BrowserContext = await browser.newContext({permissions: ['camera', 'microphone']});
 const pages: Page[] = [];
@@ -94,7 +94,7 @@ try {
   for (let i = 0; i < browserPeers; i++) {
     const page = await context.newPage();
     pages.push(page);
-    await joinBrowserMediaPeer(page, demoUrl, mediaRoom0, `browser-${i}`);
+    await joinBrowserMediaPeer(page, enginePage.url, mediaRoom0, `browser-${i}`);
   }
   await waitForVideoDecode(pages, 25_000);
 
@@ -141,6 +141,7 @@ try {
   await leaveBrowserPeers(pages);
   await context.close();
   await browser.close();
+  await enginePage.stop();
   proxy?.server.close();
 }
 

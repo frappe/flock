@@ -21,7 +21,7 @@ for(const workers of [2,4])test(`one of ${workers} Workers dies: recovery stays 
    const page=await context.newPage();pages.push(page);
    await page.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${serverPort}/signal`}}));
    await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch(`http://127.0.0.1:${serverPort}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:publishes?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
-   await page.goto('http://127.0.0.1:7881?recovery=1');
+   await page.goto('http://127.0.0.1:7894?recovery=1');
    if(publishes)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream.clone();};});
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
    if(publishes)await page.locator('#mic').click();

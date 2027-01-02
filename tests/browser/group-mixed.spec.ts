@@ -1,4 +1,4 @@
-import {demoOrigin,turnUdpUrl} from './stack-urls';
+import {enginePage,turnUdpUrl} from './stack-urls';
 import {test,expect,type Page} from '@playwright/test';
 import {spawn,execFileSync,type ChildProcess} from 'node:child_process';
 import {readFileSync,mkdtempSync,mkdirSync,symlinkSync,existsSync} from 'node:fs';
@@ -44,7 +44,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
      navigator.mediaDevices.getUserMedia=c=>native(c?.video?{video:{width:640,height:360,frameRate:15}}:c);
      navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d')!;let frame=0;const timer=setInterval(()=>{x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,640,360);x.fillStyle='#fff';x.fillRect(frame%500,100,100,100);},100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
     });
-    await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill('browser-'+i);
+    await p.goto(enginePage);await p.locator('#room').fill(room);await p.locator('#subject').fill('browser-'+i);
     await p.evaluate(()=>{const w=window as any,join=w.finch.join.bind(w.finch);w.finch.join=async(...args:any[])=>{w.groupJoinedAt=undefined;await join(...args);w.groupJoinedAt=Date.now();};});
     const at=Date.now();await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined',{timeout:3000});await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinedAt),{timeout:3000}).toBeTruthy();joins.push((await p.evaluate(()=>(window as any).groupJoinedAt))-at);expect(joins.at(-1)).toBeLessThan(3000);
     if(!nativePublisherCount)await p.locator('#mic').click();if(i<3)await p.locator('#camera').click();

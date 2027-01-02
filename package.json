@@ -24,7 +24,7 @@
     "typecheck": "bash scripts/typecheck.sh",
     "test:integration": "bash scripts/test-integration.sh",
     "test:browser": "./scripts/check-stack.sh && playwright test",
-    "test:packages": "node scripts/framework-examples.mjs && tsx --test --test-reporter=tap tests/session.test.ts tests/framework*.test.ts"
+    "test:packages": "node scripts/framework-examples.mjs && tsx --test --test-reporter=tap tests/framework*.test.ts"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.91.0",

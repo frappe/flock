@@ -5,7 +5,7 @@ test('disable during capture cancels old intent; concurrent enables share one pu
  try {
   const room='publication-'+Date.now();
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){
-   await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
+   await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
   }
   const cancelled=await a.evaluate(async()=>{
    const media=navigator.mediaDevices,original=media.getUserMedia.bind(media);
@@ -30,7 +30,7 @@ test('disable during capture cancels old intent; concurrent enables share one pu
 test('capture from a departed activation stops after a fresh join without publishing',async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();
  try{
-  const room='capture-activation-'+Date.now();for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
+  const room='capture-activation-'+Date.now();for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
   await a.evaluate(()=>{
    const w=window as any,media=navigator.mediaDevices,original=media.getUserMedia.bind(media);let first=true;const barrier=new Promise<void>(r=>w.release=r);
    media.getUserMedia=async options=>{const stream=await original(options);if(first){first=false;w.oldTracks=stream.getTracks();w.captured=true;await barrier;}return stream;};

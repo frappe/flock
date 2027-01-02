@@ -1,4 +1,4 @@
-import {demoOrigin, turnUdpUrl} from './stack-urls';
+import {enginePage, turnUdpUrl} from './stack-urls';
 import {expect, test, type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {freePort, freeRtcBase} from './free-ports';
@@ -35,8 +35,8 @@ test('auto negotiates VP9 L3T3_KEY between Chromium peers and downgrades live to
       navigator.mediaDevices.getUserMedia = async (...args) => (w.__gumCalls++, orig(...args));
     });
     const room = 'codec-neg-' + Date.now();
-    await join(peerA, demoOrigin, room, 'sender');
-    await join(peerB, demoOrigin, room, 'receiver-vp9');
+    await join(peerA, enginePage, room, 'sender');
+    await join(peerB, enginePage, room, 'receiver-vp9');
     await peerA.locator('#camera').click();
     const readCam = () => peerA.evaluate(() => {
       const p = (window as any).finch.publications.get('camera');
@@ -60,7 +60,7 @@ test('auto negotiates VP9 L3T3_KEY between Chromium peers and downgrades live to
       });
       server.onMessage(raw => socket.send(raw));
     });
-    await join(peerC, `${demoOrigin}?videoCodec=vp8`, room, 'receiver-vp8');
+    await join(peerC, `${enginePage}?videoCodec=vp8`, room, 'receiver-vp8');
     await expect.poll(async () => (await readCam())?.mimeType, {timeout: 10_000}).toMatch(/^video\/vp8$/i);
     const vp8 = await readCam();
     expect([vp8?.id !== vp9?.id, vp8?.trackId === vp9?.trackId, vp8?.gumCalls, vp8?.encodings.length]).toEqual([true, true, 1, 3]);

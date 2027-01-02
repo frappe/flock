@@ -19,10 +19,9 @@ test("installed packed SDK import and construction are inert in SSR", () => {
       "-e",
       `
  for(const key of ['WebSocket','navigator','localStorage','window','document','fetch','RTCPeerConnection','Worker','EventSource','XMLHttpRequest','indexedDB'])Object.defineProperty(globalThis,key,{get(){throw new Error('SSR effect: '+key)},configurable:true});
- const {Call,AuthorizationError}=await import('@frappe/finch/legacy');
- const call=new Call();if(call.state!=='idle')throw new Error('bad initial state');
- if(new AuthorizationError('scope_mismatch','denied').code!=='scope_mismatch')throw new Error('error contract');
- const sdk=await import('@frappe/finch');if(new sdk.Call().snapshot.status!=='idle')throw new Error('bad initial status');if('MeetingSession' in sdk)throw new Error('old classes in the main entry');
+ const {Call,CallError}=await import('@frappe/finch');
+ if(new Call().snapshot.status!=='idle')throw new Error('bad initial status');
+ if(new CallError('access_denied','denied').code!=='access_denied')throw new Error('error contract');
  console.log('packed SDK SSR import + construction: inert');
  `,
     ],

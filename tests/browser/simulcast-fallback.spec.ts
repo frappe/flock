@@ -1,11 +1,11 @@
-import {demoOrigin} from './stack-urls';
+import {enginePage} from './stack-urls';
 import {expect, test} from '@playwright/test';
 
 test('a stalled high camera layer falls back while lower RTP stays live', async ({browser}) => {
   const context = await browser.newContext({
     permissions: browser.browserType().name() === 'firefox' ? [] : ['camera', 'microphone'],
   });
-  const demoUrl = new URL(process.env.SEAMLESS_DEMO ?? demoOrigin);
+  const demoUrl = new URL(process.env.SEAMLESS_DEMO ?? enginePage);
   demoUrl.searchParams.set('videoCodec', 'vp8');
   const demo = demoUrl.href;
   const room = 'simulcast-fallback-' + Date.now();

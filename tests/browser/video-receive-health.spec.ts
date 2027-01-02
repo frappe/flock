@@ -1,5 +1,5 @@
 import {askForFullHealthReports} from './full-health';
-import {demoOrigin,turnUdpUrl} from './stack-urls';
+import {enginePage,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
 import {freePort,freeRtcBase} from './free-ports';
@@ -39,7 +39,7 @@ test(scenario==='slow-receiver-stats'?'native receive stats work stays inside th
    for(const [p,subject] of [[a,'a'],[b,'b']] as const){
     await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
     await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-    await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
+    await p.goto(enginePage);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
    }
    const sample=sampleInbound;
    await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);

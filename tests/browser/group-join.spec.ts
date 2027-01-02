@@ -11,7 +11,7 @@ test('group join prepares existing media within three seconds when receive negot
     const setLocal:(description?:RTCLocalSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setLocalDescription;
     RTCPeerConnection.prototype.setLocalDescription=async function(this:RTCPeerConnection,description?:RTCLocalSessionDescriptionInit){if(description?.type==='answer')await new Promise(r=>setTimeout(r,350));return setLocal.call(this,description);} as typeof RTCPeerConnection.prototype.setLocalDescription;
    });
-   await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill('publisher-'+i);
+   await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill(room);await page.locator('#subject').fill('publisher-'+i);
    await page.evaluate(()=>{const w=window as any,join=w.finch.join.bind(w.finch);w.finch.join=async(...args:any[])=>{const at=performance.now();try{await join(...args);w.groupJoined={ok:true,ms:performance.now()-at,inventory:await w.finch.mediaInventory()};}catch(error:any){w.groupJoined={ok:false,code:error.code,ms:performance.now()-at};throw error;}};});
    await page.locator('#join').click();
    try{

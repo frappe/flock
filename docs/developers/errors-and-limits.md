@@ -3,7 +3,7 @@
 Every Flock error carries a stable machine `code`. Branch on the code, never on the message text or HTTP status.
 
 - Backend API: JSON body `{"code", "message"}`. See [Grant flow](grant-flow.md#error-responses) for HTTP statuses.
-- SDK: rejected promises and `onError` receive `AuthorizationError` or `FinchError`, both with `.code`.
+- SDK: everything it throws or reports is a `CallError` with `code`, `detail` and `retryable`.
 
 ## Backend API codes
 
@@ -31,54 +31,63 @@ Returned by `/v1/sessions/*`, `/v1/grants`, `/v1/moderation` and the read routes
 
 ## SDK and signaling codes
 
-`AuthorizationError` means the participant's authority was refused or ended. The same grant can never succeed. Get a new grant from your backend, or end the call and tell the user. `FinchError` covers everything else.
+A `CallError` has a `code` from a short fixed list, and the original code in `detail`. Branch on `code`, and on `detail` only where you need to know more. `retryable` says whether trying again can help. When an error ends the call, `snapshot.endReason` says why.
 
 ### At join
 
-| Code | Class | Cause | What to do |
+| `detail` | `code` | Cause | What to do |
 | --- | --- | --- | --- |
-| `invalid_grant` | Authorization | Unknown or malformed grant token | Request a new grant. Pass the grant JSON unchanged |
-| `grant_expired` | Authorization | The grant's `ttl` passed before `join` | Request the grant just before joining |
-| `grant_replayed` | Authorization | The grant was already used | Request a new grant for every join and rejoin |
-| `retry_required` | Finch | The allocated shard router closed asynchronously before join committed | Retry with a fresh grant |
-| `scope_mismatch` | Authorization | The grant was issued for another room, project or session | Issue the grant for the room you join. For recovery, use the same session |
-| `session_ended`, `room_ended`, `subject_banned` | Authorization | As in the backend table | As in the backend table |
-| `lobby_denied` | Finch | A host denied the lobby request | Tell the user. Do not loop |
-| `room_full` | Finch | The room reached its participant limit (default 1,000), or every Worker is at its participant limit | Tell the user, or try later |
-| `join_budget_exceeded` | Finch | Admission stayed busy (`room_busy`) for the whole 3-second join budget | Retry after a randomized delay |
-| `turn_unavailable` | Finch | `iceTransportPolicy: "relay"` but no TURN relay is available | Allow direct paths, or fix TURN |
-| `invalid_state` | Finch | Wrong order: `join` before `connect`, `connect` while joined, publishing before join | Call `leave()` first, or fix the call order |
-| `connection_timeout`, `connection_failed` | Finch | The signaling WebSocket did not open within 10 seconds, or failed | Check the `/signal` proxy, `Origin` check and `ws://` vs `wss://` |
+| `invalid_grant` | `access_denied` | Unknown or malformed grant token | Request a new grant. Pass the grant JSON unchanged |
+| `grant_expired` | `access_expired` | The grant's `ttl` passed before `join` | Request the grant just before joining |
+| `grant_replayed` | `access_denied` | The grant was already used | Request a new grant for every join and rejoin |
+| `retry_required` | `connection_lost` | The allocated shard router closed asynchronously before join committed | Retry with a fresh grant |
+| `scope_mismatch` | `access_denied` | The grant was issued for another room, project or session | Issue the grant for the room you join. For recovery, use the same session |
+| `session_ended` | `session_ended` | As in the backend table | As in the backend table |
+| `room_ended` | `room_ended` | As in the backend table | As in the backend table |
+| `subject_banned` | `banned` | As in the backend table | As in the backend table |
+| `lobby_denied` | `access_denied` | A host denied the lobby request | Tell the user. Do not loop |
+| `room_full` | `capacity_reached` | The room reached its participant limit (default 1,000), or every Worker is at its participant limit | Tell the user, or try later |
+| `join_budget_exceeded` | `timeout` | Admission stayed busy (`room_busy`) for the whole 3-second join budget | Retry after a randomized delay |
+| `turn_unavailable` | `relay_unavailable` | The `relay` option is set but no TURN relay is available | Allow direct paths, or fix TURN |
+| `invalid_state` | `invalid_state` | The action does not fit the current `status`, for example joining twice or sharing a screen before joining | Check `snapshot.status` first |
+| `connection_timeout` | `timeout` | The signaling WebSocket did not open within 10 seconds, or failed | Check the `/signal` proxy, `Origin` check and `ws://` vs `wss://` |
+| `connection_failed` | `connection_lost` | The signaling WebSocket did not open within 10 seconds, or failed | Check the `/signal` proxy, `Origin` check and `ws://` vs `wss://` |
 
 ### During a call
 
-These arrive on `onError` (or reject the pending method). Closures are `AuthorizationError` and leave the call `closed`.
+These arrive in `snapshot.error` and the `error` event, and reject the action that caused them.
 
-| Code | Class | Cause | What to do |
+| `detail` | `code` | Cause | What to do |
 | --- | --- | --- | --- |
-| `removed` | Authorization | A host or your backend removed the participant | Show it. A rejoin needs a new grant |
-| `banned` | Authorization | The Subject was banned | Show it. Do not rejoin |
-| `session_ended`, `room_ended` | Authorization | The session or Room was ended | Show it |
-| `authority_expired` | Authorization | The grant lifetime ran out without renewal | Configure `recovery.freshGrant` to renew in place |
-| `attachment_replaced` | Authorization | The same Subject + endpoint joined elsewhere | Give each tab or device its own `endpoint` |
-| `replacement_unavailable` | Authorization | The gateway could not take over the connection | Join again with a new grant |
-| `action_denied` | Authorization | The grant lacks the action (for example `publishScreen` without `publish_screen`), or a host-only method was called | Hide the control, or issue a grant with the action |
-| `not_joined` | Authorization | A media request was made before join completed | Wait for state `joined` |
-| `connection_closed`, `not_connected` | Finch | Signaling dropped, or a method was called without a connection | Without `recovery`, join again with a new grant |
-| `request_timeout` | Finch | A signaling request got no reply within 10 seconds | Retry the action once. Check network health |
-| `reconnect_timeout` | Finch | Automatic recovery missed its deadline (`reconnectBudgetMs`) | Offer a manual rejoin |
-| `ice_refresh_failed` | Finch | No relay path was reselected after an ICE refresh | Offer a manual rejoin |
-| `media_recovery_exhausted` | Finch | Repeated media repair failed for a Producer or Consumer | Show the error. For received media, the SDK tries again every 15 seconds. It stops retrying media you send |
-| `rate_limited` | Finch | Chat, reactions, hands, polls or room data sent too fast | Back off. See [Rate limits](#rate-limits) |
-| `message_too_large`, `invalid_message`, `invalid_poll`, `invalid_option`, `poll_closed`, `poll_limit`, `invalid_reaction`, `invalid_hand` | Finch | Invalid chat, poll, reaction or hand input | Fix the input. See [Limits](#limits) |
-| `invalid_data`, `data_limit`, `data_conflict`, `capacity_exceeded` | Finch | Invalid room data write or policy, a room data size limit, or a duplicate write | Fix the input, or reduce the stored data |
-| `invalid_demand`, `policy_paused` | Finch | Invalid receiver demand, or the requested source is outside it | Keep `visible` within `visibleCameraLimit` |
-| `consumer_closed` | Finch | The server closed a newly created Consumer (such as warm-slot eviction) before `resume` completed | Handled automatically by SDK retry |
-| `slow_consumer` (`4008`) | Finch | Client WebSocket backpressure exceeded `256 KiB` buffered bytes or `65` queued messages | Reconnect with a fresh grant and new roster snapshot |
-| `obsolete_activation`, `obsolete_capture`, `activation_cancelled` | Finch | A newer `join`, capture or `leave` superseded this one | Usually ignore |
-| `unsupported_output` | Finch | `selectSpeaker` is not supported by this browser | Hide the speaker picker |
+| `removed` | `access_denied` | A host or your backend removed the participant | Show it. A rejoin needs a new grant |
+| `banned` | `banned` | The Subject was banned | Show it. Do not rejoin |
+| `session_ended` | `session_ended` | The session or Room was ended | Show it |
+| `room_ended` | `room_ended` | The session or Room was ended | Show it |
+| `authority_expired` | `access_expired` | The grant lifetime ran out without renewal | Check that `getGrant` returns a new grant for `"renew"` |
+| `attachment_replaced` | `client_closed` | The same Subject + endpoint joined elsewhere | Pass `clientId` as the grant's `endpoint` |
+| `replacement_unavailable` | `connection_lost` | The gateway could not take over the connection | Join again with a new grant |
+| `action_denied` | `action_denied` | The grant lacks the action (for example `screen.start()` without `publish_screen`), or a host-only method was called | Hide the control with `snapshot.can`, or issue a grant with the action |
+| `not_joined` | `invalid_state` | A media request was made before join completed | Wait for status `joined` |
+| `connection_closed`, `not_connected` | `connection_lost` | Signaling dropped, or a method was called without a connection | The SDK reconnects. Retry the action afterwards |
+| `request_timeout` | `timeout` | A signaling request got no reply within 10 seconds | Retry the action once. Check network health |
+| `reconnect_timeout` | `connection_lost` | Automatic recovery missed its deadline (`reconnectTimeoutMs`) | Offer a manual rejoin |
+| `ice_refresh_failed` | `connection_lost` | No relay path was reselected after an ICE refresh | Offer a manual rejoin |
+| `media_recovery_exhausted` | `connection_lost` | Repeated media repair failed for a Producer or Consumer | Show the error. For received media, the SDK tries again every 15 seconds. It stops retrying media you send |
+| `rate_limited` | `capacity_reached` | Chat, reactions, hands, polls or room data sent too fast | Back off. See [Rate limits](#rate-limits) |
+| `message_too_large`, `invalid_message`, `invalid_poll`, `invalid_option`, `invalid_reaction`, `invalid_hand` | `invalid_request` | Invalid chat, poll, reaction or hand input | Fix the input. See [Limits](#limits) |
+| `poll_closed` | `invalid_state` | Invalid chat, poll, reaction or hand input | Fix the input. See [Limits](#limits) |
+| `poll_limit` | `capacity_reached` | Invalid chat, poll, reaction or hand input | Fix the input. See [Limits](#limits) |
+| `invalid_data` | `invalid_request` | Invalid room data write or policy, a room data size limit, or a duplicate write | Fix the input, or reduce the stored data |
+| `data_limit`, `capacity_exceeded` | `capacity_reached` | Invalid room data write or policy, a room data size limit, or a duplicate write | Fix the input, or reduce the stored data |
+| `data_conflict` | `invalid_state` | Invalid room data write or policy, a room data size limit, or a duplicate write | Fix the input, or reduce the stored data |
+| `invalid_demand` | `invalid_request` | Invalid receiver demand, or the requested source is outside it | Keep `visible` within `visibleCameraLimit` |
+| `policy_paused` | `unknown` | Invalid receiver demand, or the requested source is outside it | Keep `visible` within `visibleCameraLimit` |
+| `consumer_closed` | `unknown` | The server closed a newly created Consumer (such as warm-slot eviction) before `resume` completed | Handled automatically by SDK retry |
+| `slow_consumer` (`4008`) | `connection_lost` | Client WebSocket backpressure exceeded `256 KiB` buffered bytes or `65` queued messages | Handled automatically by reconnecting |
+| `obsolete_activation`, `obsolete_capture`, `activation_cancelled` | `cancelled` | A newer `join`, capture or `leave` superseded this one | Usually ignore |
+| `unsupported_output` | `unsupported` | This browser cannot choose a speaker | Hide the picker when `snapshot.speaker.canSelect` is false |
 
-`onRecoveryChange` reports the recovery outcome separately: `exhausted` means the deadline passed. `authority_required` means `freshGrant` threw an `AuthorizationError` or renewal was refused. In both cases ask the user to rejoin.
+When reconnecting fails, the call ends. `endReason` is `connection_lost` if the deadline passed, and `access_expired` if `getGrant` threw `CallError("access_denied")` or Flock refused the renewal. In both cases ask the user to rejoin.
 
 ## Limits
 
@@ -112,7 +121,7 @@ Defaults for the local stack. Operators can change the configurable ones.
 | Gateway join starts per second | Disabled | `FLOCK_ADMISSION_PER_SECOND` (0–1000, halved under high event-loop lag) |
 | Forwarded cameras per receiver | 16 visible (`visibleCameraLimit`), plus personal pins (up to 49) and scoped recorder demand | `FLOCK_MAX_VISIBLE_CAMERAS` |
 | Automatic renewal | 30 s before expiry (halfway for grants shorter than that) | grant `ttl` |
-| Recovery deadline | 90 s | `recovery.reconnectBudgetMs` |
+| Recovery deadline | 90 s | `reconnectTimeoutMs` |
 
 A full 1,000-person room needs at least five Workers at the default per-Worker limit. See [group-call configuration](../specs/group-calls-configuration.md).
 
@@ -161,9 +170,9 @@ Per Subject and endpoint (room data: per Subject), in a sliding window. Exceedin
 
 | Action | Limit |
 | --- | --- |
-| `sendChat` | 5 per 10 s |
-| `react` | 3 per 5 s |
-| `setHand` | 10 per 10 s |
-| `createPoll` | 3 per 10 s |
-| `votePoll`, `closePoll`, `pinChat` | 10 per 10 s each |
+| `chat.send` | 5 per 10 s |
+| `reactions.send` | 3 per 5 s |
+| `hands.raise`, `hands.lower` | 10 per 10 s |
+| `polls.create` | 3 per 10 s |
+| `polls.vote`, `polls.close`, `chat.pin` | 10 per 10 s each |
 | Room data writes and configuration | 30 per 10 s |

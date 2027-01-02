@@ -1,4 +1,4 @@
-import {demoOrigin} from './stack-urls';
+import {enginePage} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {observeSignalingTiming,signalingTiming} from './signaling-timing';
 import {sampleInbound,observeReceiveEpochs,expectMediaProgress} from './progress';
@@ -54,7 +54,7 @@ for(let iteration=0;iteration<Number(process.env.HEALTH_LOOP??1);iteration++)tes
   });
   const room='health-signaling-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){
-   await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);
+   await p.goto(enginePage);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);
    await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   await a.locator('#mic').click();
@@ -101,7 +101,7 @@ test('cold camera publication reaches first decode within one second',async({bro
  try{
   const room='cold-camera-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){
-   await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);
+   await p.goto(enginePage);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);
    await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   await a.locator('#mic').click();

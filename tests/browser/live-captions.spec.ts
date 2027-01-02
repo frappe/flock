@@ -1,4 +1,4 @@
-import {demoOrigin} from './stack-urls';
+import {enginePage} from './stack-urls';
 import {test,expect,type Browser,type Page} from '@playwright/test';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,type ChildProcess} from 'node:child_process';
@@ -113,7 +113,7 @@ async function fixture(browser:Browser){
    session=grant.session;
    const context=await browser.newContext();contexts.push(context);
    const page=await context.newPage();pages.push(page);
-   await page.goto(demoOrigin);
+   await page.goto(enginePage);
    await page.evaluate(async grant=>{
     const w=window as any;const call=w.finch;
     w.captionEvents=[];

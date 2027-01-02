@@ -49,7 +49,7 @@ You need Linux, Node 24.21.0, Yarn 1.22.22, Python 3.14 with uv, MariaDB 11.8 an
     ```sh
     ./scripts/dev.sh start
     ```
-1. Open [http://127.0.0.1:7881](http://127.0.0.1:7881) in two tabs, join the same room, and turn on your camera and mic.
+1. Open [http://127.0.0.1:7881](http://127.0.0.1:7881) in two tabs and join the same room.
 1. Stop:
     ```sh
     ./scripts/dev.sh stop

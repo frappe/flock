@@ -3,7 +3,7 @@ test('preview owns capture before joining and publishes the exact tracks',async(
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  try {
   const a=await context.newPage(),b=await context.newPage(),room='preview-'+Date.now();
-  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
   await a.bringToFront();
   const ids=await a.evaluate(async()=>{const w=window as any,c=w.finch;w.previewTracks=[await c.preview('camera'),await c.preview('mic')];return w.previewTracks.map((t:MediaStreamTrack)=>t.id);});
   expect(await a.evaluate(async()=> (await (window as any).finch.devices()).filter((d:MediaDeviceInfo)=>d.kind!=='audiooutput').every((d:MediaDeviceInfo)=>!!d.label))).toBe(true);
@@ -24,7 +24,7 @@ test('processor output is decoded remotely and detach restores the live raw came
   let disconnect=()=>{},grants=0;
   await a.route('**/join-token',route=>{grants++;return route.continue();});
   await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{void server.close({code:4008,reason:'Owned processor recovery test'});void socket.close({code:4008,reason:'Owned processor recovery test'});};});
-  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881?recovery=1');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7894?recovery=1');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
   await a.bringToFront();
   await a.evaluate(async()=>{const w=window as any,c=w.finch;w.raw=await c.preview('camera');await c.setProcessor('camera',async(raw:MediaStreamTrack)=>{
    w.raw=raw;w.processorCalls=(w.processorCalls??0)+1;const video=document.createElement('video');video.muted=true;video.srcObject=new MediaStream([raw]);await video.play();
@@ -51,7 +51,7 @@ test('processor output is decoded remotely and detach restores the live raw came
 
 test('preview device replacement remembers app choices, falls back from missing devices and cancels late capture',async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
- try{const page=await context.newPage();await page.goto('http://127.0.0.1:7881');
+ try{const page=await context.newPage();await page.goto('http://127.0.0.1:7894');
   expect(await page.evaluate(async()=>{
    const Base=(window as any).finch.constructor;const saved=new Map([['camera','missing-device']]);
    const call=new Base({deviceStorage:{get:(s:string)=>saved.get(s),set:(s:string,id:string)=>{saved.set(s,id);}}});
@@ -71,7 +71,7 @@ test('microphone processor gain reaches the receiver and runtime errors restore 
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  try{
   const a=await context.newPage(),b=await context.newPage(),room='mic-processor-'+Date.now();
-  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
   await a.bringToFront();
   await a.evaluate(async()=>{
    const w=window as any,c=w.finch;w.raw=await c.preview('mic');
@@ -105,7 +105,7 @@ test('failed publication keeps the preview graph live for an exact-track retry',
    socket.onMessage(raw=>{const message=JSON.parse(String(raw));if(message.method==='produce'&&!rejected){rejected=true;socket.send(JSON.stringify({id:message.id,error:{code:'test_publication_rejected',message:'Owned publication failure'}}));}else server.send(raw);});
    server.onMessage(raw=>socket.send(raw));
   });
-  await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill('preview-retry-'+Date.now());
+  await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill('preview-retry-'+Date.now());
   await page.evaluate(async()=>{const w=window as any,c=w.finch;w.raw=await c.preview('camera');w.disposed=0;await c.setProcessor('camera',(raw:MediaStreamTrack)=>{w.output=raw.clone();return {track:w.output,dispose(){w.disposed++;}};});});
   await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
   expect(await page.evaluate(async()=>{const w=window as any;try{await w.finch.publishCamera();return 'accepted';}catch(e:any){return e.code;}})).toBe('test_publication_rejected');

@@ -2,7 +2,7 @@ import {PendingActions} from './pending-actions.js';
 export type CaptureOutputs={video:boolean;transcription:boolean};
 export type TranscriptionState={outputs?:CaptureOutputs;transcription_interrupted?:boolean;video_interrupted?:boolean;capture:string;state:'capturing'|'stopped';started_ms:number;max_ms:number;reason?:string};
 import {applyCaptionEvent,CAPTIONS_OFF,type CaptionEvent,type CaptionsState} from './captions.js';
-export type {Caption,CaptionEvent,CaptionStatus,CaptionsState} from './captions.js';
+export type {CaptionEvent,CaptionsState} from './captions.js';
 import {RoomDataClient} from "./room-data.js";
 import {SDK_VERSION} from "./version.js";
 export * from "./room-data.js";
@@ -10,7 +10,7 @@ import type { Device, types } from "mediasoup-client";
 import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
 import {renewMedia, type MediaRenewalReply} from "./renewal.js";
 import {MediaHealth, selectCandidatePair, sourceCounters, type ConnectionQualitySnapshot, type Evidence, type SenderRepair, type ReceiverRepair, type ProducerEvidence, type StatsRow} from "./media-health.js";
-export {computeConnectionQuality, type ConnectionQuality, type ConnectionQualitySnapshot} from "./media-health.js";
+export type {ConnectionQualitySnapshot} from "./media-health.js";
 import {HealthEvidence, type HealthReply} from "./health-evidence.js";
 import {fingerprintText} from "./caps-fingerprint.js";
 import {markSuccessor} from "./successors.js";
@@ -39,7 +39,7 @@ export type State = "idle" | "connected" | "joined" | "closed";
 type CameraSelection = {visible: LayerDemand[]; pins?: LayerDemand[]};
 type InitialDemand = CameraSelection & {revision: number};
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
-export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
+const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 const NOBODY_WATCHING=-1;
 const SENDER_RETRY_MS=[250,1000,4000,10000];
 export type Source = "camera" | "mic" | "screen";
@@ -122,6 +122,7 @@ export type Reaction=Readonly<{connection:string;subject:string;emoji:ReactionEm
 export type Poll=Readonly<{id:string;question:string;options:readonly string[];tallies:readonly number[];subject:string;connection:string;time:number;closed:boolean}>;
 export type DailyState=Readonly<{polls?:readonly Poll[];pinned?:ChatMessage|null;messages:readonly ChatMessage[];hands:readonly RaisedHand[];reactions:readonly Reaction[]}>;
 export const REACTION_EMOJI:readonly ReactionEmoji[]=Object.freeze(['👍','👏','❤️','😂','🎉']);
+export interface Participant {readonly connection:string;readonly subject:string;readonly role?:ParticipantRole;readonly name?:string;readonly local?:boolean;}
 export type ParticipantRole='host'|'cohost'|'member'|'guest';
 export type LobbyEntry=Readonly<{id:string;revision:string;connection:string;subject:string;name:string;role:ParticipantRole}>;
 export type AdmissionState=Readonly<{status:'waiting'|'admitted'|'denied';role:ParticipantRole;expires_at?:number}>;
@@ -168,7 +169,7 @@ type JoinedPayload = {
   producers?: JoinedProducer[];
   memberCount?: number;
   rosterProtocol?: unknown;
-  participants?: import("./session.js").Participant[];
+  participants?: Participant[];
   sharedStage?: unknown;
   maxVisibleCameras?: number;
   connection: string;
@@ -221,7 +222,7 @@ type SignalEnvelope =
   | {seq?: unknown; id?: undefined; event: "sharedStage"; data: unknown}
   | {seq?: unknown; id?: undefined; event: "rosterDelta"; data: unknown}
   | {seq?: unknown; id?: undefined; event: "rosterSummary"; data?: {count?: unknown; recent?: unknown; cursor?: unknown}}
-  | {seq?: unknown; id?: undefined; event: "participants"; data: import("./session.js").Participant[]}
+  | {seq?: unknown; id?: undefined; event: "participants"; data: Participant[]}
   | {seq?: unknown; id?: undefined; event: "consumerLayers"; data: {consumerId: string; producerId: string; layers: {spatialLayer: number; temporalLayer?: number} | null; revision: number}}
   | {seq?: unknown; id?: undefined; event: "producerPaused" | "producerResumed"; data: {id: string; paused?: boolean}}
   | {seq?: unknown; id?: undefined; event: "producerClosed"; data: {id: string}}
@@ -237,7 +238,7 @@ type InboundRtpStat = {
   bytesReceived: number;
 };
 type RosterSnapshotPage = {
-  items: import("./session.js").Participant[];
+  items: Participant[];
   next: string | null;
   cursor: number;
 };
@@ -258,7 +259,7 @@ type JoinRequestPayload = JoinGrant & {
   demandPause?: 1;
   knownRtpCapabilities?: string;
 };
-function isParticipant(value: unknown): value is import('./session.js').Participant {
+function isParticipant(value: unknown): value is Participant {
   return typeof value === 'object' && value !== null &&
     'connection' in value && typeof value.connection === 'string' &&
     'subject' in value && typeof value.subject === 'string';
@@ -773,12 +774,12 @@ export class Call {
     this.onActiveSpeakers?.(this.currentActiveSpeakers = Object.freeze(next.map(s => Object.freeze({ connection: s.connection, producerId: s.producerId }))));
   }
   private rosterCursor=0;
-  private rosterMembers=new Map<string,import("./session.js").Participant>();
+  private rosterMembers=new Map<string,Participant>();
   private rosterSync?:Promise<void>;
   private rosterDirty=false;
   private rosterSummaryTimer?:ReturnType<typeof setTimeout>;
   rosterCount=0;
-  async *participants():AsyncGenerator<import("./session.js").Participant[]> {
+  async *participants():AsyncGenerator<Participant[]> {
     const generation=this.generation;
     if(this.state==='joined'&&(this.rosterSync||this.rosterSummaryTimer||this.rosterDirty)){
       clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;
@@ -788,7 +789,7 @@ export class Call {
     const members=[...this.rosterMembers.values()];
     for(let offset=0;offset<members.length;offset+=64)yield members.slice(offset,offset+64);
   }
-  onParticipantDelta?: (change:{cursor:number;participant?:import("./session.js").Participant;removed?:string;reset?:boolean})=>void;
+  onParticipantDelta?: (change:{cursor:number;participant?:Participant;removed?:string;reset?:boolean})=>void;
   sharedStage?: SharedStageState;
   onSharedStage?: (stage:SharedStageState|undefined)=>void;
   applySharedStage(data:unknown):void{
@@ -863,13 +864,13 @@ export class Call {
     if(this.rosterSync)return this.rosterSync;
     const generation=this.generation;
     const work=(async()=>{
-      let members=new Map<string,import("./session.js").Participant>();
+      let members=new Map<string,Participant>();
       let cursor=0,snapshotted=false;
       for(let round=0;round<6;round++){
         this.rosterDirty=false;
         try{
           if(cursor===0||!snapshotted){
-            members=new Map<string,import("./session.js").Participant>();
+            members=new Map<string,Participant>();
             let next:string|null=null,snapPages=0;
             do {
               const page:RosterSnapshotPage=await this.request<RosterSnapshotPage>("rosterSnapshot",next?{next}:{});
@@ -880,7 +881,7 @@ export class Call {
           }
           let more:boolean,guard=0;
           do {
-            const page=await this.request<{items:{removed?:string;participant?:import("./session.js").Participant}[];cursor:number;more:boolean}>("rosterDeltas",{cursor});
+            const page=await this.request<{items:{removed?:string;participant?:Participant}[];cursor:number;more:boolean}>("rosterDeltas",{cursor});
             for(const d of page.items)if(d.removed)members.delete(d.removed);else if(d.participant)members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
             cursor=page.cursor;more=page.more;guard++;
           }while(more&&guard<8);
@@ -1150,7 +1151,7 @@ export class Call {
   private desired = new Set<Source>();
   state: State = "idle";
   onPublications?: (publications:readonly RemotePublication[])=>void;
-  onParticipants?: (participants: import("./session.js").Participant[]) => void;
+  onParticipants?: (participants: Participant[]) => void;
   onTrack?: (track: MediaStreamTrack, producerId: string, connection?: string) => void;
   onTrackClosed?: (producerId: string) => void;
   onError?: (error: Error) => void;
@@ -3068,8 +3069,3 @@ export class Call {
   }
 
 }
-
-export {MeetingSession, attachTrack} from "./session.js";
-export type {AdaptiveDeliveryController, AdaptiveDeliveryOptions, MeetingSnapshot, Participant, RemoteTrack, SessionCall, SessionMediaHealthRow} from "./session.js";
-
-export type CallOptions = NonNullable<ConstructorParameters<typeof Call>[0]>;

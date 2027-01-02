@@ -12,7 +12,7 @@ test('speaker handoff does not wait for an evicted audio transceiver stop negoti
     navigator.mediaDevices.getUserMedia=async()=>{const context=new AudioContext(),oscillator=context.createOscillator(),gain=context.createGain(),destination=context.createMediaStreamDestination();gain.gain.value=[.08,.16,.32,.01][index]??0;oscillator.connect(gain).connect(destination);oscillator.start();await context.resume();(window as any).handoffSource={context,oscillator,gain,destination};return destination.stream;};
     if(index===4){const remote:(description:RTCSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setRemoteDescription;RTCPeerConnection.prototype.setRemoteDescription=async function(this:RTCPeerConnection,description:RTCSessionDescriptionInit){const sdp=description?.sdp??'';if(description?.type==='offer'&&sdp.includes('a=inactive')){(window as any).slowStops=((window as any).slowStops??0)+1;await new Promise(r=>setTimeout(r,1000));}return remote.call(this,description);} as typeof RTCPeerConnection.prototype.setRemoteDescription;}
    },i);
-   await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill('handoff-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
+   await p.goto('http://127.0.0.1:7894');await p.locator('#room').fill(room);await p.locator('#subject').fill('handoff-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
    if(i<4){await p.locator('#mic').click();await expect.poll(()=>p.evaluate(()=>!!(window as any).finch.localTracks().mic)).toBe(true);}
   }
   const receiver=pages[4],id=await pages[3].evaluate(async()=>(await (window as any).finch.mediaInventory()).producers[0].id);

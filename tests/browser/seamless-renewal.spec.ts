@@ -1,4 +1,4 @@
-import {demoOrigin,turnPort,turnTlsPort} from './stack-urls';
+import {enginePage,turnPort,turnTlsPort} from './stack-urls';
 import {test, expect, type Page} from '@playwright/test';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -9,7 +9,7 @@ import {inRenewal, observeRenewalIce, observeScreenIce, observeSenderEncodings, 
   type EncodingSample, type IceRestart, type LayerChange, type ScreenPath} from './renewal-continuity';
 
 const externalGateway = process.env.SEAMLESS_GATEWAY;
-const demo = process.env.SEAMLESS_DEMO ?? demoOrigin;
+const demo = process.env.SEAMLESS_DEMO ?? enginePage;
 const controlDuration = Number(process.env.SEAMLESS_CONTROL_MS);
 const traceEnabled = process.env.SEAMLESS_TRACE === '1';
 const fault = process.env.SEAMLESS_TEST_STALL;

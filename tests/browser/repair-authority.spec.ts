@@ -1,4 +1,4 @@
-import {demoOrigin,gatewayOrigin} from './stack-urls';
+import {enginePage,gatewayOrigin} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
 import {advancedFrom} from './progress-wait';
@@ -40,7 +40,7 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
     });
   }
   const room='sender-health-'+crypto.randomUUID();
-  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(demoOrigin+(p===a?'?recovery=1':''));await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
+  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(enginePage+(p===a?'?recovery=1':''));await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
   const sample=sampleInbound;
   if(mode!=='never')await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);

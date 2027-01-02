@@ -19,7 +19,7 @@ test('shared cross-Worker pipes follow receiver demand and preserve unrelated ex
    const page=await context.newPage();pages.push(page);
    await page.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:i<2?['publish_audio','publish_video','publish_screen']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
-   await page.goto('http://127.0.0.1:7881');
+   await page.goto('http://127.0.0.1:7894');
    if(i<2)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();const native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async constraints=>{if(constraints?.video)return native(constraints);await ctx.resume();return dest.stream;};});
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
    if(i<2){await page.locator('#mic').click();await page.locator('#camera').click();}
@@ -60,7 +60,7 @@ for(const size of [2,3,10])test(`room-affine ${size}-person media stays on one o
    const page=await context.newPage();pages.push(page);
    await page.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:i===0?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
-   await page.goto('http://127.0.0.1:7881');
+   await page.goto('http://127.0.0.1:7894');
    if(i===0)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();const native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async constraints=>{if(constraints?.video)return native(constraints);await ctx.resume();return dest.stream;};});
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
    if(i===0)await page.locator('#mic').click();

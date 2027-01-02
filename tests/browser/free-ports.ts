@@ -33,7 +33,7 @@ async function available(port: number) {
   if (port >= 20000 && port <= 32000) return false;
   if (port >= 50090 && port <= 50478) return false;
   if (badFetchPorts.has(port)) return false;
-  if ([3308, 3478, 5349, 7880, 7881, 7892, 7893, 8002, 8003, 8020, 11002, 13002].includes(port)) return false;
+  if ([3308, 3478, 5349, 7880, 7881, 7892, 7893, 7894, 8002, 8003, 8020, 11002, 13002].includes(port)) return false;
   return (await tcpFree(port)) && (await udpFree(port));
 }
 

@@ -64,7 +64,7 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
   });
   const room='layer-continuity-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){
-   await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);
+   await p.goto('http://127.0.0.1:7894');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);
    await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();
   }
   await a.locator('#camera').click();

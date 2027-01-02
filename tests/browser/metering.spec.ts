@@ -34,7 +34,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
  try{
   const pages=[await context.newPage(),await context.newPage()];
   for(const [index,page] of pages.entries()){
-   await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT??7881}`+(path==='relay'?`?ice=relay&turn=${process.env.METER_TURN_TRANSPORT??'udp'}`:''));
+   await page.goto(`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}`+(path==='relay'?`?ice=relay&turn=${process.env.METER_TURN_TRANSPORT??'udp'}`:''));
    await page.locator('#room').fill(room);await page.locator('#subject').fill('meter-'+index);
    await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
    await page.locator('#camera').click();await page.locator('#mic').click();
@@ -123,7 +123,7 @@ for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches 
   const pages=[await context.newPage(),await context.newPage()];
   const room='restart-'+randomUUID();
   for(let i=0;i<2;i++){
-   await pages[i].goto(`http://127.0.0.1:${process.env.DEMO_PORT??7881}`);
+   await pages[i].goto(`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}`);
    await pages[i].locator('#room').fill(room);await pages[i].locator('#subject').fill('restart-'+i);
    await pages[i].locator('#join').click();await expect(pages[i].locator('#status')).toHaveText('joined');
    await pages[i].locator('#mic').click();

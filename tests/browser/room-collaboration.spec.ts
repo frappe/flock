@@ -6,7 +6,7 @@ test('three participants: room data chat, pin, restriction, reaction, hand, poll
   const actions=role==='host'?['read_data','send_data','manage_data']:['read_data','send_data'];
   const grantRequest=role==='host'?{room,subject,role,actions,meeting_type:'open'}:{room,subject,role,actions};
   const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify(grantRequest)});expect(response.ok).toBe(true);const grant=await response.json();
-  const context=await browser.newContext();contexts.push(context);const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7881');await page.evaluate(async(g:any)=>{const c=(window as any).finch;await c.connect('ws://127.0.0.1:7880/signal');await c.join(g);},grant);return page;
+  const context=await browser.newContext();contexts.push(context);const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7894');await page.evaluate(async(g:any)=>{const c=(window as any).finch;await c.connect('ws://127.0.0.1:7880/signal');await c.join(g);},grant);return page;
  }
  const configure=(p:any,channel:string,policy:any)=>p.evaluate(({channel,policy}:any)=>(window as any).finch.roomData.configure(channel,policy),{channel,policy});
  const write=(p:any,b:any)=>p.evaluate((b:any)=>(window as any).finch.roomData.write(b),b);
@@ -51,7 +51,7 @@ for (const method of ['roomDataSnapshot', 'roomDataReplay']) {
         else socket.send(raw);
       });
     });
-    await page.goto('http://127.0.0.1:7881');
+    await page.goto('http://127.0.0.1:7894');
     const result = await page.evaluate(async grant => {
       const call = (window as any).finch;
       await call.connect('ws://127.0.0.1:7880/signal');

@@ -1,7 +1,13 @@
-import type { LayerDemand, RemotePublication, SharedStageState } from "./index.js";
-import type { MeetingSnapshot } from "./session.js";
+import type { Call, LayerDemand, RemotePublication, SharedStageState, State } from "./index.js";
 
-export type DeliverySnapshot = Pick<MeetingSnapshot, "state" | "recovery" | "publications" | "sharedStage" | "visibleCameraLimit" | "remoteTracks">;
+export interface DeliverySnapshot {
+  readonly state: State;
+  readonly recovery?: Parameters<NonNullable<Call["onRecoveryChange"]>>[0];
+  readonly publications: readonly RemotePublication[];
+  readonly sharedStage?: SharedStageState;
+  readonly visibleCameraLimit: number;
+  readonly remoteTracks: readonly { readonly id: string; readonly track: MediaStreamTrack; readonly connection?: string }[];
+}
 
 export interface AdaptiveDeliveryOptions {
   readonly debounceMs?: number;

@@ -1,5 +1,5 @@
 import {test, expect, type Page} from '@playwright/test';
-const demo='http://127.0.0.1:7881';
+const demo='http://127.0.0.1:7894';
 async function join(page: Page, room: string, subject: string) {
   await page.goto(demo);
   await page.locator('#room').fill(room);

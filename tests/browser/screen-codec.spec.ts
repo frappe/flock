@@ -1,6 +1,6 @@
 import {expect, test, type BrowserContext, type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {demoOrigin} from './stack-urls';
+import {enginePage} from './stack-urls';
 
 test.describe.configure({mode:'parallel'});
 
@@ -71,7 +71,7 @@ const joinCall = async (context: BrowserContext, room: string, subject: string, 
     });
     server.onMessage(raw => socket.send(raw));
   });
-  await page.goto(demoOrigin);
+  await page.goto(enginePage);
   await page.locator('#room').fill(room);
   await page.locator('#subject').fill(subject);
   await page.locator('#join').click();

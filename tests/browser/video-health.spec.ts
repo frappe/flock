@@ -72,7 +72,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
       {port:candidate.port as number}:null;
   },capture);
   const room='sender-health-'+crypto.randomUUID();
-  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(`http://127.0.0.1:${process.env.DEMO_PORT??7881}${forcedRelay?'/?ice=relay':''}`);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
+  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}${forcedRelay?'/?ice=relay':''}`);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
   const sample=sampleInbound;
   if(mode!=='never')await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
