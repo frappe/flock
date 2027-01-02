@@ -176,4 +176,4 @@ The quickstart takes shortcuts that are only acceptable on your own machine:
 - **Handle errors by code.** Show useful messages for `removed`, `room_full`, `lobby_denied` and the other codes in [Errors and limits](errors-and-limits.md).
 - **Use one endpoint per device.** If one user can join from two tabs, pass a distinct `endpoint` when issuing each grant, or the second join replaces the first.
 
-For React or Vue, use `MeetingSession` and the framework bindings instead of `Call`. See [SDK reference](sdk-reference.md#react) and the [`examples/react-meeting`](../../examples/react-meeting/) and [`examples/vue-meeting`](../../examples/vue-meeting/) apps.
+For React or Vue, use the framework bindings, which are built on the new `Call`. See [SDK reference](sdk-reference.md#react) and the [`examples/react-meeting`](../../examples/react-meeting/) and [`examples/vue-meeting`](../../examples/vue-meeting/) apps.

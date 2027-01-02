@@ -35,8 +35,8 @@ Vocabulary (Project, Room, Media Session, Subject, Grant, Participant Connection
 | Package | Use |
 | --- | --- |
 | `@frappe/finch` | Framework-free `Call`. The old `Call` and `MeetingSession` are in `@frappe/finch/legacy` until they are removed |
-| `@frappe/finch-react` | React 19 bindings (`MeetingProvider`, `useMeeting`, `useTrack`) and optional UI (`/ui`, `/style.css`) |
-| `@frappe/finch-vue` | Vue 3.5 bindings (`createMeetingPlugin`, `provideMeeting`, `useMeeting`, `useTrack`) and optional UI (`/ui`, `/style.css`) |
+| `@frappe/finch-react` | React bindings (`CallProvider`, `useMic`, `useParticipants`, `<Video>`) and optional UI (`/ui`, `/style.css`) |
+| `@frappe/finch-vue` | Vue 3.5 bindings (`createCallPlugin`, `provideCall`, `useMic`, `useParticipants`, `<Video>`) and optional UI (`/ui`, `/style.css`) |
 
 All packages are licensed MIT and share one version. They are ES modules for browsers. `@frappe/finch` depends on `mediasoup-client` `^3.29.2`. [ADR 0048](../adr/0048-sdk-npm-names.md) explains the names.
 

@@ -1,8 +1,8 @@
 # SDK reference
 
-Finch is the browser SDK. `@frappe/finch` holds all media, signaling and recovery logic. `@frappe/finch-react` and `@frappe/finch-vue` provide thin bindings over the same `MeetingSession` plus optional ready-made UI components under `/ui` and `/style.css`. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
+Finch is the browser SDK. `@frappe/finch` holds all media, signaling and recovery logic. `@frappe/finch-react` and `@frappe/finch-vue` provide thin bindings over the same `Call` plus optional ready-made UI components under `/ui` and `/style.css`. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
 
-> This page describes the old classes in `@frappe/finch/legacy`, which React and Vue still use. `@frappe/finch` exports the new `Call`, described in the [Call API specification](../specs/sdk-call-api.md). The old classes will be removed.
+> The sections before [React](#react) describe the old classes in `@frappe/finch/legacy`, which will be removed. `@frappe/finch` exports the new `Call`, described in the [Call API specification](../specs/sdk-call-api.md). React and Vue use it.
 
 Two levels of API:
 
@@ -195,43 +195,31 @@ Methods mirror `Call`, with these differences:
 
 ## React
 
+These bindings use the new `Call` from `@frappe/finch` and re-export everything in it.
+
 ```tsx
-import { MeetingProvider, MeetingSession, useMeeting, useTrack } from "@frappe/finch-react";
+import { CallProvider, useCall, useCallStatus } from "@frappe/finch-react";
 import { Meeting } from "@frappe/finch-react/ui";
 import "@frappe/finch-react/style.css";
 
-const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
-
-function App() {
-  const { snapshot } = useMeeting();
-  return (
-    <>
-      <button
-        disabled={!["idle", "closed"].includes(snapshot.state)}
-        onClick={async () =>
-          session.join(new URL("/signal", location.href.replace(/^http/, "ws")).href, await freshGrant())
-            .catch(session.reportError)}
-      >
-        Join
-      </button>
-      <Meeting />
-    </>
-  );
+function Room({ room }: { room: string }) {
+  const call = useCall();
+  const status = useCallStatus();
+  if (status !== "idle" && status !== "ended") return <Meeting />;
+  return <button onClick={() => void call.join({ getGrant: (request) => fetchGrant(room, request), mic: true })}>Join</button>;
 }
 
 export const root = (
-  <MeetingProvider session={session}>
-    <App />
-  </MeetingProvider>
+  <CallProvider>
+    <Room room="standup" />
+  </CallProvider>
 );
 ```
 
-- `MeetingProvider` owns one session and calls `leave()` when it unmounts. Its `session` prop is read once.
-- `useMeeting()` returns `{session, snapshot}` and re-renders on every snapshot change.
-- `useMeetingSession()` returns the `MeetingSession` without subscribing to snapshot updates.
-- `useMeetingSelector(selector, equals?)` subscribes only to the selected slice and skips re-renders while `equals(prev, next)` holds (default `Object.is`).
-- `useTrack(track)` returns a ref for a `<video>` or `<audio>` element.
-- `@frappe/finch-react/ui` exports `Meeting` (whole meeting view), `ParticipantTile`, `Track`, `Toolbar`, `DeviceChooser`, `Preview`, `DailyPanel` and `Notice`. Pass `strings` to translate labels (`defaultStrings` lists them).
+- `CallProvider` creates one `Call` and leaves it on unmount. Pass `call` to use your own, `options` to configure the one it creates, or `leaveOnUnmount={false}` to keep the call going. These props are read once.
+- A hook has the state and the actions of one feature: `useMic()`, `useCamera()`, `useScreen()`, `useSpeaker()`, `useDevices()`, `useChat()`, `useHands()`, `useReactions()`, `usePolls()`, `useLobby()`, `useCaptions()` and `useRecording()`. A component re-renders only when that feature changes.
+- `useCallStatus()`, `useConnection()`, `useParticipants()`, `useParticipant(id)` and `useLocalParticipant()` return state. `useCallSelector(selector, equals?)` reads anything else from the snapshot.
+- `<Video participant={participant} source="screen" />` shows a camera or a shared screen, and your own camera without a participant. `useVideo(id, source)` returns a ref for your own `<video>`. Keep the element mounted while the camera is enabled, also without a track, because its size and visibility decide which quality to receive.
 
 Full example: [`examples/react-meeting`](../../examples/react-meeting/).
 
@@ -239,30 +227,45 @@ Full example: [`examples/react-meeting`](../../examples/react-meeting/).
 
 ```ts
 import { createApp } from "vue";
-import { createMeetingPlugin, MeetingSession } from "@frappe/finch-vue";
+import { Call, createCallPlugin } from "@frappe/finch-vue";
 import "@frappe/finch-vue/style.css";
 import App from "./App.vue";
 
-const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
-createApp(App).use(createMeetingPlugin(session)).mount("#app");
+createApp(App).use(createCallPlugin(new Call())).mount("#app");
 ```
 
-- `createMeetingPlugin(session)` provides the session app-wide and leaves when the app unmounts. `provideMeeting(session)` does the same for one component subtree.
-- `useMeeting()` returns `{session, snapshot}`, where `snapshot` is a shallow ref.
-- `useMeetingSession()` returns the `MeetingSession` without subscribing to snapshot updates.
-- `useMeetingSelector(selector, equals?)` returns a reactive `ComputedRef` over the selected slice, retaining the previous value while `equals(prev, next)` holds (default `Object.is`).
-- `useTrack(elementRef, trackRef)` attaches a track to an element ref.
-- `@frappe/finch-vue/ui` exports the same components as `@frappe/finch-react/ui`.
+- `createCallPlugin(call)` provides the call to the whole app. `provideCall(call)` provides it to one component and everything below it. Both create a `Call` when you pass none, and leave it on unmount unless you pass `{ leaveOnUnmount: false }`.
+- The hooks have the same names as in React. Hooks with one value return a `ComputedRef`. Hooks with several return one reactive object: use `mic.muted`, and do not destructure it.
+- `useVideo(elementRef, participantId, source)` connects your own `<video>`.
 
 Full example: [`examples/vue-meeting`](../../examples/vue-meeting/).
 
-## Adaptive gallery delivery
+## Ready-made UI
 
-React and Vue `Meeting` grids automatically request smaller camera layers for thumbnails. Unpinned cameras outside the viewport stop receiving video until their slots return. Audio and screen sharing continue. Hidden tabs keep pins and picture-in-picture video.
+`@frappe/finch-react/ui` and `@frappe/finch-vue/ui` export the same components. `<Meeting>` is a whole call screen. Give it children to replace its layout with any of the parts or your own components:
 
-Set `<Meeting adaptiveDelivery={false} />` in React or `<Meeting :adaptive-delivery="false" />` in Vue to use the previous behavior or manage receiver demand yourself. An options object can set `debounceMs` (150 by default), `pauseWhenHidden` (true) or a lower `maxVisibleCameras` limit. Custom layouts using the core SDK retain explicit control. Use `session.setPins()` for pins while the grid manages subscriptions. Calling `session.setReceiverDemand()` hands control to the application until a new controller is created. Use a revision above the current one.
+```tsx
+<Meeting strings={{ leave: "Hang up" }}>
+  <CallNotice />
+  <ParticipantGrid />
+  <Toolbar>
+    <MicButton />
+    <LeaveButton />
+  </Toolbar>
+</Meeting>
+```
 
-For custom grids, `session.createAdaptiveDelivery(options)` returns a controller. Register a stable slot with `controller.observe(producerId, element)` and call the returned cleanup on removal. Use `setOptions()` to change settings and `flush()` to apply pending measurements immediately. Call `dispose()` on unmount to restore default camera selection.
+- Parts: `CallNotice`, `ParticipantGrid`, `ParticipantTile`, `Toolbar`, `MicButton`, `CameraButton`, `ScreenButton`, `CaptionsButton`, `LeaveButton`, `CaptionsOverlay`, `ReactionBar`, `PeoplePanel`, `ChatPanel`, `PollsPanel` and `DeviceSettings`.
+- `CallNotice` shows errors, why a call ended, and a button when the browser blocks sound. Include it in a custom layout, or users see none of these.
+- `ParticipantGrid` shows the local user first and adds a tile for each shared screen. Its child is a function of the participant in React and a scoped slot in Vue. It then renders only what you return, so render shared screens yourself.
+- Buttons the user may not use are hidden. The mic button mutes instead of closing the mic.
+- `ChatPanel` marks messages as read while it is mounted.
+- `strings` on `<Meeting>` replaces any text (`defaultStrings` lists them).
+- To restyle, override the `--finch-*` variables on `[data-finch-meeting]` or target the `data-finch-*` attributes. Every part takes a class.
+
+## Video quality
+
+A tile that is small gets a small video, and a tile outside the viewport or in a hidden tab stops receiving video until it is visible again. Audio and picture-in-picture continue. Set `maxCameras` and `pauseVideoWhenHidden` on `Call` to change this, `call.video.pin(id)` to keep a camera, or `call.advanced.setLayerDemand()` to decide yourself.
 
 ## Bundlers
 

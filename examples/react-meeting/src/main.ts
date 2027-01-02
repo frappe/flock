@@ -1,78 +1,38 @@
-import { AuthorizationError } from "@frappe/finch/legacy";
-import { createElement as h, useState } from "react";
+import { createElement as h, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { MeetingProvider, MeetingSession, useMeeting } from "@frappe/finch-react";
+import { Call, CallError, CallProvider, useCall, useCallStatus, type GrantRequest, type JoinGrant } from "@frappe/finch-react";
 import { Meeting } from "@frappe/finch-react/ui";
 import "@frappe/finch-react/style.css";
-let activationIdentity: Readonly<{room:string;subject:string}>;
-async function freshGrant(_reason?: "reconnect" | "renew", signal?: AbortSignal) {
-  const result = await fetch("/join-token", {signal,method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
-  if (result.status === 401 || result.status === 403) throw new AuthorizationError("invalid_grant", "Meeting access denied");
-  const grant = await result.json();
-  if (!result.ok) throw new Error(grant.message);
-  return grant;
+
+async function fetchGrant(room: string, subject: string, { clientId, signal }: GrantRequest): Promise<JoinGrant> {
+  const response = await fetch("/join-token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ room, subject: subject || clientId }),
+    signal,
+  });
+  if (response.status === 401 || response.status === 403) throw new CallError("access_denied", "You cannot join this call");
+  if (!response.ok) throw new Error(`Grant request failed with ${response.status}`);
+  return response.json();
 }
-const session = new MeetingSession({iceTransportPolicy: new URLSearchParams(location.search).get("ice") === "relay" ? "relay" : "all", recovery:{freshGrant,recapture:true}});
-function App() {
-  const { snapshot } = useMeeting();
-  const [room, setRoom] = useState("framework-acceptance");
-  const [subject, setSubject] = useState<string>(crypto.randomUUID());
-  const [busy, setBusy] = useState(false);
-  async function join() {
-    setBusy(true);
-    try {
-      activationIdentity = Object.freeze({room,subject});
-      await session.join(
-        new URL("/signal", location.href.replace(/^http/, "ws")).href,
-        freshGrant(),
-      );
-    } catch (e) {
-      session.reportError(e);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return h(
-    "main",
-    null,
-    h("h1", null, "Flock React"),
-    h(
-      "label",
-      null,
-      "Room",
-      h("input", {
-        id: "room",
-        value: room,
-        onChange: (e) => setRoom(e.currentTarget.value),
-      }),
-    ),
-    h(
-      "label",
-      null,
-      "Subject",
-      h("input", {
-        id: "subject",
-        value: subject,
-        onChange: (e) => setSubject(e.currentTarget.value),
-      }),
-    ),
-    h(
-      "button",
-      {
-        id: "join",
-        disabled: busy || snapshot.recovery === "recovering" || !["idle", "closed"].includes(snapshot.state),
-        onClick: join,
-      },
-      "Join",
-    ),
-    h(Meeting),
-  );
+
+function JoinForm() {
+  const call = useCall(), status = useCallStatus();
+  const [room, setRoom] = useState("framework-acceptance"), [subject, setSubject] = useState("");
+  const join = (event: FormEvent) => {
+    event.preventDefault();
+    void call.join({ getGrant: (request) => fetchGrant(room, subject, request) });
+  };
+  return h("form", { onSubmit: join },
+    h("label", null, "Room", h("input", { id: "room", value: room, onChange: (event) => setRoom(event.currentTarget.value) })),
+    h("label", null, "User", h("input", { id: "subject", value: subject, onChange: (event) => setSubject(event.currentTarget.value) })),
+    h("button", { id: "join", disabled: status !== "idle" && status !== "ended" }, "Join"));
 }
+
+const relay = new URLSearchParams(location.search).get("ice") === "relay" ? "udp" : "auto";
+const call = new Call({ relay });
 createRoot(document.getElementById("app")!).render(
-  h(MeetingProvider, { session }, h(App)),
+  h(CallProvider, { call }, h("main", null, h("h1", null, "Flock React"), h(JoinForm), h(Meeting))),
 );
-window.addEventListener(
-  "pagehide",
-  () => void session.leave().catch(session.reportError),
-);
-Object.assign(window, { finch: session });
+window.addEventListener("pagehide", () => void call.leave());
+Object.assign(window, { call });
