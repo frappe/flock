@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import type { InboundStats } from "../../packages/core/src/index.js";
+import type { InboundStats } from "../../packages/core/src/call/index.js";
 
 type PeerState = { videoCount: number; live: boolean; videoWidth: number; videoHeight: number; camera?: InboundStats; audio?: InboundStats };
 
