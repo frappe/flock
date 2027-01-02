@@ -1,7 +1,7 @@
 import type {
   ActiveSpeaker, CaptionsState as EngineCaptions, ChatMessage as EngineMessage, DataEntry as EngineEntry, DailyState, Poll as EnginePoll,
   Reaction as EngineReaction, RemotePublication, RoomDataState as EngineData, SharedStageState, TranscriptionState,
-} from '../engine.js';
+} from '../index.js';
 import type { Participant as RosterEntry } from '../session.js';
 import { sameShape, type Writable } from './store.js';
 import type {

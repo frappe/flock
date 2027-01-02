@@ -1,4 +1,4 @@
-import type {MediaHealthState} from './engine.js';
+import type {MediaHealthState} from './index.js';
 
 type StatsSource = {getStats(): Promise<RTCStatsReport>};
 type Sender = StatsSource & {id: string; track: unknown};

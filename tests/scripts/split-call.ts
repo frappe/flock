@@ -21,7 +21,7 @@ async function eventually<T>(what:string,seconds:number,check:()=>Promise<T|unde
  throw Error('Timed out: '+what);
 }
 
-const bundle=await build({entryPoints:['packages/core/src/engine.ts'],bundle:true,write:false,format:'iife',globalName:'Finch'});
+const bundle=await build({entryPoints:['packages/core/src/index.ts'],bundle:true,write:false,format:'iife',globalName:'Finch'});
 const browser=await chromium.launch({args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
  '--autoplay-policy=no-user-gesture-required','--ignore-certificate-errors','--host-resolver-rules='+hostRules]});
 async function join(subject:string,role:string,policy:string){

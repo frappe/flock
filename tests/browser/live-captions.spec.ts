@@ -9,7 +9,7 @@ import {networkInterfaces,tmpdir} from 'node:os';
 import {start} from '../../packages/server/src/index.js';
 import {openStore} from '../../packages/server/src/store.js';
 import {captionStandIn} from '../fixtures/caption-server.js';
-import type {CaptionEvent,CaptionsState} from '../../packages/core/src/engine.js';
+import type {CaptionEvent,CaptionsState} from '../../packages/core/src/index.js';
 import {freePort,freeRtcBase} from './free-ports';
 
 test.describe.configure({mode:'parallel'});

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,WebSocket} from 'ws';
-import {Call} from '../packages/core/src/engine.js';
+import {Call} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 test('SDK admission retries retain the caller initial demand snapshot',async()=>{
  const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;

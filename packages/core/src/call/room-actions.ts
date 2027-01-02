@@ -1,4 +1,4 @@
-import type { Call as Engine, CaptureOutputs, DataPolicy as EnginePolicy, DataValue as EngineValue } from '../engine.js';
+import type { Call as Engine, CaptureOutputs, DataPolicy as EnginePolicy, DataValue as EngineValue } from '../index.js';
 import { CallError } from './errors.js';
 import type {
   AdvancedActions, ChatActions, DataActions, DiagnosticsActions, HandActions, LobbyEntry, MediaHealth, ModerationActions, PollActions, Publication,
