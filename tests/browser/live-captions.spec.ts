@@ -1,4 +1,4 @@
-import {enginePage} from './stack-urls';
+import {demoOrigin,enginePage} from './stack-urls';
 import {test,expect,type Browser,type Page} from '@playwright/test';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,type ChildProcess} from 'node:child_process';
@@ -69,7 +69,7 @@ async function fixture(browser:Browser){
  let app:Awaited<ReturnType<typeof start>>|undefined;
  const close=async()=>{
   try{
-   for(const page of pages)await page.evaluate(()=>(window as any).finch.leave()).catch(()=>{});
+   for(const page of pages)await page.evaluate(()=>((window as any).finch??(window as any).call).leave()).catch(()=>{});
    await Promise.all(contexts.map(context=>context.close()));
    await app?.close();
    await stopWorker('SIGTERM');
@@ -107,10 +107,14 @@ async function fixture(browser:Browser){
    expect(response.ok).toBe(true);
    return response.json();
   }
-  async function join(subject:string,role:string,actions:string[]=['publish_audio','subscribe','use_captions']){
+  async function grantFor(subject:string,role:string,actions:string[]){
    const grantRequest=role==='host'?{room,subject,role,actions,display_name:subject+' Example',caption_title:'Caption workshop',meeting_type:'open'}:{room,subject,role,actions,display_name:subject+' Example',caption_title:'Caption workshop'};
    const grant=await post('/v1/grants',grantRequest);
    session=grant.session;
+   return {...grant,signaling_url:base.replace('http:','ws:')+'/signal'};
+  }
+  async function join(subject:string,role:string,actions:string[]=['publish_audio','subscribe','use_captions']){
+   const grant=await grantFor(subject,role,actions);
    const context=await browser.newContext();contexts.push(context);
    const page=await context.newPage();pages.push(page);
    await page.goto(enginePage);
@@ -118,12 +122,25 @@ async function fixture(browser:Browser){
     const w=window as any;const call=w.finch;
     w.captionEvents=[];
     call.onCaption=(event:CaptionEvent)=>w.captionEvents.push(event);
-    await call.connect(grant.signal);await call.join(grant);
-   },{...grant,signal:base.replace('http:','ws:')+'/signal'});
+    await call.connect(grant.signaling_url);await call.join(grant);
+   },grant);
    return page;
   }
+  async function joinCall(subject:string,role:string,actions:string[]=['publish_audio','subscribe','use_captions']){
+   const context=await browser.newContext();contexts.push(context);
+   const page=await context.newPage();pages.push(page);
+   let drop=()=>{};
+   await page.routeWebSocket('**/signal',socket=>{
+    const server=socket.connectToServer();
+    drop=()=>{for(const side of [server,socket])void side.close({code:4008,reason:'Owned signaling fault'});};
+   });
+   await page.exposeFunction('requestGrant',()=>grantFor(subject,role,actions));
+   await page.goto(demoOrigin);
+   await page.evaluate(()=>(window as any).call.join({getGrant:()=>(window as any).requestGrant()}));
+   return {page,drop:()=>drop()};
+  }
   const usage=()=>openStore().call<{caption_audio_samples:string;watermarks:{leg_type:string}[]}>('usage-evidence',{project,session});
-  return {standIn,room,post,join,usage,close,startWorker,stopWorker,store:app.store};
+  return {standIn,room,post,join,joinCall,usage,close,startWorker,stopWorker,store:app.store};
  }catch(error){await close();throw error;}
 }
 
@@ -147,7 +164,7 @@ async function publish(page:Page){
   w.playSpeech=()=>{source=context.createBufferSource();source.buffer=clip;source.connect(output);source.start();};
   w.stopSpeech=()=>source?.stop();
   navigator.mediaDevices.getUserMedia=async()=>output.stream;
-  await w.finch.publish('mic');
+  await (w.finch?w.finch.publish('mic'):w.call.mic.enable());
  },wav);
 }
 const play=(page:Page)=>page.evaluate(()=>(window as any).playSpeech());
@@ -278,5 +295,44 @@ test('caption access is explicit, demotion clears a subscription and encrypted p
   expect(encrypted).toBe('captions_encrypted');
   await tick();
   expect((await events(c)).filter(e=>e.type==='text')).toEqual([]);
+ }finally{await f.close();}
+});
+
+test('the public Call shows captions, keeps them after a reconnect and reports missing access',async({browser})=>{
+ const f=await fixture(browser);
+ try{
+  const {page:ada,drop}=await f.joinCall('Ada','host'),{page:bilal}=await f.joinCall('Bilal','member'),{page:casey}=await f.joinCall('Casey','member',['subscribe']);
+  const captions=(page:Page)=>page.evaluate(()=>(window as any).call.snapshot.captions);
+  const finals=async(page:Page)=>(await captions(page)).lines.filter((line:any)=>line.isFinal);
+  await publish(bilal);
+  await ada.evaluate(()=>(window as any).call.captions.enable());
+  await expect.poll(async()=>(await captions(ada)).enabled).toBe(true);
+  const ready=()=>expect.poll(()=>ada.evaluate(()=>Object.values((window as any).call.engine.captions.sources)),{timeout:10000}).toEqual(['ready']);
+  await ready();
+  await play(bilal);
+  await expect.poll(async()=>(await captions(ada)).lines[0]?.text,{intervals:[20]}).toBe('The morning train');
+  await expect.poll(()=>finals(ada),{timeout:20000}).toEqual([expect.objectContaining({
+   text:'The morning train leaves at seven.',userId:'Bilal',name:'Bilal Example',
+   participantId:await bilal.evaluate(()=>(window as any).call.snapshot.localParticipant.id),
+  })]);
+  expect(await captions(bilal)).toEqual({enabled:false,lines:[]});
+
+  expect(await casey.evaluate(()=>(window as any).call.snapshot.can.captions)).toBe(false);
+  expect(await casey.evaluate(()=>(window as any).call.captions.enable().catch((error:{code:string})=>error.code))).toBe('action_denied');
+  expect(await casey.evaluate(()=>(window as any).call.snapshot.status)).toBe('joined');
+
+  await ada.evaluate(()=>{const w=window as any;w.seen=[];w.call.on('statusChanged',({status}:{status:string})=>w.seen.push(status));});
+  drop();
+  await expect.poll(()=>ada.evaluate(()=>(window as any).seen),{timeout:20000}).toEqual(['reconnecting','joined']);
+  await expect.poll(async()=>(await captions(ada)).enabled,{timeout:10000}).toBe(true);
+  await ready();
+  const before=(await finals(ada)).length;
+  await play(bilal);
+  await expect.poll(async()=>(await finals(ada)).length,{timeout:20000}).toBeGreaterThan(before);
+
+  await ada.evaluate(()=>(window as any).call.captions.disable());
+  await expect.poll(async()=>(await captions(ada)).enabled).toBe(false);
+  await expect.poll(()=>f.standIn.active(),{timeout:10000}).toBe(0);
+  expect(await ada.evaluate(()=>(window as any).call.snapshot.error?.message)).toBeUndefined();
  }finally{await f.close();}
 });
