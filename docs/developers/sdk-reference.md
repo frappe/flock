@@ -2,38 +2,157 @@
 
 Finch is the browser SDK. `@frappe/finch` holds all media, signaling and recovery logic. `@frappe/finch-react` and `@frappe/finch-vue` provide thin bindings over the same `Call` plus optional ready-made UI components under `/ui` and `/style.css`. [Install the SDK](README.md#install-the-sdk) explains how to get the packages.
 
-> The sections before [React](#react) describe the old classes in `@frappe/finch/legacy`, which will be removed. `@frappe/finch` exports the new `Call`, described in the [Call API specification](../specs/sdk-call-api.md). React and Vue use it.
+Apps work with one object, `Call`. It holds the media, the people and the state of a call. It is safe to create during server-side rendering, because it touches browser APIs only when you call a method.
 
-Two levels of API:
-
-- **`Call`**: one participant attachment with callbacks. Use it directly for custom UIs without a framework.
-- **`MeetingSession`**: wraps a `Call` and keeps an immutable snapshot (participants, tracks, state, errors) that frameworks subscribe to. The React and Vue bindings use this.
-
-Both are safe to import during server-side rendering. They touch browser APIs only when you call a method.
+The [Call API specification](../specs/sdk-call-api.md) has the exact rules, and a table from the old names to the new ones. All types are in [`types.ts`](../../packages/core/src/call/types.ts).
 
 ## `Call`
 
 ```ts
-import { Call, AuthorizationError, FinchError } from "@frappe/finch/legacy";
+import { Call } from "@frappe/finch";
 
-const call = new Call({ /* options, see below */ });
+const call = new Call();
+call.subscribe(() => render(call.snapshot));
+await call.join({ getGrant, mic: true, camera: true });
 ```
+
+### Joining and leaving
+
+| Method | Notes |
+| --- | --- |
+| `join({ getGrant, mic?, camera?, resumeDevices? })` | Resolves once the user is in the call, also after a wait in the lobby. A camera or mic that cannot open does not fail the join |
+| `leave()` | Turns devices off and ends the call. Safe to call in any state. Afterwards you can `join()` again |
+
+`getGrant({ reason, clientId, signal })` asks your backend for a [grant](grant-flow.md) and returns it unchanged. The SDK calls it for `"join"`, `"renew"` and `"reconnect"`:
+
+```ts
+const room = "standup";
+
+async function getGrant({ clientId, signal }: GrantRequest): Promise<JoinGrant> {
+  const response = await fetch("/join-token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ room, clientId }),
+    signal,
+  });
+  if (response.status === 403) throw new CallError("access_denied", "You cannot join this call");
+  if (!response.ok) throw new Error(`Grant request failed with ${response.status}`);
+  return response.json();
+}
+```
+
+- Return a new grant each time, for the room the user joined. Do not read the room again from an input field.
+- Pass `clientId` to your backend and use it as the grant's `endpoint`, so one user can join from two tabs.
+- Throw `CallError("access_denied")` to stop at once. The SDK retries any other failure while it renews or reconnects.
+- The grant names the signaling URL, so you never pass one.
+
+The SDK renews the grant and reconnects by itself. After a reconnect, the mic and camera return only if they were on, and a muted mic stays muted. `resumeDevices: false` keeps them off. Screen sharing never restarts by itself.
+
+### State
+
+`call.snapshot` is immutable, and parts that did not change keep their identity. `call.subscribe(listener)` runs after each change and returns a function that stops it.
+
+| Field | Notes |
+| --- | --- |
+| `status` | `"idle"`, `"joining"`, `"waiting"` (in the lobby), `"joined"`, `"reconnecting"` or `"ended"` |
+| `endReason` | Why the call ended, for example `"left"`, `"removed"` or `"connection_lost"` |
+| `error` | The last failure. `call.clearError()` removes it |
+| `can` | What this user may do, for example `can.screen` or `can.moderate` |
+| `participants`, `localParticipant`, `participantCount` | Each has `id`, `userId`, `name`, `role`, `isLocal`, `isSpeaking`, `handRaised`, `mic`, `camera` and `screen` |
+| `mic`, `camera`, `screen`, `speaker`, `devices` | Local devices, including their errors |
+| `chat`, `hands`, `reactions`, `polls`, `lobby`, `captions`, `recording`, `data` | One per feature |
+| `connection` | `quality`, and `isRestoringMedia` after a reconnect |
+| `activeSpeakerIds`, `pinnedIds`, `stage` | For layouts |
+
+`call.on(event, listener)` reports things that happen once: `statusChanged`, `ended`, `error`, `participantJoined`, `participantLeft`, `chatMessage`, `reaction` and `processorFailed`. It also returns a function that stops it.
+
+### Mic, camera and screen
+
+| Method | Notes |
+| --- | --- |
+| `mic.toggleMute()`, `camera.toggle()` | What the buttons should do |
+| `mic.mute()`, `mic.unmute()` | Muting keeps the device open, so unmuting is instant |
+| `mic.enable()`, `mic.disable()`, `camera.enable()`, `camera.disable()` | Opens or releases the device. Before `join()` this is the preview |
+| `mic.setDevice(id)`, `camera.setDevice(id)`, `speaker.setDevice(id)` | Switches a device that is on. Otherwise only remembers the choice |
+| `mic.setProcessor(processor)`, `camera.setProcessor(processor)` | Puts your own track processor in between, for example background blur. `null` removes it |
+| `screen.start({ optimizeFor? })`, `screen.stop()` | `optimizeFor` is `"text"` (default) or `"motion"` |
+| `devices.refresh()` | Reads the device list again into `snapshot.devices` |
+
+### Showing video and playing audio
+
+```ts
+const detach = call.video.attach(videoElement, participant.id);
+call.video.attach(screenElement, participant.id, "screen");
+call.video.attach(previewElement, ME);
+```
+
+- `attach()` keeps the element on the right track and asks for a quality that fits its size. Keep the element mounted while the camera is enabled.
+- `ME` is exported from the package and stands for the local user, also before the call.
+- `video.pin(id)` keeps a camera coming when it is off screen.
+- The SDK plays audio. When the browser blocks it, `snapshot.speaker.blocked` is true. Call `speaker.resume()` from a click. Set `playAudio: false` to play the tracks yourself.
+
+### Chat, hands, reactions and polls
+
+| Method | Notes |
+| --- | --- |
+| `chat.send(text)`, `chat.pin(messageId)`, `chat.unpin()` | Hosts and cohosts pin |
+| `chat.markRead()` | Resets `snapshot.chat.unreadCount` |
+| `hands.raise()`, `hands.lower(participantId?)` | Without an ID, lowers your own hand |
+| `reactions.send(emoji)` | One of `REACTION_EMOJI`: 👍 👏 ❤️ 😂 🎉 |
+| `polls.create({ question, options })`, `polls.vote(pollId, optionIndex)`, `polls.close(pollId)` | |
+
+This state lives on the gateway for the session and is not stored. [Limits](errors-and-limits.md#limits) lists sizes and rates.
+
+### Lobby and moderation
+
+Hosts and cohosts see the people who wait in `snapshot.lobby`.
+
+| Method | Notes |
+| --- | --- |
+| `lobby.admit(entries)`, `lobby.deny(entries)`, `lobby.admitAll()` | Takes one entry or a list |
+| `moderation.remove(userId)`, `moderation.ban(userId)` | Removes a user, or also keeps them out |
+| `moderation.setRole(userId, "member" \| "cohost")` | Changes a role during the call |
+
+### Captions and recording
+
+`captions.enable()` and `captions.disable()` control captions for this user, and `snapshot.captions.lines` has the text. `recording.start({ video, transcription })` and `recording.stop()` control the recording of the room, and `snapshot.recording` describes it for everyone.
+
+### Room data
+
+`call.data` is a small shared store for the room, for example for shared notes or a "ready" flag. It needs the grant actions `read_data` (read), `send_data` (write) and `manage_data` (configure channels, host or cohost only).
+
+```ts
+await call.data.configure("notes", { mode: "append", write: "all", history: 50 });
+await call.data.write("notes", "Ship it");
+const notes = call.snapshot.data.notes?.entries ?? [];
+```
+
+A channel's `mode` is `"append"` (a log) or `"state"` (one entry per `key`) and cannot change later. `write` is `"all"`, `"host"` or `"self"`. Guests can write only when the channel sets `guestWrite: true`. `data.remove(channel, key)` removes an entry. See [ADR 0022](../adr/0022-room-data.md).
+
+### Errors
+
+Everything the SDK throws is a `CallError`:
+
+- `code` is one of a fixed list, such as `"permission_denied"` or `"capacity_reached"`.
+- `detail` is the original code from the server, which says more.
+- `retryable` says whether trying again can help.
+
+You can ignore the promise of any action, because its failure also goes to `snapshot.error` and the `error` event. See [Errors and limits](errors-and-limits.md#sdk-and-signaling-codes).
 
 ### Options
 
-| Option | Type | Default | Notes |
-| --- | --- | --- | --- |
-| `iceTransportPolicy` | `"all" \| "relay"` | `"all"` | `"relay"` forces TURN; join fails with `turn_unavailable` when no relay is configured |
-| `turnTransport` | `"udp" \| "tcp" \| "tls"` | all offered | Keeps only TURN URLs of this transport (`tls` selects `turns:` URLs) |
-| `deviceStorage` | `{get(source), set(source, deviceId)}` | none | Remembers the chosen mic/camera between sessions, for example in `localStorage` |
-| `videoCodec` | `"auto" \| "vp9" \| "av1" \| "h264" \| "vp8"` | `"auto"` | Preferred video codec. Uses VP8 when the browser or the room can't use it |
-| `onRtpSender` | `(sender: RTCRtpSender, {source}) => void` | none | Runs for each new sender before any media is sent, again after a reconnect or republish. See [Transforming media](#transforming-media) |
-| `onRtpReceiver` | `(receiver: RTCRtpReceiver, {producerId, kind, connection}) => void` | none | Runs for each new receiver before any media arrives, again after a reconnect or resubscribe |
-| `recovery.freshGrant` | `(reason: "reconnect" \| "renew", signal?) => Promise<JoinGrant>` | none | Enables automatic renewal and reconnection. Must return a **new** grant from your backend for the same session each time. If the grant has a `signaling_url`, Finch reconnects to it |
-| `recovery.recapture` | boolean | `false` | Consent to reacquire mic/camera after a reconnect. Screen share is never recaptured |
-| `recovery.reconnectBudgetMs` | positive integer | 90,000 | Deadline for one recovery attempt |
-
-Without `recovery`, a call ends when its grant's authority expires (at most five minutes) or when signaling drops. Set `recovery` for any call that can run longer than the grant TTL. See [SDK lifecycle and authority](../specs/stability-sdk-lifecycle.md) for the full recovery and renewal contract.
+| Option | Default | Notes |
+| --- | --- | --- |
+| `clientId` | random | Identifies this browser tab or device |
+| `deviceStorage` | none | `{ get(source), set(source, deviceId) }` remembers chosen devices, for example in `localStorage` |
+| `playAudio` | `true` | Whether the SDK plays remote audio |
+| `maxCameras` | the server's limit | How many cameras to receive at once |
+| `pauseVideoWhenHidden` | `true` | Stops receiving video while the tab is hidden |
+| `relay` | `"auto"` | `"udp"`, `"tcp"` or `"tls"` forces media through TURN with that transport |
+| `videoCodec` | `"auto"` | `"vp9"`, `"av1"`, `"h264"` or `"vp8"`. Uses VP8 when the browser or the room cannot use it |
+| `audioPacketMs` | the browser's | `20`, `40` or `60` |
+| `requestTimeoutMs`, `reconnectTimeoutMs` | 10,000 and 90,000 | How long to wait for one request, and for a reconnect |
+| `onRtpSender`, `onRtpReceiver` | none | See [Transforming media](#transforming-media) |
 
 ### Transforming media
 
@@ -42,156 +161,33 @@ Use `onRtpSender` and `onRtpReceiver` to attach your own `RTCRtpScriptTransform`
 ```ts
 const call = new Call({
   videoCodec: "vp9",
-  onRtpSender: (sender, {source}) => { sender.transform = new RTCRtpScriptTransform(worker, {side: "send", source}); },
-  onRtpReceiver: (receiver, {producerId}) => { receiver.transform = new RTCRtpScriptTransform(worker, {side: "receive", producerId}); },
+  onRtpSender: (sender, { source }) => {
+    sender.transform = new RTCRtpScriptTransform(worker, { side: "send", source });
+  },
+  onRtpReceiver: (receiver, { participantId, source }) => {
+    receiver.transform = new RTCRtpScriptTransform(worker, { side: "receive", participantId, source });
+  },
 });
 ```
 
-- Attach the transform before the hook returns. If `onRtpSender` throws or returns a promise, `publish()` rejects and that track is not sent.
-- If `onRtpReceiver` throws or returns a promise, only that track fails. Finch tries three times, then reports the error to `onError`. If a key is missing, attach the transform anyway and drop frames until the key arrives.
-- Video that decodes nothing for a few seconds makes Finch resubscribe, so the hook can run again for the same `producerId`.
+- Both run before any media flows, and again after a reconnect.
+- Attach the transform before the hook returns. If `onRtpSender` throws or returns a promise, that device is not sent.
+- If `onRtpReceiver` throws or returns a promise, only that track fails. Finch tries three times and then reports the error. If a key is missing, attach the transform anyway and drop frames until the key arrives.
+- Video that decodes nothing for a few seconds makes Finch subscribe again, so the hook can run again for the same participant.
 - Encrypted video works with VP8 and VP9. In Chrome, AV1 and H264 gave no video when whole frames were encrypted.
-- Captions, transcription and recording can't read encrypted media, so turn them off for those calls.
+- Captions, transcription and recording cannot read encrypted media, so turn them off for those calls.
 - Encrypt chat and room data yourself before sending them. Names, presence and audio levels stay visible to Flock.
 
-### Lifecycle
-
-| Method | Notes |
-| --- | --- |
-| `connect(url)` | Opens the signaling WebSocket (`wss://your-app/signal`). Waits up to 10 seconds. State becomes `connected` |
-| `join(grant)` | Presents the grant. Waits in the lobby when the room requires it, then joins. Retries `room_busy` within a 3-second budget. State becomes `joined`. With `recovery` set, `join` waits for a connection lost while joining: up to 65 seconds to resume it, then up to `reconnectBudgetMs` to recover with a fresh grant |
-| `leave()` | Releases media and the connection, cancels recovery. State becomes `closed`. Safe to call in any state |
-| `renew()` | Renews authority now with `recovery.freshGrant`. Normally automatic |
-| `state` | `"idle" \| "connected" \| "joined" \| "closed"` |
-
-Call `join` within 10 seconds of `connect`, or the gateway closes the socket. After `leave()` (state `closed`) you can `connect` and `join` again with a fresh grant.
-
-A Subject + endpoint pair can have one live connection. A second join with the same pair replaces the first, which closes with `attachment_replaced`. The endpoint defaults to the Subject, so issue a distinct `endpoint` per tab or device if one user may join twice.
-
-### Publishing media
-
-All publishing requires state `joined` and the matching grant action.
-
-| Method | Returns | Notes |
-| --- | --- | --- |
-| `publishMic()`, `publishCamera()`, `publishScreen()` | `Promise<MediaStreamTrack>` | Captures and publishes. Shortcuts for `publish("mic" \| "camera" \| "screen")` |
-| `publish(source, deviceId?)` | `Promise<MediaStreamTrack>` | Concurrent calls for the same source share one capture |
-| `unpublish(source)` | `Promise<void>` | Stops the track and the server Producer |
-| `replaceInput("mic" \| "camera", deviceId)` | `Promise<MediaStreamTrack>` | Switches device without republishing |
-| `preview("mic" \| "camera", deviceId?)` | `Promise<MediaStreamTrack>` | Captures before joining, including while waiting in the lobby. Publishing later reuses this exact track |
-| `releasePreview()` | `void` | Stops preview tracks |
-| `devices()` | `Promise<MediaDeviceInfo[]>` | `navigator.mediaDevices.enumerateDevices()` |
-| `localTracks()` | record of live local tracks | Also delivered by `onLocalTracks` |
-| `setProcessor("mic" \| "camera", processor \| undefined)` | `Promise<void>` | Inserts your own track processor (for example background blur). It must return a live track of the same kind. A failing processor falls back to the raw track and fires `onProcessorError` |
-
-No capture happens until you call one of these methods.
-
-### Receiving media
-
-| Callback | Arguments | Notes |
-| --- | --- | --- |
-| `onTrack` | `(track, producerId, connection?)` | A remote track is ready to play. Attach it to an `<audio>`/`<video>` element |
-| `onTrackClosed` | `(producerId)` | Remove the element. When a screen share changes codec, `onTrack` comes first with the new `producerId`; attach that track to the same element to avoid a blank |
-| `onPublications` | `(RemotePublication[])` | Everything announced in the room: `{id, kind, source?, connection?}` |
-| `onParticipants` | `(Participant[])` | `{connection, subject, name?, role?, local?}` |
-| `onParticipantDelta` | `({cursor, participant?, removed?, reset?})` | Incremental roster changes for large rooms |
-
-Subscription is automatic when the grant has `subscribe`. For large rooms, the gateway forwards video for at most `visibleCameraLimit` cameras (default 16). Tell it which ones are on screen with `setReceiverDemand(revision, {visible, pins?})` or `setPins(pins)`. Use `participants()` (an async generator yielding pages of 64) to read a large roster without copying it into UI state on every change. `rosterCount` holds the latest member count.
-
-Browsers can block autoplay with sound. Start playback from a user gesture, or let `attachTrack` (below) handle retries.
-
-### Errors and state callbacks
-
-| Callback | Notes |
-| --- | --- |
-| `onStateChange(state)` | Every state transition |
-| `onError(error)` | Asynchronous failures that are not the result of a method call, including the reason a call was closed |
-| `onRecoveryChange(state)` | `"recovering"`, `"media_pending"`, `"exhausted"`, `"authority_required"` or `undefined`. `undefined` means the call is working again: signaling resumed, or media is connected after `"media_pending"` |
-| `onMediaHealth(rows)` | Per-Producer/Consumer health. `mediaHealth()` returns the same data on demand |
-| `onProcessorError({code, source, cause})` | A media processor failed |
-
-Methods reject, and callbacks receive, one of two error classes. Both have a string `code`:
-
-- `AuthorizationError`: the grant or the participant's authority was refused or ended (for example `grant_expired`, `removed`, `session_ended`). Retrying with the same grant cannot succeed. Get a new grant, or tell the user.
-- `FinchError`: everything else (for example `invalid_state`, `request_timeout`, `room_full`, `rate_limited`).
-
-See [Errors and limits](errors-and-limits.md#sdk-and-signaling-codes) for the codes and what to do about each.
-
-### Lobby and moderation
-
-`join()` handles the waiting room for you. `admission` and `onAdmission` report `{status: "waiting" | "admitted" | "denied", role}`. Hosts and cohosts can call:
-
-| Method | Notes |
-| --- | --- |
-| `lobbySnapshot()` | `{role, waiting: LobbyEntry[]}`. `onLobbyChanged` fires when it should be read again |
-| `decideLobby("admit" \| "deny", entries)`, `admitAll()` | Decide waiting entries. `decideLobby` takes 1 to 100 entries; `admitAll` has no limit |
-| `moderateParticipant(subject, "remove_participant" \| "ban_subject")` | Remove or ban a Subject |
-| `setRole(subject, "member" \| "cohost")` | Change a role during the call |
-
-### Chat, hands, reactions and polls
-
-State arrives in `daily` and `onDaily`: `{messages, hands, reactions, polls, pinned}`. Methods: `sendChat(text)`, `setHand(raised, connection?)`, `react(emoji)` (one of `REACTION_EMOJI`: 👍 👏 ❤️ 😂 🎉), and for hosts `createPoll(question, options)`, `closePoll(id)`, `pinChat(messageId | null)`. Anyone can `votePoll(id, optionIndex)`. This state lives on the gateway for the session and is not stored durably. [Limits](errors-and-limits.md#limits) lists sizes and rates.
-
-On one `Call`, identical consecutive submissions share a pending request for chat, polls, hand changes, captions, capture, lobby decisions and moderation. You can send the same chat text again after the first send settles. Reactions are independent. Creating a poll with the same question and ordered options as your own open poll returns that poll. Close it before asking the same question again.
-
-### Room data
-
-`call.roomData` is a small shared key-value and append log for the room (for example a shared notes list or a "ready" flag). It needs the grant actions `read_data` (read), `send_data` (write) and `manage_data` (configure channels; host or cohost only).
-
-```ts
-await call.roomData.configure("notes", { mode: "append", write: "all", history: 50 });
-await call.roomData.write({ channel: "notes", value: "Ship it" });
-call.roomData.onChange = (state) => render(state.channels);
-```
-
-Channel `mode` is `"append"` (log) or `"state"` (one entry per `key`) and cannot change later. `write` is `"all"`, `"host"` or `"self"`. Guests can write only when the channel sets `guestWrite: true`. See [ADR 0022](../adr/0022-room-data.md).
-
-### Diagnostics
+### Diagnostics and advanced use
 
 | Method | Returns |
 | --- | --- |
-| `inboundStats()` | Per-Consumer packets, bytes, decoded frames and audio energy. Use increasing counters, not a "connected" state, as proof media is flowing |
-| `selectedCandidates()` | The selected ICE candidate pairs (direct or relayed) |
-| `mediaInventory()` | This connection's server-side Producers and Consumers |
-| `restartIce()` | Restarts ICE on the current transports |
-| `exportDiagnostics()`, `createProblemReport()` | Redacted JSON for a user-initiated problem report. `createProblemReport()` output is capped at 32 KiB. Its `receiveOfferRejections` lists recent receive offers the browser rejected, classified by whether the new consumer's mid or SSRC matched a live one |
-
-## `MeetingSession`
-
-```ts
-import { MeetingSession } from "@frappe/finch/legacy";
-
-const session = new MeetingSession({ recovery: { freshGrant, recapture: true } });
-const stop = session.subscribe(() => render(session.getSnapshot()));
-await session.join("wss://your-app.example/signal", grant);
-await session.setSource("mic", true);
-await session.setSource("camera", true);
-```
-
-The constructor takes `Call` options (or an existing `Call`). `subscribe(listener)` returns an unsubscribe function. `getSnapshot()` returns the current immutable `MeetingSnapshot`:
-
-| Field | Notes |
-| --- | --- |
-| `state` | Same as `Call.state` |
-| `participants`, `publications` | Roster and announced publications |
-| `localTracks` | `{mic?, camera?, screen?}` |
-| `remoteTracks` | `{id, track, connection?}[]` |
-| `error` | Last error from any action or callback. Errors are also thrown from the failing method |
-| `unreadChat` | Messages from other people since you joined, while chat is closed. Earlier history is not counted |
-| `recovery`, `mediaHealth`, `admission`, `daily`, `roomData`, `sharedStage`, `visibleCameraLimit` | As on `Call` (`mediaHealth` omits volatile `packets` counters to avoid per-tick re-renders; call `session.mediaHealth()` for live packet counts) |
-
-Methods mirror `Call`, with these differences:
-
-| Method | Notes |
-| --- | --- |
-| `join(url, grant)` | `connect` + `join` in one call |
-| `setSource(source, enabled, deviceId?)` | Publishes or unpublishes `"mic"`, `"camera"` or `"screen"` |
-| `selectDevice(source, deviceId)` | Switches device; works before and during a call. While the source is off, it only remembers the device for the next time it turns on |
-| `selectSpeaker(deviceId)` | Audio output, where the browser supports `setSinkId` (`speakerSupported`) |
-| `reportError(error)` | Puts an error from your own code into the snapshot |
-| `leave()` | Also clears the snapshot |
-
-`attachTrack(element, track, onError)` (also exported) attaches a track to a media element, handles autoplay retries after user interaction, and returns a detach function.
+| `diagnostics.createReport()` | Redacted JSON of at most 32 KiB, for a problem report the user chooses to send |
+| `diagnostics.inboundStats()` | Packets, bytes, decoded frames and audio energy per remote track. Growing counters prove that media flows |
+| `diagnostics.health()` | The state of each media path |
+| `advanced.preload()` | Loads the media code before the user joins |
+| `advanced.publications()`, `advanced.setLayerDemand()` | Choose the video layers yourself. `null` returns to automatic |
+| `advanced.renew()`, `advanced.restartIce()` | Normally automatic |
 
 ## React
 

@@ -1,4 +1,4 @@
-import { attachTrack } from '../session.js';
+import { attachTrack } from '../attach-track.js';
 import { CallError, toCallError } from './errors.js';
 import type { Participant, SpeakerState } from './types.js';
 

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
-import {Call} from '@frappe/finch/legacy';
+import {Call} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 type Rec={event:string;bytes:number;data:any};

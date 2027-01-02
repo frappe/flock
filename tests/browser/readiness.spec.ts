@@ -1,7 +1,7 @@
 import {test, expect, type Page} from '@playwright/test';
 import {observeJoins,joinObservations,joinNetworkObservations} from './join-observations';
 test.describe.configure({mode:'parallel'});
-const demo='http://127.0.0.1:7881';
+const demo='http://127.0.0.1:7894';
 async function join(page: Page, room: string, subject: string, requestTimeoutMs?: number) {
   await page.goto(requestTimeoutMs ? `${demo}?requestTimeout=${requestTimeoutMs}` : demo);
   await page.locator('#room').fill(room);

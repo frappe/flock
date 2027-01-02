@@ -34,7 +34,7 @@ Vocabulary (Project, Room, Media Session, Subject, Grant, Participant Connection
 
 | Package | Use |
 | --- | --- |
-| `@frappe/finch` | Framework-free `Call`. The old `Call` and `MeetingSession` are in `@frappe/finch/legacy` until they are removed |
+| `@frappe/finch` | Framework-free `Call` |
 | `@frappe/finch-react` | React bindings (`CallProvider`, `useMic`, `useParticipants`, `<Video>`) and optional UI (`/ui`, `/style.css`) |
 | `@frappe/finch-vue` | Vue 3.5 bindings (`createCallPlugin`, `provideCall`, `useMic`, `useParticipants`, `<Video>`) and optional UI (`/ui`, `/style.css`) |
 

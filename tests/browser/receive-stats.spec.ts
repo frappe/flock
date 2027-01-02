@@ -19,7 +19,7 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
   });
   const room='receive-stats-'+Date.now();
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){
-   await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);
+   await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);
    await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
    await page.locator('#mic').click();await page.locator('#camera').click();
   }

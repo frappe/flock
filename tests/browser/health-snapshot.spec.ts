@@ -6,7 +6,7 @@ test('receive health uses an exact transport snapshot when individual receiver s
  try{
   const room='health-snapshot-'+Date.now();
   for(const [i,p] of pages.entries()){
-   await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill('snapshot-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
+   await p.goto('http://127.0.0.1:7894');await p.locator('#room').fill(room);await p.locator('#subject').fill('snapshot-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
   }
   const receiver=pages[1];
   await expect.poll(()=>receiver.evaluate(async()=>(await (window as any).finch.inboundStats()).filter((s:any)=>s.bytesReceived>0).length)).toBe(2);

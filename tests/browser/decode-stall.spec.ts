@@ -1,4 +1,4 @@
-import {demoOrigin} from './stack-urls';
+import {enginePage} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {progressUntil,observeReceiveEpochs} from './progress';
 
@@ -47,7 +47,7 @@ test('encoded-frame loss stops decode while RTP advances; owned keyframe restore
    });
   });
   const room='decode-stall-'+Date.now();
-  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
+  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(enginePage);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
   const sample=(p:typeof a)=>p.evaluate(async()=>{const w=window as any;return (await w.finch.inboundStats()).map((r:any)=>({...r,receiveEpoch:w.receiveEpoch??0,native:w.nativeProgressReports.get(r.statsId)?.findLast((n:any)=>n.bytesReceived===r.bytesReceived&&n.packetsReceived===r.packetsReceived)}));});
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);

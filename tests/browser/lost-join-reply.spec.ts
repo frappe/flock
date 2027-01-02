@@ -71,7 +71,7 @@ for (const action of ['disconnect', 'leave'] as const) {
 
     try {
       for (const [p, subject] of [[peer,'stable'], [page,'returning']] as const) {
-        await p.goto(`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}?recovery=1`);
+        await p.goto(`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}?recovery=1`);
         await p.locator('#room').fill(room);
         await p.locator('#subject').fill(subject);
         await p.locator('#join').click();

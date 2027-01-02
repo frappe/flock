@@ -18,7 +18,7 @@ test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", asy
   const room="acceptance-"+randomUUID();
   const a = await context.newPage(),
     b = await context.newPage();
-  const base = process.env.PUBLIC_DEMO_URL ?? `http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
+  const base = process.env.PUBLIC_DEMO_URL ?? `http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}`;
   for (const [page, subject] of [
     [a, "alice"],
     [b, "bob"],
@@ -117,7 +117,7 @@ test("packed SDK reports typed cross-project and wrong-room authorization errors
     body: JSON.stringify({ room: "private", subject: "mallory" }),
   });
   const { token } = await res.json();
-  await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`);
+  await page.goto(`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}`);
   for (const [project, room] of [
     ["alpha", "private"],
     ["beta", "wrong"],

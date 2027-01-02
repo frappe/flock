@@ -24,6 +24,7 @@
         "tests/browser/sharded-host.mjs",
         "tests/fixtures/authority-wire-browser.ts",
         "tests/fixtures/authority-wire-host.ts",
+        "tests/fixtures/engine-page/main.ts",
         "tests/fixtures/pipe-authority-host.ts",
         "tests/fixtures/turn-fault-gateway.mts",
         "tests/fixtures/turn-outage-browser.mts",

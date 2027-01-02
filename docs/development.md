@@ -16,7 +16,7 @@ From this directory, using Node **24.21.0** and Yarn **1.22.22**:
 ./scripts/dev.sh status
 ```
 
-Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and different identities, click Join in each, then Camera and Mic. Remote tracks play automatically when browser policy allows; interact with the page to enable audio if necessary. Share screen / Stop sharing and Leave are explicit controls. Rejoin requests a fresh grant. Grants expire after at most five minutes. Raw signaling `renew` consumes a fresh backend-issued grant while old authority is still live; the demo does not automatically renew. The gateway and its independent supervisor enforce sixty-second owner leases. See [Phase B decision](adr/0004-phase-b-authority.md) for qualification limits.
+Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and click Join in each. Joining turns on the camera and mic. The SDK renews grants, which expire after at most five minutes, and reconnects by itself. Most browser tests drive the engine below `Call` through their own page, `tests/fixtures/engine-page`, which Playwright serves on port 7894 (`ENGINE_PAGE_PORT`). The gateway and its independent supervisor enforce sixty-second owner leases. See [Phase B decision](adr/0004-phase-b-authority.md) for qualification limits.
 
 ```bash
 yarn test

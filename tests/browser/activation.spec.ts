@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 test('late native receiver setup cannot mutate a later activation',async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();
  try{
-  const room='activation-'+Date.now();for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
+  const room='activation-'+Date.now();for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7894');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
   await b.evaluate(()=>{
    const w=window as any;const original:(description:RTCSessionDescriptionInit)=>Promise<void>=RTCPeerConnection.prototype.setRemoteDescription;let once=true;w.held=false;const barrier=new Promise<void>(r=>w.release=r);
    RTCPeerConnection.prototype.setRemoteDescription=async function(this:RTCPeerConnection,description:RTCSessionDescriptionInit){await original.call(this,description);if(once){once=false;w.held=true;await barrier;}} as typeof RTCPeerConnection.prototype.setRemoteDescription;

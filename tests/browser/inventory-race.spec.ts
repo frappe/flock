@@ -1,4 +1,4 @@
-import {demoOrigin} from './stack-urls';
+import {enginePage} from './stack-urls';
 import {test,expect} from '@playwright/test';
 
 test('a delayed inventory snapshot cannot remove a newer announced publication',async({browser})=>{
@@ -9,7 +9,7 @@ test('a delayed inventory snapshot cannot remove a newer announced publication',
    const m=JSON.parse(String(raw));if(armed&&(m.result?.observedAt||m.result?.seq)){armed=false;held=true;release=()=>socket.send(raw);return;}socket.send(raw);
   });});
   const room='inventory-race-'+Date.now();
-  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
+  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto(enginePage);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
   const sample=(p:typeof a)=>p.evaluate(async()=> (window as any).finch.inboundStats());
   for(const p of [a,b])await expect.poll(async()=> (await sample(p)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const old=(await sample(b)).find((s:any)=>s.kind==='video');armed=true;await expect.poll(()=>held).toBe(true);

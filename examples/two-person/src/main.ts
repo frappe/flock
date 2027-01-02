@@ -1,166 +1,75 @@
-import { AuthorizationError, Call, attachTrack } from "@frappe/finch/legacy";
+import { Call, CallError, type GrantRequest, type JoinGrant } from "@frappe/finch";
+
 const params = new URLSearchParams(location.search);
-const requestTimeout = Number(params.get("requestTimeout"));
-const $ = (id: string) => document.getElementById(id)!;
-const $input = (id: string) => {
-  const el = $(id);
-  if (!(el instanceof HTMLInputElement)) throw new Error(`Expected input#${id}`);
-  return el;
+const find = <T extends Element>(selector: string): T => {
+  const element = document.querySelector<T>(selector);
+  if (!element) throw new Error(`Missing ${selector}`);
+  return element;
 };
-const $video = (id: string) => {
-  const el = $(id);
-  if (!(el instanceof HTMLVideoElement)) throw new Error(`Expected video#${id}`);
-  return el;
-};
-const $button = (id: string) => {
-  const el = $(id);
-  if (!(el instanceof HTMLButtonElement)) throw new Error(`Expected button#${id}`);
-  return el;
-};
-const turnParam = params.get("turn");
-const turnTransport = turnParam === "udp" || turnParam === "tcp" || turnParam === "tls" ? turnParam : undefined;
-const codecParam = params.get("videoCodec");
-const videoCodec =
-  codecParam === "auto" || codecParam === "vp9" || codecParam === "av1" || codecParam === "h264" || codecParam === "vp8"
-    ? codecParam
-    : undefined;
-const call = new Call({
-  videoCodec,
-  requestTimeoutMs: Number.isSafeInteger(requestTimeout) && requestTimeout > 0 ? requestTimeout : undefined,
-  recovery: params.has("recovery") ? {
-    recapture: true,
-    freshGrant: async (_reason, signal) => {
-      const response = await fetch("/join-token", {signal, method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
-        room: $input("room").value,
-        subject: $input("subject").value,
-      })});
-      if (response.status === 401 || response.status === 403)
-        throw new AuthorizationError("action_denied", "Meeting access denied");
-      if (!response.ok) throw new Error("Fresh authority unavailable");
-      return response.json();
-    },
-  } : undefined, iceTransportPolicy: params.get("ice") === "relay" ? "relay" : "all", turnTransport });
-void call.preloadMedia();
-let signalingPath = "/signal";
-void fetch("/config")
-  .then((r) => (r.ok ? r.json() : null))
-  .then((cfg) => {
-    if (typeof cfg?.signaling === "string") signalingPath = cfg.signaling;
-    if (cfg?.rtpCapabilities) void call.preloadMedia(cfg.rtpCapabilities);
-  })
-  .catch(() => {});
-const status = (s: string) => {
-  $("status").textContent = s;
-};
-$input("subject").value = crypto.randomUUID();
-const error = (e: Error & { code?: string }) =>
-  status(`${e.name}: ${e.code ?? ""} ${e.message}`);
-call.onError = error;
-const detachments = new Map<string, () => void>();
-const clearRemote = () => {
-  for (const detach of detachments.values()) detach();
-  detachments.clear();
-  $("remote").replaceChildren();
-};
-call.onLocalTracks = (tracks) => {
-  const local = $video("local");
-  const stream = local.srcObject;
-  const current = stream instanceof MediaStream ? stream.getVideoTracks()[0] : undefined;
-  if (tracks.camera && current !== tracks.camera) {
-    local.srcObject = new MediaStream([tracks.camera]);
-    void local.play().catch(() => {});
-  } else if (!tracks.camera && current) {
-    local.srcObject = null;
+
+const call = new Call({ relay: params.get("ice") === "relay" ? "udp" : "auto" });
+const room = find<HTMLInputElement>("#room");
+const grid = find<HTMLElement>("#grid");
+const tiles = new Map<string, { element: HTMLVideoElement; detach: () => void }>();
+
+async function fetchGrant(roomName: string, { clientId, signal }: GrantRequest): Promise<JoinGrant> {
+  const response = await fetch("/join-token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ room: roomName, subject: clientId }),
+    signal,
+  });
+  if (response.status === 401 || response.status === 403) {
+    throw new CallError("access_denied", "You cannot join this call");
   }
-};
-call.onStateChange = (state) => {
-  status(state);
-  if (state === "closed") {
-    clearRemote();
-    $video("local").srcObject = null;
+  if (!response.ok) throw new Error(`Grant request failed with ${response.status}`);
+  return response.json();
+}
+
+function renderTiles() {
+  const wanted = call.snapshot.participants.flatMap(({ id, screen }) => [
+    { key: `${id}:camera`, id, source: "camera" as const },
+    ...(screen.enabled ? [{ key: `${id}:screen`, id, source: "screen" as const }] : []),
+  ]);
+  const keys = new Set(wanted.map((tile) => tile.key));
+  for (const [key, tile] of tiles) {
+    if (keys.has(key)) continue;
+    tile.detach();
+    tile.element.remove();
+    tiles.delete(key);
   }
-};
-call.onTrack = (track, id, connection) => {
-  const publications = call.getPublications();
-  const replaced = publications.find((p) => p.id === id)?.source === "screen"
-    ? publications.find((p) => p.source === "screen" && p.connection === connection && p.id !== id && detachments.has(p.id))
-    : undefined;
-  const kept = replaced && document.getElementById(replaced.id);
-  if (kept instanceof HTMLVideoElement) {
-    detachments.get(replaced!.id)?.();
-    detachments.delete(replaced!.id);
-    kept.id = id;
-    detachments.set(id, attachTrack(kept, track, () => status("Click the page to enable remote audio")));
-    return;
+  for (const { key, id, source } of wanted) {
+    if (tiles.has(key)) continue;
+    const element = document.createElement("video");
+    element.dataset.participant = id;
+    element.dataset.source = source;
+    grid.append(element);
+    tiles.set(key, { element, detach: call.video.attach(element, id, source) });
   }
-  detachments.get(id)?.();
-  detachments.delete(id);
-  const el = document.createElement(track.kind === "video" ? "video" : "audio");
-  el.id = id;
-  el.autoplay = true;
-  if (el instanceof HTMLVideoElement) el.playsInline = true;
-  $("remote").append(el);
-  detachments.set(
-    id,
-    attachTrack(el, track, () => status("Click the page to enable remote audio")),
-  );
-};
-call.onTrackClosed = (id) => {
-  detachments.get(id)?.();
-  detachments.delete(id);
-  document.getElementById(id)?.remove();
-};
-const action = (id: string, fn: () => Promise<unknown>) => {
-  $(id).onclick = () => {
-    void fn().catch(error);
+}
+
+function render() {
+  const { status, mic, screen, error } = call.snapshot;
+  find("#status").textContent = error?.message ?? status;
+  find("#mute").textContent = mic.muted ? "Unmute" : "Mute";
+  find("#screen").textContent = screen.enabled ? "Stop sharing" : "Share screen";
+  renderTiles();
+}
+
+const on = (id: string, action: () => Promise<void>) => {
+  find<HTMLButtonElement>(id).onclick = () => {
+    void action();
   };
 };
-action("join", async () => {
-  const joinBtn = $button("join");
-  joinBtn.disabled = true;
-  try {
-    const room = $input("room").value,
-      subject = $input("subject").value;
-    const signalUrl = new URL(signalingPath, location.href.replace(/^http/, "ws")).href;
-    const [res] = await Promise.all([
-      fetch("/join-token", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ room, subject }),
-      }),
-      call.connect(signalUrl),
-    ]);
-    const grant = await res.json();
-    if (!res.ok) {
-      await call.leave().catch(() => {});
-      throw new Error(grant.message);
-    }
-    await call.join(grant);
-  } finally {
-    joinBtn.disabled = false;
-  }
+
+call.subscribe(render);
+on("#join", () => {
+  const roomName = room.value;
+  return call.join({ getGrant: (request) => fetchGrant(roomName, request), mic: true, camera: true });
 });
-action("camera", async () => {
-  const track = await call.publishCamera();
-  const local = $video("local");
-  const stream = local.srcObject;
-  if (!(stream instanceof MediaStream) || stream.getVideoTracks()[0] !== track) {
-    local.srcObject = new MediaStream([track]);
-  }
-});
-action("mic", () => call.publishMic());
-action("screen", () => call.publishScreen());
-action("stopScreen", () => call.unpublish("screen"));
-action("leave", async () => {
-  const buttons = [$button("join"), $button("leave")];
-  for (const button of buttons) button.disabled = true;
-  try {
-    await call.leave();
-    clearRemote();
-    $video("local").srcObject = null;
-  } finally {
-    for (const button of buttons) button.disabled = false;
-  }
-});
+on("#mute", call.mic.toggleMute);
+on("#camera", call.camera.toggle);
+on("#screen", () => (call.snapshot.screen.enabled ? call.screen.stop() : call.screen.start()));
+on("#leave", call.leave);
 window.addEventListener("pagehide", () => void call.leave());
-Object.assign(window, { finch: call });
+Object.assign(window, { call });

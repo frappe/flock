@@ -30,7 +30,7 @@ async function growing(read: () => Promise<number>) {
 }
 
 async function join(page: Page, room: string) {
-  await page.goto(`${demoOrigin}/call`);
+  await page.goto(demoOrigin);
   await page.locator('#room').fill(room);
   await page.locator('#join').click();
   await expect(page.locator('#status')).toHaveText('joined');

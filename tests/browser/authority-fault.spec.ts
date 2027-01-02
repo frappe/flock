@@ -5,7 +5,7 @@ import {readFileSync,readlinkSync} from 'node:fs';
 test('SIGSTOP gateway loses the affected Worker and its live neighbouring publication',async({browser})=>{
   test.skip(process.env.RUN_AUTHORITY_FAULT !== '1','opt-in process fault against own local stack');
   const server=`http://127.0.0.1:${process.env.SERVER_PORT ?? 7880}`;
-  const demo=`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
+  const demo=`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}`;
   const ttl=Number(process.env.FAULT_AUTHORITY_TTL ?? 10);
   const observe=Number(process.env.FAULT_OBSERVE_MS ?? 12000);
   const bound=1000;

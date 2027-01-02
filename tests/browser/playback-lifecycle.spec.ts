@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 
 for(const stale of [true,false])test(`example ${stale?'ignores removed-track abort':'reports active-track autoplay refusal'}`,async({page})=>{
- await page.goto('http://127.0.0.1:7881');
+ await page.goto('http://127.0.0.1:7894');
  await page.evaluate(async stale=>{
   const call=(window as any).finch;
   const canvas=document.createElement('canvas'),track=canvas.captureStream().getVideoTracks()[0];

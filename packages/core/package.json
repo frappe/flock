@@ -17,10 +17,6 @@
       "types": "./dist/call/index.d.ts",
       "import": "./dist/call/index.js"
     },
-    "./legacy": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
     "./ui-helpers": {
       "types": "./dist/ui-helpers.d.ts",
       "import": "./dist/ui-helpers.js"

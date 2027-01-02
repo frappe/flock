@@ -279,6 +279,13 @@ export function linearSlopeMbPerMin(samples: {tMs: number; bytes: number}[]): nu
   return den > 0 ? Math.round((num / den) * 100) / 100 : 0;
 }
 
+export async function startEnginePage() {
+  const farm = createChildFarm();
+  const url = `http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}`;
+  await farm.waitFor(farm.spawn(process.execPath, ['tests/fixtures/engine-page/backend.mjs']), url);
+  return {url, stop: farm.stopAll};
+}
+
 export async function joinBrowserMediaPeer(page: Page, url: string, room: string, subject: string) {
   await page.goto(url);
   await page.locator('#room').fill(room);

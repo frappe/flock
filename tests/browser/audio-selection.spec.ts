@@ -1,4 +1,4 @@
-import {demoOrigin,turnUdpUrl} from './stack-urls';
+import {enginePage,turnUdpUrl} from './stack-urls';
 import {test,expect,type Page} from '@playwright/test';
 import {freePort,freeRtcBase} from './free-ports';
 import {useTurnEnv} from './turn-env';
@@ -37,7 +37,7 @@ test('louder fourth microphone replaces a selected speaker within one second wit
    await p.addInitScript(()=>{const w=window as any;w.testSenders=[];const add=RTCPeerConnection.prototype.addTransceiver;RTCPeerConnection.prototype.addTransceiver=function(...args){const t=add.apply(this,args);w.testSenders.push(t.sender);return t;};});
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto(demoOrigin);
+   await p.goto(enginePage);
    await p.evaluate((i)=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=[.04,.08,.16,.01][i]??0;osc.connect(gain).connect(dest);osc.start();(window as any).speakerGain=gain;(window as any).speakerContext=ctx;navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream;};},i);
    return p;
   };

@@ -2,10 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,WebSocket} from 'ws';
 import {Call} from '../packages/core/src/index.js';
-import {MeetingSession} from '../packages/core/src/session.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
-test('Call tracks the versioned epoch-gated shared stage and MeetingSession exposes it',async()=>{
+test('Call tracks the versioned epoch-gated shared stage',async()=>{
   const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
   const server=new WebSocketServer({port:7841});
   const stageV3={active:true,version:3,epoch:9,members:['cam-a','cam-b'],spotlight:null};
@@ -17,29 +16,25 @@ test('Call tracks the versioned epoch-gated shared stage and MeetingSession expo
     if(m.method==='join')ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'viewer',session:'s',incarnation:1,receiverDemandRevision:0,sharedStage:m.data.room==='new-room'?stageFresh:stageV3}}));
   }));
   const call=new Call() as any;
-  const session=new MeetingSession(call);
   try{
     await call.connect('ws://127.0.0.1:7841');
     await call.join({token:'t',project:'p',room:'r',session:'s',incarnation:1});
     assert.deepEqual(call.sharedStage,stageV3,'Call exposes the joined stage snapshot');
-    assert.deepEqual(session.getSnapshot().sharedStage,stageV3,'MeetingSession snapshot exposes the stage');
     for(const ws of server.clients){
       ws.send(JSON.stringify({event:'sharedStage',data:stageV4}));
       ws.send(JSON.stringify({event:'sharedStage',data:stageV3}));
     }
     await new Promise(r=>setTimeout(r,200));
     assert.deepEqual(call.sharedStage,stageV4,'stale epoch-gated updates do not rewind the stage');
-    assert.deepEqual(session.getSnapshot().sharedStage,stageV4);
     const delayed = call.socket.onmessage;
     await call.leave();
     assert.equal(call.sharedStage, undefined);
-    assert.equal(session.getSnapshot().sharedStage, undefined);
     await call.connect('ws://127.0.0.1:7841');
     await call.join({token:'fresh',project:'p',room:'new-room',session:'s',incarnation:1});
     call.applySharedStage({active:true,version:-1,epoch:0,members:['stale'],spotlight:null});
     assert.deepEqual(call.sharedStage,stageFresh,'fresh room accepts lower epoch');
     delayed({data:JSON.stringify({event:'sharedStage',data:{...stageV4,epoch:999,members:['old']}})});
-    assert.deepEqual(session.getSnapshot().sharedStage,stageFresh,'old socket callback cannot contaminate new room');
+    assert.deepEqual(call.sharedStage,stageFresh,'old socket callback cannot contaminate new room');
   }finally{await call.leave().catch(()=>{});for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
 });
 
@@ -49,37 +44,39 @@ for(const mismatch of ['room','incarnation'])test(`recovery rejects a fresh gran
  let joins=0;
  server.on('connection',ws=>ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.method==='leave')ws.send(JSON.stringify({id:m.id,result:{}}));if(m.method==='join'){joins++;ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'viewer',session:'first-session',incarnation:1}}));}}));
  const call=new Call({recovery:{freshGrant:async()=>({token:'fresh',project:'p',room:mismatch==='room'?'wrong':'right',session:mismatch==='incarnation'?'second-session':'first-session',incarnation:mismatch==='incarnation'?2:1})}});
- const session=new MeetingSession(call);
+ const error=new Promise<Error>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('no terminal recovery error')),3000);call.onError=cause=>{clearTimeout(timer);resolve(cause);};});
+ let recovery:string|undefined;call.onRecoveryChange=state=>{recovery=state;};
  try{
-  await session.join(`ws://127.0.0.1:${(server.address() as any).port}`,{token:'first',project:'p',room:'right',session:'first-session',incarnation:1});
-  const error=new Promise<Error>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('no terminal recovery error')),3000);session.subscribe(()=>{if(session.getSnapshot().error){clearTimeout(timer);resolve(session.getSnapshot().error!);}});});
+  await call.connect(`ws://127.0.0.1:${(server.address() as any).port}`);
+  await call.join({token:'first',project:'p',room:'right',session:'first-session',incarnation:1});
   for(const ws of server.clients)ws.close();
   assert.equal((await error as any).code,'scope_mismatch');
   assert.equal(joins,1);
-  assert.equal(session.getSnapshot().recovery,'authority_required');
- }finally{await session.leave();for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
+  assert.equal(recovery,'authority_required');
+ }finally{await call.leave();for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
 });
 
-test('session exposes bounded exhausted recovery and leave cancels delayed fresh authority',async()=>{
+test('a call reports bounded exhausted recovery and leave cancels delayed fresh authority',async()=>{
  const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
  const server=new WebSocketServer({port:0});await new Promise<void>(r=>server.once('listening',r));
  let joins=0;
  server.on('connection',ws=>ws.on('message',raw=>{const m=JSON.parse(decodeRawData(raw));if(m.method==='join'){joins++;ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'viewer',session:'s',incarnation:1}}));}}));
  const url=`ws://127.0.0.1:${(server.address() as any).port}`;
  let attempts=0;
- const exhausted=new MeetingSession({recovery:{reconnectBudgetMs:1000,freshGrant:async()=>{attempts++;throw new Error('Backend unavailable');}}});
+ const exhausted=new Call({recovery:{reconnectBudgetMs:1000,freshGrant:async()=>{attempts++;throw new Error('Backend unavailable');}}});
  let release!:(grant:{token:string;project:string;room:string;session:string;incarnation:number})=>void,requested!:()=>void;
  const waiting=new Promise<void>(r=>{requested=r;});
- const cancelled=new MeetingSession({recovery:{freshGrant:()=>{requested();return new Promise(r=>{release=r;});}}});
+ const cancelled=new Call({recovery:{freshGrant:()=>{requested();return new Promise(r=>{release=r;});}}});
  try{
-  await exhausted.join(url,{token:'first',project:'p',room:'r',session:'s',incarnation:1});
-  const terminal=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Recovery exceeded existing budget')),5000);exhausted.subscribe(()=>{if(exhausted.getSnapshot().recovery==='exhausted'){clearTimeout(timer);resolve();}});});
+  await exhausted.connect(url);await exhausted.join({token:'first',project:'p',room:'r',session:'s',incarnation:1});
+  const terminal=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Recovery exceeded existing budget')),5000);exhausted.onRecoveryChange=state=>{if(state==='exhausted'){clearTimeout(timer);resolve();}};});
   for(const ws of server.clients)ws.close();await terminal;
-  assert.ok(attempts>=2 && attempts<=3);assert.equal(exhausted.getSnapshot().state,'closed');
-  await cancelled.join(url,{token:'second',project:'p',room:'r',session:'s',incarnation:1});
+  assert.ok(attempts>=2 && attempts<=3);assert.equal(exhausted.state,'closed');
+  await cancelled.connect(url);await cancelled.join({token:'second',project:'p',room:'r',session:'s',incarnation:1});
   for(const ws of server.clients)ws.close();await waiting;
+  let recovery:string|undefined;cancelled.onRecoveryChange=state=>{recovery=state;};
   await cancelled.leave();release({token:'late',project:'p',room:'r',session:'s',incarnation:1});
-  await new Promise(r=>setImmediate(r));assert.equal(joins,2);assert.equal(cancelled.getSnapshot().state,'closed');assert.equal(cancelled.getSnapshot().recovery,undefined);
+  await new Promise(r=>setImmediate(r));assert.equal(joins,2);assert.equal(cancelled.state,'closed');assert.equal(recovery,undefined);
  }finally{await exhausted.leave();await cancelled.leave();for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
 });
 

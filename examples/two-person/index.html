@@ -1,49 +1,48 @@
 <!doctype html>
 <html lang="en">
-  <meta charset="utf-8" />
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg" /><title>Flock direct call</title
-  ><style>
-    body {
-      font: 18px system-ui;
-      max-width: 1000px;
-      margin: 40px auto;
-      background: #111827;
-      color: #e5e7eb;
-    }
-    button,
-    input {
-      font: inherit;
-      padding: 8px;
-      margin: 6px;
-    }
-    video {
-      width: 300px;
-      background: #000;
-    }
-    #status {
-      white-space: pre-wrap;
-    }
-    label {
-      display: inline-block;
-    }
-  </style>
-  <h1>Flock · direct call</h1>
-  <p>
-    Open this page in two tabs with different identities. Grants last five
-    minutes; rejoin for a fresh grant.
-  </p>
-  <label>Room <input id="room" value="demo" /></label
-  ><label>Identity <input id="subject" /></label>
-  <div>
-    <button id="join">Join</button><button id="camera">Camera</button
-    ><button id="mic">Mic</button><button id="screen">Share screen</button
-    ><button id="stopScreen">Stop sharing</button
-    ><button id="leave">Leave</button>
-  </div>
-  <p id="status">idle</p>
-  <h2>Local camera</h2>
-  <video id="local" autoplay muted playsinline></video>
-  <h2>Remote media</h2>
-  <div id="remote"></div>
-  <script type="module" src="/src/main.ts"></script>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>Flock call</title>
+    <style>
+      body {
+        font: 18px system-ui;
+        max-width: 1000px;
+        margin: 40px auto;
+        background: #111827;
+        color: #e5e7eb;
+      }
+      button,
+      input {
+        font: inherit;
+        padding: 8px;
+        margin: 6px;
+      }
+      #grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        gap: 12px;
+      }
+      video {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background: #000;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Flock · call</h1>
+    <p>Open this page in two tabs.</p>
+    <label>Room <input id="room" value="demo" /></label>
+    <div>
+      <button id="join">Join</button>
+      <button id="mute">Mute</button>
+      <button id="camera">Camera</button>
+      <button id="screen">Share screen</button>
+      <button id="leave">Leave</button>
+    </div>
+    <p id="status">idle</p>
+    <div id="grid"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>

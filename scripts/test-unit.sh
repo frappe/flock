@@ -61,7 +61,6 @@ exec tsx --test --test-reporter=tap \
   tests/sdk-resilience.test.ts \
   tests/selection-levels.test.ts \
   tests/server-sdk.test.ts \
-  tests/session.test.ts \
   tests/sfu-hotpaths.test.ts \
   tests/shared-stage-sdk.test.ts \
   tests/publish-transport-replacement.test.ts \

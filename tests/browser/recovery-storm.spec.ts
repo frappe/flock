@@ -27,7 +27,7 @@ test('25 participants recover decoded audio after six seconds without fresh gran
           void socket.close(close);
         };
       });
-      await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}?recovery=1`);
+      await page.goto(`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}?recovery=1`);
       await page.locator('#room').fill(room);
       await page.locator('#subject').fill('peer-' + index);
       await page.locator('#join').click();
@@ -86,7 +86,7 @@ test('going online wakes one pending retry and an expired login ends recovery', 
     fourth.resolve(performance.now());
     await route.fulfill({status:401, body:'Login expired'});
   });
-  await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}?recovery=1`);
+  await page.goto(`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}?recovery=1`);
   await page.locator('#room').fill('online-' + crypto.randomUUID());
   await page.locator('#join').click();
   await expect(page.locator('#status')).toHaveText('joined');

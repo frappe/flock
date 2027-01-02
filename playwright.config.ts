@@ -6,6 +6,11 @@ export default defineConfig({
   reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
     {
+      command: "node tests/fixtures/engine-page/backend.mjs",
+      url: "http://127.0.0.1:7894/config",
+      reuseExistingServer: false,
+    },
+    {
       command: "node backend.mjs",
       cwd: "examples/react-meeting",
       url: "http://127.0.0.1:7892/config",

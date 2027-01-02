@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 test('packed SDK reports typed moderation and authority expiry reasons',async({browser})=>{
  const server=`http://127.0.0.1:${process.env.SERVER_PORT ?? 7880}`;
- const demo=`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
+ const demo=`http://127.0.0.1:${process.env.ENGINE_PAGE_PORT ?? 7894}`;
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const post=async(path:string,b:any)=>(await fetch(server+path,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify(b)})).json();
  const context=await browser.newContext();

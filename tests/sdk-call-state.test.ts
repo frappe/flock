@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter, once} from 'node:events';
 import {test, type TestContext} from 'node:test';
 import {WebSocketServer} from 'ws';
-import {AuthorizationError, Call, MeetingSession, type JoinGrant} from '@frappe/finch/legacy';
+import {AuthorizationError, Call, type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 const grant: JoinGrant = {token: 'token', project: 'p', room: 'r', session: 's', incarnation: 1};
@@ -211,20 +211,4 @@ test('admitting everyone sends no empty request and at most 100 people at a time
   waiting = 230;
   await call.admitAll();
   assert.deepEqual(batches, [100, 100, 30]);
-});
-
-test('choosing a device while the source is off only remembers it', {timeout: 10_000}, async t => {
-  const media = devices(t);
-  const {call, url, requests} = await gateway(t);
-  const session = new MeetingSession(call);
-  await session.join(url, grant);
-  await session.selectDevice('camera', 'chosen-camera');
-  assert.equal(media.captured.length, 0);
-  assert.equal(requests.includes('produce'), false);
-  assert.equal(session.getSnapshot().error, undefined);
-  await session.setSource('camera', true);
-  const video = media.constraints[0]?.video;
-  assert.ok(typeof video === 'object');
-  assert.deepEqual(video.deviceId, {ideal: 'chosen-camera'});
-  await session.leave();
 });

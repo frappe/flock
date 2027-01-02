@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {test,expect,type Browser,type Page} from '@playwright/test';
-import {demoOrigin} from './stack-urls.js';
+import {enginePage} from './stack-urls.js';
 
 test.describe.configure({mode:'parallel'});
 
@@ -10,13 +10,13 @@ const exits={
  'navigating away from':(page:Page)=>page.goto('about:blank'),
  'slowly navigating away from':async(page:Page)=>{
   await page.route('**/slow',async route=>{await new Promise(resolve=>setTimeout(resolve,7_000));await route.fulfill({contentType:'text/html',body:'Elsewhere'});});
-  await page.goto(demoOrigin+'/slow');
+  await page.goto(enginePage+'/slow');
  },
 };
 async function joinedPair(browser:Browser){
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  const a=await context.newPage(),b=await context.newPage(),room='page-close-'+randomUUID();
- for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto(demoOrigin+'?recovery=1');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+ for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto(enginePage+'?recovery=1');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
  for(const page of [a,b]){await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
  const members=()=>b.evaluate(()=>[...(window as any).finch.rosterMembers.keys()]);
  await expect.poll(members).toHaveLength(2);

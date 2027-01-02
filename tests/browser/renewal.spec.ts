@@ -11,7 +11,7 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  test.setTimeout(Math.max(65000,cycles*10000));
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  if(direct)await directIce(context);
- if(process.env.RENEWAL_CONSUMER_DIR)await context.route('http://127.0.0.1:7881/**',async route=>{
+ if(process.env.RENEWAL_CONSUMER_DIR)await context.route('http://127.0.0.1:7894/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path!=='/'&&!/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))return route.fallback();
   await route.fulfill({path:process.env.RENEWAL_CONSUMER_DIR+'/'+(path==='/'?'index.html':path.slice(1))});
@@ -40,7 +40,7 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
    socket.onMessage(raw=>{const m=JSON.parse(String(raw));methods[i].set(m.id,m.method);if(holdInitial&&i===1&&m.method==='produce'&&m.data.kind==='video'&&heldId===undefined)heldId=m.id;record(i,{at:Date.now(),request:m.method,id:m.id,transport:m.data?.transportId,producer:m.data?.producerId,consumer:m.data?.consumerId,kind:m.data?.kind});if(m.method==='renew')renews.add(m.id);server.send(raw);});
    server.onMessage(raw=>{const m=JSON.parse(String(raw));record(i,{at:Date.now(),response:methods[i].get(m.id),id:m.id,event:m.event,error:m.error?.code,result:m.result?{id:m.result.id,producerId:m.result.producerId,kind:m.result.kind}:undefined,data:m.data?{id:m.data.id,producerId:m.data.producerId,selected:m.data.selected,expected:m.data.expected,kind:m.data.kind}:undefined});if(m.result?.connection)connections[i].add(m.result.connection);if(m.result?.iceServers?.[0])usernames[i].add(m.result.iceServers[0].username);if(renews.has(m.id)&&m.result)epochs[i]++;if(holdInitial&&i===1&&heldId!==undefined&&m.id===heldId&&!releaseHeld){releaseHeld=()=>socket.send(raw);readyHeld();return;}socket.send(raw);});
   });
-  await p.goto('http://127.0.0.1:7881?recovery=1&ice='+(relay?'relay':'all')+'&turn='+protocol);
+  await p.goto('http://127.0.0.1:7894?recovery=1&ice='+(relay?'relay':'all')+'&turn='+protocol);
   await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
  }
  if(holdInitial)await heldReady;

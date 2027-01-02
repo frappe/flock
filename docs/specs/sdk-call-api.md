@@ -1,6 +1,6 @@
 # The Call API
 
-Status: proposed in [ADR 0080](../adr/0080-one-call-object-for-apps.md). `Call` is built and exported from `@frappe/finch`. React and Vue use it. The old classes stay in `@frappe/finch/legacy` until the remaining browser tests have moved. Its types are in [`packages/core/src/call/types.ts`](../../packages/core/src/call/types.ts). The rest is not built.
+Status: proposed in [ADR 0080](../adr/0080-one-call-object-for-apps.md). `Call` is built and exported from `@frappe/finch`. React and Vue use it. The old classes are gone. Its types are in [`packages/core/src/call/types.ts`](../../packages/core/src/call/types.ts). The rest is not built.
 
 ## Joining
 

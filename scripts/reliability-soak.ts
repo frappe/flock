@@ -6,12 +6,11 @@ import {chromium, type Browser, type BrowserContext, type Page} from '@playwrigh
 import {
   connectSignaling, createBrowserTracker, createChildFarm, joinBrowserMediaPeer, leaveBrowserPeers,
   linearSlopeMbPerMin, MEDIA_BROWSER_ARGS, mint as mintGrant, openGatewayMemory, readSecret,
-  readWorkerRssBytes, sampleBrowserTrackers, scrapeProcessRssBytes, spawnPionWave, startGrantProxy,
+  readWorkerRssBytes, sampleBrowserTrackers, scrapeProcessRssBytes, spawnPionWave, startEnginePage, startGrantProxy,
   sumWorkers, waitForDrain, waitForVideoDecode, type BrowserTracker, type PionInput, type SignalPeer,
 } from './reliability-harness.js';
 
 const gateway = process.env.SOAK_GATEWAY ?? 'http://127.0.0.1:7880';
-const demoUrl = process.env.SOAK_DEMO_URL ?? 'http://127.0.0.1:7881';
 const signalUrl = gateway.replace(/^http/, 'ws') + '/signal';
 const durationSec = Math.max(5, Number(process.env.SOAK_DURATION_S ?? 30));
 const roomCount = Math.max(1, Number(process.env.SOAK_ROOMS ?? 15));
@@ -80,6 +79,7 @@ const farm = createChildFarm();
 let proxy: Awaited<ReturnType<typeof startGrantProxy>> | undefined;
 let browser: Browser | undefined;
 let context: BrowserContext | undefined;
+let enginePage: Awaited<ReturnType<typeof startEnginePage>> | undefined;
 const pages: Page[] = [];
 const mediaTrackers: BrowserTracker[] = [];
 let joins = 0, leaves = 0, kicks = 0, maxLagObserved = 0, maxRssObserved = baselineRss, peakConsumers = 0, peakProducers = 0;
@@ -93,12 +93,13 @@ try {
   };
   if (runMedia) {
     mediaRoom = 'soak-media-' + randomUUID().slice(0, 8);
+    enginePage = await startEnginePage();
     browser = await chromium.launch({headless: true, args: MEDIA_BROWSER_ARGS});
     context = await browser.newContext({permissions: ['camera', 'microphone']});
     for (let i = 0; i < mediaBrowsers; i++) {
       const page = await context.newPage();
       pages.push(page); mediaTrackers.push(createBrowserTracker());
-      await joinBrowserMediaPeer(page, `${demoUrl}?recovery=1`, mediaRoom, `soak-browser-${i}`);
+      await joinBrowserMediaPeer(page, `${enginePage.url}?recovery=1`, mediaRoom, `soak-browser-${i}`);
     }
     if (hasNativePion) {
       proxy = await startGrantProxy(gateway, secret);
@@ -193,6 +194,7 @@ try {
   await leaveBrowserPeers(pages);
   if (context) await context.close();
   if (browser) await browser.close();
+  await enginePage?.stop();
   proxy?.server.close();
 }
 

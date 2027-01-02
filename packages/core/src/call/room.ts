@@ -1,7 +1,6 @@
 import { CAPTIONS_OFF } from '../captions.js';
 import type { DeliverySnapshot } from '../adaptive-delivery.js';
-import type { Call as Engine, DailyState, RemotePublication, State } from '../index.js';
-import type { Participant as RosterEntry } from '../session.js';
+import type { Call as Engine, DailyState, Participant as RosterEntry, RemotePublication, State } from '../index.js';
 import { memo } from './store.js';
 import type { CallStatus, Role } from './types.js';
 import { viewCaptions, viewDaily, viewData, viewRecording, viewStage, type NameOf } from './view.js';

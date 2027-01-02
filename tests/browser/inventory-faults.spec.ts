@@ -17,7 +17,7 @@ test('lost inventory events reconcile exact publications; reset/missing stats an
    HTMLMediaElement.prototype.play=function(){return w.rejectPlay?Promise.reject(new DOMException('Fixture autoplay denied','NotAllowedError')):play.call(this);};
   });
   const room='inventory-fault-'+Date.now();
-  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
+  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7894');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
   const sample=(p:typeof a)=>p.evaluate(async()=>{const w=window as any;w.nativeReads=2;return w.finch.inboundStats();});
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length,{timeout:12000}).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);

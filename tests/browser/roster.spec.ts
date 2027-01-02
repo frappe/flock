@@ -12,7 +12,7 @@ test('SDK repairs a dropped roster departure without retaining a ghost connectio
    };
   });
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){
-   await page.goto('http://127.0.0.1:7881');
+   await page.goto('http://127.0.0.1:7894');
    if(page===a)await page.evaluate(()=>{(window as any).finch.onParticipants=(ps:any)=>(window as any).roster=ps;});
    await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
   }
@@ -51,7 +51,7 @@ test('joining skips rosterSnapshot when the join reply includes an inline roster
       socket.send(raw);
     });
   });
-  await page.goto('http://127.0.0.1:7881');
+  await page.goto('http://127.0.0.1:7894');
   await page.locator('#room').fill('roster-inline-' + Date.now());
   await page.locator('#join').click();
   await expect(page.locator('#status')).toHaveText('joined');
@@ -86,7 +86,7 @@ test('joining can request the roster before the first media transport reply', as
       socket.send(raw);
     });
   });
-  await page.goto('http://127.0.0.1:7881');
+  await page.goto('http://127.0.0.1:7894');
   await page.locator('#room').fill('roster-join-' + Date.now());
   await page.locator('#join').click();
   await expect(page.locator('#status')).toHaveText('joined');

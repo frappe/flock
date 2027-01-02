@@ -1,8 +1,8 @@
 import type {
   ActiveSpeaker, CaptionsState as EngineCaptions, ChatMessage as EngineMessage, DataEntry as EngineEntry, DailyState, Poll as EnginePoll,
   Reaction as EngineReaction, RemotePublication, RoomDataState as EngineData, SharedStageState, TranscriptionState,
+  Participant as RosterEntry,
 } from '../index.js';
-import type { Participant as RosterEntry } from '../session.js';
 import { sameShape, type Writable } from './store.js';
 import type {
   CaptionsState, ChatMessage, DataChannel, DataEntry, Device, DeviceList, LocalInputState, Participant, ParticipantVideo, Permissions, Poll, Reaction,

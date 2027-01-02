@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MeetingSession, type LayerDemand, type RemotePublication, type SharedStageState } from "@frappe/finch/legacy";
+import { createAdaptiveDeliveryManager, type DeliverySnapshot } from "../packages/core/src/adaptive-delivery.js";
+import type { LayerDemand, RemotePublication } from "../packages/core/src/index.js";
 
 class FakeEl {
   async play() {}
@@ -48,44 +49,53 @@ function installMocks() {
   return { doc, resize, intersection, restore: () => { for (const [k, d] of prev) if (d) Object.defineProperty(globalThis, k, d); else delete (globalThis as any)[k]; } };
 }
 
-function fakeCall(visibleCameraLimit = 16) {
+function setup(visibleCameraLimit = 16) {
   const demands: Array<{ revision: number; visible: LayerDemand[]; pins: LayerDemand[] }> = [];
+  const listeners = new Set<() => void>();
   let rev = 0;
-  const call: any = {
-    state: "idle", visibleCameraLimit, sharedStage: undefined as SharedStageState | undefined,
-    async connect() { this.onStateChange?.(this.state = "connected"); },
-    async join() { this.onStateChange?.(this.state = "joined"); },
-    async leave() { rev = 0; this.onStateChange?.(this.state = "closed"); },
+  let snapshot: DeliverySnapshot = { state: "idle", publications: [], remoteTracks: [], visibleCameraLimit };
+  const call = {
     async setReceiverDemand(revision: number, sel: { visible: LayerDemand[]; pins?: LayerDemand[] }) {
       rev = Math.max(rev, revision);
       demands.push({ revision, visible: sel.visible.map((d) => ({ ...d })), pins: (sel.pins ?? []).map((d) => ({ ...d })) });
       return { revision: rev };
     },
-    async setPins() { return { revision: ++rev }; },
   };
-  return { call, demands };
+  const update = (patch: Partial<DeliverySnapshot>) => {
+    snapshot = { ...snapshot, ...patch };
+    for (const listener of listeners) listener();
+  };
+  const manager = createAdaptiveDeliveryManager({
+    getSnapshot: () => snapshot,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    currentRevision: () => rev,
+    sendReceiverDemand: (revision, selection) => call.setReceiverDemand(revision, selection),
+    sendPins: async () => ({ revision: ++rev }),
+    reportError() {},
+  });
+  const leave = () => { manager.onLeave(); rev = 0; update({ state: "closed", publications: [] }); };
+  return { call, demands, update, manager, leave };
 }
 
-test("MeetingSession.createAdaptiveDelivery adapts layers, caps, visibility, cleanup, pins, and dispose restoration", async () => {
+test("adaptive delivery adapts layers, caps, visibility, cleanup, pins, and dispose restoration", async () => {
   const env = installMocks();
   try {
-    const { call, demands } = fakeCall(16);
-    const session = new MeetingSession(call);
-    const ctrl = session.createAdaptiveDelivery({ debounceMs: 0 });
+    const { demands, update, manager, leave } = setup(16);
+    const ctrl = manager.create({ debounceMs: 0 });
     const [el1, el2, el3] = [asEl(new FakeEl(env.doc)), asEl(new FakeEl(env.doc)), asEl(new FakeEl(env.doc))];
     ctrl.observe("cam-1", el1);
     ctrl.observe("cam-2", el2);
     const stopCam3 = ctrl.observe("cam-3", el3);
     const basePubs: RemotePublication[] = [{ id: "mic-1", kind: "audio", source: "mic", connection: "c1" }, { id: "scr-1", kind: "video", source: "screen", connection: "c1" }, cam("cam-1", "c1"), cam("cam-2", "c2"), cam("cam-3", "c3")];
-    call.onStateChange(call.state = "joined");
-    call.onPublications(basePubs);
+    update({ state: "joined" });
+    update({ publications: basePubs });
     env.resize[0].emit([{ target: el1, contentRect: { width: 280, height: 158 } }, { target: el2, contentRect: { width: 520, height: 292 } }, { target: el3, contentRect: { width: 960, height: 540 } }]);
     await ctrl.flush();
     assert.deepEqual(demands.at(-1)?.visible, [ld("cam-1", 0), ld("cam-2", 1), ld("cam-3", 2)]);
 
     const beforeDedupe = demands.length;
     env.resize[0].emit([{ target: el1, contentRect: { width: 368, height: 207 } }]);
-    call.onDaily({ messages: [{ id: "m1", connection: "c1", subject: "alice", text: "hi", time: 1 }], hands: [], reactions: [], polls: [], pinned: null });
+    update({});
     await ctrl.flush();
     assert.equal(demands.length, beforeDedupe);
 
@@ -94,7 +104,7 @@ test("MeetingSession.createAdaptiveDelivery adapts layers, caps, visibility, cle
     await ctrl.flush();
     assert.deepEqual(demands.at(-1)?.visible, [ld("cam-1", 1), ld("cam-3", 2)]);
 
-    call.onSharedStage({ active: true, version: 2, epoch: 1, members: ["cam-3", "cam-1"], spotlight: "cam-3" });
+    update({ sharedStage: { active: true, version: 2, epoch: 1, members: ["cam-3", "cam-1"], spotlight: "cam-3" } });
     ctrl.setOptions({ debounceMs: 0, maxVisibleCameras: 1 });
     await ctrl.flush();
     assert.deepEqual(demands.at(-1)?.visible, [ld("cam-3", 2)]);
@@ -102,9 +112,9 @@ test("MeetingSession.createAdaptiveDelivery adapts layers, caps, visibility, cle
     await ctrl.flush();
     assert.deepEqual(demands.at(-1)?.visible, [ld("cam-1", 1)]);
 
-    call.onSharedStage({ active: false, version: 3, epoch: 1, members: [], spotlight: null });
+    update({ sharedStage: { active: false, version: 3, epoch: 1, members: [], spotlight: null } });
     ctrl.setOptions({ debounceMs: 0, maxVisibleCameras: 16, pauseWhenHidden: true });
-    await session.setPins([ld("cam-2", 2)]);
+    await manager.setPins([ld("cam-2", 2)]);
     assert.deepEqual(demands.at(-1)?.pins, [ld("cam-2", 2)]);
 
     env.doc.visibilityState = "hidden";
@@ -121,24 +131,23 @@ test("MeetingSession.createAdaptiveDelivery adapts layers, caps, visibility, cle
     assert.deepEqual([env.resize[0].disconnected, env.intersection[0].disconnected, env.doc.counts.get("visibilitychange")], [true, true, 0]);
     assert.deepEqual([demands.at(-1)?.visible, demands.at(-1)?.pins], [[ld("cam-1", 2), ld("cam-3", 2)], [ld("cam-2", 2)]]);
 
-    call.onPublications([...basePubs, cam("cam-4", "c4")]);
+    update({ publications: [...basePubs, cam("cam-4", "c4")] });
     await tick();
     assert.deepEqual(demands.at(-1)?.visible.map((d) => d.producerId), ["cam-1", "cam-3", "cam-4"]);
 
-    await session.leave();
+    leave();
     const afterLeave = demands.length;
-    call.onPublications([cam("cam-5", "c5")]);
+    update({ publications: [cam("cam-5", "c5")] });
     await tick();
     assert.equal(demands.length, afterLeave);
   } finally { env.restore(); }
 });
 
 test("disposing during the first camera request restores default demand", async () => {
-  const { call, demands } = fakeCall();
-  const session = new MeetingSession(call);
-  const controller = session.createAdaptiveDelivery();
-  call.onStateChange(call.state = "joined");
-  call.onPublications([cam("camera", "peer")]);
+  const { call, demands, update, manager, leave } = setup();
+  const controller = manager.create();
+  update({ state: "joined" });
+  update({ publications: [cam("camera", "peer")] });
   const sent = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const send = call.setReceiverDemand.bind(call);
@@ -155,30 +164,29 @@ test("disposing during the first camera request restores default demand", async 
   await pending;
   await tick();
   assert.deepEqual(demands.map(d => d.visible), [[], [ld("camera", 2)]]);
-  await session.leave();
+  leave();
 });
 
 test("hidden tabs preserve pins, failed changes reject and manual demand takes over", async () => {
   const env = installMocks();
   try {
-    const { call, demands } = fakeCall();
-    const session = new MeetingSession(call);
-    const controller = session.createAdaptiveDelivery();
-    call.onStateChange(call.state = "joined");
-    call.onPublications([cam("camera", "peer"), { id: "screen", kind: "video", source: "screen", connection: "peer" }]);
+    const { call, demands, update, manager, leave } = setup();
+    const controller = manager.create();
+    update({ state: "joined" });
+    update({ publications: [cam("camera", "peer"), { id: "screen", kind: "video", source: "screen", connection: "peer" }] });
     env.doc.visibilityState = "hidden";
     const pins = [ld("camera", 2), ld("screen", 1)];
-    assert.deepEqual(await session.setPins(pins), { revision: 1 });
+    assert.deepEqual(await manager.setPins(pins), { revision: 1 });
     assert.deepEqual(demands.at(-1)?.pins, pins);
     const send = call.setReceiverDemand;
     call.setReceiverDemand = async () => { throw new Error("rejected"); };
-    await assert.rejects(session.setPins([]), /rejected/);
+    await assert.rejects(manager.setPins([]), /rejected/);
     call.setReceiverDemand = send;
-    await session.setReceiverDemand(10, { visible: [ld("camera", 1)] });
+    await manager.manualDemand(10, { visible: [ld("camera", 1)] });
     env.doc.visibilityState = "visible";
     env.doc.dispatchEvent(new Event("visibilitychange"));
     await controller.flush();
     assert.equal(demands.at(-1)?.revision, 10);
-    await session.leave();
+    leave();
   } finally { env.restore(); }
 });

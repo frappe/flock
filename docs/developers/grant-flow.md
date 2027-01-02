@@ -58,14 +58,14 @@ The shared demo backend [`examples/two-person/backend.mjs`](../../examples/two-p
 
 ## Proxying signaling
 
-The browser needs a WebSocket URL that reaches the gateway's `/signal` path. Because the gateway binds `127.0.0.1`, your server forwards the WebSocket upgrade:
+The browser needs a WebSocket URL that reaches the gateway's `/signal` path. Because the gateway binds `127.0.0.1`, a server in front of it forwards the WebSocket upgrade:
 
 - Forward **only** `/signal`. Never expose `/v1/*` to browsers.
 - Check the `Origin` header against your app's origins before forwarding. The gateway does not do this check for you.
 - The grant travels inside the `join` message, never in the URL. Do not add it as a query parameter.
 - Use `wss://` when your page is served over HTTPS.
 
-Each grant names the WebSocket URL to connect to in `signaling_url`. With several Media Nodes it names the node that runs the session. Browsers must then connect to that URL, so connect them directly or forward each one to the node its grant names. If you proxy signaling, remove `signaling_url` from the grant you give the browser, because Finch reconnects to it.
+Each grant names the WebSocket URL to connect to in `signaling_url`. With several Media Nodes it names the node that runs the session. Browsers must then connect to that URL, so connect them directly or forward each one to the node its grant names. Finch connects to this URL and takes no other. If you proxy signaling, set `FLOCK_SIGNALING_URL` on your Flock to your proxy's address.
 
 ## Endpoints
 

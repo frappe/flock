@@ -70,7 +70,7 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   const bundle=await browserBundle();
   await context.route('**/native-wire',r=>r.fulfill({contentType:'text/html',body:'<html><body><script type="module">'+bundle+'</script></body></html>'}));
   const source=await context.newPage(),receiver=await context.newPage();
-  for(const page of [source,receiver]){await page.exposeFunction('native',native);await page.goto('http://127.0.0.1:7881/native-wire');await page.waitForFunction(()=>!!(window as any).startSources);}
+  for(const page of [source,receiver]){await page.exposeFunction('native',native);await page.goto('http://127.0.0.1:7894/native-wire');await page.waitForFunction(()=>!!(window as any).startSources);}
   await source.evaluate(({configs,capabilities})=>(window as any).startSources(configs,capabilities),{configs:ready.sources.map((s:any,i:number)=>config(s,sourceBridges[i].port)),capabilities:ready.capabilities});
   const capabilities=await receiver.evaluate(c=>(window as any).receiverCapabilities(c),ready.capabilities);
   const consumers=await native({op:'pipe',ports:[(a.address() as {port:number}).port,(b.address() as {port:number}).port],capabilities});

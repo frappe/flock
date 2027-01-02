@@ -17,7 +17,7 @@ test('microphones that fit the selection slots receive media before a level repo
    const p=await context.newPage();
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto('http://127.0.0.1:7881');
+   await p.goto('http://127.0.0.1:7894');
    await p.evaluate(gain=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),volume=ctx.createGain(),dest=ctx.createMediaStreamDestination();volume.gain.value=gain;osc.connect(volume).connect(dest);osc.start();(window as any).startupAudio=ctx;navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream;};},gain);
    await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
    return p;
@@ -45,7 +45,7 @@ test('three other open microphones fit when the receiver also publishes its own 
    const p=await context.newPage();
    await p.route('**/config',r=>r.fulfill({json:{signaling:`ws://127.0.0.1:${port}/signal`}}));
    await p.route('**/join-token',async r=>{const response=await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto('http://127.0.0.1:7881');
+   await p.goto('http://127.0.0.1:7894');
    await p.evaluate(gain=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),volume=ctx.createGain(),dest=ctx.createMediaStreamDestination();volume.gain.value=gain;osc.connect(volume).connect(dest);osc.start();(window as any).startupAudio=ctx;navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream;};},gain);
    await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
    return p;

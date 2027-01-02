@@ -1,5 +1,7 @@
 # SDK lifecycle and authority
 
+This page describes the engine in `packages/core/src/index.ts`, on which the public [`Call`](sdk-call-api.md) is built. Names such as `freshGrant`, `recapture` and `onError` belong to the engine. Apps use `getGrant`, `resumeDevices` and `snapshot.error` instead.
+
 `Call` owns media lifecycle work for the React and Vue bindings. Each activation
 fences asynchronous capture, subscriptions, transport callbacks and join completion.
 Tracks are announced only after receiver readiness succeeds. Failed setup closes
@@ -72,8 +74,7 @@ five seconds.
 No renewal revives expired native authority. Failed renewal surfaces
 `authority_required`; a fresh attachment is necessary after terminal expiry.
 
-The local demo opts into this behavior with `?recovery=1`. Its backend still owns
-all grant issuance. Local qualification leaves production fencing open.
+The engine test page opts into this behavior with `?recovery=1`. Local qualification leaves production fencing open.
 
 ## Media health and bounded repair
 
@@ -161,51 +162,28 @@ application-supplied playback metadata: playback rejection and actual media loss
 are different observations. RTP and decode may continue while an element cannot
 play. Polling provides eventual reconciliation with no real-time scheduling guarantee.
 
-## MeetingSession integration
+## How `Call` uses the engine
 
-`new MeetingSession({recovery:{freshGrant,recapture:true}})` configures the same
-Call recovery engine. An existing exclusive Call remains supported. Snapshots
-expose recovery state, per-path media health and reconciled current local tracks;
-React/Vue UI display these independently of blocked element playback. Freeze the
-backend request identity for each activation; the examples capture room/subject
-at Join. Core rejects reconnect or renewal grants with a different project, room, or
-bound Media Session identity.
-The signaling endpoint remains fixed for recovery. Leave cancels pending work.
+`getGrant` supplies every grant, and `resumeDevices` decides whether the mic and
+camera are opened again. The engine rejects a reconnect or renewal grant for another
+project, room or Media Session. Leaving cancels pending work.
 
-While idle or closed, `preview` and `selectDevice` acquire mic or camera
-capture. Preview uses an explicit device or one remembered through the optional
-device storage hook, falling back to the browser default when that device is
-unavailable. Publishing the source transfers existing preview capture to the
-Publication on commit. `releasePreview` releases pending and owned preview
-capture. The application can supply a track processor through `setProcessor`.
+Before a call, a device that is on is a local preview. Publishing uses the same
+capture. The preview uses the chosen or remembered device and falls back to the
+browser default when that device is unavailable.
 
-During a call, `selectDevice` uses core `replaceInput`. It acquires and validates
-the replacement, updates the existing Producer track, and then stops the old
-input. Acquisition failure or successful rollback preserves a working Publication.
-If native rollback fails, core retires the broken Publication, reports the error,
-and retains the old live track for explicit republish. Disabling the source or
-leaving releases retained capture. Failed server retirement closes the Participant
-Connection.
+During a call, `setDevice` uses the engine's `replaceInput`. It opens and checks the
+new input, updates the existing Producer track, and then stops the old input. If
+opening fails or the change is rolled back, the old input keeps working. If the
+browser's rollback fails, the engine retires the broken Publication, reports the
+error and keeps the old live track, so that it can be published again. A failed
+retirement on the server closes the Participant Connection.
 
-After Join, `MeetingSession` watches `devicechange`. It requests the browser's
-default input when a current mic or camera device ID disappears and the default
-output if the selected speaker disappears. Core also attempts default input
-replacement when a current mic or camera Producer emits `trackended`. A screen
-track ending unpublishes the screen source. Device fallback errors surface through
-the session.
+When a device in use disappears, the SDK switches to the browser's default one. The
+engine also tries the default input when a mic or camera track ends. A screen track
+that ends stops the screen share.
 
-Playback attachments return only detach. Core retries blocked play synchronously
-on trusted document pointer/keyboard input and paused/blocked elements on visible
-resume, pageshow and visibility change. One document listener set serves both
-bindings; one pending play per attachment collapses bursts. Detach, replacement
-and track end release listeners and fence delayed completions. There is no timer
-or capture/signaling work in playback recovery, no audio muting workaround and no
-promise to bypass browser policy. `onBlocked` remains a passive core observation
-of NotAllowedError; a resolved play clears it. React `useTrack(track)` returns a
-ref; Vue `useTrack(element,track)` owns teardown with no return facade.
-`usePlaybackTrack`, attachment `.retry()` and Enable playback buttons are removed
-intentionally before release. Default Meeting UI shows connection state, a plain
-Reconnecting notice during recovery, and errors; raw health rows remain diagnostic
-snapshot data rather than default product fields. The examples already use the
-single `recovery: {freshGrant, recapture:true}` config, pinned to Join identity;
-applications provide authorization, not media repair orchestration.
+Blocked playback is retried on trusted pointer and keyboard input, and paused
+elements when the page becomes visible again. One set of document listeners serves
+all elements, with at most one pending play for each. There is no timer and no
+workaround for browser policy. `snapshot.speaker.blocked` reports a blocked speaker.

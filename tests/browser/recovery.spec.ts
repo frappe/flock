@@ -32,7 +32,7 @@ for(let iteration=0;iteration<Number(process.env.RECOVERY_LOOP??1);iteration++)f
  });
   const room='recovery-'+crypto.randomUUID();
   for(const [i,p] of pages.entries()){
-   await p.goto('http://127.0.0.1:7881?recovery=1');await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
+   await p.goto('http://127.0.0.1:7894?recovery=1');await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   for(const page of pages){await page.locator('#mic').click();await page.locator('#camera').click();}
   const progressing=async()=>{for(const p of pages){const sample=()=>p.evaluate(async()=> (window as any).finch.inboundStats());await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);}};
@@ -94,7 +94,7 @@ test('muting while a fresh grant is delayed prevents microphone recapture', asyn
     };
   });
   try {
-    await page.goto('http://127.0.0.1:7881?recovery=1');
+    await page.goto('http://127.0.0.1:7894?recovery=1');
     await page.locator('#room').fill('mute-recovery-' + crypto.randomUUID());
     await page.locator('#subject').fill('publisher');
     await page.evaluate(() => {
@@ -152,7 +152,7 @@ test(`muting ${timing} retires the publication before unmuting`, async ({page, c
   });
   try {
     for (const [participant, subject] of [[page, 'publisher'], [peer, 'listener']] as const) {
-      await participant.goto('http://127.0.0.1:7881?recovery=1');
+      await participant.goto('http://127.0.0.1:7894?recovery=1');
       await participant.locator('#room').fill(room);
       await participant.locator('#subject').fill(subject);
       await participant.locator('#join').click();
@@ -214,7 +214,7 @@ test('a subscription that loses its connection during join is replayed after the
     });
   });
   for (const [participant, subject] of [[page, 'publisher'], [viewer, 'viewer']] as const) {
-    await participant.goto('http://127.0.0.1:7881?recovery=1');
+    await participant.goto('http://127.0.0.1:7894?recovery=1');
     await participant.locator('#room').fill(room);
     await participant.locator('#subject').fill(subject);
     await participant.locator('#join').click();
@@ -263,7 +263,7 @@ async function losingSignal(page: Page, {method, part, faults = 1}: {method: str
 }
 
 async function joinRoom(page: Page, room: string, subject: string) {
-  await page.goto('http://127.0.0.1:7881?recovery=1');
+  await page.goto('http://127.0.0.1:7894?recovery=1');
   await page.locator('#room').fill(room);
   await page.locator('#subject').fill(subject);
   await page.locator('#join').click();

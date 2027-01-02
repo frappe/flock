@@ -16,7 +16,7 @@ test('live microphone with detached RTP sender is repaired without interrupting 
    };
   });
   const room='sender-health-'+Date.now();
-  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
+  for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7894');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
   await a.evaluate(()=>{const button=document.createElement('button');button.id='start-oscillator';button.textContent='Start test audio';button.onclick=()=>{void (window as any).oscillator.resume();};document.body.append(button);});
   await a.locator('#start-oscillator').click();
   await expect.poll(()=>a.evaluate(()=>(window as any).oscillator.state)).toBe('running');

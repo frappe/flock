@@ -17,7 +17,8 @@ const CODES: Readonly<Record<CallErrorCode, readonly string[]>> = {
   client_closed: ['attachment_replaced', 'endpoint_closed'],
   connection_lost: [
     'connection_closed', 'connection_failed', 'control_unavailable', 'ice_refresh_failed', 'media_recovery_exhausted', 'media_unavailable',
-    'metering_unavailable', 'not_connected', 'reconnect_timeout', 'replacement_unavailable', 'resume_unavailable', 'socket_closed',
+    'metering_unavailable', 'not_connected', 'reconnect_timeout', 'replacement_unavailable', 'resume_unavailable', 'retry_required',
+    'slow_consumer', 'socket_closed',
   ],
   device_in_use: [],
   device_not_found: ['invalid_capture'],

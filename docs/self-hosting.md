@@ -105,8 +105,8 @@ join(wss://flock.example.com/signal, grant)  ───────────�
 ```
 
 - **Backend.** Call `https://flock.example.com/v1/sessions/ensure` and `/v1/grants` with `Authorization: Bearer <secret>`. [Grant flow and backend API](developers/grant-flow.md) has the request and response fields and a Node example. Replace its `http://127.0.0.1:7880` with your Flock URL.
-- **Browser.** Install the Finch SDK (see [Install the SDK](developers/README.md#install-the-sdk)) and join with `wss://flock.example.com/signal`. The [SDK reference](developers/sdk-reference.md) covers plain TypeScript, React and Vue. Pass `recovery.freshGrant` so calls can last longer than one grant.
-- **Origin check.** The gateway does not check the browser's `Origin`. A grant is single-use and tied to one participant, so a page on another site cannot join without a grant from your server. If you want the check anyway, proxy `/signal` through your own server as the [developer guide](developers/grant-flow.md#proxying-signaling) describes, and point the SDK at your server's URL.
+- **Browser.** Install the Finch SDK (see [Install the SDK](developers/README.md#install-the-sdk)) and give it the grant. The grant names `wss://flock.example.com/signal`. The [SDK reference](developers/sdk-reference.md) covers plain TypeScript, React and Vue.
+- **Origin check.** The gateway does not check the browser's `Origin`. A grant is single-use and tied to one participant, so a page on another site cannot join without a grant from your server. If you want the check anyway, proxy `/signal` through your own server as the [developer guide](developers/grant-flow.md#proxying-signaling) describes, and set `FLOCK_SIGNALING_URL` to your server's URL.
 
 ## Turn on captions and transcripts
 
