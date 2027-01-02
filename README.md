@@ -1,5 +1,10 @@
 <div align="center" markdown="1">
 
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/logo_dark.svg">
+    <img src=".github/logo.svg" alt="Flock logo" width="80" />
+</picture>
+
 <h1>Flock</h1>
 
 **Calls That Take Flight**
