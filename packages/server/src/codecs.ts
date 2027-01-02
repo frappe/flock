@@ -46,9 +46,13 @@ export function supportedVideoCodecs(routerCaps: mediasoup.types.RtpCapabilities
   return new Set((routerCaps.codecs ?? []).filter(rc => rc.kind === 'video' && isVideoMime(rc.mimeType) && clientCodecs.some(cc => codecMatches(rc, cc))).map(rc => rc.mimeType));
 }
 
+export function fallbackVideoCodecs(routerVideo: readonly string[]): string[] {
+  return routerVideo.includes('video/VP8') ? ['video/VP8'] : routerVideo.slice(0, 1);
+}
+
 export function intersectRoomVideoCodecs(routerVideo: readonly string[], participants: Iterable<ReadonlySet<string> | undefined>): string[] {
   let current = [...routerVideo];
   for (const set of participants) if (set) current = current.filter(c => set.has(c));
-  return current.length > 0 ? current : routerVideo.includes('video/VP8') ? ['video/VP8'] : routerVideo.slice(0, 1);
+  return current.length > 0 ? current : fallbackVideoCodecs(routerVideo);
 }
 export const sameCodecList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((c, i) => c === b[i]);

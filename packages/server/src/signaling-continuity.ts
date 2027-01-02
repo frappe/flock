@@ -34,12 +34,17 @@ export type InflightLookup =
   | undefined;
 
 export type ContinuityMessage = {event: string; data?: unknown; seq?: never};
-export type PreEncodedBroadcast = {encoded: string; prefix: string};
+export type PreEncodedBroadcast = {encoded: string; prefix: string; prefixBytes: number; encodedBytes: number};
+export type RecordedFrame = {frame: string; bytes: number};
+
+const digitCount = (n: number): number =>
+  n < 10 ? 1 : n < 100 ? 2 : n < 1000 ? 3 : n < 10000 ? 4 : n < 100000 ? 5 : n < 1000000 ? 6 : String(n).length;
 
 export function prepareBroadcast(message: ContinuityMessage): PreEncodedBroadcast {
   if (Object.hasOwn(message, 'seq')) throw new Error('Continuity message cannot include top-level seq');
   const encoded = JSON.stringify(message);
-  return {encoded, prefix: encoded.slice(0, -1)};
+  const encodedBytes = Buffer.byteLength(encoded);
+  return {encoded, prefix: encoded.slice(0, -1), prefixBytes: encodedBytes - 1, encodedBytes};
 }
 
 function canonicalJson(value: unknown): string {
@@ -61,7 +66,8 @@ export class SignalingContinuity {
   readonly key = randomBytes(32).toString('base64url');
   private cursor = 0;
   private bytes = 0;
-  private frames: {seq: number; frame: string; bytes: number}[] = [];
+  private frames: ({seq: number; frame: string; bytes: number} | undefined)[] = [];
+  private frameHead = 0;
   private replies = new Map<string, {at: number; fingerprint: string; result: unknown; bytes: number}>();
   private replyBytes = 0;
   private inflight = new Map<string, {fingerprint: string; promise: Promise<unknown>}>();
@@ -73,24 +79,57 @@ export class SignalingContinuity {
     return code === 1001 && performance.now() - this.leavingAt < leavingGraceMs ? leavingGraceMs : signalingGraceMs;
   }
 
-  private pushFrame(seq: number, frame: string): string {
-    const bytes = Buffer.byteLength(frame);
+  private pushFrame(seq: number, frame: string, bytes: number): RecordedFrame {
     this.frames.push({seq, frame, bytes});
     this.bytes += bytes;
-    let dropped = 0;
-    while (this.bytes > replayBudget) this.bytes -= this.frames[dropped++].bytes;
-    if (dropped) this.frames.splice(0, dropped);
-    return frame;
+    while (this.bytes > replayBudget && this.frameHead < this.frames.length) {
+      const dropped = this.frames[this.frameHead];
+      this.frames[this.frameHead] = undefined;
+      this.frameHead++;
+      if (dropped) this.bytes -= dropped.bytes;
+    }
+    if (this.frameHead === this.frames.length) {
+      this.frames.length = 0;
+      this.frameHead = 0;
+    } else if (this.frameHead >= 128 && this.frameHead * 2 >= this.frames.length) {
+      this.frames = this.frames.slice(this.frameHead);
+      this.frameHead = 0;
+    }
+    return {frame, bytes};
   }
 
-  record(message: ContinuityMessage): string { const seq = ++this.cursor; return this.pushFrame(seq, JSON.stringify({...message, seq})); }
-  recordPreEncoded(prefixWithoutClosingBrace: string): string { const seq = ++this.cursor; return this.pushFrame(seq, `${prefixWithoutClosingBrace},"seq":${seq}}`); }
+  record(message: ContinuityMessage): string {
+    const seq = ++this.cursor;
+    const frame = JSON.stringify({...message, seq});
+    return this.pushFrame(seq, frame, Buffer.byteLength(frame)).frame;
+  }
+  recordPreEncodedFrame(prefixWithoutClosingBrace: string, prefixBytes?: number): RecordedFrame {
+    const seq = ++this.cursor;
+    const frame = `${prefixWithoutClosingBrace},"seq":${seq}}`;
+    const bytes = prefixBytes !== undefined ? prefixBytes + 8 + digitCount(seq) : Buffer.byteLength(frame);
+    return this.pushFrame(seq, frame, bytes);
+  }
+  recordPreEncoded(prefixWithoutClosingBrace: string, prefixBytes?: number): string {
+    return this.recordPreEncodedFrame(prefixWithoutClosingBrace, prefixBytes).frame;
+  }
+
+  get retainedFrameBytes(): number {
+    let total = 0;
+    for (let i = 0; i < this.frames.length; i++) {
+      const slot = this.frames[i];
+      if (slot) total += slot.bytes;
+    }
+    return total;
+  }
 
   replay(cursor: unknown): string[] | undefined {
-    const oldest = this.frames[0]?.seq ?? this.cursor + 1;
+    const oldest = this.frameHead < this.frames.length ? this.frames[this.frameHead]!.seq : this.cursor + 1;
     if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) ||
         cursor < oldest - 1 || cursor > this.cursor) return undefined;
-    return this.frames.filter(frame => frame.seq > cursor).map(frame => frame.frame);
+    const start = this.frameHead + Math.max(0, cursor - oldest + 1);
+    const out: string[] = [];
+    for (let i = start; i < this.frames.length; i++) out.push(this.frames[i]!.frame);
+    return out;
   }
 
   getReply(opId: string, fingerprint: string): ReplyLookup {

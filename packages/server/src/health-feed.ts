@@ -23,81 +23,186 @@ export type HealthDelta = {
 };
 
 type StatRow = {type: unknown; packetsReceived: unknown; score: unknown};
-type Known<Row> = {row: Row; flags: number};
+type KnownProducer = {id: string; flags: number; packets: number | undefined; score: number | undefined};
+type KnownConsumer = {id: string; flags: number};
 
 const producerFlags = (row: HealthProducer) => (row.expected ? 1 : 0) | (row.paused ? 2 : 0);
 const bit = (value: boolean): 0 | 1 => value ? 1 : 0;
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 export function summarizeIngress(rows: readonly StatRow[], withScore: boolean): Pick<HealthProducer, 'packets' | 'score'> {
-  const packets = rows.flatMap(row => row.type === 'inbound-rtp' && finite(row.packetsReceived) ? [row.packetsReceived] : []);
-  const scores = withScore ? rows.flatMap(row => finite(row.score) ? [row.score] : []) : [];
+  let packets = 0, hasPackets = false;
+  let score = Infinity, hasScore = false;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.type === 'inbound-rtp' && finite(row.packetsReceived)) {
+      packets += row.packetsReceived;
+      hasPackets = true;
+    }
+    if (withScore && finite(row.score)) {
+      if (row.score < score) score = row.score;
+      hasScore = true;
+    }
+  }
   return {
-    packets: packets.length ? packets.reduce((total, value) => total + value, 0) : undefined,
-    score: scores.length ? Math.min(...scores) : undefined,
+    packets: hasPackets ? packets : undefined,
+    score: hasScore ? score : undefined,
   };
 }
 
-function diff<Row extends {id: string}>(known: Known<Row>[], rows: readonly Row[], flagsOf: (row: Row) => number) {
-  const incoming = new Map(rows.map(row => [row.id, row]));
-  const drop: number[] = [], flags: number[] = [], kept: Known<Row>[] = [];
-  known.forEach((entry, index) => {
-    const row = incoming.get(entry.row.id);
-    if (!row) { drop.push(index); return; }
-    incoming.delete(entry.row.id);
-    const next = flagsOf(row);
-    if (next !== entry.flags) flags.push(kept.length, next);
-    kept.push({row, flags: next});
-  });
-  const added = [...incoming.values()].map(row => ({row, flags: flagsOf(row)}));
-  return {drop, flags, added, next: [...kept, ...added]};
+function diffProducerMetrics(
+  delta: HealthDelta,
+  producers: readonly KnownProducer[],
+  rows: readonly HealthProducer[],
+  checkFlags: boolean,
+): void {
+  const len = producers.length;
+  let flags: number[] | undefined;
+  let changedScores: number[] | undefined;
+  let moved = false;
+  for (let i = 0; i < len; i++) {
+    const known = producers[i]!;
+    const row = rows[i]!;
+    if (checkFlags) {
+      const nextFlags = producerFlags(row);
+      if (nextFlags !== known.flags) {
+        (flags ??= []).push(i, nextFlags);
+        known.flags = nextFlags;
+      }
+    }
+    if (row.score !== known.score) {
+      (changedScores ??= []).push(i, row.score ?? -1);
+      known.score = row.score;
+    }
+    if (!moved && row.packets !== known.packets) moved = true;
+  }
+  if (flags) delta.flags = flags;
+  if (moved) {
+    const rx: (number | null)[] = [];
+    for (let i = 0; i < len; i++) {
+      const known = producers[i]!;
+      const packets = rows[i]!.packets;
+      if (packets === undefined) {
+        rx.push(null);
+        known.packets = undefined;
+      } else {
+        rx.push(packets - (known.packets ?? 0));
+        known.packets = packets;
+      }
+    }
+    delta.rx = rx;
+  }
+  if (changedScores) delta.scores = changedScores;
 }
 
 export class HealthFeed {
   private seq = 0;
-  private producers: Known<HealthProducer>[] = [];
-  private consumers: Known<HealthConsumer>[] = [];
-  private packets = new Map<string, number>();
-  private scores = new Map<string, number>();
+  private producers: KnownProducer[] = [];
+  private consumers: KnownConsumer[] = [];
 
   next(since: number, connection: string, producerRows: readonly HealthProducer[], consumerRows: readonly HealthConsumer[]): HealthDelta {
     const continues = since > 0 && since === this.seq;
     if (!continues) {
       this.producers = [];
       this.consumers = [];
-      this.packets.clear();
-      this.scores.clear();
     }
     const delta: HealthDelta = {seq: ++this.seq};
     if (continues) delta.base = since;
     else delta.me = connection;
 
-    const producers = diff(this.producers, producerRows, producerFlags);
-    if (producers.drop.length) delta.drop = producers.drop;
-    if (producers.flags.length) delta.flags = producers.flags;
-    if (producers.added.length) delta.add = producers.added.map(({row, flags}) => [row.id, row.connection, bit(row.kind === 'video'), flags]);
-    this.producers = producers.next;
+    const pLen = producerRows.length;
+    let sameProducers = continues && pLen === this.producers.length;
+    if (sameProducers) {
+      for (let i = 0; i < pLen; i++) {
+        if (this.producers[i]!.id !== producerRows[i]!.id) { sameProducers = false; break; }
+      }
+    }
 
-    const consumers = diff(this.consumers, consumerRows, row => bit(row.paused));
-    if (consumers.drop.length) delta.consumerDrop = consumers.drop;
-    if (consumers.flags.length) delta.consumerFlags = consumers.flags;
-    if (consumers.added.length) delta.consumerAdd = consumers.added.map(({row}) => [row.id, bit(row.paused)]);
-    this.consumers = consumers.next;
+    if (sameProducers) {
+      diffProducerMetrics(delta, this.producers, producerRows, true);
+    } else {
+      const incoming = new Map<string, HealthProducer>();
+      for (let i = 0; i < pLen; i++) incoming.set(producerRows[i]!.id, producerRows[i]!);
+      let drop: number[] | undefined;
+      let flags: number[] | undefined;
+      let add: [string, string, 0 | 1, number][] | undefined;
+      const nextProducers: KnownProducer[] = [];
+      const nextRows: HealthProducer[] = [];
+      for (let i = 0; i < this.producers.length; i++) {
+        const entry = this.producers[i]!;
+        const row = incoming.get(entry.id);
+        if (!row) { (drop ??= []).push(i); continue; }
+        incoming.delete(entry.id);
+        const nextFlags = producerFlags(row);
+        if (nextFlags !== entry.flags) {
+          (flags ??= []).push(nextProducers.length, nextFlags);
+          entry.flags = nextFlags;
+        }
+        nextProducers.push(entry);
+        nextRows.push(row);
+      }
+      for (const row of incoming.values()) {
+        const nextFlags = producerFlags(row);
+        (add ??= []).push([row.id, row.connection, bit(row.kind === 'video'), nextFlags]);
+        nextProducers.push({id: row.id, flags: nextFlags, packets: undefined, score: undefined});
+        nextRows.push(row);
+      }
+      if (drop) delta.drop = drop;
+      if (flags) delta.flags = flags;
+      if (add) delta.add = add;
+      this.producers = nextProducers;
+      diffProducerMetrics(delta, nextProducers, nextRows, false);
+    }
 
-    const packets = new Map<string, number>(), scores = new Map<string, number>(), changedScores: number[] = [];
-    let moved = false;
-    const rx = this.producers.map(({row}, index) => {
-      if (row.score !== undefined) scores.set(row.id, row.score);
-      if (row.score !== this.scores.get(row.id)) changedScores.push(index, row.score ?? -1);
-      if (row.packets !== this.packets.get(row.id)) moved = true;
-      if (row.packets === undefined) return null;
-      packets.set(row.id, row.packets);
-      return row.packets - (this.packets.get(row.id) ?? 0);
-    });
-    if (moved) delta.rx = rx;
-    if (changedScores.length) delta.scores = changedScores;
-    this.packets = packets;
-    this.scores = scores;
+    const cLen = consumerRows.length;
+    let sameConsumers = continues && cLen === this.consumers.length;
+    if (sameConsumers) {
+      for (let i = 0; i < cLen; i++) {
+        if (this.consumers[i]!.id !== consumerRows[i]!.id) { sameConsumers = false; break; }
+      }
+    }
+
+    if (sameConsumers) {
+      let cFlags: number[] | undefined;
+      for (let i = 0; i < cLen; i++) {
+        const known = this.consumers[i]!;
+        const nextFlags = bit(consumerRows[i]!.paused);
+        if (nextFlags !== known.flags) {
+          (cFlags ??= []).push(i, nextFlags);
+          known.flags = nextFlags;
+        }
+      }
+      if (cFlags) delta.consumerFlags = cFlags;
+    } else {
+      const incoming = new Map<string, HealthConsumer>();
+      for (let i = 0; i < cLen; i++) incoming.set(consumerRows[i]!.id, consumerRows[i]!);
+      let cDrop: number[] | undefined;
+      let cFlags: number[] | undefined;
+      let cAdd: [string, 0 | 1][] | undefined;
+      const nextConsumers: KnownConsumer[] = [];
+      for (let i = 0; i < this.consumers.length; i++) {
+        const entry = this.consumers[i]!;
+        const row = incoming.get(entry.id);
+        if (!row) { (cDrop ??= []).push(i); continue; }
+        incoming.delete(entry.id);
+        const nextFlags = bit(row.paused);
+        if (nextFlags !== entry.flags) {
+          (cFlags ??= []).push(nextConsumers.length, nextFlags);
+          entry.flags = nextFlags;
+        }
+        nextConsumers.push(entry);
+      }
+      for (const row of incoming.values()) {
+        const nextFlags = bit(row.paused);
+        (cAdd ??= []).push([row.id, nextFlags]);
+        nextConsumers.push({id: row.id, flags: nextFlags});
+      }
+      if (cDrop) delta.consumerDrop = cDrop;
+      if (cFlags) delta.consumerFlags = cFlags;
+      if (cAdd) delta.consumerAdd = cAdd;
+      this.consumers = nextConsumers;
+    }
+
     return delta;
   }
 }
