@@ -7,7 +7,7 @@ Status: proposed in [ADR 0080](../adr/0080-one-call-object-for-apps.md). `Call` 
 `join({ getGrant, mic?, camera?, resumeDevices? })`
 
 - The SDK calls `getGrant({ reason, clientId, signal })` for `join`, `renew` and `reconnect`. Each call must return a new grant.
-- The app passes the grant through unchanged. The SDK rejects a renewed grant for another project, room, session or incarnation.
+- The app passes the grant through unchanged. The SDK rejects a renewed grant for another project, room, session or incarnation, so `getGrant` must remember the room the user joined and not read it again from an input field.
 - `clientId` identifies this `Call` and stays the same across reconnects, so one user can join from two tabs. The backend passes it to `createGrant()`. A backend that assigns its own ignores it, and must then return the same one for each grant of a call.
 - Throwing `CallError('access_denied')` from `getGrant` stops at once. The SDK retries any other failure while renewing or reconnecting, until `reconnectTimeoutMs`.
 - The SDK connects to the signaling URL in each grant. Apps never pass one. An operator who proxies signaling sets `FLOCK_SIGNALING_URL` to the proxy's address.

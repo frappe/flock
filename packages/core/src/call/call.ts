@@ -1,4 +1,5 @@
 import { AuthorizationError, Call as Engine, type JoinGrant as EngineGrant } from '../engine.js';
+import { unrefTimer } from '../timers.js';
 import { CallError, cancelled, endReasonOf, toCallError } from './errors.js';
 import { LocalInput, type Phase } from './inputs.js';
 import { AudioPlayback } from './playback.js';
@@ -27,6 +28,8 @@ interface Attempt {
 }
 
 const EMPTY: readonly never[] = Object.freeze([]);
+const LOBBY_INTERVAL_MS = 600;
+const LOBBY_BACKOFF_MS = 2000;
 const idle = () => {};
 
 function isIssuedGrant(grant: JoinGrant): grant is JoinGrant & EngineGrant {
@@ -95,6 +98,7 @@ export class Call {
   private lobbyEntries: readonly LobbyEntry[] = EMPTY;
   private lobbyLoad?: Promise<void>;
   private lobbyStale = false;
+  private lobbyNextLoad = 0;
   private captionsWanted = false;
   private canModerate = false;
 
@@ -407,22 +411,41 @@ export class Call {
 
   private loadLobby(): Promise<void> {
     this.lobbyStale = true;
-    return this.lobbyLoad ??= (async () => {
-      try {
-        while (this.lobbyStale) {
-          this.lobbyStale = false;
-          const { attempt } = this, { waiting } = await this.engine.lobbySnapshot();
-          if (this.attempt !== attempt) return;
-          this.lobbyEntries = Object.freeze(waiting.map(({ id, revision, subject, name, role }) =>
-            Object.freeze({ id, revision, userId: subject, name: name || subject, role })));
-          this.touch();
-        }
-      } catch (error) {
-        if (this.status() === 'joined') this.fail(error);
-      } finally {
-        this.lobbyLoad = undefined;
+    return this.lobbyLoad ??= this.pollLobby();
+  }
+
+  private async pollLobby(): Promise<void> {
+    try {
+      while (this.lobbyStale && this.status() === 'joined') {
+        const wait = this.lobbyNextLoad - performance.now();
+        if (wait > 0) await new Promise(resolve => { unrefTimer(setTimeout(resolve, wait)); });
+        else await this.fetchLobby();
       }
-    })();
+    } finally {
+      this.lobbyLoad = undefined;
+    }
+  }
+
+  private async fetchLobby(): Promise<void> {
+    const { attempt } = this;
+    this.lobbyStale = false;
+    this.lobbyNextLoad = performance.now() + LOBBY_INTERVAL_MS;
+    try {
+      const { waiting } = await this.engine.lobbySnapshot();
+      if (this.attempt === attempt) this.setLobby(waiting.map(({ id, revision, subject, name, role }) =>
+        Object.freeze({ id, revision, userId: subject, name: name || subject, role })));
+    } catch (cause) {
+      const error = toCallError(cause);
+      if (error.detail === 'rate_limited') {
+        this.lobbyStale = true;
+        this.lobbyNextLoad = performance.now() + LOBBY_BACKOFF_MS;
+      } else if (this.attempt === attempt && this.status() === 'joined') this.fail(error);
+    }
+  }
+
+  private setLobby(entries: readonly LobbyEntry[]): void {
+    this.lobbyEntries = entries.length ? Object.freeze(entries) : EMPTY;
+    this.touch();
   }
 
   private async refreshDevices(): Promise<DeviceList> {
@@ -552,14 +575,17 @@ export class Call {
   private lobbyActions(): LobbyActions {
     const decide = (decision: 'admit' | 'deny') => (entries: LobbyEntry | readonly LobbyEntry[]) => this.run(async () => {
       await decideLobby(this.engine, decision, entries);
-      await this.loadLobby();
+      const decided = new Set([entries].flat().map(entry => entry.id));
+      this.setLobby(this.lobbyEntries.filter(entry => !decided.has(entry.id)));
+      void this.loadLobby();
     });
     return Object.freeze<LobbyActions>({
       admit: decide('admit'),
       deny: decide('deny'),
       admitAll: () => this.run(async () => {
         await this.engine.admitAll();
-        await this.loadLobby();
+        this.setLobby(EMPTY);
+        void this.loadLobby();
       }),
     });
   }

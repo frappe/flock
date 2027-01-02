@@ -12,11 +12,11 @@ const room = find<HTMLInputElement>("#room");
 const grid = find<HTMLElement>("#grid");
 const tiles = new Map<string, { element: HTMLVideoElement; detach: () => void }>();
 
-async function getGrant({ clientId, signal }: GrantRequest): Promise<JoinGrant> {
+async function fetchGrant(roomName: string, { clientId, signal }: GrantRequest): Promise<JoinGrant> {
   const response = await fetch("/join-token", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ room: room.value, subject: clientId }),
+    body: JSON.stringify({ room: roomName, subject: clientId }),
     signal,
   });
   if (response.status === 401 || response.status === 403) {
@@ -65,7 +65,10 @@ const on = (id: string, action: () => Promise<void>) => {
 };
 
 call.subscribe(render);
-on("#join", () => call.join({ getGrant, mic: true, camera: true }));
+on("#join", () => {
+  const roomName = room.value;
+  return call.join({ getGrant: (request) => fetchGrant(roomName, request), mic: true, camera: true });
+});
 on("#mute", call.mic.toggleMute);
 on("#camera", call.camera.toggle);
 on("#screen", () => (call.snapshot.screen.enabled ? call.screen.stop() : call.screen.start()));

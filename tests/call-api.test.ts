@@ -302,6 +302,26 @@ test('a host sees the lobby without asking for it', {timeout}, async t => {
   assert.deepEqual(gateway.requests.find(row => row.method === 'decideLobby')?.data.entries, [{id: 'e1', revision: '1'}]);
 });
 
+test('a busy lobby is loaded at a steady pace, and a rate limit is retried without an error', {timeout}, async t => {
+  let limited = true;
+  const waiting: object[] = [];
+  const {call, join, gateway, until} = await setup(t, {reply: method => {
+    if (method !== 'lobbySnapshot') return undefined;
+    if (!limited) return {role: 'host', waiting: [...waiting]};
+    limited = false;
+    return Object.assign(new Error('Too many requests'), {code: 'rate_limited'});
+  }});
+  await join();
+  for (let index = 0; index < 30; index++) {
+    waiting.push({id: 'e' + index, revision: '1', connection: 'x', subject: 'guest' + index, name: '', role: 'guest'});
+    gateway.send('lobbyChanged', {});
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await until(() => call.snapshot.lobby.length === 30);
+  assert.ok(gateway.count('lobbySnapshot') <= 3);
+  assert.equal(call.snapshot.error, undefined);
+});
+
 test('a waiting guest is shown as waiting, and a denied one as ended', {timeout}, async t => {
   let denied = false;
   const {call, gateway, grant, until} = await setup(t, {reply: method => method !== 'enterLobby' ? undefined
