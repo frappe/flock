@@ -1,82 +1,38 @@
-import { AuthorizationError } from "@frappe/finch/legacy";
-import { createApp, h, ref } from "vue";
-import {
-  createMeetingPlugin,
-  MeetingSession,
-  useMeeting,
-} from "@frappe/finch-vue";
+import { createApp, defineComponent, h, ref } from "vue";
+import { Call, CallError, createCallPlugin, useCall, useCallStatus, type GrantRequest, type JoinGrant } from "@frappe/finch-vue";
 import { Meeting } from "@frappe/finch-vue/ui";
 import "@frappe/finch-vue/style.css";
-let activationIdentity: Readonly<{room:string;subject:string}>;
-async function freshGrant(_reason?: "reconnect" | "renew", signal?: AbortSignal) {
-  const result = await fetch("/join-token", {signal,method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
-  if (result.status === 401 || result.status === 403) throw new AuthorizationError("invalid_grant", "Meeting access denied");
-  const grant = await result.json();
-  if (!result.ok) throw new Error(grant.message);
-  return grant;
+
+async function fetchGrant(room: string, subject: string, { clientId, signal }: GrantRequest): Promise<JoinGrant> {
+  const response = await fetch("/join-token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ room, subject: subject || clientId }),
+    signal,
+  });
+  if (response.status === 401 || response.status === 403) throw new CallError("access_denied", "You cannot join this call");
+  if (!response.ok) throw new Error(`Grant request failed with ${response.status}`);
+  return response.json();
 }
-const session = new MeetingSession({iceTransportPolicy: new URLSearchParams(location.search).get("ice") === "relay" ? "relay" : "all", recovery:{freshGrant,recapture:true}});
-const app = createApp({
-  setup() {
-    const { snapshot } = useMeeting();
-    const room = ref("framework-acceptance"),
-      subject = ref<string>(crypto.randomUUID()),
-      busy = ref(false);
-    async function join() {
-      busy.value = true;
-      try {
-      activationIdentity = Object.freeze({room:room.value,subject:subject.value});
-        await session.join(
-          new URL("/signal", location.href.replace(/^http/, "ws")).href,
-          freshGrant(),
-        );
-      } catch (e) {
-        session.reportError(e);
-      } finally {
-        busy.value = false;
-      }
-    }
-    return () =>
-      h("main", [
-        h("h1", "Flock Vue"),
-        h("label", [
-          "Room",
-          h("input", {
-            id: "room",
-            value: room.value,
-            onInput: (e: Event) => {
-              if (e.target instanceof HTMLInputElement) room.value = e.target.value;
-            },
-          }),
-        ]),
-        h("label", [
-          "Subject",
-          h("input", {
-            id: "subject",
-            value: subject.value,
-            onInput: (e: Event) => {
-              if (e.target instanceof HTMLInputElement) subject.value = e.target.value;
-            },
-          }),
-        ]),
-        h(
-          "button",
-          {
-            id: "join",
-            disabled:
-              busy.value || snapshot.value.recovery === "recovering" || !["idle", "closed"].includes(snapshot.value.state),
-            onClick: join,
-          },
-          "Join",
-        ),
-        h(Meeting),
-      ]);
-  },
+
+const valueOf = (event: Event) => (event.target instanceof HTMLInputElement ? event.target.value : "");
+
+const JoinForm = defineComponent(() => {
+  const call = useCall(), status = useCallStatus(), room = ref("framework-acceptance"), subject = ref("");
+  const join = (event: Event) => {
+    event.preventDefault();
+    const roomName = room.value, userId = subject.value;
+    void call.join({ getGrant: (request) => fetchGrant(roomName, userId, request) });
+  };
+  return () => h("form", { onSubmit: join }, [
+    h("label", ["Room", h("input", { id: "room", value: room.value, onInput: (event: Event) => { room.value = valueOf(event); } })]),
+    h("label", ["User", h("input", { id: "subject", value: subject.value, onInput: (event: Event) => { subject.value = valueOf(event); } })]),
+    h("button", { id: "join", disabled: status.value !== "idle" && status.value !== "ended" }, "Join"),
+  ]);
 });
-app.use(createMeetingPlugin(session));
-app.mount("#app");
-window.addEventListener(
-  "pagehide",
-  () => void session.leave().catch(session.reportError),
-);
-Object.assign(window, { finch: session });
+
+const relay = new URLSearchParams(location.search).get("ice") === "relay" ? "udp" : "auto";
+const call = new Call({ relay });
+createApp({ render: () => h("main", [h("h1", "Flock Vue"), h(JoinForm), h(Meeting)]) }).use(createCallPlugin(call)).mount("#app");
+window.addEventListener("pagehide", () => void call.leave());
+Object.assign(window, { call });

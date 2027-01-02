@@ -21,8 +21,8 @@ for (const framework of ["react", "vue"])
         );
       const code =
         framework === "react"
-          ? `const {createElement:h}=await import('react');const {renderToString}=await import('react-dom/server');const {MeetingProvider}=await import('@frappe/finch-react');const {Meeting}=await import('@frappe/finch-react/ui');const html=renderToString(h(MeetingProvider,null,h(Meeting)));if(!html.includes('Microphone'))throw Error('SSR missing UI');`
-          : `const {createSSRApp}=await import('vue');const {renderToString}=await import('@vue/server-renderer');const {createMeetingPlugin}=await import('@frappe/finch-vue');const {Meeting}=await import('@frappe/finch-vue/ui');const app=createSSRApp(Meeting);app.use(createMeetingPlugin());const html=await renderToString(app);if(!html.includes('Microphone'))throw Error('SSR missing UI');`;
+          ? `const {createElement:h}=await import('react');const {renderToString}=await import('react-dom/server');const {CallProvider}=await import('@frappe/finch-react');const {Meeting}=await import('@frappe/finch-react/ui');const html=renderToString(h(CallProvider,null,h(Meeting)));if(!html.includes('Unmute'))throw Error('SSR missing UI');`
+          : `const {createSSRApp}=await import('vue');const {renderToString}=await import('@vue/server-renderer');const {createCallPlugin}=await import('@frappe/finch-vue');const {Meeting}=await import('@frappe/finch-vue/ui');const app=createSSRApp(Meeting);app.use(createCallPlugin());const html=await renderToString(app);if(!html.includes('Unmute'))throw Error('SSR missing UI');`;
       execFileSync(
         process.execPath,
         [
@@ -31,7 +31,7 @@ for (const framework of ["react", "vue"])
           `
  await import('${framework}');
  for(const key of ['WebSocket','navigator','localStorage','window','document','fetch','RTCPeerConnection','Worker','EventSource','XMLHttpRequest','indexedDB'])Object.defineProperty(globalThis,key,{get(){throw Error('SSR effect: '+key)},configurable:true});
- const {MeetingSession}=await import('@frappe/finch/legacy');new MeetingSession();
+ const {Call}=await import('@frappe/finch');new Call();
  ${code}`,
         ],
         { cwd, stdio: "pipe", env: { ...process.env, NODE_ENV: "production" } },

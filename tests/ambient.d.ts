@@ -6,6 +6,6 @@ declare module 'react-test-renderer' {
     toJSON(): unknown
   }
 
-  export function create(element: ReactNode): ReactTestRenderer
+  export function create(element: ReactNode, options?: {createNodeMock?: (element: {type: unknown}) => unknown}): ReactTestRenderer
   export function act(callback: () => void | Promise<void>): Promise<void>
 }

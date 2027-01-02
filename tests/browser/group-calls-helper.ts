@@ -1,10 +1,11 @@
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {groupNetwork,observeGroupTiming,cameraPixels,armSpeakerWaveform,speakerWaveformTime} from './group-network';
+import {exposeEngine} from './engine-view';
 import {test,expect,type Browser,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-async function toggleMicrophone(page:Page){
- const button=page.getByRole('button',{name:'Microphone',exact:true});
+async function turnOnMicrophone(page:Page){
+ const button=page.getByRole('button',{name:'Unmute',exact:true});
  await expect(button).toBeEnabled({timeout:5000});
  await button.press('Enter');
 }
@@ -61,12 +62,13 @@ export function groupCallBody(count:number){
     };
    },i);
    await p.goto('http://127.0.0.1:7892');
-   await p.evaluate(()=>{const w=window as any,join=w.finch.join.bind(w.finch);w.finch.join=async(...args:any[])=>{w.groupJoinResult=undefined;try{await join(...args);w.groupJoinResult={ok:true,at:Date.now()};}catch(error:any){w.groupJoinResult={ok:false,code:error.code};throw error;}};w.groupErrors=[];let last:unknown;w.finch.subscribe(()=>{const error=w.finch.getSnapshot().error;if(error&&error!==last){last=error;w.groupErrors.push({name:error.name,code:error.code,message:error.message});}});});
+   await exposeEngine(p);
+   await p.evaluate(()=>{const w=window as any,join=w.call.join;w.call.join=async(...args:any[])=>{w.groupJoinResult=undefined;try{await join(...args);w.groupJoinResult={ok:true,at:Date.now()};}catch(error:any){w.groupJoinResult={ok:false,code:error.detail};throw error;}};w.groupErrors=[];let last:unknown;w.finch.subscribe(()=>{const error=w.finch.getSnapshot().error;if(error&&error!==last){last=error;w.groupErrors.push({name:error.name,code:error.code,message:error.message});}});});
    await p.locator('#room').fill(room);await p.locator('#subject').fill('group-'+i);
-   const began=Date.now();await p.locator('#join').click();await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(p.getByLabel('Connection state')).toHaveText('joined');joins.push((await p.evaluate(()=>(window as any).groupJoinResult.at))-began);expect(joins.at(-1)).toBeLessThan(3000);
-   if(i<4||i===count-1){await toggleMicrophone(p);await expect.poll(()=>p.evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.mic)).toBe(true);}
+   const began=Date.now();await p.locator('#join').click();await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(p.locator('[data-finch-meeting=joined]')).toBeVisible();joins.push((await p.evaluate(()=>(window as any).groupJoinResult.at))-began);expect(joins.at(-1)).toBeLessThan(3000);
+   if(i<4||i===count-1){await turnOnMicrophone(p);await expect.poll(()=>p.evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.mic)).toBe(true);}
    const cameraAt=Date.now();
-   await p.getByRole('button',{name:'Camera',exact:true}).click({timeout:5000});
+   await p.getByRole('button',{name:'Start video',exact:true}).click({timeout:5000});
    try{await expect.poll(()=>p.evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.camera)).toBe(true);}
    finally{console.log('GROUP_CAMERA_TIMING',JSON.stringify({count,participant:i,ms:Date.now()-cameraAt,details:await p.evaluate(()=>({trace:(window as any).groupTrace,draws:(window as any).groupCamera?.draws,errors:(window as any).groupErrors,hostVisibility:document.visibilityState})),host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));}
    console.log('GROUP_JOIN',JSON.stringify({count,participant:i,ms:joins.at(-1)}));
@@ -130,9 +132,9 @@ export function groupCallBody(count:number){
   const measured:{receiver:number;ms:number|null}[][]=[];
   for(let run=0;run<Number(process.env.GROUP_SPEAKER_RUNS??1);run++){
    if(run){
-    await toggleMicrophone(pages[promoted]);
+    await pages[promoted].evaluate(()=>(window as any).call.mic.disable());
     await expect.poll(()=>pages[0].evaluate((id:string)=>(window as any).finch.getSnapshot().publications.some((p:any)=>p.id===id),promotedId)).toBe(false);
-    await toggleMicrophone(pages[promoted]);
+    await turnOnMicrophone(pages[promoted]);
     await expect.poll(()=>pages[promoted].evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.mic)).toBe(true);
     promotedId=await pages[0].evaluate(()=>{const s=(window as any).finch.getSnapshot(),c=s.participants.find((p:any)=>p.subject==='group-'+(s.participants.length-1)).connection;return s.publications.find((p:any)=>p.connection===c&&p.source==='mic')?.id;});
     expect(promotedId).toBeTruthy();
@@ -156,8 +158,8 @@ export function groupCallBody(count:number){
   const target=pages.at(-1)!,observer=pages[0];
   await target.getByRole('button',{name:'Leave',exact:true}).click();
   await Promise.all(pages.slice(0,-1).map(p=>expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count-1)));
-  const rejoinAt=Date.now();await target.getByRole('button',{name:'Join',exact:true}).click();await expect.poll(()=>target.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(target.getByLabel('Connection state')).toHaveText('joined');
-  await target.getByRole('button',{name:'Microphone',exact:true}).click();await target.getByRole('button',{name:'Camera',exact:true}).click();
+  const rejoinAt=Date.now();await target.getByRole('button',{name:'Join',exact:true}).click();await expect.poll(()=>target.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(target.locator('[data-finch-meeting=joined]')).toBeVisible();
+  await target.getByRole('button',{name:'Unmute',exact:true}).click();await target.getByRole('button',{name:'Start video',exact:true}).click();
   await expect.poll(async()=>(await sampleInbound(target)).filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length,{timeout:Math.max(1,10000-(Date.now()-rejoinAt))}).toBe(count-1);
   await Promise.all(pages.map(p=>expect.poll(()=>p.evaluate(()=>(window as any).finch.getSnapshot().participants.length)).toBe(count)));
   const rejoinMs=Date.now()-rejoinAt;expect(rejoinMs).toBeLessThan(10000);
@@ -174,7 +176,8 @@ export function groupCallBody(count:number){
   const recoveryMs=Date.now()-dropAt;expect(recoveryMs).toBeLessThan(10000);
   const otherAfter=await sampleInbound(observer);
   for(const before of otherBefore.filter((r:any)=>r.kind==='video'&&r.producerId!==targetCameraId)){const after=otherAfter.find((r:any)=>r.producerId===before.producerId);expect(after.consumerId).toBe(before.consumerId);expect(after.framesDecoded).toBeGreaterThan(before.framesDecoded);}
-  await observer.getByRole('button',{name:'Screen share',exact:true}).click();
+  await Promise.all(pages.map(p=>p.setViewportSize({width:1280,height:2400})));
+  await observer.getByRole('button',{name:'Share screen',exact:true}).click();
   await expect.poll(()=>observer.evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.screen)).toBe(true);
   const screenRows=await Promise.all(pages.slice(1).map(async(p,receiver)=>{
    await expect.poll(async()=>(await sampleInbound(p)).filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length,{timeout:10000}).toBe(count);

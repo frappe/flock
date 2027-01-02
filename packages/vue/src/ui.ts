@@ -1,376 +1,309 @@
-import { computed, defineComponent, h, inject, provide, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type PropType } from "vue";
-import {
-  canLeaveMeeting,
-  defaultStrings as baseDefaultStrings,
-  deviceOptions,
-  isHost,
-  isLocalConnection,
-  resolveParticipantTile,
-  resolveStrings,
-  type Strings,
-} from "@frappe/finch/ui-helpers";
+import { computed, defineComponent, h, inject, provide, ref, shallowRef, watch, type InjectionKey, type Ref, type SlotsType } from "vue";
+import { defaultStrings, initials, localFirst, noticesOf, resolveStrings, sameNotices, type Strings } from "@frappe/finch/ui-helpers";
 import {
   REACTION_EMOJI,
-  useAdaptiveDelivery,
+  useCall,
+  useCallSelector,
+  useCallStatus,
+  useCamera,
+  useCaptions,
+  useChat,
   useDevices,
-  useMeeting,
-  useTrack,
-  type AdaptiveDeliveryController,
-  type AdaptiveDeliveryOptions,
+  useHands,
+  useLobby,
+  useMic,
+  useParticipants,
+  usePolls,
+  useReactions,
+  useScreen,
+  useSpeaker,
+  Video,
+  type Device,
   type Participant,
-  type Source,
+  type VideoSource,
 } from "./index.js";
 
-export const defaultStrings: Strings = { ...baseDefaultStrings };
-export type { Strings };
-export type { AdaptiveDeliveryOptions } from "./index.js";
-const adaptiveKey: InjectionKey<ComputedRef<AdaptiveDeliveryController | null | undefined>> = Symbol("flock-adaptive");
+export { defaultStrings, type Strings };
 
-const CameraSlot = defineComponent(
-  (props: { producerId: string; track?: MediaStreamTrack; strings?: Partial<Strings> }) => {
-    const adaptive = inject(adaptiveKey, null);
-    const slot = shallowRef<Element | null>(null);
-    watch(
-      [slot, () => adaptive?.value ?? null, () => props.producerId],
-      ([el, ctrl, id], _, onCleanup) => { if (el && ctrl) onCleanup(ctrl.observe(id, el)); },
-      { flush: "sync" },
-    );
-    return () => h(
-      "div",
-      {
-        ref: slot,
-        class: "finch-camera-slot",
-        "data-finch-camera-slot": "",
-        "data-producer-id": props.producerId,
-        "data-video-state": props.track ? "live" : "paused",
-      },
-      props.track ? [h(Track, { track: props.track, source: "camera", strings: props.strings })] : [],
-    );
-  },
-  { props: ["producerId", "track", "strings"] },
-);
+const stringsKey: InjectionKey<Readonly<Ref<Strings>>> = Symbol("finch-strings");
+const useStrings = () => inject(stringsKey, () => shallowRef(defaultStrings), true);
+const useCan = () => useCallSelector((snapshot) => snapshot.can);
+const useInCall = () => useCallSelector((snapshot) => snapshot.status === "joined");
+const flag = (on: boolean) => (on ? "" : undefined);
 
-const stringProp = {
-  // SAFETY: Vue runtime prop constructor carries PropType metadata only.
-  type: Object as PropType<Partial<Strings>>,
-  default: () => ({}),
-};
+function useAllowed(action: "mic" | "camera" | "screen") {
+  const can = useCan(), joined = useInCall();
+  return computed(() => can.value[action] || !joined.value);
+}
 
-export const Track = defineComponent({
-  props: {
-    // SAFETY: Vue runtime prop constructor carries PropType metadata only.
-    track: Object as PropType<MediaStreamTrack>,
-    local: Boolean,
-    // SAFETY: Vue runtime prop constructor carries PropType metadata only.
-    source: String as PropType<Source>,
-    strings: stringProp,
-  },
-  setup(props) {
-    const element = ref<HTMLMediaElement | null>(null);
-    const { autoplayBlocked, retry } = useTrack(
-      element,
-      computed(() => props.track),
-    );
-    return () =>
-      props.track
-        ? h(
-            "span",
-            { "data-finch-track": "", "data-finch-source": props.source },
-            [
-              ((p) => (props.track?.kind === "audio" ? h("audio", p) : h("video", { ...p, playsinline: true })))({
-                ref: element,
-                autoplay: true,
-                muted: props.local,
-                "aria-label": props.track.kind === "audio" ? "Audio" : "Video",
-              }),
-              autoplayBlocked.value
-                ? h(
-                    "button",
-                    { type: "button", onClick: () => void retry() },
-                    resolveStrings(props.strings).enablePlayback ?? "Enable playback",
-                  )
-                : null,
-            ],
-          )
-        : null;
+function useSubmit(work: () => Promise<unknown>) {
+  const pending = ref(false);
+  const submit = (event: Event) => {
+    event.preventDefault();
+    if (pending.value) return;
+    pending.value = true;
+    void work().catch(() => {}).finally(() => { pending.value = false; });
+  };
+  return { pending, submit };
+}
+
+const button = (label: string, action: () => unknown, props: { on?: boolean; busy?: boolean; disabled?: boolean } = {}) =>
+  h("button", {
+    type: "button",
+    disabled: props.disabled,
+    "aria-busy": props.busy || undefined,
+    "data-finch-on": flag(props.on ?? false),
+    onClick: () => void action(),
+  }, label);
+
+const valueOf = ({ target }: Event): string =>
+  target && "value" in target && typeof target.value === "string" ? target.value : "";
+
+export const MicButton = defineComponent(() => {
+  const mic = useMic(), strings = useStrings(), allowed = useAllowed("mic");
+  return () => allowed.value
+    ? button(mic.muted ? strings.value.unmute : strings.value.mute, mic.toggleMute, { on: !mic.muted, busy: mic.pending })
+    : null;
+}, { name: "MicButton" });
+
+export const CameraButton = defineComponent(() => {
+  const camera = useCamera(), strings = useStrings(), allowed = useAllowed("camera");
+  return () => allowed.value
+    ? button(camera.enabled ? strings.value.cameraOff : strings.value.cameraOn, camera.toggle, { on: camera.enabled, busy: camera.pending })
+    : null;
+}, { name: "CameraButton" });
+
+export const ScreenButton = defineComponent(() => {
+  const screen = useScreen(), strings = useStrings(), allowed = useAllowed("screen"), joined = useInCall();
+  return () => allowed.value
+    ? button(screen.enabled ? strings.value.stopSharing : strings.value.shareScreen, () => (screen.enabled ? screen.stop() : screen.start()),
+        { on: screen.enabled, busy: screen.pending, disabled: screen.pending || !joined.value })
+    : null;
+}, { name: "ScreenButton" });
+
+export const CaptionsButton = defineComponent(() => {
+  const captions = useCaptions(), strings = useStrings(), can = useCan();
+  return () => can.value.captions
+    ? button(captions.enabled ? strings.value.captionsOff : strings.value.captionsOn,
+        () => (captions.enabled ? captions.disable() : captions.enable()), { on: captions.enabled })
+    : null;
+}, { name: "CaptionsButton" });
+
+export const LeaveButton = defineComponent(() => {
+  const { leave } = useCall(), strings = useStrings(), status = useCallStatus();
+  return () => button(strings.value.leave, leave, { disabled: status.value === "idle" || status.value === "ended" });
+}, { name: "LeaveButton" });
+
+export const Toolbar = defineComponent((_props, { slots }) => {
+  const strings = useStrings();
+  return () => h("div", { role: "toolbar", "aria-label": strings.value.controls, "data-finch-toolbar": "" },
+    slots.default?.() ?? [h(MicButton), h(CameraButton), h(ScreenButton), h(CaptionsButton), h(LeaveButton)]);
+}, { name: "Toolbar" });
+
+export const ParticipantTile = defineComponent((props: { participant: Participant; source?: VideoSource }, { slots }) => {
+  const strings = useStrings();
+  return () => {
+    const { participant, source = "camera" } = props, { enabled, track } = participant[source];
+    const name = participant.isLocal ? strings.value.you : participant.name;
+    const label = source === "screen" ? strings.value.screenOf(name) : name;
+    return h("article", {
+      "aria-label": label,
+      "data-finch-tile": source,
+      "data-finch-local": flag(participant.isLocal),
+      "data-finch-speaking": flag(source === "camera" && participant.isSpeaking),
+    }, [
+      h("div", { "data-finch-video": "" }, [
+        enabled ? h(Video, { participant, source }) : null,
+        track ? null : h("span", { "aria-hidden": "true", "data-finch-avatar": "" }, initials(participant.name)),
+      ]),
+      h("p", [
+        label,
+        source === "camera" && participant.mic.muted ? h("small", strings.value.muted) : null,
+        source === "camera" && participant.handRaised ? h("span", { role: "img", "aria-label": strings.value.handRaised }, "✋") : null,
+        slots.default?.(),
+      ]),
+    ]);
+  };
+}, { name: "ParticipantTile", props: ["participant", "source"] });
+
+export const ParticipantGrid = defineComponent({
+  name: "ParticipantGrid",
+  // SAFETY: Vue reads SlotsType only as a type, and the runtime value stays an empty object.
+  slots: Object as SlotsType<{ default?: { participant: Participant } }>,
+  setup(_props, { slots }) {
+    const people = useParticipants(), participants = computed(() => localFirst(people.value));
+    return () => h("div", { "data-finch-grid": "" }, slots.default
+      ? participants.value.map((participant) => slots.default?.({ participant }))
+      : [
+          ...participants.value.filter(({ screen }) => screen.enabled).map((participant) =>
+            h(ParticipantTile, { key: `${participant.id}:screen`, participant, source: "screen" })),
+          ...participants.value.map((participant) => h(ParticipantTile, { key: participant.id, participant })),
+        ]);
   },
 });
 
-export const ParticipantTile = defineComponent({
-  props: {
-    // SAFETY: Vue runtime prop constructor carries PropType metadata only.
-    participant: { type: Object as PropType<Participant>, required: true },
-    strings: stringProp,
-  },
-  setup(props) {
-    const { snapshot } = useMeeting();
-    const adaptive = inject(adaptiveKey, null);
-    return () => {
-      const { label, speaking, tracks, pubById, cameras, cameraIds, trackById } = resolveParticipantTile(snapshot.value, props.participant, adaptive?.value !== undefined);
-      return h(
-        "article",
-        {
-          class: "finch-tile",
-          "data-finch-tile": "",
-          "data-finch-speaking": speaking ? "" : undefined,
-          "aria-label": label,
-        },
-        [
-          h("p", label),
-          ...cameras.map((p) => h(CameraSlot, { key: p.id, producerId: p.id, track: trackById.get(p.id), strings: props.strings })),
-          ...tracks.flatMap((t) => (cameraIds.has(t.id) ? [] : [h(Track, { key: t.id, track: t.track, source: pubById.get(t.id)?.source, strings: props.strings })])),
-        ],
-      );
-    };
-  },
-});
+export const CallNotice = defineComponent(() => {
+  const call = useCall(), strings = useStrings();
+  const notices = useCallSelector((snapshot) => noticesOf(snapshot, strings.value), sameNotices);
+  return () => notices.value.length
+    ? h("div", { "data-finch-notices": "" }, notices.value.map(({ role, code, text, action }) =>
+        h("div", { key: code, "data-finch-notice": code }, [
+          text ? h("p", { role }, text) : null,
+          action === "dismiss" ? button(strings.value.dismiss, call.clearError) : null,
+          action === "resumeAudio" ? button(strings.value.resumeAudio, call.speaker.resume) : null,
+        ])))
+    : null;
+}, { name: "CallNotice" });
 
-export const Notice = defineComponent({
-  props: { strings: stringProp },
-  setup(props) {
-    const { session, snapshot } = useMeeting();
-    return () => {
-      const error = snapshot.value.error;
-      const code = error?.code ?? "unknown_error";
-      const s = resolveStrings(props.strings);
-      return error
-        ? h("div", { "data-finch-notice": "", "data-code": code }, [
-            h("p", { role: "alert", "data-code": code }, s.notice(code, error.message)),
-            h("button", { type: "button", "data-finch-dismiss": "", onClick: () => session.clearError() }, s.dismiss ?? "Dismiss"),
-          ])
-        : null;
-    };
-  },
-});
+export const CaptionsOverlay = defineComponent(() => {
+  const captions = useCaptions(), strings = useStrings();
+  return () => captions.enabled
+    ? h("div", { role: "log", "aria-label": strings.value.captions, "data-finch-captions": "" },
+        captions.lines.map(({ id, name, text }) => h("p", { key: id }, [h("b", name), " ", text])))
+    : null;
+}, { name: "CaptionsOverlay" });
 
-export const Toolbar = defineComponent({
-  props: { strings: stringProp },
-  setup(props) {
-    const { session, snapshot } = useMeeting();
-    const busyKeys = ref<Set<string>>(new Set());
-    const run = async (key: string, fn: () => Promise<unknown>) => {
-      busyKeys.value = new Set(busyKeys.value).add(key);
-      try {
-        await fn();
-      } catch (e) {
-        session.reportError(e);
-      } finally {
-        const next = new Set(busyKeys.value);
-        next.delete(key);
-        busyKeys.value = next;
-      }
-    };
-    return () => {
-      const s = resolveStrings(props.strings);
-      const leaving = busyKeys.value.has("leave");
-      return h("div", { role: "toolbar", "aria-label": s.controls }, [
-        ...(["mic", "camera", "screen"] as const).map((source) =>
-          h(
-            "button",
-            {
-              type: "button",
-              disabled: leaving || busyKeys.value.has(source) || snapshot.value.state !== "joined",
-              "aria-pressed": !!snapshot.value.localTracks[source],
-              onClick: () =>
-                run(source, () =>
-                  session.setSource(
-                    source,
-                    !snapshot.value.localTracks[source],
-                  ),
-                ),
-            },
-            s[source],
-          ),
-        ),
-        h(
-          "button",
-          {
-            type: "button",
-            disabled: leaving || !canLeaveMeeting(snapshot.value),
-            onClick: () => run("leave", session.leave),
-          },
-          s.leave,
-        ),
-      ]);
-    };
-  },
-});
+export const DeviceSettings = defineComponent(() => {
+  const devices = useDevices(), mic = useMic(), camera = useCamera(), speaker = useSpeaker(), strings = useStrings();
+  const choose = (label: string, list: readonly Device[], value: string | undefined, onSelect: (deviceId: string) => Promise<void>) =>
+    h("label", [
+      label,
+      h("select", { value: list.some(({ id }) => id === value) ? value : "", onChange: (event: Event) => void onSelect(valueOf(event)) }, [
+        h("option", { value: "" }, strings.value.defaultDevice),
+        ...list.map(({ id, label: name }) => h("option", { key: id, value: id }, name)),
+      ]),
+    ]);
+  return () => h("section", { "aria-label": strings.value.devices, "data-finch-panel": "devices" }, [
+    choose(strings.value.microphone, devices.mics, mic.deviceId, mic.setDevice),
+    choose(strings.value.camera, devices.cameras, camera.deviceId, camera.setDevice),
+    speaker.canSelect ? choose(strings.value.speaker, devices.speakers, speaker.deviceId, speaker.setDevice) : null,
+  ]);
+}, { name: "DeviceSettings" });
 
-export const DeviceChooser = defineComponent({
-  props: { strings: stringProp },
-  setup(props) {
-    const { session, snapshot } = useMeeting();
-    const { devices, refresh } = useDevices();
-    const busy = ref(false);
-    const run = async (fn: () => Promise<unknown>) => {
-      busy.value = true;
-      try {
-        await fn();
-      } catch (e) {
-        session.reportError(e);
-      } finally {
-        busy.value = false;
-      }
-    };
-    return () => {
-      const s = resolveStrings(props.strings);
-      return h(
-        "fieldset",
-        { disabled: busy.value, "data-finch-devices": "" },
-        [
-          h("legend", s.devices),
-          h(
-            "button",
-            {
-              type: "button",
-              onClick: () => void run(refresh),
-            },
-            s.refresh,
-          ),
-          session.speakerSupported
-            ? h("label", [
-                "Speaker",
-                h(
-                  "select",
-                  {
-                    "aria-label": "Speaker device",
-                    onChange: (e: Event) => {
-                      const target = e.target;
-                      if (target instanceof HTMLSelectElement) void run(() => session.selectSpeaker(target.value));
-                    },
-                  },
-                  [
-                    h("option", { value: "" }, "Default"),
-                    ...deviceOptions(devices.value, "audiooutput", "Speaker", false).map((d) => h("option", { key: d.id, value: d.id }, d.label)),
-                  ],
-                ),
-              ])
-            : null,
-          ...(["mic", "camera"] as const).map((source) =>
-            h("label", [
-              s[source],
-              h(
-                "select",
-                {
-                  "aria-label": s[source] + " device",
-                  value: snapshot.value.localTracks[source]?.getSettings().deviceId ?? "",
-                  onChange: (e: Event) => {
-                    const target = e.target;
-                    if (target instanceof HTMLSelectElement) {
-                      void run(() => session.selectDevice(source, target.value));
-                    }
-                  },
-                },
-                [
-                  h("option", { value: "", disabled: true }, s.devices),
-                  ...deviceOptions(devices.value, source === "mic" ? "audioinput" : "videoinput", s[source], true).map((d) =>
-                    h("option", { key: d.id, value: d.id }, d.label),
-                  ),
-                ],
-              ),
-            ]),
-          ),
-        ],
-      );
-    };
-  },
-});
+export const ChatPanel = defineComponent(() => {
+  const chat = useChat(), strings = useStrings(), can = useCan(), text = ref("");
+  const { pending, submit } = useSubmit(async () => {
+    const draft = text.value;
+    if (!draft.trim()) return;
+    await chat.send(draft);
+    if (text.value === draft) text.value = "";
+  });
+  watch(() => chat.unreadCount, (unread) => { if (unread) chat.markRead(); }, { immediate: true });
+  return () => h("section", { "aria-label": strings.value.chat, "data-finch-panel": "chat" }, [
+    chat.pinned
+      ? h("p", { role: "note", "aria-label": strings.value.pinnedMessage }, [
+          h("b", chat.pinned.name), " ", chat.pinned.text, can.value.moderate ? button(strings.value.unpin, chat.unpin) : null,
+        ])
+      : null,
+    h("ol", { role: "log", "aria-label": strings.value.chat }, chat.messages.map((message) => h("li", { key: message.id }, [
+      h("b", message.name), " ", message.text, can.value.moderate ? button(strings.value.pin, () => chat.pin(message.id)) : null,
+    ]))),
+    h("form", { onSubmit: submit }, [
+      h("input", {
+        "aria-label": strings.value.message,
+        value: text.value,
+        maxlength: 4096,
+        onInput: (event: Event) => { text.value = valueOf(event); },
+      }),
+      h("button", { type: "submit", disabled: pending.value || !text.value.trim() }, strings.value.send),
+    ]),
+  ]);
+}, { name: "ChatPanel" });
 
-export const Meeting = defineComponent(
-  (props: { strings?: Partial<Strings>; adaptiveDelivery?: boolean | AdaptiveDeliveryOptions }, { slots }) => {
-    const { snapshot } = useMeeting();
-    const enabled = computed(() => props.adaptiveDelivery !== false);
-    const controller = useAdaptiveDelivery(() => props.adaptiveDelivery);
-    provide(adaptiveKey, computed(() => (enabled.value ? controller.value : undefined)));
-    return () => {
-      const s = resolveStrings(props.strings);
-      const state = snapshot.value;
-      const remoteParticipants = state.participants.filter((p) => !p.local);
-      const tiles = h(
-        "div",
-        { class: "finch-grid", "data-finch-grid": "", "aria-label": s.participants },
-        [
-          h("article", { class: "finch-tile", "data-finch-tile": "", "data-finch-local": "" }, [
-            h("p", s.local),
-            ...(["camera", "screen"] as const).flatMap((source) => {
-              const track = state.localTracks[source];
-              return track ? [h(Track, { key: source, track, local: true, source, strings: props.strings })] : [];
-            }),
-          ]),
-          ...remoteParticipants.map((p) =>
-            h(ParticipantTile, {
-              key: p.connection,
-              participant: p,
-              strings: props.strings,
-            }),
-          ),
-        ],
-      );
-      return h("section", { class: "finch-meeting", "data-finch-meeting": "", "data-finch-quality": state.connectionQuality.quality }, [
-        h("output", { "aria-label": "Connection state" }, state.state),
-        state.recovery === "recovering" ? h("p", { role: "status" }, "Reconnecting…") : null,
-        h(Notice, { strings: props.strings }),
-        slots.layout ? slots.layout({ tiles }) : tiles,
-        h(Toolbar, { strings: props.strings }),
-        h(DeviceChooser, { strings: props.strings }),
-        h(DailyPanel),
-      ]);
-    };
-  },
-  { props: ["strings", "adaptiveDelivery"] },
-);
+export const PeoplePanel = defineComponent(() => {
+  const participants = useParticipants(), hands = useHands(), lobby = useLobby(), strings = useStrings(), can = useCan();
+  const raised = computed(() => participants.value.some(({ isLocal, handRaised }) => isLocal && handRaised));
+  return () => h("section", { "aria-label": strings.value.people, "data-finch-panel": "people" }, [
+    lobby.waiting.length
+      ? h("div", { role: "group", "aria-label": strings.value.waiting }, [
+          h("p", [strings.value.waiting, button(strings.value.admitAll, lobby.admitAll)]),
+          h("ul", lobby.waiting.map((entry) => h("li", { key: entry.id }, [
+            entry.name,
+            button(strings.value.admit, () => lobby.admit(entry)),
+            button(strings.value.deny, () => lobby.deny(entry)),
+          ]))),
+        ])
+      : null,
+    h("ul", participants.value.map(({ id, name, isLocal, mic, handRaised }) => h("li", { key: id }, [
+      isLocal ? strings.value.you : name,
+      mic.muted ? h("small", strings.value.muted) : null,
+      handRaised ? h("span", { role: "img", "aria-label": strings.value.handRaised }, "✋") : null,
+      handRaised && !isLocal && can.value.lowerHands ? button(strings.value.lowerHand, () => hands.lower(id)) : null,
+    ]))),
+    button(raised.value ? strings.value.lowerHand : strings.value.raiseHand, () => (raised.value ? hands.lower() : hands.raise()), { on: raised.value }),
+  ]);
+}, { name: "PeoplePanel" });
 
-export { REACTION_EMOJI } from "./index.js";
-export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "./index.js";
-export const DailyPanel = defineComponent({
-  setup() {
-    const { session, snapshot } = useMeeting(), text = ref(""), open = ref(false), question = ref(""), options = ref("");
-    const creating = ref(false), sending = ref(false);
-    const submitPoll = (event: Event) => {
-      event.preventDefault();
-      if (creating.value || !question.value.trim()) return;
-      const title = question.value, choices = options.value;
-      creating.value = true;
-      run(session.createPoll(title, choices.split("\n")).then(() => {
-        if (question.value === title) question.value = "";
-        if (options.value === choices) options.value = "";
-      }).finally(() => { creating.value = false; }));
-    };
-    const submitChat = (event: Event) => {
-      event.preventDefault();
-      if (sending.value || !text.value.trim()) return;
-      const draft = text.value;
-      sending.value = true;
-      run(session.sendChat(draft).then(() => {
-        if (text.value === draft) text.value = "";
-      }).finally(() => { sending.value = false; }));
-    };
-    const host = () => isHost(snapshot.value);
-    const run = (work: Promise<unknown>) => void work.catch(session.reportError);
-    const isLocal = (connection: string) => isLocalConnection(snapshot.value, connection);
-    return () =>
-      h("aside", { "aria-label": "In-call activity", "data-finch-daily": "" }, [
-        snapshot.value.daily.pinned ? h("section", { "aria-label": "Pinned message" }, [snapshot.value.daily.pinned.text, host() ? h("button", { onClick: () => run(session.pinChat(null)) }, "Unpin") : null]) : null,
-        ...(snapshot.value.daily.polls ?? []).map((p) => h("section", { key: p.id, "aria-label": "Poll" }, [h("p", null, p.question), ...p.options.map((option, i) => h("button", { key: i, disabled: p.closed, onClick: () => run(session.votePoll(p.id, i)) }, `${option}: ${p.tallies[i]}`)), host() && !p.closed ? h("button", { onClick: () => run(session.closePoll(p.id)) }, "Close poll") : null])),
-        host() ? h("form", { onSubmit: submitPoll }, [h("input", { "aria-label": "Poll question", value: question.value, onInput: (e: Event) => { if (e.target instanceof HTMLInputElement) question.value = e.target.value; } }), h("textarea", { "aria-label": "Poll options, one per line", value: options.value, onInput: (e: Event) => { if (e.target instanceof HTMLTextAreaElement) options.value = e.target.value; } }), h("button", { type: "submit", disabled: creating.value || !question.value.trim() }, "Create poll")]) : null,
-        h("button", { onClick: () => { open.value = !open.value; session.setChatOpen(open.value); } }, `Chat (${snapshot.value.unreadChat})`),
-        open.value
-          ? h("section", { "aria-label": "Chat" }, [
-              ...snapshot.value.daily.messages.map((m) => h("p", { key: m.id }, [`${m.subject}: ${m.text}`, host() ? h("button", { onClick: () => run(session.pinChat(m.id)) }, "Pin message") : null])),
-              h("form", { onSubmit: submitChat }, [h("input", { "aria-label": "Message", value: text.value, maxLength: 4096, onInput: (e: Event) => { if (e.target instanceof HTMLInputElement) text.value = e.target.value; } }), h("button", { type: "submit", disabled: sending.value || !text.value.trim() }, "Send")]),
-            ])
-          : null,
-        h("button", { onClick: () => run(session.setHand(!snapshot.value.daily.hands.some((x) => isLocal(x.connection)))) }, "Raise or lower hand"),
-        h("ol", { "aria-label": "Raised hands" }, snapshot.value.daily.hands.map((hand) => h("li", { key: hand.connection }, [hand.subject, host() || isLocal(hand.connection) ? h("button", { onClick: () => run(session.setHand(false, hand.connection)) }, "Lower hand") : null]))),
-        ...REACTION_EMOJI.map((emoji) => h("button", { key: emoji, "aria-label": `React ${emoji}`, onClick: () => run(session.react(emoji)) }, emoji)),
-        h("output", { "aria-label": "Reactions" }, snapshot.value.daily.reactions.map((r) => `${r.subject} ${r.emoji}`).join(" ")),
-      ]);
-  },
-});
+export const ReactionBar = defineComponent(() => {
+  const reactions = useReactions(), strings = useStrings();
+  return () => h("div", { role: "group", "aria-label": strings.value.reactions, "data-finch-reactions": "" }, [
+    ...REACTION_EMOJI.map((emoji) => button(emoji, () => reactions.send(emoji))),
+    h("output", reactions.recent.map(({ name, emoji }) => `${name} ${emoji}`).join(" ")),
+  ]);
+}, { name: "ReactionBar" });
 
-export const Preview = defineComponent({
-  setup() {
-    const { snapshot } = useMeeting();
-    return () => h(Track, { track: snapshot.value.localTracks.camera, local: true, source: "camera" });
-  },
-});
+export const PollsPanel = defineComponent(() => {
+  const polls = usePolls(), strings = useStrings(), can = useCan(), question = ref(""), options = ref("");
+  const { pending, submit } = useSubmit(async () => {
+    const draft = { question: question.value, options: options.value };
+    await polls.create({ question: draft.question, options: draft.options.split("\n").filter((option) => option.trim()) });
+    if (question.value === draft.question) question.value = "";
+    if (options.value === draft.options) options.value = "";
+  });
+  return () => h("section", { "aria-label": strings.value.polls, "data-finch-panel": "polls" }, [
+    ...polls.polls.map((poll) => h("div", { key: poll.id, role: "group", "aria-label": poll.question }, [
+      h("p", poll.question),
+      ...poll.options.map(({ text, votes }, index) => button(`${text}: ${votes}`, () => polls.vote(poll.id, index), { disabled: poll.closed })),
+      can.value.moderate && !poll.closed ? button(strings.value.closePoll, () => polls.close(poll.id)) : null,
+    ])),
+    can.value.moderate
+      ? h("form", { onSubmit: submit }, [
+          h("input", {
+            "aria-label": strings.value.question,
+            value: question.value,
+            onInput: (event: Event) => { question.value = valueOf(event); },
+          }),
+          h("textarea", {
+            "aria-label": strings.value.pollOptions,
+            value: options.value,
+            onInput: (event: Event) => { options.value = valueOf(event); },
+          }),
+          h("button", { type: "submit", disabled: pending.value || !question.value.trim() }, strings.value.createPoll),
+        ])
+      : null,
+  ]);
+}, { name: "PollsPanel" });
+
+const PANELS = { people: PeoplePanel, chat: ChatPanel, polls: PollsPanel, devices: DeviceSettings };
+const PANEL_NAMES = ["people", "chat", "polls", "devices"] as const;
+
+const Panels = defineComponent(() => {
+  const strings = useStrings(), open = ref<keyof typeof PANELS>();
+  const count = useCallSelector((snapshot) => snapshot.participantCount), unread = useCallSelector((snapshot) => snapshot.chat.unreadCount);
+  return () => {
+    const { people, chat, polls, devices } = strings.value;
+    const labels = { people: `${people} (${count.value})`, chat: unread.value ? `${chat} (${unread.value})` : chat, polls, devices };
+    return h("aside", { "data-finch-panels": "" }, [
+      ...PANEL_NAMES.map((name) => h("button", {
+        type: "button",
+        "aria-expanded": open.value === name,
+        onClick: () => { open.value = open.value === name ? undefined : name; },
+      }, labels[name])),
+      open.value ? h(PANELS[open.value]) : null,
+    ]);
+  };
+}, { name: "Panels" });
+
+const Preview = defineComponent(() => {
+  const status = useCallStatus(), camera = useCamera();
+  return () => camera.enabled && status.value !== "joined" && status.value !== "reconnecting"
+    ? h("div", { "data-finch-tile": "camera", "data-finch-local": "", "data-finch-preview": "" }, [h("div", { "data-finch-video": "" }, [h(Video)])])
+    : null;
+}, { name: "Preview" });
+
+export const Meeting = defineComponent((props: { strings?: Partial<Strings> }, { slots }) => {
+  const status = useCallStatus();
+  provide(stringsKey, computed(() => resolveStrings(props.strings)));
+  return () => h("section", { "data-finch-meeting": status.value },
+    slots.default?.() ?? [h(CallNotice), h(Preview), h(ParticipantGrid), h(CaptionsOverlay), h(Toolbar), h(ReactionBar), h(Panels)]);
+}, { name: "Meeting", props: ["strings"] });

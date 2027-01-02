@@ -14,16 +14,16 @@ test('camera-only senders publish and decode without opening a microphone',async
   for(let i=0;i<3;i++){
    const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
    await p.locator('#room').fill(room);await p.locator('#subject').fill('camera-only-'+i);
-   await p.locator('#join').click();await expect(p.getByLabel('Connection state')).toHaveText('joined');
-   const at=Date.now();await p.getByRole('button',{name:'Camera',exact:true}).click();
-   await expect.poll(()=>p.evaluate(()=>!!(window as any).finch.getSnapshot().localTracks.camera)).toBe(true);
+   await p.locator('#join').click();await expect(p.locator('[data-finch-meeting=joined]')).toBeVisible();
+   const at=Date.now();await p.getByRole('button',{name:'Start video',exact:true}).click();
+   await expect.poll(()=>p.evaluate(()=>!!(window as any).call.snapshot.camera.track)).toBe(true);
    console.log('CAMERA_ONLY_PUBLISH',JSON.stringify({i,ms:Date.now()-at}));
   }
   for(const p of pages)await expect.poll(()=>p.evaluate(async()=>
-   (await (window as any).finch.inboundStats()).filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length
+   (await (window as any).call.diagnostics.inboundStats()).filter((r:any)=>r.source==='camera'&&r.framesDecoded>0).length
   ),{timeout:15000}).toBe(2);
  }finally{
   for(const [i,p] of pages.entries())console.log('CAMERA_ONLY_DIAGNOSTIC',JSON.stringify({i,details:await p.evaluate(async()=>({trace:(window as any).groupTrace,peers:await Promise.all((window as any).groupPeers.map(async(pc:RTCPeerConnection)=>({connection:pc.connectionState,ice:pc.iceConnectionState,signaling:pc.signalingState,senders:pc.getSenders().map(s=>({track:s.track?.kind,live:s.track?.readyState,muted:s.track?.muted,enabled:s.track?.enabled,encodings:s.getParameters().encodings})),stats:pc.signalingState==='closed'?[]:[...(await pc.getStats()).values()].filter(r=>['inbound-rtp','outbound-rtp'].includes(r.type))})))})).catch(()=>null)}));
-  for(const p of pages)await p.evaluate(()=>(window as any).finch?.leave()).catch(()=>{});await context.close();
+  for(const p of pages)await p.evaluate(()=>(window as any).call?.leave()).catch(()=>{});await context.close();
  }
 });

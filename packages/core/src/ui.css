@@ -35,34 +35,38 @@
   border-radius: var(--finch-radius);
 }
 [data-finch-speaking] { box-shadow: 0 0 0 3px var(--finch-speaking); }
-[data-finch-camera-slot] {
-  width: 100%;
+[data-finch-tile="screen"] { grid-column: 1 / -1; }
+[data-finch-tile] p { display: flex; align-items: center; gap: 0.5rem; margin: 0.5rem 0 0; }
+[data-finch-preview] { max-width: 320px; margin-block: 1rem; }
+[data-finch-video] {
+  position: relative;
+  display: grid;
+  place-items: center;
   aspect-ratio: 16 / 9;
-  background: var(--finch-surface, #c7d6e0);
-  border-radius: 0.375rem;
-  overflow: hidden;
-}
-[data-finch-camera-slot] [data-finch-track] {
-  display: block;
+  max-height: 70vh;
   width: 100%;
-  height: 100%;
+  overflow: hidden;
+  border-radius: calc(var(--finch-radius) * 0.75);
+  background: var(--finch-border);
 }
-[data-finch-camera-slot] video {
-  display: block;
-  height: 100%;
-  object-fit: cover;
-}
-[data-finch-tile] video { width: 100%; max-height: 50vh; border-radius: calc(var(--finch-radius) * 0.5); }
-[data-finch-local] [data-finch-source="camera"] video { transform: scaleX(-1); }
+[data-finch-video] video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+[data-finch-tile="screen"] video { object-fit: contain; }
+[data-finch-tile="camera"][data-finch-local] video { transform: scaleX(-1); }
+[data-finch-avatar] { position: relative; font-size: 2rem; font-weight: 600; }
+[data-finch-captions] { max-height: 6rem; overflow-y: auto; }
+[data-finch-captions] p { margin: 0.25rem 0; }
+[data-finch-panel] { padding-block: 0.5rem; }
+[data-finch-panel] :is(ol, ul) { max-height: 20rem; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 [data-finch-notice] {
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   padding: 0.5rem 0.75rem; margin-block: 0.5rem;
   border: 1px solid var(--finch-border); border-radius: var(--finch-radius); background: var(--finch-surface);
 }
-[data-finch-meeting] :is(button, select) {
+[data-finch-meeting] :is(button, select, input, textarea) {
   font: inherit; color: inherit; background: var(--finch-surface);
   border: 1px solid var(--finch-border); border-radius: calc(var(--finch-radius) * 0.75);
   padding: 0.5rem; margin: 0.25rem;
 }
-[data-finch-meeting] button[aria-pressed="true"] { background: var(--finch-accent); color: #fff; border-color: var(--finch-accent); }
+[data-finch-meeting] :is([data-finch-on], [aria-expanded="true"]) { background: var(--finch-accent); color: #fff; border-color: var(--finch-accent); }
 [data-finch-meeting] :focus-visible { outline: 3px solid var(--finch-speaking); outline-offset: 2px; }
+[data-finch-panel] li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }

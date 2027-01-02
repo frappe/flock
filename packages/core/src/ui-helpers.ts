@@ -1,143 +1,165 @@
-import type { MeetingSnapshot, Participant } from "./session.js";
+import type { CallErrorCode, CallSnapshot, EndReason, Participant } from "./call/types.js";
 
 export interface Strings {
   controls: string;
-  mic: string;
-  camera: string;
-  screen: string;
+  mute: string;
+  unmute: string;
+  cameraOn: string;
+  cameraOff: string;
+  shareScreen: string;
+  stopSharing: string;
+  captionsOn: string;
+  captionsOff: string;
+  captions: string;
   leave: string;
+  you: string;
+  muted: string;
+  handRaised: string;
+  screenOf: (name: string) => string;
   devices: string;
-  refresh: string;
-  local: string;
-  participants: string;
-  dismiss?: string;
-  enablePlayback?: string;
-  notice: (code: string, message: string) => string;
+  microphone: string;
+  camera: string;
+  speaker: string;
+  defaultDevice: string;
+  people: string;
+  chat: string;
+  message: string;
+  send: string;
+  pin: string;
+  unpin: string;
+  pinnedMessage: string;
+  raiseHand: string;
+  lowerHand: string;
+  reactions: string;
+  polls: string;
+  question: string;
+  pollOptions: string;
+  createPoll: string;
+  closePoll: string;
+  admit: string;
+  admitAll: string;
+  deny: string;
+  waiting: string;
+  waitingToJoin: string;
+  reconnecting: string;
+  resumeAudio: string;
+  dismiss: string;
+  ended: (reason: EndReason) => string;
+  error: (code: CallErrorCode) => string;
 }
 
-export const defaultStrings: Strings = {
-  controls: "Meeting controls",
-  mic: "Microphone",
-  camera: "Camera",
-  screen: "Screen share",
+const ENDED: Readonly<Record<EndReason, string>> = {
+  left: "You left the call.",
+  denied: "You were not let in.",
+  removed: "You were removed from the call.",
+  banned: "You are banned from this call.",
+  room_ended: "The call has ended.",
+  session_ended: "The call has ended.",
+  moved_to_another_client: "The call continues in another tab or device.",
+  access_expired: "Your access to this call has expired.",
+  connection_lost: "The connection was lost.",
+};
+
+const ERRORS: Readonly<Record<CallErrorCode, string>> = {
+  access_denied: "You cannot join this call.",
+  access_expired: "Your access to this call has expired.",
+  action_denied: "You are not allowed to do that.",
+  banned: "You are banned from this call.",
+  cancelled: "Cancelled.",
+  capacity_reached: "The call is full or has reached a limit.",
+  captions_encrypted: "Captions are not available in an encrypted call.",
+  captions_unavailable: "Captions are not available right now.",
+  client_closed: "The call continues in another tab or device.",
+  connection_lost: "The connection was lost.",
+  device_in_use: "Another app is using that device.",
+  device_not_found: "No device was found.",
+  invalid_request: "That did not work.",
+  invalid_state: "That is not possible right now.",
+  permission_denied: "The browser blocked access. Allow it in the site settings.",
+  recording_busy: "A recording is already starting or stopping.",
+  recording_encrypted: "An encrypted call cannot be recorded.",
+  recording_storage_limit: "There is no storage left for recordings.",
+  recording_unavailable: "Recording is not available right now.",
+  relay_unavailable: "The media relay is not available right now.",
+  room_ended: "The call has ended.",
+  session_ended: "The call has ended.",
+  timeout: "Flock took too long to answer. Try again.",
+  unknown: "Something went wrong.",
+  unsupported: "This browser does not support that.",
+};
+
+export const defaultStrings: Strings = Object.freeze({
+  controls: "Call controls",
+  mute: "Mute",
+  unmute: "Unmute",
+  cameraOn: "Start video",
+  cameraOff: "Stop video",
+  shareScreen: "Share screen",
+  stopSharing: "Stop sharing",
+  captionsOn: "Show captions",
+  captionsOff: "Hide captions",
+  captions: "Captions",
   leave: "Leave",
-  devices: "Device chooser",
-  refresh: "Refresh devices",
-  local: "You",
-  participants: "Participants",
+  you: "You",
+  muted: "Muted",
+  handRaised: "Hand raised",
+  screenOf: (name: string) => `Screen: ${name}`,
+  devices: "Devices",
+  microphone: "Microphone",
+  camera: "Camera",
+  speaker: "Speaker",
+  defaultDevice: "Default",
+  people: "People",
+  chat: "Chat",
+  message: "Message",
+  send: "Send",
+  pin: "Pin",
+  unpin: "Unpin",
+  pinnedMessage: "Pinned message",
+  raiseHand: "Raise hand",
+  lowerHand: "Lower hand",
+  reactions: "Reactions",
+  polls: "Polls",
+  question: "Question",
+  pollOptions: "Options, one per line",
+  createPoll: "Create poll",
+  closePoll: "Close poll",
+  admit: "Admit",
+  admitAll: "Admit all",
+  deny: "Deny",
+  waiting: "Waiting to join",
+  waitingToJoin: "Waiting for someone to let you in…",
+  reconnecting: "Reconnecting…",
+  resumeAudio: "Turn on sound",
   dismiss: "Dismiss",
-  enablePlayback: "Enable playback",
-  notice: (code, message) =>
-    ({
-      removed: "You were removed from the room.",
-      banned: "You are banned from the room.",
-      room_ended: "The room has ended.",
-      authority_expired: "Your authorization has expired.",
-      attachment_replaced: "Meeting moved to another device.",
-    })[code] ?? message,
-};
+  ended: (reason: EndReason) => ENDED[reason],
+  error: (code: CallErrorCode) => ERRORS[code],
+});
 
-export function resolveStrings(strings?: Partial<Strings>): Strings {
-  return { ...defaultStrings, ...strings };
+export const resolveStrings = (strings?: Partial<Strings>): Strings => ({ ...defaultStrings, ...strings });
+
+export interface Notice {
+  readonly role: "status" | "alert";
+  readonly code: string;
+  readonly text: string;
+  readonly action?: "dismiss" | "resumeAudio";
 }
 
-export function isHost(snapshot: MeetingSnapshot): boolean {
-  return snapshot.admission?.role === "host" || snapshot.admission?.role === "cohost";
+export function noticesOf({ status, endReason, error, speaker }: CallSnapshot, strings: Strings): readonly Notice[] {
+  const notices: Notice[] = [];
+  if (status === "waiting") notices.push({ role: "status", code: "waiting", text: strings.waitingToJoin });
+  if (status === "reconnecting") notices.push({ role: "status", code: "reconnecting", text: strings.reconnecting });
+  if (speaker.blocked) notices.push({ role: "status", code: "audio_blocked", text: "", action: "resumeAudio" });
+  if (endReason && endReason !== "left") notices.push({ role: "alert", code: endReason, text: strings.ended(endReason) });
+  else if (error) notices.push({ role: "alert", code: error.code, text: strings.error(error.code), action: "dismiss" });
+  return notices;
 }
 
-export function isLocalConnection(snapshot: MeetingSnapshot, connection: string): boolean {
-  return snapshot.participants.some((p) => p.local && p.connection === connection);
-}
+export const sameNotices = (previous: readonly Notice[], next: readonly Notice[]): boolean =>
+  previous.length === next.length && previous.every((notice, index) => notice.code === next[index]?.code && notice.text === next[index].text);
 
-export function canLeaveMeeting(snapshot: MeetingSnapshot): boolean {
-  return snapshot.state !== "idle" && !(snapshot.state === "closed" && snapshot.recovery !== "recovering");
-}
+export const initials = (name: string): string =>
+  name.trim().split(/\s+/).slice(0, 2).map((word) => /^./u.exec(word)?.[0] ?? "").join("").toUpperCase();
 
-export function deviceOptions(
-  devices: readonly MediaDeviceInfo[],
-  kind: MediaDeviceKind,
-  fallbackPrefix: string,
-  indexed: boolean,
-): Array<{ id: string; label: string }> {
-  const out: Array<{ id: string; label: string }> = [];
-  for (const d of devices) {
-    if (d.kind !== kind) continue;
-    out.push({ id: d.deviceId, label: d.label || (indexed ? `${fallbackPrefix} ${out.length + 1}` : fallbackPrefix) });
-  }
-  return out;
-}
-
-export type DeviceStoreSnapshot = {
-  readonly devices: MediaDeviceInfo[];
-  readonly loading: boolean;
-  readonly error: Error | undefined;
-};
-
-export function createDeviceStore(listDevices: () => Promise<MediaDeviceInfo[]>) {
-  let state: DeviceStoreSnapshot = { devices: [], loading: false, error: undefined };
-  let seq = 0;
-  let disposed = false;
-  const listeners = new Set<() => void>();
-  const emit = () => { for (const fn of listeners) fn(); };
-
-  const refresh = async (): Promise<MediaDeviceInfo[]> => {
-    const id = ++seq;
-    state = { ...state, loading: true };
-    emit();
-    try {
-      const list = await listDevices();
-      if (!disposed && id === seq) {
-        state = { devices: list, loading: false, error: undefined };
-        emit();
-      }
-      return list;
-    } catch (cause) {
-      const err = cause instanceof Error ? cause : new Error(String(cause));
-      if (!disposed && id === seq) {
-        state = { ...state, loading: false, error: err };
-        emit();
-      }
-      throw err;
-    }
-  };
-
-  return {
-    getSnapshot: () => state,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    refresh,
-    start(): () => void {
-      disposed = false;
-      void refresh().catch(() => {});
-      const media: Partial<Pick<MediaDevices, "addEventListener" | "removeEventListener">> | undefined =
-        typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
-      const onChange = () => { void refresh().catch(() => {}); };
-      media?.addEventListener?.("devicechange", onChange);
-      return () => {
-        disposed = true;
-        media?.removeEventListener?.("devicechange", onChange);
-      };
-    },
-  };
-}
-
-export function resolveParticipantTile(
-  snapshot: MeetingSnapshot,
-  participant: Participant,
-  adaptiveEnabled: boolean,
-) {
-  const label = participant.name || participant.subject;
-  const speaking = snapshot.activeSpeakers.some((sp) => sp.connection === participant.connection);
-  const tracks = snapshot.remoteTracks.filter((t) => t.connection === participant.connection);
-  const pubById = new Map(snapshot.publications.map((p) => [p.id, p]));
-  const cameras = adaptiveEnabled
-    ? snapshot.publications.filter(
-        (p) => p.connection === participant.connection && p.kind === "video" && p.source !== "screen",
-      )
-    : [];
-  const cameraIds = new Set(cameras.map((p) => p.id));
-  const trackById = new Map(tracks.map((t) => [t.id, t.track]));
-  return { label, speaking, tracks, pubById, cameras, cameraIds, trackById };
-}
+export const localFirst = (participants: readonly Participant[]): readonly Participant[] =>
+  [...participants].sort((a, b) => Number(b.isLocal) - Number(a.isLocal));

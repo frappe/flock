@@ -1,470 +1,330 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import React from "react";
-import { h } from "vue";
-import {
-  AuthorizationError as ReactAuthorizationError,
-  FinchError as ReactFinchError,
-  MeetingProvider,
-  useActiveSpeakers,
-  useAdaptiveDelivery,
-  useConnectionQuality,
-  useDevices,
-  useMeeting,
-  useMeetingSelector,
-  useMeetingSession,
-  useTrack,
-} from "@frappe/finch-react";
-import {
-  AuthorizationError as VueAuthorizationError,
-  FinchError as VueFinchError,
-  createMeetingPlugin,
-  useActiveSpeakers as useVueActiveSpeakers,
-  useAdaptiveDelivery as useVueAdaptiveDelivery,
-  useConnectionQuality as useVueConnectionQuality,
-  useDevices as useVueDevices,
-  useMeeting as useVueMeeting,
-  useMeetingSelector as useVueMeetingSelector,
-  useMeetingSession as useVueMeetingSession,
-  useTrack as useVueTrack,
-} from "@frappe/finch-vue";
-import { AuthorizationError, FinchError, MeetingSession, type AdaptiveDeliveryController, type AdaptiveDeliveryOptions } from "@frappe/finch/legacy";
-test("React hook receives fake call state and provider unmount leaves its session", async () => {
-  const { act, create } = await import("react-test-renderer");
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  let leaves = 0;
-  const call: any = {
-    state: "idle",
-    async leave() {
-      leaves++;
-      this.onStateChange("closed");
-    },
-  };
-  const session = new MeetingSession(call);
-  let current: any;
-  const Probe = () => {
-    current = useMeeting();
-    return React.createElement("p", null, current.snapshot.state);
-  };
-  let root: any;
-  await act(async () => {
-    root = create(
-      React.createElement(
-        MeetingProvider,
-        { session },
-        React.createElement(Probe),
-      ),
-    );
-  });
-  await act(async () => {
-    call.onStateChange("joined");
-    call.onParticipants([{ connection: "c", subject: "alice" }]);
-    call.onError(
-      new (await import("@frappe/finch/legacy")).AuthorizationError(
-        "banned",
-        "Banned",
-      ),
-    );
-  });
-  assert.equal(current.snapshot.state, "joined");
-  assert.equal(current.snapshot.participants[0].subject, "alice");
-  assert.equal(current.snapshot.error.code, "banned");
-  await act(async () => root.unmount());
-  assert.equal(leaves, 1);
+import { renderToString } from "react-dom/server";
+import { act, create } from "react-test-renderer";
+import * as vue from "vue";
+import { renderToString as renderVue } from "@vue/server-renderer";
+import { Call, ME, type CallSnapshot, type MicActions, type MicState, type Participant } from "@frappe/finch";
+import * as finchReact from "@frappe/finch-react";
+import * as reactUi from "@frappe/finch-react/ui";
+import * as finchVue from "@frappe/finch-vue";
+import * as vueUi from "@frappe/finch-vue/ui";
+import { fakeElement, message, setup, shown } from "./fixtures/call.js";
+import { FakeTrack } from "./fixtures/fake-gateway.js";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const timeout = 10_000;
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+interface Node { type: string; props: Record<string, any>; children: (Node | string)[] }
+type VueNode = { type: string; props: Record<string, any>; children: VueNode[]; parent?: VueNode; text?: string; video?: Video };
+type Video = ReturnType<typeof fakeElement>;
+interface View { tree(): Node[]; videos: Video[]; settle(work?: () => unknown): Promise<void>; unmount(): Promise<void> }
+
+const element = (type: string): VueNode => {
+  const base = { type, props: {}, children: [] };
+  if (type !== "video") return base;
+  const video = fakeElement();
+  return Object.assign(video, base, { video });
+};
+const text = (value: string): VueNode => ({ type: "#text", props: {}, children: [], text: value });
+const detach = (node: VueNode) => { if (node.parent) node.parent.children = node.parent.children.filter((child) => child !== node); };
+const renderer = vue.createRenderer<VueNode, VueNode>({
+  createElement: element,
+  createText: text,
+  createComment: () => text(""),
+  setText: (node, value) => { node.text = value; },
+  setElementText: (node, value) => { node.children = [Object.assign(text(value), { parent: node })]; },
+  parentNode: (node) => node.parent ?? null,
+  nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+  insert(node, parent, anchor) {
+    detach(node);
+    node.parent = parent;
+    parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, node);
+  },
+  remove: detach,
+  patchProp: (node, name, _previous, next) => { if (next === undefined || next === null) delete node.props[name]; else node.props[name] = next; },
 });
-test("Vue composable receives fake call state and plugin unmount leaves its session", async () => {
-  const { createRenderer } = await import("vue");
-  let leaves = 0;
-  const call: any = {
-    state: "idle",
-    async leave() {
-      leaves++;
-      this.onStateChange("closed");
-    },
-  };
-  const session = new MeetingSession(call);
-  let current: any;
-  const renderer = createRenderer<any, any>({
-    createElement: () => ({}),
-    createText: () => ({}),
-    createComment: () => ({}),
-    setText() {},
-    setElementText() {},
-    parentNode: () => null,
-    nextSibling: () => null,
-    insert() {},
-    remove() {},
-    patchProp() {},
-  });
-  const app = renderer.createApp({
-    setup() {
-      current = useVueMeeting();
-      return () => h("p", current.snapshot.value.state);
-    },
-  });
-  app.use(createMeetingPlugin(session));
-  app.mount({});
-  call.onStateChange("joined");
-  call.onParticipants([{ connection: "c", subject: "bob" }]);
-  assert.equal(current.snapshot.value.state, "joined");
-  assert.equal(current.snapshot.value.participants[0].subject, "bob");
-  app.unmount();
-  assert.equal(leaves, 1);
-});
-test("React useMeetingSelector and useMeetingSession skip re-renders on unrelated updates", async () => {
-  const { act, create } = await import("react-test-renderer");
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  const call: any = { state: "idle", async leave() { this.onStateChange("closed"); } };
-  const session = new MeetingSession(call);
-  let sessionRenders = 0, stateRenders = 0, participantRenders = 0, capturedCount = 0;
-  let capturedSession: MeetingSession | undefined, capturedState = "";
-  const SessionOnly = () => { sessionRenders++; capturedSession = useMeetingSession(); return React.createElement("span", null, "session"); };
-  const StateOnly = () => { stateRenders++; capturedState = useMeetingSelector((s) => s.state); return React.createElement("span", null, capturedState); };
-  const ParticipantsOnly = () => { participantRenders++; capturedCount = useMeetingSelector((s) => s.participants).length; return React.createElement("span", null, String(capturedCount)); };
-  let root: any;
-  await act(async () => {
-    root = create(React.createElement(MeetingProvider, { session }, React.createElement(SessionOnly), React.createElement(StateOnly), React.createElement(ParticipantsOnly)));
-  });
-  assert.equal(capturedSession, session);
-  assert.deepEqual([sessionRenders, stateRenders, participantRenders], [1, 1, 1]);
+const plain = (node: VueNode): (Node | string)[] =>
+  node.type === "#text" ? (node.text ? [node.text] : []) : [{ type: node.type, props: node.props, children: node.children.flatMap(plain) }];
+const isNode = (node: Node | string): node is Node => typeof node !== "string";
+const all = (nodes: (Node | string)[]): Node[] => nodes.filter(isNode).flatMap((node) => [node, ...all(node.children ?? [])]);
+const textOf = (node: Node | string): string => (isNode(node) ? (node.children ?? []).map(textOf).join("") : node);
 
-  await act(async () => { call.onDaily({ messages: [{ id: "m1", connection: "c1", subject: "alice", text: "hi", at: 1 }], hands: [], reactions: [], polls: [], pinned: null }); });
-  assert.deepEqual([sessionRenders, stateRenders, participantRenders], [1, 1, 1]);
-
-  await act(async () => { call.onParticipants([{ connection: "c1", subject: "alice" }]); });
-  assert.deepEqual([sessionRenders, stateRenders, participantRenders, capturedCount], [1, 1, 2, 1]);
-
-  await act(async () => { call.onStateChange("joined"); });
-  assert.deepEqual([sessionRenders, stateRenders, participantRenders, capturedState], [1, 2, 2, "joined"]);
-
-  await act(async () => root.unmount());
-});
-test("React useMeetingSelector handles selector and equality changes cleanly", async () => {
-  const { act, create } = await import("react-test-renderer");
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  let activeKey = "a";
-  let currentEquals: (prev: string | undefined, next: string | undefined) => boolean = Object.is;
-  const call: any = { state: "joined", async leave() { this.onStateChange("closed"); } };
-  const session = new MeetingSession(call);
-  call.onParticipants([{ connection: "a", subject: "alice" }, { connection: "b", subject: "bob" }]);
-  let observed: string | undefined, rerender!: () => void;
-  function Picker() {
-    const [, setTick] = React.useState(0);
-    rerender = () => setTick((t) => t + 1);
-    const key = activeKey;
-    observed = useMeetingSelector((s) => s.participants.find((p) => p.connection === key)?.subject, currentEquals);
-    return React.createElement("span", null, observed ?? "");
-  }
+async function reactView(call: Call, body: React.ReactNode): Promise<View> {
+  const videos: Video[] = [];
   let root!: ReturnType<typeof create>;
-  await act(async () => { root = create(React.createElement(MeetingProvider, { session }, React.createElement(Picker))); });
-  assert.equal(observed, "alice");
-
-  activeKey = "b";
-  await act(async () => rerender());
-  assert.equal(observed, "bob");
-
-  const eqArgs: Array<[string | undefined, string | undefined]> = [];
-  currentEquals = (prev, next) => { eqArgs.push([prev, next]); return prev === next; };
-  await act(async () => rerender());
-  await act(async () => { call.onParticipants([{ connection: "a", subject: "alice" }, { connection: "b", subject: "robert" }]); });
-  assert.equal(observed, "robert");
-  assert.deepEqual(eqArgs.at(-1), ["bob", "robert"]);
-  await act(async () => root.unmount());
-});
-test("Vue useMeetingSelector and useMeetingSession track reactive deps, avoid ref aliasing, and use (prev, next) equality", async () => {
-  const { createRenderer, ref, watch } = await import("vue");
-  const call: any = { state: "idle", async leave() { this.onStateChange("closed"); } };
-  const session = new MeetingSession(call);
-  let capturedSession: MeetingSession | undefined, stateUpdates = 0, participantUpdates = 0, currentState = "", currentCount = 0;
-  const targetId = ref("c1"), callerRefA = ref("owned-a"), callerRefB = ref("owned-b");
-  const eqOrder: Array<[number, number]> = [];
-  let selectedById!: { readonly value: string | undefined };
-  let selectedRefVal!: { readonly value: ReturnType<typeof ref<string>> };
-  const noop = () => {};
-  const renderer = createRenderer<any, any>({
-    createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
-    setText: noop, setElementText: noop, parentNode: () => null, nextSibling: () => null, insert: noop, remove: noop, patchProp: noop,
+  await act(async () => {
+    root = create(React.createElement(finchReact.CallProvider, { call }, body), {
+      createNodeMock: ({ type }) => { if (type !== "video") return null; const video = fakeElement(); videos.push(video); return video; },
+    });
   });
-  const app = renderer.createApp({
-    setup() {
-      capturedSession = useVueMeetingSession();
-      const state = useVueMeetingSelector((s) => s.state);
-      const participants = useVueMeetingSelector((s) => s.participants);
-      const count = useVueMeetingSelector((s) => s.participants.length, (prev, next) => { eqOrder.push([prev, next]); return prev === next; });
-      selectedById = useVueMeetingSelector((s) => s.participants.find((p) => p.connection === targetId.value)?.subject);
-      selectedRefVal = useVueMeetingSelector((s) => (s.state === "joined" ? callerRefB : callerRefA));
-      watch(state, (v) => { stateUpdates++; currentState = v; }, { flush: "sync" });
-      watch(participants, (v) => { participantUpdates++; currentCount = v.length; }, { flush: "sync" });
-      watch(count, noop, { flush: "sync" });
-      return () => h("p", state.value);
-    },
+  return {
+    videos,
+    tree: () => { const nodes: any = [root.toJSON() ?? []].flat(); return all(nodes); },
+    settle: (work) => act(async () => { await work?.(); await tick(); }),
+    unmount: async () => { await act(async () => root.unmount()); await tick(); },
+  };
+}
+
+async function vueView(call: Call, body: () => vue.VNodeChild): Promise<View> {
+  const root = element("root"), app = renderer.createApp({ render: body });
+  app.config.warnHandler = (warning) => { throw new Error(warning); };
+  app.use(finchVue.createCallPlugin(call)).mount(root);
+  await tick();
+  const videosIn = (node: VueNode): Video[] => [...(node.video ? [node.video] : []), ...node.children.flatMap(videosIn)];
+  return {
+    get videos() { return videosIn(root); },
+    tree: () => all(root.children.flatMap(plain)),
+    settle: async (work) => { await work?.(); await tick(); await vue.nextTick(); },
+    unmount: async () => { app.unmount(); await tick(); },
+  };
+}
+
+const parts = {
+  CallNotice: [reactUi.CallNotice, vueUi.CallNotice],
+  ChatPanel: [reactUi.ChatPanel, vueUi.ChatPanel],
+  Meeting: [reactUi.Meeting, vueUi.Meeting],
+  ParticipantGrid: [reactUi.ParticipantGrid, vueUi.ParticipantGrid],
+  Toolbar: [reactUi.Toolbar, vueUi.Toolbar],
+} as const;
+type Mount = (call: Call, part: keyof typeof parts, props?: Record<string, unknown>) => Promise<View>;
+const mountReact: Mount = (call, part, props) => reactView(call, React.createElement<any>(parts[part][0], props));
+const mountVue: Mount = (call, part, props) => vueView(call, () => vue.h(parts[part][1] as vue.Component, props));
+
+const inputEvent = (value: string) => ({ target: { value }, preventDefault() {} });
+const change = (node: Node, value: string) => (node.props.onChange ?? node.props.onInput)(inputEvent(value));
+const byText = (view: View, label: string) => view.tree().filter((node) => node.type === "button" && textOf(node) === label);
+const press = (view: View, label: string) => {
+  const [button, ...others] = byText(view, label);
+  assert.ok(button && !others.length && !button.props.disabled, `One enabled button named ${label}`);
+  return view.settle(() => button.props.onClick());
+};
+const tiles = (view: View) => view.tree().filter((node) => node.type === "article").map((node) => node.props["aria-label"]);
+
+for (const [name, mount] of [["React", mountReact], ["Vue", mountVue]] as const) {
+  test(`${name}: Meeting shows people, and its buttons act on the call`, { timeout }, async (t) => {
+    const { call, join, until, people } = await setup(t);
+    people.reverse();
+    const view = await mount(call, "Meeting", { strings: { leave: "Hang up" } });
+    assert.deepEqual([tiles(view), byText(view, "Hang up")[0]?.props.disabled, byText(view, "Share screen")[0]?.props.disabled], [[], true, true]);
+    await press(view, "Start video");
+    assert.equal(view.tree().filter((node) => "data-finch-preview" in node.props).length, 1);
+    await view.settle(() => join());
+    assert.deepEqual(tiles(view), ["You", "bob"]);
+    assert.equal(view.tree().filter((node) => "data-finch-preview" in node.props).length, 0);
+    await press(view, "Unmute");
+    assert.equal(call.snapshot.mic.muted, false);
+    await press(view, "Mute");
+    assert.deepEqual([call.snapshot.mic.muted, call.snapshot.mic.enabled], [true, true]);
+    await press(view, "Share screen");
+    await view.settle(() => until(() => call.snapshot.screen.enabled));
+    assert.deepEqual(tiles(view), ["Screen: You", "You", "bob"]);
+    await press(view, "Stop sharing");
+    await press(view, "Hang up");
+    assert.deepEqual([call.snapshot.status, tiles(view)], ["ended", []]);
+    await view.unmount();
   });
-  app.use(createMeetingPlugin(session));
-  app.mount({});
-  assert.deepEqual([capturedSession, selectedRefVal.value, callerRefA.value], [session, callerRefA, "owned-a"]);
 
-  call.onDaily({ messages: [{ id: "m1", connection: "c1", subject: "bob", text: "hi", at: 1 }], hands: [], reactions: [], polls: [], pinned: null });
-  assert.deepEqual([stateUpdates, participantUpdates], [0, 0]);
-
-  call.onParticipants([{ connection: "c1", subject: "bob" }, { connection: "c2", subject: "carol" }]);
-  assert.deepEqual([stateUpdates, participantUpdates, currentCount, selectedById.value, eqOrder.at(-1)], [0, 1, 2, "bob", [0, 2]]);
-
-  targetId.value = "c2";
-  assert.equal(selectedById.value, "carol");
-
-  call.onStateChange("joined");
-  assert.deepEqual([stateUpdates, participantUpdates, currentState, selectedRefVal.value, callerRefA.value], [1, 1, "joined", callerRefB, "owned-a"]);
-  app.unmount();
-});
-test("React StrictMode mount survives double-effect, real unmount leaves, leaveOnUnmount=false skips", async () => {
-  const { act, create } = await import("react-test-renderer");
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  let leaves = 0;
-  const makeSession = () => new MeetingSession({ state: "joined", async leave() { leaves++; } } as never);
-  let root!: ReturnType<typeof create>;
-  await act(async () => { root = create(React.createElement(React.StrictMode, null, React.createElement(MeetingProvider, { session: makeSession() }, React.createElement("span")))); });
-  await Promise.resolve();
-  assert.equal(leaves, 0);
-  await act(async () => root.unmount());
-  await Promise.resolve();
-  assert.equal(leaves, 1);
-  await act(async () => { root = create(React.createElement(MeetingProvider, { session: makeSession(), leaveOnUnmount: false }, React.createElement("span"))); });
-  await act(async () => root.unmount());
-  await Promise.resolve();
-  assert.equal(leaves, 1);
-});
-test("React & Vue hooks (speakers, quality, devices seq+devicechange, adaptiveDelivery, error re-exports, useTrack)", async () => {
-  assert.deepEqual([ReactFinchError, ReactAuthorizationError, VueFinchError, VueAuthorizationError], [FinchError, AuthorizationError, FinchError, AuthorizationError]);
-  const { act, create } = await import("react-test-renderer");
-  const { createRenderer, nextTick, ref, shallowRef } = await import("vue");
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const noop = () => {}, listeners = new Set<() => void>();
-  const renderer = createRenderer<Record<string, unknown>, Record<string, unknown>>({
-    createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
-    setText: noop, setElementText: noop, parentNode: () => null, nextSibling: () => null, insert: noop, remove: noop, patchProp: noop,
+  test(`${name}: buttons the grant does not allow are hidden`, { timeout }, async (t) => {
+    const { call, join } = await setup(t, { join: { actions: ["publish_audio"] } });
+    const view = await mount(call, "Toolbar");
+    await view.settle(() => join());
+    assert.deepEqual(view.tree().filter((node) => node.type === "button").map(textOf), ["Unmute", "Leave"]);
+    await view.unmount();
   });
-  const origNav = Object.getOwnPropertyDescriptor(globalThis, "navigator"), origEl = Object.getOwnPropertyDescriptor(globalThis, "Element"), origMS = Object.getOwnPropertyDescriptor(globalThis, "MediaStream");
-  class FakeElement {}
-  Object.defineProperty(globalThis, "Element", { value: FakeElement, configurable: true });
-  Object.defineProperty(globalThis, "navigator", { value: { mediaDevices: { addEventListener: (_: string, fn: () => void) => listeners.add(fn), removeEventListener: (_: string, fn: () => void) => listeners.delete(fn) } }, configurable: true });
-  Object.defineProperty(globalThis, "MediaStream", { value: class { constructor(public tracks: unknown[]) {} }, configurable: true });
-  try {
-    const resolvers: Array<(v: MediaDeviceInfo[]) => void> = [];
-    const created: Array<AdaptiveDeliveryOptions | undefined> = [];
-    const observed: string[] = [];
-    const setOptsCalls: Array<AdaptiveDeliveryOptions | undefined> = [];
-    let unobs = 0, disposes = 0;
-    type HookCall = { state: "joined"; leave(): Promise<void>; onActiveSpeakers?: (s: Array<{ connection: string; producerId: string }>) => void; onConnectionQuality?: (q: { quality: "poor"; score: number }) => void };
-    const call: HookCall = { state: "joined", async leave() {} };
-    const session = new MeetingSession(call as never);
-    session.devices = () => new Promise<MediaDeviceInfo[]>((r) => { resolvers.push(r); });
-    session.createAdaptiveDelivery = (opts?: AdaptiveDeliveryOptions): AdaptiveDeliveryController => {
-      created.push(opts);
-      return {
-        observe(id) { observed.push(id); return () => { unobs++; }; },
-        setOptions(next) { setOptsCalls.push(next); },
-        async flush() {},
-        dispose() { disposes++; },
-      };
-    };
-    const devA = [{ deviceId: "a", kind: "audioinput", label: "Mic A" }] as MediaDeviceInfo[];
-    const devB = [{ deviceId: "b", kind: "audioinput", label: "Mic B" }] as MediaDeviceInfo[];
-    let rSpeakers: readonly unknown[] = [], rQuality = "", rDevs!: ReturnType<typeof useDevices>;
-    let rAdaptive: AdaptiveDeliveryController | null = null, rDisabled: AdaptiveDeliveryController | null = null;
-    let rOpts: boolean | AdaptiveDeliveryOptions = { debounceMs: 50 };
-    let rRerender!: () => void;
-    const RProbe = () => {
-      const [, setTick] = React.useState(0);
-      rRerender = () => setTick((t) => t + 1);
-      rSpeakers = useActiveSpeakers();
-      rQuality = useConnectionQuality().quality;
-      rDevs = useDevices();
-      rAdaptive = useAdaptiveDelivery(rOpts);
-      rDisabled = useAdaptiveDelivery(false);
-      return React.createElement("span");
-    };
+
+  test(`${name}: a notice explains an error until it is dismissed, and why a call ended`, { timeout }, async (t) => {
+    const { call, join, media, gateway, until } = await setup(t);
+    const view = await mount(call, "CallNotice");
+    const alerts = () => view.tree().filter((node) => node.props.role === "alert").map(textOf);
+    await view.settle(() => join());
+    media.denied.add("video");
+    await view.settle(() => call.camera.enable().catch(() => {}));
+    assert.deepEqual(alerts(), ["The browser blocked access. Allow it in the site settings."]);
+    await press(view, "Dismiss");
+    assert.deepEqual([alerts(), call.snapshot.error], [[], undefined]);
+    gateway.send("authorityClosed", { reason: "remove_participant" });
+    await view.settle(() => until(() => call.snapshot.status === "ended"));
+    assert.deepEqual(alerts(), ["You were removed from the call."]);
+    await view.unmount();
+  });
+
+  test(`${name}: a video follows the track and is released on unmount`, { timeout }, async (t) => {
+    const { call, join, engine } = await setup(t, { join: { producers: [{ id: "p-cam", kind: "video", source: "camera", connection: "c-bob" }] } });
+    const view = await mount(call, "ParticipantGrid");
+    await view.settle(() => join());
+    const [video] = view.videos;
+    assert.ok(video && view.videos.length === 1 && shown(video) === undefined);
+    const track = new FakeTrack("video");
+    await view.settle(() => engine.onTrack(track, "p-cam", "c-bob"));
+    assert.deepEqual([shown(video), view.videos.length], [track, 1]);
+    await view.unmount();
+    assert.equal(shown(video), undefined);
+  });
+
+  test(`${name}: chat sends once while pending, keeps the next draft and marks messages read`, { timeout }, async (t) => {
+    const { call, join, gateway, until } = await setup(t, {
+      reply: (method, data) => method === "sendChat" ? message(data.text, "alice") : undefined,
+    });
+    const view = await mount(call, "ChatPanel");
+    await view.settle(() => join());
+    await view.settle(() => gateway.send("chat", message("hi", "bob")));
+    await until(() => call.snapshot.chat.unreadCount === 0);
+    assert.ok(view.tree().some((node) => node.type === "li" && textOf(node).startsWith("bob hi")));
+    const input = () => view.tree().find((node) => node.type === "input")!;
+    const form = () => view.tree().find((node) => node.type === "form")!;
+    gateway.held.add("sendChat");
+    await view.settle(() => change(input(), "first"));
+    await view.settle(() => { form().props.onSubmit(inputEvent("")); form().props.onSubmit(inputEvent("")); });
+    assert.deepEqual([gateway.count("sendChat"), byText(view, "Send")[0]?.props.disabled], [1, true]);
+    await view.settle(() => change(input(), "next"));
+    assert.equal(input().props.value, "next");
+    await view.unmount();
+  });
+
+  test(`${name}: a host can lower other hands, pin a message and create a poll`, { timeout }, async (t) => {
+    const { call, join, gateway } = await setup(t);
+    const view = await mount(call, "Meeting");
+    await view.settle(() => join());
+    await view.settle(() => gateway.send("hands", [{ connection: "c-bob", subject: "bob", endpoint: "e", time: 1, order: 1 }]));
+    await view.settle(() => gateway.send("chat", message("hi", "bob")));
+    await press(view, "People (2)");
+    await press(view, "Lower hand");
+    assert.equal(gateway.requests.at(-1)?.data.connection, "c-bob");
+    await press(view, "Chat (1)");
+    await press(view, "Pin");
+    assert.equal(gateway.requests.at(-1)?.method, "pinChat");
+    await press(view, "Polls");
+    await view.settle(() => change(view.tree().find((node) => node.props["aria-label"] === "Question")!, "Lunch?"));
+    await view.settle(() => change(view.tree().find((node) => node.type === "textarea")!, "Yes\n\nNo"));
+    await view.settle(() => view.tree().find((node) => node.type === "form")!.props.onSubmit(inputEvent("")));
+    assert.deepEqual(gateway.requests.findLast(({ method }) => method === "createPoll")?.data, { question: "Lunch?", options: ["Yes", "No"] });
+    await view.unmount();
+  });
+
+  test(`${name}: unmounting leaves the call`, { timeout }, async (t) => {
+    const { call, join } = await setup(t);
+    const view = await mount(call, "Toolbar");
+    await view.settle(() => join());
+    await view.unmount();
+    assert.deepEqual([call.snapshot.status, call.snapshot.endReason], ["ended", "left"]);
+  });
+}
+
+test("React: hooks re-render only for their own part and keep their actions", { timeout }, async (t) => {
+  const { call, join, gateway } = await setup(t);
+  const renders = { mic: 0, people: 0 };
+  let mic!: MicState & MicActions, found: Participant | undefined, choose!: (id: string) => void;
+  const Mic = () => { renders.mic++; mic = finchReact.useMic(); return null; };
+  const People = () => {
+    const [id, setId] = React.useState("c-bob");
+    renders.people++;
+    choose = setId;
+    found = finchReact.useParticipant(id);
+    return null;
+  };
+  const view = await reactView(call, [React.createElement(Mic, { key: 1 }), React.createElement(People, { key: 2 })]);
+  await view.settle(() => join());
+  const before = { ...renders }, { toggleMute } = mic;
+  assert.equal(found?.userId, "bob");
+  await view.settle(() => gateway.send("chat", message("hi", "bob")));
+  assert.deepEqual(renders, before);
+  await view.settle(() => mic.toggleMute());
+  assert.deepEqual([mic.muted, mic.toggleMute === toggleMute, renders.mic > before.mic], [false, true, true]);
+  await view.settle(() => choose("me"));
+  assert.equal(found?.userId, "alice");
+  await view.unmount();
+});
+
+test("React: a selector may return a new object each time, and StrictMode or leaveOnUnmount=false keep the call", { timeout }, async (t) => {
+  const { call, join } = await setup(t);
+  let names: string[] = [];
+  const same = (previous: string[], next: string[]) => previous.join() === next.join();
+  const Names = () => { names = finchReact.useCallSelector((snapshot: CallSnapshot) => snapshot.participants.map((person) => person.name), same); return null; };
+  const render = async (strict: boolean, leaveOnUnmount: boolean) => {
     let root!: ReturnType<typeof create>;
-    await act(async () => { root = create(React.createElement(MeetingProvider, { session, leaveOnUnmount: false }, React.createElement(RProbe))); });
     await act(async () => {
-      call.onActiveSpeakers?.([{ connection: "c1", producerId: "p1" }]);
-      call.onConnectionQuality?.({ quality: "poor", score: 1 });
+      root = create(React.createElement(strict ? React.StrictMode : React.Fragment, null,
+        React.createElement(finchReact.CallProvider, { call, leaveOnUnmount }, React.createElement(Names))));
     });
-    assert.deepEqual([rSpeakers.length, rQuality, rDisabled, created.length], [1, "poor", null, 1]);
-    assert.equal(created[0]?.debounceMs, 50);
-    let p2!: Promise<MediaDeviceInfo[]>;
-    await act(async () => { p2 = rDevs.refresh(); });
-    await act(async () => { resolvers[1]!(devB); await p2; resolvers[0]!(devA); await Promise.resolve(); });
-    assert.equal(rDevs.devices[0]?.deviceId, "b");
-    const prevCount = resolvers.length;
-    await act(async () => { for (const fn of listeners) fn(); resolvers.at(-1)!(devB); await Promise.resolve(); });
-    assert.equal(resolvers.length, prevCount + 1);
-    const fakeEl: Element = new FakeElement() as never;
-    const stopObs = rAdaptive!.observe("p1", fakeEl);
-    stopObs();
-    rOpts = { debounceMs: 120, maxVisibleCameras: 4 };
-    await act(async () => rRerender());
-    assert.deepEqual(setOptsCalls.at(-1), { debounceMs: 120, maxVisibleCameras: 4 });
-    await act(async () => root.unmount());
-    assert.deepEqual([observed.includes("p1"), unobs, disposes], [true, 1, 1]);
+    return async () => { await act(async () => root.unmount()); await tick(); };
+  };
+  const leave = await render(true, true);
+  await act(async () => { await join(); await tick(); });
+  assert.deepEqual([names, call.snapshot.status], [["Alice", "bob"], "joined"]);
+  await leave();
+  assert.equal(call.snapshot.status, "ended");
+  await act(async () => { await join(); });
+  const keep = await render(false, false);
+  await keep();
+  assert.equal(call.snapshot.status, "joined");
+});
 
-    let rBlocked = false, rRef!: ReturnType<typeof useTrack>;
-    const rPlay = { blocked: true };
-    const rEl1: HTMLMediaElement = { srcObject: null, paused: true, pause() {}, play: () => rPlay.blocked ? Promise.reject(Object.assign(new Error("blocked"), { name: "NotAllowedError" })) : Promise.resolve() } as never;
-    const rEl2: HTMLMediaElement = { srcObject: null, paused: true, pause() {}, play: () => Promise.resolve() } as never;
-    const rTrack: MediaStreamTrack = { kind: "audio", readyState: "live" } as never;
-    const RTrackProbe = () => { rRef = useTrack<HTMLMediaElement>(rTrack, { onBlocked: (b) => { rBlocked = b; } }); return React.createElement("span"); };
-    await act(async () => { root = create(React.createElement(MeetingProvider, { session, leaveOnUnmount: false }, React.createElement(RTrackProbe))); });
-    await act(async () => { rRef.current = rEl1; await Promise.resolve(); await Promise.resolve(); });
-    assert.equal(rBlocked, true);
-    await act(async () => { rRef.current = rEl2; await Promise.resolve(); await Promise.resolve(); });
-    assert.equal(rBlocked, false);
-    await act(async () => root.unmount());
+test("Vue: provideCall works in the same component, and hooks return reactive objects", { timeout }, async (t) => {
+  const { call, join } = await setup(t);
+  const muted: boolean[] = [], target = vue.ref("c-bob");
+  let mic!: MicState & MicActions, person!: vue.ComputedRef<Participant | undefined>, connection!: { quality: string };
+  const app = renderer.createApp({
+    setup() {
+      assert.equal(finchVue.provideCall(call), finchVue.useCall());
+      mic = finchVue.useMic();
+      connection = finchVue.useConnection();
+      person = finchVue.useParticipant(target);
+      vue.watch(() => mic.muted, (value) => muted.push(value), { flush: "sync" });
+      return () => null;
+    },
+  });
+  app.mount(element("root"));
+  await join();
+  await mic.toggleMute();
+  await tick();
+  assert.deepEqual([muted, mic.enabled, mic.track === call.snapshot.mic.track, connection.quality], [[false], true, true, call.snapshot.connection.quality]);
+  assert.equal(person.value?.userId, "bob");
+  target.value = "me";
+  assert.equal(person.value?.userId, "alice");
+  const { muted: ref } = vue.toRefs(mic);
+  await mic.mute();
+  await tick();
+  assert.equal(ref.value, true);
+  app.unmount();
+  await tick();
+  assert.equal(call.snapshot.status, "ended");
+});
 
-    let vSpeakers!: ReturnType<typeof useVueActiveSpeakers>, vQuality!: ReturnType<typeof useVueConnectionQuality>, vDevs!: ReturnType<typeof useVueDevices>, vTrack!: ReturnType<typeof useVueTrack>;
-    let vAdaptive!: ReturnType<typeof useVueAdaptiveDelivery>, vDisabled!: ReturnType<typeof useVueAdaptiveDelivery>;
-    const vOpts = ref<boolean | AdaptiveDeliveryOptions>({ debounceMs: 75 });
-    const warns: unknown[][] = [], origWarn = console.warn;
-    console.warn = (...args: unknown[]) => { warns.push(args); };
-    let shouldBlock = true;
-    const fakeMediaEl: HTMLMediaElement = { srcObject: null, paused: true, pause() {}, play: () => shouldBlock ? Promise.reject(Object.assign(new Error("blocked"), { name: "NotAllowedError" })) : Promise.resolve() } as never;
-    const fakeAudioTrack: MediaStreamTrack = { kind: "audio", readyState: "live" } as never;
-    const app = renderer.createApp({
-      setup() {
-        vSpeakers = useVueActiveSpeakers();
-        vQuality = useVueConnectionQuality();
-        vDevs = useVueDevices();
-        vAdaptive = useVueAdaptiveDelivery(vOpts);
-        vDisabled = useVueAdaptiveDelivery(false);
-        vTrack = useVueTrack(shallowRef<HTMLMediaElement | null>(fakeMediaEl), ref<MediaStreamTrack | undefined>(fakeAudioTrack));
-        return () => h("span");
-      },
-    });
-    app.use(createMeetingPlugin(session, { leaveOnUnmount: false }));
-    app.mount({});
-    console.warn = origWarn;
-    assert.equal(warns.length, 0);
-    assert.equal(vDisabled.value, null);
-    assert.ok(vAdaptive.value);
-    assert.equal(created.at(-1)?.debounceMs, 75);
-    await nextTick(); await Promise.resolve(); await Promise.resolve();
-    assert.equal(vTrack.autoplayBlocked.value, true);
-    shouldBlock = false;
-    await vTrack.retry();
-    assert.deepEqual([vTrack.autoplayBlocked.value, vSpeakers.value.length, vQuality.value.quality], [false, 1, "poor"]);
-    const vStart = resolvers.length, vp2 = vDevs.refresh();
-    resolvers[vStart]!(devB); await vp2; resolvers[vStart - 1]!(devA); await Promise.resolve();
-    assert.equal(vDevs.devices.value[0]?.deviceId, "b");
-    const vStop = vAdaptive.value!.observe("p2", fakeEl);
-    vStop();
-    vOpts.value = { debounceMs: 150, pauseWhenHidden: false };
-    assert.deepEqual(setOptsCalls.at(-1), { debounceMs: 150, pauseWhenHidden: false });
-    app.unmount();
-    assert.deepEqual([observed.includes("p2"), unobs, disposes], [true, 2, 2]);
-  } finally {
-    if (origNav) Object.defineProperty(globalThis, "navigator", origNav); else Reflect.deleteProperty(globalThis, "navigator");
-    if (origEl) Object.defineProperty(globalThis, "Element", origEl); else Reflect.deleteProperty(globalThis, "Element");
-    if (origMS) Object.defineProperty(globalThis, "MediaStream", origMS); else Reflect.deleteProperty(globalThis, "MediaStream");
+test("Vue: useVideo moves to another participant or element", { timeout }, async (t) => {
+  const { call, join } = await setup(t);
+  const target = vue.shallowRef<HTMLVideoElement | null>(null), person = vue.ref<string | typeof ME>("c-bob");
+  const first = fakeElement(), second = fakeElement();
+  const app = renderer.createApp({ setup() { finchVue.provideCall(call); finchVue.useVideo(target, () => person.value); return () => null; } });
+  app.mount(element("root"));
+  await join({ camera: true });
+  await call.camera.enable();
+  target.value = first as never;
+  await tick();
+  assert.equal(shown(first), undefined);
+  person.value = ME;
+  await tick();
+  assert.equal(shown(first), call.snapshot.camera.track);
+  target.value = second as never;
+  await tick();
+  assert.deepEqual([shown(first), shown(second)], [undefined, call.snapshot.camera.track]);
+  app.unmount();
+});
+
+test("React and Vue render on the server, with a custom layout in place of the default", async () => {
+  const { CallProvider } = finchReact;
+  const react = (...children: React.ReactNode[]) => renderToString(React.createElement(CallProvider, null, React.createElement(reactUi.Meeting, null, ...children)));
+  const vueHtml = (children?: () => vue.VNode[]) => renderVue(vue.createSSRApp({ render: () => vue.h(vueUi.Meeting, null, children && { default: children }) }).use(finchVue.createCallPlugin()));
+  for (const html of [react(), await vueHtml()]) assert.match(html, /data-finch-meeting="idle".*Call controls.*Unmute.*Devices/s);
+  for (const html of [react(React.createElement(reactUi.LeaveButton)), await vueHtml(() => [vue.h(vueUi.LeaveButton)])]) {
+    assert.match(html, /Leave/);
+    assert.doesNotMatch(html, /Unmute/);
   }
 });
-test("React & Vue UI smoke: audio tag, local mic omitted, participant name, CameraSlot, Notice dismiss, DeviceChooser pre-join, Lower hand", async () => {
-  const { act, create } = await import("react-test-renderer");
-  const { createRenderer, createSSRApp } = await import("vue");
-  const { renderToString } = await import("@vue/server-renderer");
-  const reactUi = await import("@frappe/finch-react/ui"), vueUi = await import("@frappe/finch-vue/ui");
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const session = new MeetingSession({ state: "idle", async leave() {} } as never);
-  session.devices = async () => [];
-  const audioTrack: MediaStreamTrack = { kind: "audio", readyState: "live", getSettings: () => ({}) } as never;
-  const videoTrack: MediaStreamTrack = { kind: "video", readyState: "live", getSettings: () => ({}) } as never;
-  const baseSnap = session.getSnapshot();
-  const makeSnap = (role: "member" | "host") => ({
-    ...baseSnap, state: "idle" as const, error: new AuthorizationError("banned", "Banned"), admission: { status: "admitted" as const, role },
-    localTracks: { mic: audioTrack, camera: videoTrack },
-    participants: [{ connection: "self", subject: "sub-self", name: "Self", local: true }, { connection: "rem", subject: "sub-rem", name: "Alice Display", local: false }],
-    publications: [{ id: "cam-rem", kind: "video" as const, connection: "rem", source: "camera" as const }],
-    remoteTracks: [{ id: "rt1", connection: "rem", track: audioTrack }],
-    daily: { messages: [], polls: [], reactions: [], pinned: null, hands: [{ connection: "rem", subject: "rem", endpoint: "e1", time: 1, order: 1 }, { connection: "self", subject: "self", endpoint: "e2", time: 2, order: 2 }] },
-  });
-  let snap = makeSnap("member"), cleared = 0;
-  session.getSnapshot = () => snap;
-  session.clearError = () => { cleared++; };
 
-  type Node = { type: string; props: Record<string, unknown>; children: Array<Node | string> | null };
-  const walk = (n: unknown, out: Node[] = []): Node[] => {
-    if (Array.isArray(n)) { for (const c of n) walk(c, out); }
-    else if (n && typeof n === "object" && "type" in n) { const el = n as Node; out.push(el); if (el.children) walk(el.children, out); }
-    return out;
-  };
-  let root!: ReturnType<typeof create>;
-  await act(async () => { root = create(React.createElement(MeetingProvider, { session, leaveOnUnmount: false }, React.createElement(reactUi.Meeting))); });
-  const nodes1 = walk(root.toJSON());
-  const audios = nodes1.filter((n) => n.type === "audio"), videos = nodes1.filter((n) => n.type === "video");
-  assert.deepEqual([audios.length, videos.length, videos[0]!.props.hidden, nodes1.find((n) => n.type === "fieldset")!.props.disabled], [1, 1, undefined, false]);
-  assert.ok(nodes1.some((n) => n.props["data-producer-id"] === "cam-rem" && n.props["data-finch-camera-slot"] === ""));
-  assert.deepEqual(nodes1.find((n) => n.type === "p" && n.props.role === "alert")!.children, ["You are banned from the room."]);
-  await act(async () => { (nodes1.find((n) => n.type === "button" && n.props["data-finch-dismiss"] === "")!.props.onClick as () => void)(); });
-  assert.equal(cleared, 1);
-  const rText = JSON.stringify(root.toJSON());
-  assert.ok(rText.includes("Alice Display") && !rText.includes("sub-rem"));
-  assert.equal(nodes1.filter((n) => n.type === "button" && n.children?.includes("Lower hand")).length, 1);
-  await act(async () => root.unmount());
-  snap = makeSnap("host");
-  await act(async () => { root = create(React.createElement(MeetingProvider, { session, leaveOnUnmount: false }, React.createElement(reactUi.Meeting))); });
-  assert.equal(walk(root.toJSON()).filter((n) => n.type === "button" && n.children?.includes("Lower hand")).length, 2);
-  await act(async () => root.unmount());
-
-  snap = makeSnap("member");
-  const renderVueMeeting = async () => { const a = createSSRApp(vueUi.Meeting); a.use(createMeetingPlugin(session, { leaveOnUnmount: false })); return renderToString(a); };
-  const html1 = await renderVueMeeting();
-  assert.match(html1, /<audio[^>]*aria-label="Audio"/);
-  assert.doesNotMatch(html1, /<video[^>]*hidden/);
-  assert.equal((html1.match(/<audio/g) ?? []).length, 1);
-  assert.match(html1, /data-producer-id="cam-rem"/);
-  assert.ok(html1.includes("Alice Display") && !html1.includes("sub-rem"));
-  assert.match(html1, /<p role="alert" data-code="banned">You are banned from the room\.<\/p>/);
-  assert.doesNotMatch(html1, /<fieldset[^>]*disabled/);
-  assert.equal((html1.match(/Lower hand/g) ?? []).length, 1);
-  let dismissClick: (() => void) | undefined;
-  const noop = () => {};
-  const vApp = createRenderer<Record<string, unknown>, Record<string, unknown>>({
-    createElement: (tag) => ({ tag }), createText: () => ({}), createComment: () => ({}), setText: noop, setElementText: noop,
-    parentNode: () => null, nextSibling: () => null, insert: noop, remove: noop,
-    patchProp: (el, key, _prev, next) => { if (el.tag === "button" && key === "onClick") dismissClick = next as () => void; },
-  }).createApp(vueUi.Notice);
-  vApp.use(createMeetingPlugin(session, { leaveOnUnmount: false }));
-  vApp.mount({});
-  dismissClick?.();
-  vApp.unmount();
-  assert.equal(cleared, 2);
-  snap = makeSnap("host");
-  assert.equal(((await renderVueMeeting()).match(/Lower hand/g) ?? []).length, 2);
-});
-
-test("React chat submits once while pending and keeps the next draft", async () => {
-  const {act,create} = await import("react-test-renderer");
-  const {DailyPanel} = await import("@frappe/finch-react/ui");
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  const sent:string[]=[];
-  const delivery=Promise.withResolvers<void>();
-  const session=new MeetingSession({
-    state:"joined",async leave(){},
-    sendChat(text:string){sent.push(text);return delivery.promise;},
-  } as any);
-  let root:any;
-  await act(async()=>{root=create(React.createElement(MeetingProvider,{session},React.createElement(DailyPanel)));});
-  try {
-    await act(async()=>root.root.findAllByType("button")[0].props.onClick());
-    const draft=(value:string)=>root.root.findByType("input").props.onChange({target:{value}});
-    await act(async()=>draft("first"));
-    const submit=()=>root.root.findByType("form").props.onSubmit({preventDefault(){}});
-    await act(async()=>{submit();submit();});
-    assert.deepEqual(sent,["first"]);
-    assert.equal(root.root.findByProps({type:"submit"}).props.disabled,true);
-    await act(async()=>draft("next"));
-    await act(async()=>delivery.resolve());
-    assert.equal(root.root.findByType("input").props.value,"next");
-    assert.equal(root.root.findByProps({type:"submit"}).props.disabled,false);
-    await act(async()=>submit());
-    assert.deepEqual(sent,["first","next"]);
-  } finally {await act(async()=>root.unmount());}
+test("hooks explain a missing provider", () => {
+  const Probe = () => { finchReact.useCall(); return null; };
+  assert.throws(() => renderToString(React.createElement(Probe)), /CallProvider/);
 });
