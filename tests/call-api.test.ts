@@ -366,11 +366,11 @@ test('attached video asks for the cameras on screen and follows the track', {tim
   engine.onTrack(track, 'p-cam', 'c-bob');
   await until(() => call.snapshot.participants[1]?.camera.track !== undefined);
   assert.equal(shown(remote), track);
-  await until(() => gateway.count('setReceiverDemand') > 0 || (setTimeout(() => call.clearError(), 50), false));
+  while (!gateway.count('setReceiverDemand')) await new Promise(resolve => setTimeout(resolve, 5));
   const demand = () => gateway.requests.findLast(row => row.method === 'setReceiverDemand')?.data;
   assert.deepEqual(demand().visible.map((row: {producerId: string}) => row.producerId), ['p-cam']);
   await call.video.pin('c-carol');
-  assert.deepEqual(call.snapshot.pinnedIds, []);
+  await until(() => call.snapshot.pinnedIds.length === 0);
   stop();
   assert.equal(shown(remote), undefined);
   assert.equal(shown(own), call.snapshot.camera.track);
@@ -386,6 +386,18 @@ test('a pinned camera is requested without attaching video', {timeout}, async t 
   assert.deepEqual(call.snapshot.pinnedIds, ['c-bob']);
   await call.advanced.setLayerDemand({visible: [{publicationId: 'p-carol', spatialLayer: 1, temporalLayer: 2}]});
   assert.deepEqual(gateway.requests.findLast(row => row.method === 'setReceiverDemand')?.data.visible, [{producerId: 'p-carol', spatialLayer: 1, temporalLayer: 2}]);
+});
+
+test('a pin is dropped from the snapshot as soon as its participant leaves', {timeout}, async t => {
+  const {call, join, gateway, until} = await setup(t, {join: cameras, reply: (method, data) => method === 'setReceiverDemand' ? {revision: data.revision} : undefined});
+  await join();
+  await call.video.pin('c-bob');
+  assert.deepEqual(call.snapshot.pinnedIds, ['c-bob']);
+  const seen: (readonly string[])[] = [];
+  call.subscribe(() => { if (call.snapshot.participants.length === 1) seen.push(call.snapshot.pinnedIds); });
+  gateway.send('rosterDelta', {cursor: 2, removed: 'c-bob'});
+  await until(() => call.snapshot.participants.length === 1);
+  assert.deepEqual(seen[0], []);
 });
 
 test('the SDK plays remote audio and reports when the browser blocks it', {timeout}, async t => {

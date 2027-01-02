@@ -21,20 +21,29 @@ async function eventually<T>(what:string,seconds:number,check:()=>Promise<T|unde
  throw Error('Timed out: '+what);
 }
 
-const bundle=await build({entryPoints:['packages/core/src/index.ts'],bundle:true,write:false,format:'iife',globalName:'Finch'});
+const bundle=await build({entryPoints:['packages/core/src/call/index.ts'],bundle:true,write:false,format:'iife',globalName:'Finch'});
 const browser=await chromium.launch({args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
  '--autoplay-policy=no-user-gesture-required','--ignore-certificate-errors','--host-resolver-rules='+hostRules]});
-async function join(subject:string,role:string,policy:string){
+async function grantFor(subject:string,role:string){
  const response=await post('/v1/grants',{room,subject,role,display_name:subject,
   actions:['publish_audio','publish_video','publish_screen','subscribe','use_captions',...(role==='host'?['capture_video','capture_transcription']:[])]});
  const grant=await response.json();
  assert.ok(response.ok&&grant.signaling_url,'No grant naming a Media Node: '+JSON.stringify(grant));
+ return grant;
+}
+async function join(subject:string,role:string,relay:'auto'|'udp'){
+ let session='';
  const context=await browser.newContext({permissions:['camera','microphone']});
  await context.route('http://localhost/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html>'}));
  const page=await context.newPage();
  await page.goto('http://localhost/');
  await page.addScriptTag({content:bundle.outputFiles[0].text});
- await page.evaluate(async({grant,policy,speech})=>{
+ await page.exposeFunction('requestGrant',async()=>{
+  const grant=await grantFor(subject,role);
+  session=String(grant.session);
+  return grant;
+ });
+ await page.evaluate(async({relay,speech})=>{
   const w=window as any;
   w.connections=[];
   w.RTCPeerConnection=class extends RTCPeerConnection{constructor(config?:RTCConfiguration){super(config);w.connections.push(this);}};
@@ -45,18 +54,17 @@ async function join(subject:string,role:string,policy:string){
   source.loop=true;source.connect(output);source.start();
   const capture=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia=async constraints=>constraints?.video?capture(constraints):output.stream;
-  const call=w.call=new w.Finch.Call({iceTransportPolicy:policy});
-  await call.connect(grant.signaling_url);
-  await call.join(grant);
-  await call.publishCamera();
-  await call.publishMic();
- },{grant,policy,speech});
- console.log(`ok: ${subject} joined and published (${policy})`);
- return {page,session:String(grant.session)};
+  const call=w.call=new w.Finch.Call({relay});
+  await call.join({getGrant:w.requestGrant});
+  await call.camera.enable();
+  await call.mic.enable();
+ },{relay,speech});
+ console.log(`ok: ${subject} joined and published (relay ${relay})`);
+ return {page,session};
 }
 const receives=(page:Page,who:string)=>eventually(who+' receives audio and video',30,()=>page.evaluate(async()=>{
- const rows=await (window as any).call.inboundStats();
- return ['audio','video'].every(kind=>rows.some((row:any)=>row.kind===kind&&row.packetsReceived>20));
+ const rows=await (window as any).call.diagnostics.inboundStats();
+ return ['mic','camera'].every(source=>rows.some((row:any)=>row.source===source&&row.packetsReceived>20));
 }));
 
 const routes=(page:Page,who:string,relay:boolean)=>eventually(who+(relay?' uses Tern':' does not use Tern'),30,()=>page.evaluate(async relay=>{
@@ -71,8 +79,14 @@ const routes=(page:Page,who:string,relay:boolean)=>eventually(who+(relay?' uses 
  return used.length>1&&used.every(type=>(type==='relay')===relay);
 },relay));
 
-async function record(page:Page,how:string,stop:()=>Promise<void>){
- const {capture}=await page.evaluate(()=>(window as any).call.toggleCapture(true,{video:true,transcription:true}));
+async function record(page:Page,viewer:Page,how:string,stop:()=>Promise<void>){
+ await page.evaluate(()=>(window as any).call.recording.start({video:true,transcription:true}));
+ const recording=(target:Page)=>target.evaluate(()=>(window as any).call.snapshot.recording);
+ const {id:capture}=await eventually('both participants see the recording',10,async()=>{
+  const [own,other]=[await recording(page),await recording(viewer)];
+  return own?.active&&other?.active&&own.id===other.id?own:undefined;
+ });
+ assert.deepEqual([(await recording(viewer)).video,(await recording(viewer)).transcription],['recording','recording']);
  await delay(12000);
  await stop();
  const transcript=await eventually('the transcript is ready after '+how,90,async()=>{
@@ -91,19 +105,27 @@ async function record(page:Page,how:string,stop:()=>Promise<void>){
 }
 
 try{
- const {page:direct,session}=await join('ada','host','all');
- const {page:relayed}=await join('bilal','member','relay');
+ const {page:direct,session}=await join('ada','host','auto');
+ const {page:relayed}=await join('bilal','member','udp');
  await receives(direct,'the direct participant');
  await receives(relayed,'the relayed participant');
  await routes(direct,'the direct participant',false);
  await routes(relayed,'the relayed participant',true);
- await direct.evaluate(()=>(window as any).call.toggleCaptions(true));
+ await direct.evaluate(()=>(window as any).call.captions.enable());
  await eventually('captions arrive for both speakers',60,()=>direct.evaluate(text=>
-  new Set((window as any).call.captions.items.filter((item:any)=>item.final&&item.text===text).map((item:any)=>item.subject)).size===2,spoken));
- await record(direct,'the host stops it',()=>direct.evaluate(()=>(window as any).call.toggleCapture(false)));
- await record(direct,'the session ends',async()=>{
+  new Set((window as any).call.snapshot.captions.lines.filter((line:any)=>line.isFinal&&line.text===text).map((line:any)=>line.userId)).size===2,spoken));
+ await record(direct,relayed,'the host stops it',async()=>{
+  await direct.evaluate(()=>(window as any).call.recording.stop());
+  await eventually('both participants see the recording stop',10,async()=>{
+   const active=await Promise.all([direct,relayed].map(page=>page.evaluate(()=>(window as any).call.snapshot.recording?.active)));
+   return active.every(value=>value===false)||undefined;
+  });
+ });
+ await record(direct,relayed,'the session ends',async()=>{
   const response=await post('/v1/sessions/end',{room,session,operation_id:'end-'+room});
   assert.ok(response.ok,'The session did not end: '+await response.text());
  });
+ for(const page of [direct,relayed])
+  assert.equal(await page.evaluate(()=>(window as any).call.snapshot.endReason),'session_ended');
  console.log('Split call passed');
 }finally{await browser.close();}
