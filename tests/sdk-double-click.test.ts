@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {Call} from '../packages/core/src/engine.js';
+import {Call} from '../packages/core/src/index.js';
 
 test('identical overlapping SDK actions share one send, on success or error',async()=>{
   const call=new Call();

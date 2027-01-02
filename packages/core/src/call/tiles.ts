@@ -1,5 +1,5 @@
 import { createAdaptiveDeliveryManager, type AdaptiveDeliveryController, type DeliverySnapshot } from '../adaptive-delivery.js';
-import type { Call as Engine, LayerDemand as EngineDemand } from '../engine.js';
+import type { Call as Engine, LayerDemand as EngineDemand } from '../index.js';
 import { attachTrack } from '../session.js';
 import { sameList } from './store.js';
 import { ME, type LayerDemand, type Participant, type Unsubscribe, type VideoSource } from './types.js';

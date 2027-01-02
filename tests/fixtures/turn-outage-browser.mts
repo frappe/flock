@@ -19,7 +19,7 @@ const {secret, id:project} = JSON.parse(readFileSync(controlData+'/backend-alpha
 copyFileSync(controlData+'/fleet-secret', process.env.FLOCK_DATA_DIR+'/fleet-secret');
 
 const bundle = await build({
-  stdin:{contents:`export {Call} from './packages/core/src/engine.ts';`, resolveDir:process.cwd()},
+  stdin:{contents:`export {Call} from './packages/core/src/index.ts';`, resolveDir:process.cwd()},
   bundle:true, format:'esm', write:false, define:{'process.env.NODE_ENV':'"production"'},
 });
 const browser = await (browserName === 'firefox' ? firefox.launch({

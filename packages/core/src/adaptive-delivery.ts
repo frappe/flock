@@ -1,4 +1,4 @@
-import type { LayerDemand, RemotePublication, SharedStageState } from "./engine.js";
+import type { LayerDemand, RemotePublication, SharedStageState } from "./index.js";
 import type { MeetingSnapshot } from "./session.js";
 
 export type DeliverySnapshot = Pick<MeetingSnapshot, "state" | "recovery" | "publications" | "sharedStage" | "visibleCameraLimit" | "remoteTracks">;

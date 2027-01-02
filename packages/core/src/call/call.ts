@@ -1,4 +1,4 @@
-import { AuthorizationError, Call as Engine, type JoinGrant as EngineGrant } from '../engine.js';
+import { AuthorizationError, Call as Engine, type JoinGrant as EngineGrant } from '../index.js';
 import { unrefTimer } from '../timers.js';
 import { CallError, cancelled, endReasonOf, toCallError } from './errors.js';
 import { LocalInput, type Phase } from './inputs.js';
@@ -13,8 +13,7 @@ import { VideoTiles } from './tiles.js';
 import {
   ME, type AdvancedActions, type CallEvents, type CallOptions, type CallSnapshot, type CallStatus, type CameraActions, type CaptionsActions,
   type ChatActions, type DataActions, type DeviceActions, type DeviceList, type DiagnosticsActions, type EndReason, type GrantRequest, type HandActions,
-  type JoinGrant,
-  type JoinOptions, type LobbyActions, type LobbyEntry, type MicActions, type ModerationActions, type Participant, type PollActions,
+  type InputActions, type JoinGrant, type JoinOptions, type LobbyActions, type LobbyEntry, type MicActions, type ModerationActions, type Participant, type PollActions,
   type ReactionActions, type RecordingActions, type ScreenActions, type ScreenState, type SpeakerActions, type Unsubscribe, type VideoActions,
   type VideoSource,
 } from './types.js';
@@ -349,7 +348,7 @@ export class Call {
       const error = errors.length ? toCallError(errors.at(-1)) : undefined;
       this.releaseDevices();
       this.finish(endReasonOf(error), error);
-    } else for (const error of errors) this.fail(error);
+    } else for (const error of errors.map(cause => toCallError(cause))) if (this.attempt || error.detail !== 'connection_closed') this.fail(error);
     this.statusSettled();
     const { participants } = this.snapshot;
     this.playback.sync(participants);
@@ -475,32 +474,30 @@ export class Call {
     await this.refreshDevices();
   }
 
+  private inputActions(input: LocalInput): InputActions {
+    const { run } = this;
+    return {
+      enable: () => run(() => this.enableInput(input)),
+      disable: () => run(() => input.disable()),
+      setDevice: deviceId => run(() => input.setDevice(deviceId)),
+      setProcessor: processor => run(() => input.setProcessor(processor)),
+    };
+  }
+
   private micActions(): MicActions {
-    const input = this.micInput, { run } = this;
-    const unmute = () => run(async () => {
+    const input = this.micInput, mute = () => this.run(() => input.mute());
+    const unmute = () => this.run(async () => {
       await input.unmute();
       await this.refreshDevices();
     });
-    const mute = () => run(() => input.mute());
-    return Object.freeze<MicActions>({
-      enable: () => run(() => this.enableInput(input)),
-      disable: () => run(() => input.disable()),
-      setDevice: deviceId => run(() => input.setDevice(deviceId)),
-      setProcessor: processor => run(() => input.setProcessor(processor)),
-      mute,
-      unmute,
-      toggleMute: () => input.muted ? unmute() : mute(),
-    });
+    return Object.freeze<MicActions>({ ...this.inputActions(input), mute, unmute, toggleMute: () => input.muted ? unmute() : mute() });
   }
 
   private cameraActions(): CameraActions {
-    const input = this.cameraInput, { run } = this;
+    const input = this.cameraInput;
     return Object.freeze<CameraActions>({
-      enable: () => run(() => this.enableInput(input)),
-      disable: () => run(() => input.disable()),
-      setDevice: deviceId => run(() => input.setDevice(deviceId)),
-      setProcessor: processor => run(() => input.setProcessor(processor)),
-      toggle: () => run(() => input.state().enabled || input.state().pending ? input.disable() : this.enableInput(input)),
+      ...this.inputActions(input),
+      toggle: () => this.run(() => input.state().enabled || input.state().pending ? input.disable() : this.enableInput(input)),
     });
   }
 

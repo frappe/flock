@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {WebSocket,WebSocketServer} from 'ws';
-import {AuthorizationError,Call,type JoinGrant} from '../packages/core/src/engine.js';
+import {AuthorizationError,Call,type JoinGrant} from '../packages/core/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 type Interruptible={prepareMedia:(...args:unknown[])=>Promise<void>;change:(state:string)=>void;socket:WebSocket;generation:number;resumingSignal:boolean;resumeKey:string};

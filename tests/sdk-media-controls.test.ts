@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
-import {Call} from '../packages/core/src/engine.js';
+import {Call} from '../packages/core/src/index.js';
 import {TransportLifecycle} from '../packages/core/src/transport-lifecycle.js';
 import {applySvcSenderDemand, applyVideoSenderDemand, isSpatialSvcProducer, receivableCapabilities, selectVideoPublishPlan} from '../packages/core/src/video-codecs.js';
 class FakeTrack extends EventTarget {
