@@ -186,11 +186,12 @@ export class Call {
   };
 
   private readonly run: Run = work => {
+    const { attempt } = this;
     const result = (async () => {
       try {
         return await work();
       } catch (cause) {
-        const error = toCallError(cause);
+        const error = attempt && this.attempt !== attempt ? cancelled('The call ended') : toCallError(cause);
         this.fail(error);
         throw error;
       } finally {

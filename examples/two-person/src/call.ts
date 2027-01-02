@@ -58,9 +58,7 @@ function render() {
 
 const on = (id: string, action: () => Promise<void>) => {
   find<HTMLButtonElement>(id).onclick = () => {
-    action().catch((error: Error) => {
-      find("#status").textContent = error.message;
-    });
+    void action();
   };
 };
 

@@ -235,6 +235,17 @@ test('an ignored failure reaches the snapshot and the error event only once', {t
   assert.equal(call.snapshot.error, undefined);
 });
 
+test('an action cut short by leaving is cancelled and leaves no error', {timeout}, async t => {
+  const {call, join, gateway, events, record} = await setup(t);
+  await join();
+  record('error');
+  gateway.held.add('sendChat');
+  const sending = call.chat.send('hi');
+  await call.leave();
+  await assert.rejects(sending, {code: 'cancelled'});
+  assert.deepEqual([call.snapshot.status, call.snapshot.endReason, call.snapshot.error, events.length], ['ended', 'left', undefined, 0]);
+});
+
 test('chat counts only new messages from others, across a reconnect', {timeout}, async t => {
   const history = [message('old', 'bob')];
   const {call, join, gateway, events, record, until, reconnect} = await setup(t, {join: {daily: {messages: history, hands: [], polls: [], pinned: null}}});

@@ -52,7 +52,7 @@ Status: proposed in [ADR 0080](../adr/0080-one-call-object-for-apps.md). `Call` 
 
 ## Actions and errors
 
-- Every action returns a promise. It is safe to ignore: a failure also goes to `snapshot.error` and the `error` event, and causes no unhandled rejection. Awaiting it still throws.
+- Every action returns a promise. It is safe to ignore: a failure also goes to `snapshot.error` and the `error` event, and causes no unhandled rejection. Awaiting it still throws. An action cut short because the call ended throws `cancelled` and is not recorded as an error.
 - Everything the SDK throws is a `CallError` with a `code` from a fixed list, the original server code in `detail`, and `retryable`.
 - A listener that throws does not affect the call or other listeners.
 - `snapshot.can` says what the grant and role allow, so an app can hide a button instead of handling `action_denied`.
