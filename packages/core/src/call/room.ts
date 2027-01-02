@@ -41,6 +41,13 @@ export class Room {
   private readonly stage = memo(viewStage);
 
   constructor(private readonly engine: Engine, private readonly changed: () => void) {
+    let health = '';
+    engine.onMediaHealth = rows => {
+      const next = rows.map(({ id, state, attempts }) => `${id} ${state} ${attempts}`).join();
+      if (next === health) return;
+      health = next;
+      changed();
+    };
     engine.onRecoveryChange = recovery => { this.recovery = recovery; changed(); };
     engine.onParticipants = roster => { this.setRoster(roster); };
     engine.onPublications = publications => { this.publications = publications; changed(); };

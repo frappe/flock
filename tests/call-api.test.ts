@@ -400,6 +400,27 @@ test('a pin is dropped from the snapshot as soon as its participant leaves', {ti
   assert.deepEqual(seen[0], []);
 });
 
+test('chosen layers stay within the number of cameras the server allows', {timeout}, async t => {
+  const {call, join, gateway} = await setup(t, {join: {...cameras, maxVisibleCameras: 1}, reply: (method, data) => method === 'setReceiverDemand' ? {revision: data.revision} : undefined});
+  await join();
+  const layers = ['p-cam', 'p-carol'].map(publicationId => ({publicationId, spatialLayer: 1, temporalLayer: 2}));
+  await call.advanced.setLayerDemand({visible: layers});
+  assert.deepEqual(gateway.requests.findLast(row => row.method === 'setReceiverDemand')?.data.visible, [{producerId: 'p-cam', spatialLayer: 1, temporalLayer: 2}]);
+});
+
+test('a change in media health reaches subscribers once', {timeout}, async t => {
+  const {call, join, engine} = await setup(t, {join: cameras});
+  await join();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  let updates = 0;
+  call.subscribe(() => { updates++; });
+  for (const state of ['healthy', 'healthy', 'degraded']) {
+    engine.onMediaHealth([{id: 'p-cam', state, attempts: 0}]);
+    await Promise.resolve();
+  }
+  assert.equal(updates, 2);
+});
+
 test('the SDK plays remote audio and reports when the browser blocks it', {timeout}, async t => {
   const outputs: ReturnType<typeof fakeElement>[] = [];
   const native = globalThis.Audio;

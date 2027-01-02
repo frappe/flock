@@ -73,10 +73,9 @@ export class VideoTiles {
       for (const tile of this.tiles) this.update(tile);
       return;
     }
-    await this.manager.manualDemand(this.host.engine.receiverDemandRevision + 1, {
-      visible: demand.visible.map(toEngine),
-      pins: (demand.pinned ?? []).map(toEngine),
-    });
+    const { sharedStage, visibleCameraLimit } = this.host.delivery(), pins = (demand.pinned ?? []).map(toEngine);
+    const room = Math.max(0, visibleCameraLimit - (sharedStage?.active ? pins.length : 0));
+    await this.manager.manualDemand(this.host.engine.receiverDemandRevision + 1, { visible: demand.visible.slice(0, room).map(toEngine), pins });
   }
 
   joining(): void { this.manager.onJoinStart(); }

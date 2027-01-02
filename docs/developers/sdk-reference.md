@@ -183,10 +183,10 @@ const call = new Call({
 | Method | Returns |
 | --- | --- |
 | `diagnostics.createReport()` | Redacted JSON of at most 32 KiB, for a problem report the user chooses to send |
-| `diagnostics.inboundStats()` | Packets, bytes, decoded frames and audio energy per remote track. Growing counters prove that media flows |
-| `diagnostics.health()` | The state of each media path |
+| `diagnostics.inboundStats()` | Packets, bytes, decoded frames, audio energy and whether it is paused, per remote track. Growing counters prove that media flows |
+| `diagnostics.health()` | The state of each media path. `subscribe()` listeners run when it changes |
 | `advanced.preload()` | Loads the media code before the user joins |
-| `advanced.publications()`, `advanced.setLayerDemand()` | Choose the video layers yourself. `null` returns to automatic |
+| `advanced.publications()`, `advanced.setLayerDemand()` | Choose the video layers yourself, most important first: entries beyond the server's camera limit are left out. `null` returns to automatic |
 | `advanced.renew()`, `advanced.restartIce()` | Normally automatic |
 
 ## React
