@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { test } from 'node:test';
-import { FlockServerClient, FlockServerError, verifyWebhookSignature } from '@frappe/finch-server';
+import { FlockClient, FlockError, verifyWebhookSignature } from '@frappe/flock-server';
 
 interface CapturedRequest {
   method: string;
@@ -47,13 +47,13 @@ function signWebhook(secret: string, timestamp: string, body: string | Uint8Arra
     .digest('hex');
 }
 
-test('FlockServerClient validates constructor options', () => {
-  assert.throws(() => new FlockServerClient({ url: '   ', secret: 'sec' }), FlockServerError);
-  assert.throws(() => new FlockServerClient({ url: 'http://127.0.0.1:8000', secret: '  ' }), FlockServerError);
-  assert.throws(() => new FlockServerClient({ url: 'http://127.0.0.1:8000', secret: 'sec', timeoutMs: 0 }), FlockServerError);
+test('FlockClient validates constructor options', () => {
+  assert.throws(() => new FlockClient({ url: '   ', secret: 'sec' }), FlockError);
+  assert.throws(() => new FlockClient({ url: 'http://127.0.0.1:8000', secret: '  ' }), FlockError);
+  assert.throws(() => new FlockClient({ url: 'http://127.0.0.1:8000', secret: 'sec', timeoutMs: 0 }), FlockError);
 });
 
-test('FlockServerClient exercises gateway endpoints, headers, encoding, and binary recordings', async t => {
+test('FlockClient exercises gateway endpoints, headers, encoding, and binary recordings', async t => {
   const seen: CapturedRequest[] = [];
   const mp4Bytes = Uint8Array.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
   const fixture = await startFixtureServer((req, _raw, res) => {
@@ -184,7 +184,7 @@ test('FlockServerClient exercises gateway endpoints, headers, encoding, and bina
   });
   t.after(() => fixture.close());
 
-  const client = new FlockServerClient({ url: `${fixture.url}/`, secret: 'top-secret' });
+  const client = new FlockClient({ url: `${fixture.url}/`, secret: 'top-secret' });
 
   const session = await client.ensureSession({ room: 'standup', caption_title: 'Daily' });
   assert.equal(session.session, 'sess-1');
@@ -264,7 +264,7 @@ test('FlockServerClient exercises gateway endpoints, headers, encoding, and bina
   assert.equal(recording.durationMs, 42500);
   assert.deepEqual(await recording.bytes(), mp4Bytes);
 
-  const shortClient = new FlockServerClient({ url: fixture.url, secret: 'top-secret', timeoutMs: 40 });
+  const shortClient = new FlockClient({ url: fixture.url, secret: 'top-secret', timeoutMs: 40 });
   const slowRecording = await shortClient.downloadRecording('cap-slow');
   assert.deepEqual(await slowRecording.bytes(), mp4Bytes);
 
@@ -274,7 +274,7 @@ test('FlockServerClient exercises gateway endpoints, headers, encoding, and bina
   assert.equal(transcription.segments[0]?.text, 'hello world');
 });
 
-test('FlockServerClient maps HTTP errors and rejects 302 redirects without following', async t => {
+test('FlockClient maps HTTP errors and rejects 302 redirects without following', async t => {
   let redirectTargetHits = 0;
   const fixture = await startFixtureServer((req, _raw, res) => {
     if (req.url === '/v1/redirect-target') {
@@ -317,12 +317,12 @@ test('FlockServerClient maps HTTP errors and rejects 302 redirects without follo
   });
   t.after(() => fixture.close());
 
-  const client = new FlockServerClient({ url: fixture.url, secret: 'secret-token' });
+  const client = new FlockClient({ url: fixture.url, secret: 'secret-token' });
 
   await assert.rejects(
     () => client.getSession({ room: 'err-403' }),
     (err: unknown) =>
-      err instanceof FlockServerError &&
+      err instanceof FlockError &&
       err.code === 'action_denied' &&
       err.status === 403 &&
       err.retryable === false &&
@@ -332,7 +332,7 @@ test('FlockServerClient maps HTTP errors and rejects 302 redirects without follo
   await assert.rejects(
     () => client.getSession({ room: 'err-429' }),
     (err: unknown) =>
-      err instanceof FlockServerError &&
+      err instanceof FlockError &&
       err.code === 'rate_limited' &&
       err.status === 429 &&
       err.retryable === true,
@@ -341,7 +341,7 @@ test('FlockServerClient maps HTTP errors and rejects 302 redirects without follo
   await assert.rejects(
     () => client.getSession({ room: 'err-503' }),
     (err: unknown) =>
-      err instanceof FlockServerError &&
+      err instanceof FlockError &&
       err.code === 'control_unavailable' &&
       err.status === 503 &&
       err.retryable === true,
@@ -350,7 +350,7 @@ test('FlockServerClient maps HTTP errors and rejects 302 redirects without follo
   await assert.rejects(
     () => client.getSession({ room: 'err-302' }),
     (err: unknown) =>
-      err instanceof FlockServerError &&
+      err instanceof FlockError &&
       err.code === 'redirect_refused' &&
       err.status === 302 &&
       err.retryable === false,
@@ -360,7 +360,7 @@ test('FlockServerClient maps HTTP errors and rejects 302 redirects without follo
   await assert.rejects(
     () => client.getSession({ room: 'err-html' }),
     (err: unknown) =>
-      err instanceof FlockServerError &&
+      err instanceof FlockError &&
       err.code === 'control_unavailable' &&
       err.status === 200 &&
       err.retryable === true,
@@ -530,7 +530,7 @@ test('verifyWebhookSignature validates string/Buffer payloads, secret rotation, 
     { valid: true, timestamp: now, idempotencyKey: 'evt-signed-1', keyId: null },
   );
 
-  const sdk = new FlockServerClient({ url: 'https://control.example', secret: 'flbk_test' });
+  const sdk = new FlockClient({ url: 'https://control.example', secret: 'flbk_test' });
   for (const bad of ['', '.', '..', 'a\nb']) {
     assert.throws(() => sdk.getOperation(bad), RangeError);
     assert.throws(() => sdk.getRoom(bad, 'room'), RangeError);
@@ -538,8 +538,8 @@ test('verifyWebhookSignature validates string/Buffer payloads, secret rotation, 
   }
 });
 
-test('FlockServerError says whether trying again can help', () => {
-  const retryable = (code: string, status: number) => new FlockServerError(code, status).retryable;
+test('FlockError says whether trying again can help', () => {
+  const retryable = (code: string, status: number) => new FlockError(code, status).retryable;
   assert.equal(retryable('session_ending', 403), true);
   assert.equal(retryable('project_budget_exceeded', 429), false);
   assert.equal(retryable('project_room_limit', 429), true);

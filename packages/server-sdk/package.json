@@ -1,8 +1,8 @@
 {
-  "name": "@frappe/finch-server",
+  "name": "@frappe/flock-server",
   "version": "0.1.0",
   "description": "Typed server-side client and webhook verifier for Flock",
-  "license": "AGPL-3.0-or-later",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/frappe/flock.git",
