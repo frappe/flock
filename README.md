@@ -75,7 +75,7 @@ For browser tests, configuration and TURN setup, see [Development](docs/developm
 
 ## License
 
-The Flock server, control app and workers are [AGPL-3.0-or-later](LICENSE). The browser SDK packages (`@frappe/finch`, `@frappe/finch-react`, `@frappe/finch-vue`) and the `examples/` apps are MIT, as each one's `LICENSE` file says, so apps can ship them under any licence.
+The Flock server, control app and workers are [AGPL-3.0-or-later](LICENSE). The browser SDK packages (`@frappe/finch`, `@frappe/finch-react`, `@frappe/finch-vue`), the server SDKs (`@frappe/flock-server` and the Python `flock-sdk`) and the `examples/` apps are MIT, as each one's `LICENSE` file says, so apps can ship them under any licence.
 
 <br>
 <br>

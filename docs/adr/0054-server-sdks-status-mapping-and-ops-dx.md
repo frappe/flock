@@ -4,7 +4,7 @@ Track 6A ships thin server SDKs alongside backwards-compatible gateway HTTP sema
 
 ## Server SDKs
 
-Provide `@frappe/finch-server` (TypeScript) and `sdks/python` (stdlib-only Python) for backend grant minting, room/session lifecycle, webhooks, and artifact management without pulling browser media dependencies onto application servers.
+Provide `@frappe/flock-server` (TypeScript, renamed in [ADR 0080](0080-one-call-object-for-apps.md)) and `sdks/python` (stdlib-only Python) for backend grant minting, room/session lifecycle, webhooks, and artifact management without pulling browser media dependencies onto application servers.
 
 ## HTTP status mapping and per-worker metrics
 

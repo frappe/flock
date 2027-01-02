@@ -15,7 +15,7 @@ export type GrantAction =
   | 'capture_video'
   | 'capture_transcription';
 
-export interface FlockServerClientOptions {
+export interface FlockClientOptions {
   url: string;
   secret: string;
   timeoutMs?: number;
@@ -280,14 +280,14 @@ const RETRYABLE_BY_CODE = new Map([
   ['project_budget_exceeded', false],
 ]);
 
-export class FlockServerError extends Error {
+export class FlockError extends Error {
   readonly code: string;
   readonly status: number;
   readonly retryable: boolean;
 
   constructor(code: string, status: number, message?: string, retryable?: boolean) {
     super(message || code || `HTTP ${status}`);
-    this.name = 'FlockServerError';
+    this.name = 'FlockError';
     this.code = code;
     this.status = status;
     this.retryable = retryable ?? RETRYABLE_BY_CODE.get(code) ?? (status >= 500 || status === 429);
@@ -327,23 +327,23 @@ async function throwHttpError(response: Response): Promise<never> {
     parsedCode = '';
   }
   const code = parsedCode || (response.status >= 500 ? 'control_unavailable' : 'invalid_request');
-  throw new FlockServerError(code, response.status, parsedMessage || code);
+  throw new FlockError(code, response.status, parsedMessage || code);
 }
 
-export class FlockServerClient {
+export class FlockClient {
   private readonly baseUrl: string;
   private readonly secret: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof globalThis.fetch;
 
-  constructor(options: FlockServerClientOptions) {
+  constructor(options: FlockClientOptions) {
     const baseUrl = options.url.trim().replace(/\/+$/, '');
-    if (!baseUrl) throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a non-empty url');
+    if (!baseUrl) throw new FlockError('invalid_request', 0, 'FlockClient requires a non-empty url');
     const secret = options.secret.trim();
-    if (!secret) throw new FlockServerError('invalid_request', 0, 'FlockServerClient requires a non-empty secret');
+    if (!secret) throw new FlockError('invalid_request', 0, 'FlockClient requires a non-empty secret');
     const timeoutMs = options.timeoutMs ?? 5000;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-      throw new FlockServerError('invalid_request', 0, 'FlockServerClient timeoutMs must be a positive number');
+      throw new FlockError('invalid_request', 0, 'FlockClient timeoutMs must be a positive number');
     }
     this.baseUrl = baseUrl;
     this.secret = secret;
@@ -369,7 +369,7 @@ export class FlockServerClient {
     if (opts?.etag) headers.set('If-None-Match', opts.etag);
     const timeoutMs = opts?.timeoutMs ?? this.timeoutMs;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-      throw new FlockServerError('invalid_request', 0, 'timeoutMs must be a positive number', false);
+      throw new FlockError('invalid_request', 0, 'timeoutMs must be a positive number', false);
     }
     let headerTimer: ReturnType<typeof setTimeout> | null = null;
     let signal: AbortSignal;
@@ -395,14 +395,14 @@ export class FlockServerClient {
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, init);
     } catch (error) {
-      if (error instanceof FlockServerError) throw error;
-      throw new FlockServerError('control_unavailable', 0, error instanceof Error ? error.message : String(error));
+      if (error instanceof FlockError) throw error;
+      throw new FlockError('control_unavailable', 0, error instanceof Error ? error.message : String(error));
     } finally {
       if (headerTimer !== null) clearTimeout(headerTimer);
     }
     if (response.status >= 300 && response.status < 400 && !(opts?.allowNotModified && response.status === 304)) {
       await response.body?.cancel().catch(() => {});
-      throw new FlockServerError('redirect_refused', response.status, `HTTP ${response.status} redirect refused`, false);
+      throw new FlockError('redirect_refused', response.status, `HTTP ${response.status} redirect refused`, false);
     }
     return response;
   }
@@ -411,7 +411,7 @@ export class FlockServerClient {
     try {
       return await response.json();
     } catch {
-      throw new FlockServerError('control_unavailable', response.status, 'Invalid JSON response', true);
+      throw new FlockError('control_unavailable', response.status, 'Invalid JSON response', true);
     }
   }
 
