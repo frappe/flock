@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Call, CallStatus } from '../../packages/core/src/next.js';
+import type { Call, CallStatus } from '../../packages/core/src/index.js';
 import { demoOrigin } from './stack-urls';
 
 declare global {

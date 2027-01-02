@@ -1,4 +1,4 @@
-import { Call, CallError, type GrantRequest, type JoinGrant } from "@frappe/finch/next";
+import { Call, CallError, type GrantRequest, type JoinGrant } from "@frappe/finch";
 
 const params = new URLSearchParams(location.search);
 const find = <T extends Element>(selector: string): T => {

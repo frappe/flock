@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
-import {Call, CallError, ME, type CallEvents, type CallOptions, type JoinGrant, type JoinOptions} from '@frappe/finch/next';
+import {Call, CallError, ME, type CallEvents, type CallOptions, type JoinGrant, type JoinOptions} from '@frappe/finch';
 import {FakeTrack, fakeDevices, fakeGateway, fakeMediaDevice} from './fixtures/fake-gateway.js';
 
 const timeout = 10_000;

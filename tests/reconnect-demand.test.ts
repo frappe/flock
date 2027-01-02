@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {test} from 'node:test';
 import {WebSocketServer} from 'ws';
-import {Call} from '../packages/core/src/index.js';
+import {Call} from '../packages/core/src/engine.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('rebuild preserves acknowledged camera selection, including empty demand, until leave', {timeout: 10000}, async () => {

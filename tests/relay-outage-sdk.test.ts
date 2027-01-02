@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {WebSocketServer} from 'ws';
-import {Call} from '../packages/core/src/index.js';
+import {Call} from '../packages/core/src/engine.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('a relay-only join fails before setting up media during a relay outage', async () => {

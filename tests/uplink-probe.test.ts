@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { Call } from '../packages/core/src/index.js';
+import { Call } from '../packages/core/src/engine.js';
 import { probeUplink } from '../packages/core/src/uplink-probe.js';
 
 type Encoding = { active: boolean; maxBitrate: number };

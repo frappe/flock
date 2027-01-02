@@ -9,7 +9,7 @@ import {
   createMeetingPlugin,
   useMeeting as useVueMeeting,
 } from "@frappe/finch-vue";
-import { MeetingSession } from "@frappe/finch";
+import { MeetingSession } from "@frappe/finch/legacy";
 test("React and Vue SSR expose an inert session through their public bindings", async () => {
   const session = new MeetingSession();
   const Probe = () =>

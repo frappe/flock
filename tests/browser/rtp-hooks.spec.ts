@@ -4,7 +4,7 @@ import {build} from 'esbuild';
 import {gatewayOrigin, signalUrl} from './stack-urls';
 
 const app = `
-import {Call} from './packages/core/src/index.ts';
+import {Call} from './packages/core/src/engine.ts';
 const worker = URL.createObjectURL(new Blob([\`onrtctransform = ({transformer: {readable, writable}}) => readable.pipeThrough(new TransformStream({transform(frame, out) {
   const bytes = new Uint8Array(frame.data);
   for (let i = 1; i < bytes.length; i++) bytes[i] ^= 90;

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
-import {AuthorizationError,Call,FinchError} from '../packages/core/src/index.js';
+import {AuthorizationError,Call,FinchError} from '../packages/core/src/engine.js';
 import {Producer} from '../node_modules/mediasoup-client/lib/Producer.js';
 import {AwaitQueue} from 'awaitqueue';
 class Track extends EventTarget {

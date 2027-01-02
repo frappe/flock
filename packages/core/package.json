@@ -1,7 +1,7 @@
 {
   "name": "@frappe/finch",
   "version": "0.2.0-alpha.0",
-  "description": "Finch browser SDK for Flock: framework-free Call and MeetingSession",
+  "description": "Finch browser SDK for Flock: framework-free Call",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -17,9 +17,9 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./next": {
-      "types": "./dist/next.d.ts",
-      "import": "./dist/next.js"
+    "./legacy": {
+      "types": "./dist/legacy.d.ts",
+      "import": "./dist/legacy.js"
     },
     "./ui-helpers": {
       "types": "./dist/ui-helpers.d.ts",

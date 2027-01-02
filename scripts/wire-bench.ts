@@ -48,7 +48,7 @@ async function countingProxy(target: URL): Promise<{url: string; meter: Meter; c
 }
 
 const page = `
-import {Call} from './packages/core/src/index.ts';
+import {Call} from './packages/core/src/engine.ts';
 const peers = [];
 const Native = RTCPeerConnection;
 window.RTCPeerConnection = class extends Native { constructor(...args) { super(...args); peers.push(this); } };

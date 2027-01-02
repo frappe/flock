@@ -1,4 +1,4 @@
-import type { Call as Engine } from '../index.js';
+import type { Call as Engine } from '../engine.js';
 import { cancelled, toCallError, type CallError } from './errors.js';
 import { sameShape, type Writable } from './store.js';
 import type { LocalInputState, MediaProcessor } from './types.js';

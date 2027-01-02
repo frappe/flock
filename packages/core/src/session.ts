@@ -1,5 +1,5 @@
 import {hasSuccessor,succeedIn} from './successors.js';
-import type {TranscriptionState} from './index.js';
+import type {TranscriptionState} from './engine.js';
 import {CAPTIONS_OFF,type CaptionsState} from './captions.js';
 import {
   createAdaptiveDeliveryManager,
@@ -7,13 +7,13 @@ import {
   type AdaptiveDeliveryOptions,
 } from "./adaptive-delivery.js";
 export type { AdaptiveDeliveryController, AdaptiveDeliveryOptions } from "./adaptive-delivery.js";
-import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, FinchError, type ActiveSpeaker, type CallOptions, type ConnectionQualitySnapshot, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
+import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, FinchError, type ActiveSpeaker, type CallOptions, type ConnectionQualitySnapshot, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./engine.js";
 const EMPTY_ACTIVE_SPEAKERS: readonly ActiveSpeaker[] = Object.freeze([]);
 const UNKNOWN_CONNECTION_QUALITY: ConnectionQualitySnapshot = Object.freeze({ quality: "unknown", score: 0 });
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
-  readonly role?:import("./index.js").ParticipantRole;
+  readonly role?:import("./engine.js").ParticipantRole;
   readonly name?:string;
   readonly local?: boolean;
 }
@@ -25,7 +25,7 @@ export interface RemoteTrack {
 export type SessionMediaHealthRow = Omit<ReturnType<Call['mediaHealth']>[number], 'packets'>;
 export interface MeetingSnapshot {
   readonly lobbyRevision?:number;
-  readonly admission?:import("./index.js").AdmissionState;
+  readonly admission?:import("./engine.js").AdmissionState;
   readonly state: State;
   readonly roomData?:import("./room-data.js").RoomDataState;
   readonly captions:CaptionsState;
@@ -43,7 +43,7 @@ export interface MeetingSnapshot {
   readonly remoteTracks: readonly RemoteTrack[];
   readonly visibleCameraLimit: number;
   readonly sharedStage?: SharedStageState;
-  readonly processorError?:import("./index.js").ProcessorError;
+  readonly processorError?:import("./engine.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
 export type SessionCall = Partial<Pick<Call,'receiverDemandRevision'|'mediaHealth'|'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'|'setMuted'|'isMuted'|'rememberDevice'|'onActiveSpeakers'|'onConnectionQuality'>> & Pick<
@@ -150,7 +150,7 @@ export class MeetingSession {
     if(!this.call.toggleTranscription)throw new FinchError('transcription_unavailable','Transcription is unavailable');
     return this.call.toggleTranscription(enabled);
   }
-  async toggleCapture(enabled:boolean,outputs?:import('./index.js').CaptureOutputs){
+  async toggleCapture(enabled:boolean,outputs?:import('./engine.js').CaptureOutputs){
     if(!this.call.toggleCapture)throw new FinchError('capture_unavailable','Capture is unavailable');
     return this.call.toggleCapture(enabled,outputs);
   }
@@ -279,7 +279,7 @@ export class MeetingSession {
   }
   moderateParticipant(subject:string,kind:'remove_participant'|'ban_subject'){return this.action(()=>this.call.moderateParticipant(subject,kind));}
   lobbySnapshot(){return this.call.lobbySnapshot();}
-  decideLobby(decision:'admit'|'deny',entries:readonly import('./index.js').LobbyEntry[]){return this.action(()=>this.call.decideLobby(decision,entries));}
+  decideLobby(decision:'admit'|'deny',entries:readonly import('./engine.js').LobbyEntry[]){return this.action(()=>this.call.decideLobby(decision,entries));}
   admitAll(){return this.action(()=>this.call.admitAll());}
   setRole(subject:string,role:'member'|'cohost'){return this.action(()=>this.call.setRole(subject,role));}
   createProblemReport(){return this.call.createProblemReport!();}

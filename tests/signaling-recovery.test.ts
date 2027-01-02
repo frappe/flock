@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {test} from 'node:test';
 import {WebSocket} from 'ws';
-import {Call, type JoinGrant} from '../packages/core/src/index.js';
+import {Call, type JoinGrant} from '../packages/core/src/engine.js';
 import {start} from '../packages/server/src/index.js';
 import {nodeControl} from './fixtures/node-control.js';
 

@@ -1,4 +1,4 @@
-import { AuthorizationError, Call as Engine, type JoinGrant as EngineGrant } from '../index.js';
+import { AuthorizationError, Call as Engine, type JoinGrant as EngineGrant } from '../engine.js';
 import { CallError, cancelled, endReasonOf, toCallError } from './errors.js';
 import { LocalInput, type Phase } from './inputs.js';
 import { AudioPlayback } from './playback.js';

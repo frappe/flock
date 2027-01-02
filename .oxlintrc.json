@@ -128,7 +128,7 @@
       "files": [
         "packages/core/src/adaptive-delivery.ts",
         "packages/core/src/health-evidence.ts",
-        "packages/core/src/index.ts",
+        "packages/core/src/engine.ts",
         "packages/core/src/media-health.ts",
         "packages/core/src/screen-rate.ts",
         "packages/core/src/session.ts",

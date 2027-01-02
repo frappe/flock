@@ -1,7 +1,7 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {AuthorizationError,Call} from '../packages/core/src/index.js';
+import {AuthorizationError,Call} from '../packages/core/src/engine.js';
 
 type Internals={bindSignalMessages:(socket:unknown)=>void;subscriptions:Promise<void>;transports:{receive():unknown};replaceMediaTransport(slot:string,generation:number):Promise<void>;successions:Map<string,unknown>;consumers:Map<string,unknown>;health:{adapters:{closeConsumer(id:string,consumer:unknown):Promise<unknown>}};repairHealthReceiver(action:string,producer:{id:string},consumer:unknown,generation:number):Promise<unknown>;generation:number};
 type Socket={readyState:number;close():void;onmessage?:(event:{data:string})=>void};

@@ -28,7 +28,7 @@ Stop everything with `./scripts/dev.sh stop` and `./scripts/control-bench.sh sto
 
 Open http://127.0.0.1:7881 in two browser tabs. Use the same room in both, click **Join**, then **Camera** and **Mic**. Each tab shows the other's video.
 
-http://127.0.0.1:7881/call is the same demo on the new `Call` from `@frappe/finch/next` ([source](../../examples/two-person/src/call.ts)). It is a preview of the [Call API proposal](../specs/sdk-call-api.md).
+http://127.0.0.1:7881/call is the same demo on the new `Call` from `@frappe/finch` ([source](../../examples/two-person/src/call.ts)). The [Call API specification](../specs/sdk-call-api.md) describes it. The rest of this page still uses the old `Call` from `@frappe/finch/legacy`.
 
 The demo's backend is [`examples/two-person/backend.mjs`](../../examples/two-person/backend.mjs). It admits any local visitor, which is only acceptable for local development.
 
@@ -122,7 +122,7 @@ export default {
 `src/main.ts`:
 
 ```ts
-import { Call } from "@frappe/finch";
+import { Call } from "@frappe/finch/legacy";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const call = new Call();

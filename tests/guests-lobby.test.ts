@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
-import {Call} from '@frappe/finch';
+import {Call} from '@frappe/finch/legacy';
 import {start} from '../packages/server/src/index.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 const fixture=await nodeControl(import.meta.url);

@@ -210,7 +210,7 @@ test('SDK applies renewed actions and expiry during a relay outage without ICE r
 
 test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
   const {WebSocketServer} = await import('ws');
-  const {Call} = await import('../packages/core/src/index.js');
+  const {Call} = await import('../packages/core/src/engine.js');
   const server = new WebSocketServer({port: 0, host: '127.0.0.1'});
   await once(server, 'listening');
   const address = server.address();

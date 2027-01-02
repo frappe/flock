@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {Call} from '../packages/core/src/index.js';
+import {Call} from '../packages/core/src/engine.js';
 
 type SendStub = {
   id: string;

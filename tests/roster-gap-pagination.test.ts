@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,type WebSocket} from 'ws';
-import {Call} from '../packages/core/src/index.js';
+import {Call} from '../packages/core/src/engine.js';
 import {decodeRawData} from '../packages/server/src/ws-data.js';
 
 test('roster pagination reconciles a known cursor gap before returning members',async()=>{

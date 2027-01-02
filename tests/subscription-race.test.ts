@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AuthorizationError, Call, FinchError} from '../packages/core/src/index.js';
+import {AuthorizationError, Call, FinchError} from '../packages/core/src/engine.js';
 
 type SignalSocket = {readyState: number; close(): void; onmessage?: (event: {data: string}) => void};
 

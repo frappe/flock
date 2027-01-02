@@ -1,6 +1,6 @@
 # @frappe/finch
 
-Framework-free `Call` and `MeetingSession` classes for joining Flock rooms from the browser.
+Framework-free `Call` class for joining Flock rooms from the browser.
 
 Finch is the browser SDK for [Flock](https://github.com/frappe/flock), Frappe's realtime media platform.
 
