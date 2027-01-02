@@ -6,13 +6,35 @@ export class Spool {
  private db: DatabaseSync;
  private stmts = new Map<string, ReturnType<DatabaseSync['prepare']>>();
  private batching=false;
+ private batchCap?:{pending:number;bytes:number;active:number};
  private retirementAfter='';
  private delivered=0;
  private deferredBlocked=false;
  private lastBatch:{records:number;requestMs:number;ackMs:number}|undefined;
  private deliveryStarted=Date.now();
  private cursorCount?:number;
+ private obsCount?:number;
+ private retiredCount?:number;
+ private hasRejections?:boolean;
+ private stmtCursorGet!:ReturnType<DatabaseSync['prepare']>;
+ private stmtCursorUpsert!:ReturnType<DatabaseSync['prepare']>;
+ private stmtRecordInsert!:ReturnType<DatabaseSync['prepare']>;
+ private stmtActiveHas!:ReturnType<DatabaseSync['prepare']>;
+ private stmtActiveUpsert!:ReturnType<DatabaseSync['prepare']>;
+ private stmtActiveDelete!:ReturnType<DatabaseSync['prepare']>;
+ private stmtRestartDelete!:ReturnType<DatabaseSync['prepare']>;
+ private stmtObsGet!:ReturnType<DatabaseSync['prepare']>;
+ private stmtObsUpsert!:ReturnType<DatabaseSync['prepare']>;
+ private stmtDefInsert!:ReturnType<DatabaseSync['prepare']>;
+ private stmtAckDelete!:ReturnType<DatabaseSync['prepare']>;
+ private invalidateCaches(){
+  this.cursorCount=undefined;
+  this.obsCount=undefined;
+  this.retiredCount=undefined;
+ }
  private cursorsCount(){return (this.cursorCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM cursors')?.n??0);}
+ private observationsCount(){return (this.obsCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM observations')?.n??0);}
+ private retiredTotal(){return (this.retiredCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM retired_sources')?.n??0);}
  private stmt(sql: string) {
   let statement = this.stmts.get(sql);
   if (!statement) {
@@ -85,34 +107,61 @@ export class Spool {
    CREATE TRIGGER IF NOT EXISTS active_delete AFTER DELETE ON active BEGIN UPDATE capacity SET active=active-1 WHERE id=1; END;
    DELETE FROM records WHERE ack=1;`);
   for(const table of ['records','deferred'])this.db.exec(`CREATE INDEX IF NOT EXISTS ${table}_identity ON ${table}(json_array(json_extract(body,'$.project'),json_extract(body,'$.source_id'),json_extract(body,'$.boot_id'),json_extract(body,'$.execution_generation'),json_extract(body,'$.leg_type'))${table==='records'?',ack':''});`);
+  this.stmtCursorGet=this.db.prepare('SELECT sequence FROM cursors WHERE identity=?');
+  this.stmtCursorUpsert=this.db.prepare('INSERT INTO cursors(identity,sequence) VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET sequence=excluded.sequence');
+  this.stmtRecordInsert=this.db.prepare('INSERT INTO records(body) VALUES(?)');
+  this.stmtActiveHas=this.db.prepare('SELECT 1 FROM active WHERE identity=?');
+  this.stmtActiveUpsert=this.db.prepare('INSERT INTO active VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body');
+  this.stmtActiveDelete=this.db.prepare('DELETE FROM active WHERE identity=?');
+  this.stmtRestartDelete=this.db.prepare('DELETE FROM restart_tails WHERE identity=?');
+  this.stmtObsGet=this.db.prepare('SELECT body,emitted FROM observations WHERE identity=?');
+  this.stmtObsUpsert=this.db.prepare('INSERT INTO observations VALUES(?,?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body,emitted=excluded.emitted');
+  this.stmtDefInsert=this.db.prepare('INSERT INTO deferred(body) VALUES(?)');
+  this.stmtAckDelete=this.db.prepare('DELETE FROM records WHERE id IN (SELECT value FROM json_each(?))');
  }
  private tx<T>(fn:()=>T, resetCursor=false, batch=false):T{
   this.db.exec('BEGIN IMMEDIATE');
-  if(batch)this.batching=true;
-  try{const value=fn();this.db.exec('COMMIT');return value;}
-  catch(error){if(resetCursor)this.cursorCount=undefined;this.db.exec('ROLLBACK');throw error;}
-  finally{if(batch)this.batching=false;}
+  try{
+   if(batch){
+    this.batching=true;
+    const cap=this.row<{pending:number;bytes:number;active:number}>('SELECT pending,bytes,active FROM capacity WHERE id=1');
+    this.batchCap={pending:cap?.pending??0,bytes:cap?.bytes??0,active:cap?.active??0};
+   }
+   const value=fn();
+   this.db.exec('COMMIT');
+   return value;
+  }
+  catch(error){if(resetCursor)this.invalidateCaches();this.db.exec('ROLLBACK');throw error;}
+  finally{if(batch){this.batching=false;this.batchCap=undefined;}}
  }
- append(sample:MeteringSample):MeteringCheckpoint {
-  const identity=this.identity(sample);
+ append(sample:MeteringSample,knownIdentity?:string):MeteringCheckpoint {
+  const identity=knownIdentity??this.identity(sample);
   const run=()=>{
    this.assertUnretired(identity);
-   const prior=this.row<{sequence:string}>('SELECT sequence FROM cursors WHERE identity=?',identity);
+   // SAFETY: Primary-key point lookup returns exact {sequence: string} row or undefined.
+   const prior=this.stmtCursorGet.get(identity) as {sequence:string}|undefined;
    if(!prior && this.cursorsCount()>=(this.limits.maxCursors??100000)) throw Error('metering_cursor_full');
    const sequence=(BigInt(prior?.sequence??'0')+1n).toString();
    const body:MeteringCheckpoint={...sample,sequence};
    const serialized=JSON.stringify(body);
-   const isActive=this.stmt('SELECT 1 FROM active WHERE identity=?').get(identity);
-   const capacity=this.row<{pending:number;bytes:number;active:number}>('SELECT pending,bytes,active FROM capacity WHERE id=1');
-   if(!isActive && (capacity?.active??0)>=(this.limits.maxActive??10000)) throw Error('metering_active_full');
-   if((capacity?.pending??0)>=this.maxPending || (capacity?.bytes??0)+Buffer.byteLength(serialized)>(this.limits.maxPendingBytes??64*1024*1024)) throw Error('metering_spool_full');
-   this.stmt('INSERT OR REPLACE INTO cursors VALUES(?,?)').run(identity,sequence);
-   if(!prior)this.cursorCount=(this.cursorCount??0)+1;
-   this.stmt('INSERT INTO records(body) VALUES(?)').run(serialized);
-   this.stmt('INSERT INTO active VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body').run(identity,serialized);
+   const serializedBytes=Buffer.byteLength(serialized);
+   const isActive=Boolean(this.stmtActiveHas.get(identity));
+   const cap=this.batchCap??this.row<{pending:number;bytes:number;active:number}>('SELECT pending,bytes,active FROM capacity WHERE id=1')??{pending:0,bytes:0,active:0};
+   if(!isActive && cap.active>=(this.limits.maxActive??10000)) throw Error('metering_active_full');
+   if(cap.pending>=this.maxPending || cap.bytes+serializedBytes>(this.limits.maxPendingBytes??64*1024*1024)) throw Error('metering_spool_full');
+   this.stmtCursorUpsert.run(identity,sequence);
+   if(!prior && this.cursorCount!==undefined)this.cursorCount++;
+   this.stmtRecordInsert.run(serialized);
+   this.stmtActiveUpsert.run(identity,serialized);
+   if(this.batchCap){
+    this.batchCap.pending++;
+    this.batchCap.bytes+=serializedBytes;
+    if(!isActive)this.batchCap.active++;
+   }
    if(sample.waived===true && ['gateway_restart','unprovable_close_tail'].includes(String(sample.reason))){
-    this.stmt('DELETE FROM active WHERE identity=?').run(identity);
-    this.stmt('DELETE FROM restart_tails WHERE identity=?').run(identity);
+    const removed=Number(this.stmtActiveDelete.run(identity).changes);
+    if(this.batchCap&&removed)this.batchCap.active-=removed;
+    this.stmtRestartDelete.run(identity);
    }
    return body;
   };
@@ -134,20 +183,34 @@ export class Spool {
    catch(error){if(!(error instanceof Error)||error.message!=='metering_spool_full')throw error;}
   }
   this.tx(()=>{
-   for(const sample of samples){this.assertUnretired(this.identity(sample));this.stmt('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(sample));}
+   for(const sample of samples){this.assertUnretired(this.identity(sample));this.stmtDefInsert.run(JSON.stringify(sample));}
   });
  }
  observeMany(samples:MeteringSample[],force=false,promptConnections:ReadonlySet<string>=new Set(),changedConnections:ReadonlySet<string>=new Set()){
+  let hasDeferred=false,blocked=false;
   this.tx(()=>{
-   let obsCount:number|undefined;
-   for(const sample of samples){
+   hasDeferred=Boolean(this.stmt('SELECT 1 FROM deferred LIMIT 1').get());
+   const maxActive=this.limits.maxActive??10000;
+   for(let i=0;i<samples.length;i++){
+    const sample=samples[i]!;
     const identity=this.identity(sample);
     this.assertUnretired(identity);
-    const prior=this.row<{body:string;emitted:number}>('SELECT body,emitted FROM observations WHERE identity=?',identity);
+    // SAFETY: Primary-key point lookup returns exact {body: string, emitted: number} row or undefined.
+    const prior=this.stmtObsGet.get(identity) as {body:string;emitted:number}|undefined;
     let body:MeteringSample|null={...sample};let emitted=prior?.emitted??0;
     const old=prior?.body&&prior.body!=='null'?this.parseSample(prior.body):undefined;
     const duration=sample.leg_type==='duration';
-    const publish=(value:MeteringSample)=>this.stmt('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(value));
+    const publish=(value:MeteringSample)=>{
+     if(!hasDeferred){
+      try{this.append(value,identity);return;}
+      catch(error){
+       if(error instanceof Error&&['metering_spool_full','metering_cursor_full'].includes(error.message)){hasDeferred=true;blocked=true;}
+       else if(error instanceof Error&&error.message==='metering_active_full'){hasDeferred=true;}
+       else throw error;
+      }
+     }
+     this.stmtDefInsert.run(JSON.stringify(value));
+    };
     if(old && duration && (old.window_end!==sample.window_start || Date.parse(String(sample.window_end))-Date.parse(String(old.window_start))>10000)){publish(old);emitted++;}
     else if(old){
      if(duration)body={...body,window_start:old.window_start,observations:[...(old.observations??[old.window_start??'',old.window_end??'']),sample.window_end??'']};
@@ -157,11 +220,17 @@ export class Spool {
     if(force || changedConnections.has(String(sample.connection)) || (duration&&(body.observations?.length??0)>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
      const {checkpoint_start:_checkpointStart,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
     }
-    if(!prior){if((obsCount??=this.row<{n:number}>('SELECT COUNT(*) AS n FROM observations')?.n??0)>=(this.limits.maxActive??10000))throw Error('metering_active_full');obsCount++;}
-    this.stmt('INSERT INTO observations VALUES(?,?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body,emitted=excluded.emitted').run(identity,JSON.stringify(body),emitted);
+    if(!prior){
+     if(this.observationsCount()>=maxActive)throw Error('metering_active_full');
+     this.obsCount=(this.obsCount??0)+1;
+    }
+    this.stmtObsUpsert.run(identity,body===null?'null':JSON.stringify(body),emitted);
    }
-  });
-  this.drainDeferred();
+  }, true, true);
+  if(hasDeferred){
+   if(!blocked)this.drainDeferred();
+   else this.deferredBlocked=true;
+  }else this.deferredBlocked=false;
  }
  checkpoint(connections?:string[]){return this.flushObservations(undefined,false,connections && new Set(connections));}
  private flushObservations(source?:string,retire=true,connections?:ReadonlySet<string>){
@@ -174,11 +243,15 @@ export class Spool {
     const identityValues:unknown=JSON.parse(row.identity);
     const identitySource=Array.isArray(identityValues)?identityValues[1]:undefined;
     if(source && body?.source_id!==source && identitySource!==source)continue;
-    if(body){const {checkpoint_start:_checkpointStart,...checkpoint}=body;this.stmt('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(checkpoint));changed++;}
-    if(retire)this.stmt('DELETE FROM observations WHERE identity=?').run(row.identity);
-    else this.stmt("UPDATE observations SET body='null' WHERE identity=?").run(row.identity);
+    if(body){const {checkpoint_start:_checkpointStart,...checkpoint}=body;this.stmtDefInsert.run(JSON.stringify(checkpoint));changed++;}
+    if(retire){
+     const removed=Number(this.stmt('DELETE FROM observations WHERE identity=?').run(row.identity).changes);
+     if(this.obsCount!==undefined)this.obsCount-=removed;
+    }else{
+     this.stmt("UPDATE observations SET body='null' WHERE identity=?").run(row.identity);
+    }
    }
-  });
+  }, true);
   return changed+this.drainDeferred();
  }
  private drainDeferred(maxRows=2048){
@@ -233,15 +306,23 @@ export class Spool {
  }
  ackBatch(ids:number[],acceptedCount:number,requestMs:number,errorCode?:string){
   const started=performance.now();
-  this.tx(()=>{
-   for(const id of ids.slice(0,acceptedCount))this.stmt('DELETE FROM records WHERE id=?').run(id);
-  });
+  if(acceptedCount>0||errorCode){
+   this.tx(()=>{
+    if(acceptedCount>0){
+     this.stmtAckDelete.run(JSON.stringify(ids.slice(0,acceptedCount)));
+     if(this.hasRejections)this.hasRejections=undefined;
+    }
+    if(errorCode){
+     const head=ids[acceptedCount];
+     if(head!==undefined){
+      this.stmt('INSERT INTO delivery_rejection VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET code=excluded.code').run(head,errorCode,Date.now());
+      this.hasRejections=true;
+     }
+    }
+   });
+  }
   this.lastBatch={records:acceptedCount,requestMs,ackMs:performance.now()-started};
   this.delivered+=acceptedCount;
-  if(errorCode){
-   const head=ids[acceptedCount];
-   if(head!==undefined)this.stmt('INSERT INTO delivery_rejection VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET code=excluded.code').run(head,errorCode,Date.now());
-  }
  }
  retirementCandidates(){
   const rows=this.rows<RetirementCursor>('SELECT identity,sequence FROM cursors WHERE identity>? ORDER BY identity LIMIT 128',this.retirementAfter);
@@ -255,9 +336,12 @@ export class Spool {
     if(!allowed.has(`${row.identity}\0${row.sequence}`))throw Error('invalid_retirement_receipt');
     const current=this.row<{sequence:string}>('SELECT sequence FROM cursors WHERE identity=?',row.identity);
     if(current?.sequence!==row.sequence || this.referenced(row.identity))continue;
-    this.stmt('INSERT OR IGNORE INTO retired_sources VALUES(?)').run(row.identity);
+    const inserted=Number(this.stmt('INSERT OR IGNORE INTO retired_sources VALUES(?)').run(row.identity).changes);
+    if(this.retiredCount!==undefined)this.retiredCount+=inserted;
     const {changes}=this.stmt('DELETE FROM cursors WHERE identity=? AND sequence=?').run(row.identity,row.sequence);
-    if(this.cursorCount!==undefined)this.cursorCount-=Number(changes);
+    if(Number(changes)){
+     if(this.cursorCount!==undefined)this.cursorCount-=Number(changes);
+    }
    }
   }, true);
  }
@@ -279,11 +363,12 @@ export class Spool {
     if(b.waived)this.stmt('DELETE FROM restart_tails WHERE identity=?').run(identity);
     else this.stmt('INSERT OR REPLACE INTO restart_tails VALUES(?,?)').run(identity,row.body);
    }
-  });
+  }, true);
   this.drainRestartTails();
  }
  private identity(sample:MeteringSample){return JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);}
  private assertUnretired(identity:string){
+  if(this.retiredTotal()===0)return;
   if(this.stmt('SELECT 1 FROM retired_sources WHERE identity=?').get(identity))throw Error('metering_source_retired');
  }
  private referenced(identity:string){
@@ -321,9 +406,16 @@ export class Spool {
  health(){
   const parseTs=(value:string|null|undefined)=>typeof value==='string'?Date.parse(value.replace(' ','T')+(/(?:Z|[+-]\d\d:\d\d)$/.test(value)?'':'Z')):NaN;
   const pending=this.row<{pending:number}>('SELECT pending FROM capacity WHERE id=1')?.pending??0;
-  const row=this.row<{id:number;code:string;since:number;windowEnd:string|null}>("SELECT d.*,json_extract(r.body,'$.window_end') AS windowEnd FROM delivery_rejection d CROSS JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY d.id LIMIT 1");
+  let row:{id:number;code:string;since:number;windowEnd:string|null}|undefined;
+  let oldest:{end:string|null}|undefined;
+  if(pending>0){
+   if(this.hasRejections!==false){
+    row=this.row<{id:number;code:string;since:number;windowEnd:string|null}>("SELECT d.*,json_extract(r.body,'$.window_end') AS windowEnd FROM delivery_rejection d CROSS JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY d.id LIMIT 1");
+    this.hasRejections=Boolean(row);
+   }
+   oldest=this.row<{end:string|null}>("SELECT json_extract(body,'$.window_end') AS end FROM records WHERE ack=0 ORDER BY id LIMIT 1");
+  }
   const end=parseTs(row?.windowEnd);
-  const oldest=this.row<{end:string|null}>("SELECT json_extract(body,'$.window_end') AS end FROM records WHERE ack=0 ORDER BY id LIMIT 1");
   const oldestMs=parseTs(oldest?.end);
   const used=this.cursorsCount();
   const limit=this.limits.maxCursors??100000;

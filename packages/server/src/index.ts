@@ -51,7 +51,8 @@ import { bootMs, coalescedWorkerDump, deadlines, streamDeadlines, deadlineBatch,
 import { createProducerStatsCache } from "./producer-stats-cache.js";
 import { metering } from "./metering/gateway.js";
 import { openStallTrace } from "./stall-trace.js";
-import { FALLBACK_VIDEO_CODECS, hasRtpCodecs, intersectRoomVideoCodecs, routerVideoCodecs, sameCodecList, supportedVideoCodecs } from "./codecs.js";
+import { FALLBACK_VIDEO_CODECS, hasRtpCodecs, routerVideoCodecs, sameCodecList, supportedVideoCodecs } from "./codecs.js";
+import { RoomTracking, defaultCameraWindow } from "./room-tracking.js";
 import { nodeId, startHeartbeat, type NodeIdentity } from "./node-heartbeat.js";
 type Transport = mediasoup.types.WebRtcTransport;
 
@@ -124,7 +125,7 @@ type Peer = {
   rpcRates: Map<string, { at: number; count: number }>;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}> };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;captionLastActive:Map<string,number>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; audioProducers:Map<string,Peer>; tracking:RoomTracking<Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; volumeHandlers:Map<ExecutionShard,(rows:mediasoup.types.AudioLevelObserverVolume[])=>void>; audioTimer?:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; activeSpeakersKey:string; activeSpeakersAt:number; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; peersByConnection: Map<string, Peer>; producersById: Map<string, { peer: Peer; producer: mediasoup.types.Producer }>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:SharedStageSnapshot; routerCaps:mediasoup.types.RtpCapabilities; videoCodecs:string[]; recorders:Map<symbol,{codecs?:Set<string>;handle:RecorderHandle}> };
 type StartOptions = { port?: number; rtcPort?: number; fixture?: boolean; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?: boolean; workerCount?: number; roomWorkerParticipantLimit?: number; testNativeLeaseMs?: number; maxVisibleCameras?: number; testAdmissionConcurrency?: number; sharedStageThreshold?: number; rosterCoalesceMs?: number; node?: NodeIdentity; mode?: 'all' | 'media' };
 type ServerHandle = {
   server: ReturnType<typeof createServer>;
@@ -316,6 +317,7 @@ export async function start(
     peer.producers.set(producer.id, producer);
     room.producersById.set(producer.id, { peer, producer });
     if (producer.kind === 'video') room.videos.set(producer.id, peer);
+    else if (producer.kind === 'audio') room.audioProducers.set(producer.id, peer);
   };
   const unregisterProducer = (room: Room, peer: Peer, id: string, producer?: mediasoup.types.Producer) => {
     if (producer && peer.producers.get(id) !== producer) return;
@@ -323,6 +325,7 @@ export async function start(
     const entry = room.producersById.get(id);
     if (entry?.peer === peer && (!producer || entry.producer === producer)) room.producersById.delete(id);
     if (room.videos.get(id) === peer) room.videos.delete(id);
+    if (room.audioProducers.get(id) === peer) room.audioProducers.delete(id);
     room.audio.remove(id);
     room.publisherDemand.remove(id);
   };
@@ -432,6 +435,7 @@ export async function start(
           ? new Set(['manage_data','capture_video','capture_transcription','moderate_hands'])
           : new Set(['manage_data','capture_video','capture_transcription']);
         target.grant.actions=target.grant.actions.filter(a=>!stripped.has(a));
+        room.tracking.syncPeer(target);
       }
       send(target.ws,{event:'roleChanged',data:{role}});
       notifyParticipants(room,target);
@@ -452,8 +456,12 @@ export async function start(
   };
   const sendBroadcast = (ws: WebSocket, prepared: PreEncodedBroadcast) => {
     const signaling = socketSignaling.get(ws);
-    if (signaling || ws.readyState === WebSocket.OPEN)
-      sendFrame(ws, signaling ? signaling.recordPreEncoded(prepared.prefix) : prepared.encoded);
+    if (signaling) {
+      const {frame, bytes} = signaling.recordPreEncodedFrame(prepared.prefix, prepared.prefixBytes);
+      sendFrame(ws, frame, true, bytes);
+    } else if (ws.readyState === WebSocket.OPEN) {
+      sendFrame(ws, prepared.encoded, true, prepared.encodedBytes);
+    }
   };
   const broadcastProducerClosed = (room: Room, id: string, skip?: Peer) => {
     const prepared = prepareBroadcast({ event: "producerClosed", data: { id } });
@@ -465,9 +473,9 @@ export async function start(
     peer.signaling?.invalidateResultId("produce", p.id);
     unregisterProducer(room, peer, p.id, p);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
   };
-  function sendFrame(ws: WebSocket, encoded: string, compress = true) {
+  function sendFrame(ws: WebSocket, encoded: string, compress = true, byteLength?: number) {
     if (ws.readyState !== WebSocket.OPEN) return;
-    if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {closeCauses.record(ws,"slow_consumer_buffer");ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
+    if ((byteLength ?? Buffer.byteLength(encoded))+ws.bufferedAmount>262144) {closeCauses.record(ws,"slow_consumer_buffer");ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
     ws.send(encoded, {compress: compress && compressFrame(encoded)});
   };
   const dailyEligible=(p:Peer)=>(p.ws.readyState===WebSocket.OPEN || !!p.signaling) && p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
@@ -499,20 +507,22 @@ export async function start(
     room.rosterTimer.unref?.();
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection,paused:producer.paused});
-  const replacementFor=(owner:Peer,id:string)=>[...owner.producers.values()].find(p=>!p.closed&&p.appData.replaces===id);
-  const videoDefaults=(room:Room,peer:Peer)=>{
-    const stage=room.stageSent;
-    if(stage.active){
-      const ids:string[]=[];
-      for(const id of stage.members){const owner=room.videos.get(id);if(owner&&owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length>=maxVisibleCameras)break;}}
-      return ids;
-    }
-    const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)&&owner.producers.get(id)?.appData.source!=='screen'){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;};
+  const replacementFor=(owner:Peer,id:string)=>{
+    for(const p of owner.producers.values())if(!p.closed&&p.appData.replaces===id)return p;
+    return undefined;
+  };
+  const hasConsumerFor=(peer:Peer,producerId:string)=>{
+    for(const c of peer.consumers.values())if(c.producerId===producerId)return true;
+    return false;
+  };
+  const isDefaultCameraCandidate=(room:Room)=>(id:string,owner:Peer)=>room.peers.has(owner)&&(room.stageSent.active||owner.producers.get(id)?.appData.source!=='screen');
+  const videoDefaults=(room:Room,peer:Peer)=>defaultCameraWindow(room.videos,room.stageSent,maxVisibleCameras,isDefaultCameraCandidate(room),peer).ids;
   const isScreenVideo=(room:Room,id:string)=>{const owner=room.videos.get(id);const p=owner?.producers.get(id);return !!owner&&!!p&&!p.closed&&p.kind==='video'&&p.appData?.source==='screen';};
   const isCameraVideo=(room:Room,id:string,owner:Peer)=>{const p=owner.producers.get(id);return !!p&&!p.closed&&p.kind==='video'&&p.appData?.source!=='screen';};
   const stageView=(room:Room):SharedStageSnapshot=>{const active=room.peers.size>sharedStageThreshold;return {active,version:room.stage.version,epoch:room.stage.epoch,members:active?room.stage.members():[],spotlight:active?room.stageSpotlight:null};};
   function stageChange(room:Room,trigger:'tick'|'change',announcing?:string):(()=>void)|undefined{
     const active=room.peers.size>sharedStageThreshold;
+    if(!active&&trigger==='tick'&&!room.stageSent.active&&room.stageSpotlight===null&&!room.stage.members().length)return undefined;
     let moderator:string|null=null;
     if(active){
       const ownerCameras=new Map<Peer,string[]>(),arrival:string[]=[];
@@ -524,8 +534,8 @@ export async function start(
         list.push(vid);
       }
       if(room.spotlightSubject){
-        for(const peer of room.peers)if(peer.grant.subject===room.spotlightSubject){
-          const vid=ownerCameras.get(peer)?.[0];
+        for(const owner of room.peers)if(owner.grant.subject===room.spotlightSubject){
+          const vid=ownerCameras.get(owner)?.[0];
           if(vid){moderator=vid;break;}
         }
       }
@@ -538,9 +548,8 @@ export async function start(
         const vids=ownerCameras.get(owner);
         if(vids)speakers.push(...vids);
       }
-      const pinCount=new Map<string,number>();
-      for(const p of room.peers)for(const d of p.demand.pins())pinCount.set(d.producerId,(pinCount.get(d.producerId)??0)+1);
-      const pinned=arrival.filter(id=>(pinCount.get(id)??0)>0).sort((a,b)=>(pinCount.get(b)??0)-(pinCount.get(a)??0));
+      const pinCounts=room.tracking.pinCounts;
+      const pinned=pinCounts.size?arrival.filter(id=>(pinCounts.get(id)??0)>0).sort((a,b)=>(pinCounts.get(b)??0)-(pinCounts.get(a)??0)):[];
       const desired=[...new Set([...(moderator?[moderator]:[]),...speakers,...pinned,...arrival])];
       room.stage.update(desired,moderator??speakers[0]??null);
       room.stageSpotlight=moderator??speakers[0]??null;
@@ -570,7 +579,7 @@ export async function start(
     for(const peer of room.peers){
       const held=peer.defaultVideos;
       if(!held)continue;
-      if(peer.demand.revision!==0||!peer.grant.actions.includes('subscribe')){peer.defaultVideos=undefined;continue;}
+      if(peer.demand.revision!==0||!room.tracking.isSubscribed(peer)){peer.defaultVideos=undefined;continue;}
       const next=new Set(videoDefaults(room,peer));
       for(const producerId of held){
         if(next.has(producerId)||!room.videos.has(producerId))continue;
@@ -589,7 +598,7 @@ export async function start(
     }
     return changed;
   }
-  const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&(isScreenVideo(room,id)||peer.demand.allows(id,kind,()=>videoDefaults(room,peer))));
+  const selected=(room:Room,peer:Peer,id:string,kind:string)=>room.tracking.isSubscribed(peer)&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&(isScreenVideo(room,id)||peer.demand.allows(id,kind,()=>videoDefaults(room,peer))));
   const publicationsFor=(room:Room,peer:Peer)=>{
     const list:JoinReply['producers']=[];
     for(const [pid,entry] of room.producersById){
@@ -598,90 +607,129 @@ export async function start(
     }
     return list;
   };
-  const defaultRecord=(room:Room,peer:Peer)=>peer.grant.actions.includes('subscribe')&&peer.demand.revision===0?new Set(videoDefaults(room,peer)):undefined;
+  const defaultRecord=(room:Room,peer:Peer)=>room.tracking.isSubscribed(peer)&&peer.demand.revision===0?new Set(videoDefaults(room,peer)):undefined;
   function reconcileVideo(room:Room){
-    const maximum=new Map<string,number>();
-    let firstSubscriber:Peer|undefined;
-    let multipleSubscribers=false;
-    for(const receiver of room.peers)if(receiver.grant.actions.includes('subscribe')){
-      if(!firstSubscriber)firstSubscriber=receiver;
-      else multipleSubscribers=true;
-      for(const request of receiver.demand.requests(()=>videoDefaults(room,receiver))){
-        const owner=room.videos.get(request.producerId);
-        if(owner&&owner!==receiver&&room.peers.has(owner))maximum.set(request.producerId,Math.max(maximum.get(request.producerId)??0,request.spatialLayer));
-      }
-    }
+    if(!room.videos.size)return;
+    const defaultDemanded=room.tracking.defaultDemandedVideos(room.videos,room.stageSent,maxVisibleCameras,isDefaultCameraCandidate(room));
     for(const [id,owner] of room.videos){
       const isScreen=isScreenVideo(room,id);
-      let recorderLayer:number|undefined;
-      for(const {handle} of room.recorders.values()){
-        const wanted=handle.wantedLayer(id,isScreen);
-        if(wanted!==undefined)recorderLayer=Math.max(recorderLayer??0,wanted);
+      let maxLayer=room.tracking.wantedVideoLayer(id,owner,isScreen,defaultDemanded);
+      if(room.recorders.size){
+        for(const {handle} of room.recorders.values()){
+          const wanted=handle.wantedLayer(id,isScreen);
+          if(wanted!==undefined)maxLayer=maxLayer===undefined?wanted:Math.max(maxLayer,wanted);
+        }
       }
-      if(recorderLayer!==undefined)maximum.set(id,Math.max(maximum.get(id)??0,recorderLayer));
-      if(isScreen&&(multipleSubscribers||(firstSubscriber!==undefined&&firstSubscriber!==owner)))maximum.set(id,2);
-      room.publisherDemand.update(id,maximum.get(id)??(owner.demandPause?NOBODY_WATCHING:0),(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
+      room.publisherDemand.update(id,maxLayer??(owner.demandPause?NOBODY_WATCHING:0),(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
     }
   }
   function reconcileRoomCodecs(room:Room){
-    const sets:Array<ReadonlySet<string>|undefined>=[...room.recorders.values()].map(r=>r.codecs);
-    for(const p of room.peers)if(p.grant.actions.includes('subscribe'))sets.push(p.receiveVideoCodecs??(!p.codecNegotiation?new Set(FALLBACK_VIDEO_CODECS):undefined));
-    const next=intersectRoomVideoCodecs(routerVideoCodecs(room.routerCaps),sets);
+    const next=room.tracking.videoCodecs();
     if(sameCodecList(room.videoCodecs,next))return;
     room.videoCodecs=next; const prepared=prepareBroadcast({event:'roomCodecs',data:{video:next}});
     for(const peer of room.peers)if(peer.announced)sendBroadcast(peer.ws,prepared);
   }
   function audioOwners(room:Room){
     const owners=new Map<string,Peer>();
-    for(const [id,entry] of room.producersById)if(liveProducer(room,id,entry)&&entry.producer.kind==='audio'&&!entry.producer.closed)owners.set(id,entry.peer);
+    for(const [id,peer] of room.audioProducers){
+      const p=peer.producers.get(id);
+      if(room.peers.has(peer)&&p&&!p.closed)owners.set(id,peer);
+    }
     return owners;
   }
-  function reconcileActiveSpeakers(room:Room,now=Date.now()){
+  function reconcileActiveSpeakers(room:Room,now=Date.now(),perfNow=performance.now()){
     const owners=new Map<string,Peer>(),seen=new Set<string>(),speakers:{connection:string;producerId:string}[]=[];
-    for(const [id,entry] of room.producersById)if(liveProducer(room,id,entry)&&entry.producer.kind==='audio'&&!entry.producer.closed&&!entry.producer.paused)owners.set(id,entry.peer);
-    for(const id of room.audio.rankActive([...owners.keys()],performance.now())){
-      const peer=owners.get(id);
-      if(!peer||seen.has(peer.grant.connection))continue;
-      seen.add(peer.grant.connection);speakers.push({connection:peer.grant.connection,producerId:id});
-      if(speakers.length>=8)break;
+    for(const [id,peer] of room.audioProducers){
+      const p=peer.producers.get(id);
+      if(room.peers.has(peer)&&p&&!p.closed&&!p.paused)owners.set(id,peer);
+    }
+    if(owners.size){
+      for(const id of room.audio.rankActive([...owners.keys()],perfNow)){
+        const peer=owners.get(id);
+        if(!peer||seen.has(peer.grant.connection))continue;
+        seen.add(peer.grant.connection);speakers.push({connection:peer.grant.connection,producerId:id});
+        if(speakers.length>=8)break;
+      }
     }
     for(const s of speakers)room.captionLastActive.set(s.producerId,now);
     if(room.captionLastActive.size>owners.size)for(const id of room.captionLastActive.keys())if(!owners.has(id))room.captionLastActive.delete(id);
-    const key=speakers.map(s=>`${s.connection}:${s.producerId}`).join(',');
+    const key=speakers.length?speakers.map(s=>`${s.connection}:${s.producerId}`).join(','):'';
     if(key===room.activeSpeakersKey||(key!==''&&room.activeSpeakersAt!==0&&now-room.activeSpeakersAt<250))return;
     room.activeSpeakersKey=key;room.activeSpeakersAt=now;
     const prepared=prepareBroadcast({event:'activeSpeakers',data:{speakers}});
     for(const peer of room.peers)if(peer.announced)sendBroadcast(peer.ws,prepared);
     if(owners.size>captionMaxSpeakers&&room.captions.hasAuthorizedSubscribers())room.captions.reconcile();
   }
-  function reconcileAudio(room:Room){
+  function reconcileAudio(room:Room,onlyPeer?:Peer){
     room.audio.tuneForRoomSize(room.peers.size,opusPtime);
-    const owners=audioOwners(room),ownerIds=[...owners.keys()];
+    const owners=audioOwners(room);
+    if(!owners.size&&!room.audioSlots.size){
+      if(!onlyPeer&&room.activeSpeakersKey!=='')reconcileActiveSpeakers(room);
+      return;
+    }
+    const ownerIds=[...owners.keys()];
     const now=performance.now(),ranked=room.audio.rank(ownerIds,now).slice(0,4);
-    for(const peer of room.peers){
-      const previous=room.audioSlots.get(peer.grant.connection)??[];
-      if(!peer.grant.actions.includes('subscribe')){room.audioSlots.delete(peer.grant.connection);room.audio.forget(peer.grant.connection);continue;}
+    const targets:Iterable<Peer>=onlyPeer?[onlyPeer]:room.peers;
+    const isLiveAudio=(id:string)=>owners.has(id);
+    for(const peer of targets){
+      const conn=peer.grant.connection;
+      const previous=room.audioSlots.get(conn);
+      if(!room.tracking.isSubscribed(peer)){if(previous)room.audioSlots.delete(conn);room.audio.forget(conn);continue;}
       let ownCount=0;
-      for(const id of peer.producers.keys())if(owners.get(id)===peer)ownCount++;
-      const next=owners.size-ownCount<=3
-        ? ownerIds.filter(id=>owners.get(id)!==peer)
-        : room.audio.select(peer.grant.connection,[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer),performance.now());
-      room.audioSlots.set(peer.grant.connection,[...next]);
-      for(const id of next)if(!previous.includes(id)){
-        const owner=owners.get(id);
-        for(const c of peer.consumers.values())if(c.producerId===id&&c.appData.ready&&!c.appData.testPaused)void c.resume().catch(()=>{});
-        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,connection:owner?.grant.connection,selected:true}});
+      if(peer.producers.size){
+        for(const id of peer.producers.keys())if(owners.get(id)===peer)ownCount++;
       }
-      for(const id of previous)if(!next.includes(id)){
-        for(const c of peer.consumers.values())if(c.producerId===id){if(c.appData.remote){c.close();peer.consumers.delete(c.id);send(peer.ws,{event:'receiverEvicted',data:{producerId:id}});}else void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});}
-        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
+      let next:string[];
+      if(owners.size-ownCount<=3){
+        if(ownCount===0)next=ownerIds;
+        else{
+          next=[];
+          for(let i=0;i<ownerIds.length;i++){const id=ownerIds[i]!;if(owners.get(id)!==peer)next.push(id);}
+        }
+        if(previous&&previous.length===next.length&&previous.every((id,idx)=>id===next[idx]))continue;
+        next=[...next];
+      }else{
+        let ownsRanked=false;
+        if(ownCount>0)for(let i=0;i<ranked.length;i++)if(owners.get(ranked[i]!)===peer){ownsRanked=true;break;}
+        if(!ownsRanked){
+          const selectedSlots=room.audio.selectFromTop(conn,ranked,now,isLiveAudio);
+          if(previous&&selectedSlots===previous)continue;
+          next=selectedSlots;
+        }else{
+          const candidates:string[]=[];
+          for(let i=0;i<ranked.length;i++){const id=ranked[i]!;if(owners.get(id)!==peer)candidates.push(id);}
+          if(previous)for(let i=0;i<previous.length;i++){const id=previous[i]!;if(owners.get(id)!==peer&&owners.has(id)&&!candidates.includes(id))candidates.push(id);}
+          next=room.audio.select(conn,candidates,now);
+        }
+      }
+      room.audioSlots.set(conn,next);
+      const prevList=previous??[];
+      for(let i=0;i<next.length;i++){
+        const id=next[i]!;
+        if(!prevList.includes(id)){
+          const owner=owners.get(id);
+          for(const c of peer.consumers.values())if(c.producerId===id&&c.appData.ready&&!c.appData.testPaused)void c.resume().catch(()=>{});
+          send(peer.ws,{event:'receiverPolicy',data:{producerId:id,connection:owner?.grant.connection,selected:true}});
+        }
+      }
+      for(let i=0;i<prevList.length;i++){
+        const id=prevList[i]!;
+        if(!next.includes(id)){
+          for(const c of peer.consumers.values())if(c.producerId===id){if(c.appData.remote){c.close();peer.consumers.delete(c.id);send(peer.ws,{event:'receiverEvicted',data:{producerId:id}});}else void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});}
+          send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
+        }
       }
     }
-    reconcileActiveSpeakers(room);
+    if(!onlyPeer)reconcileActiveSpeakers(room,Date.now(),now);
   }
   function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false, reason = "leave", closeFields?: DiagnosticFields) {
     if (!room.peers.delete(peer)) return;
     if (room.peersByConnection.get(peer.grant.connection) === peer) room.peersByConnection.delete(peer.grant.connection);
+    const hadAudio = [...peer.producers.values()].some(p => p.kind === 'audio');
+    const hadVideo = [...peer.producers.values()].some(p => p.kind === 'video');
+    const hadPins = room.tracking.hasPins(peer);
+    const wasSubscribed = room.tracking.isSubscribed(peer);
+    room.tracking.syncPeer(peer);
     connectionLog("connection_leave", peer, reason, closeFields);
     if (peer.signaling) {
       if (peer.signaling.timer) connectionLog("signaling_recovery_end", peer, reason);
@@ -701,6 +749,7 @@ export async function start(
     for(const id of peer.producers.keys()){
       if(room.producersById.get(id)?.peer===peer)room.producersById.delete(id);
       if(room.videos.get(id)===peer)room.videos.delete(id);
+      if(room.audioProducers.get(id)===peer)room.audioProducers.delete(id);
       room.audio.remove(id);room.publisherDemand.remove(id);
     }
     notifyParticipants(room,peer,true);
@@ -725,7 +774,10 @@ export async function start(
     };
     nativeClosures.set(peer.grant.connection, closureState);
     ownCleanup(withTimeout(closureState.finalize(), 5000, 'cleanup.closure').catch(() => {}));
-    reconcileAudio(room);reconcileVideo(room);reconcileRoomCodecs(room);recomputeStage(room);
+    if(hadAudio||room.peers.size===ORDINARY_AUDIO_ROOM_SIZE)reconcileAudio(room);
+    if(wasSubscribed||hadVideo)reconcileVideo(room);
+    reconcileRoomCodecs(room);
+    if(hadAudio||hadVideo||hadPins||room.peers.size===sharedStageThreshold||room.spotlightSubject===peer.grant.subject)recomputeStage(room);
     if (!preserve) teardownEmptyRoom(roomKey(peer.grant.project, peer.grant.room), room);
   }
   const expire = (peer: Peer, room: Room, reason: string) => {
@@ -1203,7 +1255,8 @@ export async function start(
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData(),lastActiveAt:Date.now()};
     else cached.lastActiveAt=Date.now();
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:routerVideoCodecs(routerCaps),recorders:new Map()};
+    const routerVideo=routerVideoCodecs(routerCaps);
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,captionLastActive:new Map(),data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),audioProducers:new Map(),tracking:new RoomTracking(routerVideo,peer=>peers.has(peer)),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),volumeHandlers:new Map(),audioLead:'',audioSlots:new Map(),activeSpeakersKey:'',activeSpeakersAt:0,roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,peersByConnection,producersById,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:{active:false,version:0,epoch:0,members:[],spotlight:null},routerCaps,videoCodecs:[...routerVideo],recorders:new Map()};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh,'tick');},200);fresh.audioTimer.unref();
     return fresh;
   };
@@ -1304,9 +1357,9 @@ export async function start(
           const room=activeRoom(grant);
           if(room){room.recorders.set(recorderId,{handle});reconcileVideo(room);reconcileRoomCodecs(room);}
         },
-        onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);const entry=room?.recorders.get(recorderId);if(room&&entry){entry.codecs=supportedVideoCodecs(room.routerCaps,rtpCapabilities);reconcileRoomCodecs(room);}},
+        onCapabilities:(grant,rtpCapabilities)=>{const room=activeRoom(grant);const entry=room?.recorders.get(recorderId);if(room&&entry){entry.codecs=supportedVideoCodecs(room.routerCaps,rtpCapabilities);room.tracking.syncRecorder(recorderId,entry.codecs,true);reconcileRoomCodecs(room);}},
         onLayersChanged:grant=>{const room=activeRoom(grant);if(room)reconcileVideo(room);},
-        onClose:grant=>{const room=activeRoom(grant);if(room&&room.recorders.delete(recorderId)){reconcileVideo(room);reconcileRoomCodecs(room);}},
+        onClose:grant=>{const room=activeRoom(grant);const entry=room?.recorders.get(recorderId);if(room&&entry&&room.recorders.delete(recorderId)){room.tracking.syncRecorder(recorderId,entry.codecs,false);reconcileVideo(room);reconcileRoomCodecs(room);}},
       });
       return;
     }
@@ -1601,7 +1654,12 @@ export async function start(
                 releaseUnauth(ws);
                 if (room.daily.attach(g)) dailyBroadcast(room,'hands',room.daily.snapshot().hands);
                 room.captionTitle ||= g.caption_title??'';
-                room.peers.add(peer);room.peersByConnection.set(peer.grant.connection,peer);reconcileAudio(room);reconcileVideo(room);reconcileRoomCodecs(room);recomputeStage(room);
+                room.peers.add(peer);room.peersByConnection.set(peer.grant.connection,peer);
+                room.tracking.syncPeer(peer);
+                reconcileAudio(room,room.peers.size===ORDINARY_AUDIO_ROOM_SIZE+1?undefined:peer);
+                if(room.tracking.isSubscribed(peer))reconcileVideo(room);
+                reconcileRoomCodecs(room);
+                if(room.peers.size===sharedStageThreshold+1||room.tracking.hasPins(peer))recomputeStage(room);
                 notifyParticipants(room,peer);
                 readRoster=rosterReader(room.roster,g.connection);
                 clearTimeout(authDeadline);
@@ -1897,6 +1955,7 @@ export async function start(
                     nowBoot:bootMs,nowWall:Date.now,
                     consumeGrant:request=>store.call<Grant>("consume-grant",request),
                     assertAuthority:()=>pool.assertAuthority(),
+                    onGrantUpdated:()=>room!.tracking.syncPeer(peer!),
                     refreshCaptions:(connection,demoted)=>{
                       if(demoted)room!.captions.remove(connection);
                       room!.captions.authorityChanged(connection);
@@ -1905,7 +1964,8 @@ export async function start(
                     receiverEvicted:producerId=>send(ws,{event:'receiverEvicted',data:{producerId}}),
                     barrier:()=>pool.barrier(),
                     reconcile:()=>{
-                      for(const id of priorProducers)if(!peer!.producers.has(id)&&room!.producersById.get(id)?.peer===peer!)room!.producersById.delete(id);
+                      for(const id of priorProducers)if(!peer!.producers.has(id)){if(room!.producersById.get(id)?.peer===peer!)room!.producersById.delete(id);if(room!.audioProducers.get(id)===peer!)room!.audioProducers.delete(id);}
+                      room!.tracking.syncPeer(peer!);
                       reconcileAudio(room!);reconcileVideo(room!);reconcileRoomCodecs(room!);recomputeStage(room!);
                     },
                     deadline:deadlines,
@@ -2014,7 +2074,7 @@ export async function start(
                   watchLoss(p, String(p.appData.source), (event, fields) => connectionLog(event, publisher, undefined, fields));
                   const publicationRoom=room;
                   if(p.kind==='audio')p.observer.on('pause',()=>{mutedAt.set(p,performance.now());});
-                  p.observer.on('close',()=>{if(p.kind==='audio'){publicationRoom.captions.reconcile();publicationRoom.transcription.reconcile();}publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
+                  p.observer.on('close',()=>{if(p.kind==='audio'){publicationRoom.captions.reconcile();publicationRoom.transcription.reconcile();publicationRoom.audioProducers.delete(p.id);}publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
                   if(p.kind==='audio'){
                     room.captions.reconcile();room.transcription.reconcile();
                     reconcileAudio(room);
@@ -2051,6 +2111,7 @@ export async function start(
                   if (!hasRtpCodecs(b.rtpCapabilities)) throw new AuthError("invalid_request", "Missing rtpCapabilities");
                   peer.receiveCapabilities = b.rtpCapabilities;
                   peer.codecNegotiation = true; peer.receiveVideoCodecs = supportedVideoCodecs(peer.shard.router.rtpCapabilities, b.rtpCapabilities);
+                  room.tracking.syncPeer(peer);
                   reconcileRoomCodecs(room); return { roomVideoCodecs: [...room.videoCodecs] };
                 }
                 case "setReceiverDemand": {
@@ -2069,6 +2130,7 @@ export async function start(
                     if(cameras.size>maxVisibleCameras)throw new AuthError('invalid_demand',`Shared stage limit ${maxVisibleCameras}`);
                   }
                   if(peer.demand.replace(b.revision,b.visible,b.pins)){
+                    room.tracking.syncPeer(peer);
                     const layerUpdates: Promise<unknown>[] = [];
                     for(const [id,c] of peer.consumers){
                       if(c.kind!=='video')continue;
@@ -2119,8 +2181,9 @@ export async function start(
                   const pipe=await room.pipes.acquire({shard:source.shard,producer:origin,authority:()=>source.authority},peer.shard,randomUUID());
                   let c:mediasoup.types.Consumer|undefined;
                   try{
+                    if(!room.peers.has(peer))throw new AuthError('scope_mismatch','Subscription obsolete');
                     if(!peer.receiveVideoCodecs&&hasRtpCodecs(rtpCapabilities)){
-                      const matched=supportedVideoCodecs(peer.shard.router.rtpCapabilities,rtpCapabilities);if(matched){peer.receiveVideoCodecs=matched;reconcileRoomCodecs(room);}
+                      const matched=supportedVideoCodecs(peer.shard.router.rtpCapabilities,rtpCapabilities);if(matched){peer.receiveVideoCodecs=matched;room.tracking.syncPeer(peer);reconcileRoomCodecs(room);}
                     }
                     if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities})){
                       if(source.codecNegotiation&&origin.kind==='video'&&!origin.rtpParameters.codecs.some(codec=>room!.videoCodecs.includes(codec.mimeType)))throw new AuthError('policy_paused','Publisher is changing codec');
@@ -2210,8 +2273,8 @@ export async function start(
                     producerTasks.push((async()=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,expected:isSelected,paused:producer.paused,stats:await statsCache.read(producer,healthOnly)}))());
                   };
                   for(const producer of peer.producers.values()){if(producerTasks.length>=128)break;pushProducer(peer,producer);}
-                  if(peer.grant.actions.includes("subscribe"))
-                    for(const [pid,entry] of room.producersById){if(producerTasks.length>=128)break;if(entry.peer!==peer&&liveProducer(room,pid,entry)&&(!replacementFor(entry.peer,pid)||[...peer.consumers.values()].some(c=>c.producerId===pid)))pushProducer(entry.peer,entry.producer);}
+                  if(room.tracking.isSubscribed(peer))
+                    for(const [pid,entry] of room.producersById){if(producerTasks.length>=128)break;if(entry.peer!==peer&&liveProducer(room,pid,entry)&&(!replacementFor(entry.peer,pid)||hasConsumerFor(peer,pid)))pushProducer(entry.peer,entry.producer);}
                   const consumerTasks:Promise<MediaEvidenceConsumer>[]=[];
                   for(const c of peer.consumers.values()){
                     if(consumerTasks.length>=128)break;

@@ -40,6 +40,7 @@ type RenewalAdapters<Transport, Peer, Relay> = {
   nowWall(): number;
   consumeGrant(request: GrantRequest): Promise<Grant>;
   assertAuthority(): void;
+  onGrantUpdated?(): void;
   refreshCaptions(connection: string, demoted: boolean): void;
   producerClosed(receiver: Peer, id: string): void;
   receiverEvicted(producerId: string): void;
@@ -66,6 +67,7 @@ export async function renewParticipantConnection<Transport, Peer extends Receive
 
   const demoted = peer.grant.role === 'cohost' && grant.role === 'member';
   peer.grant = grant;
+  adapters.onGrantUpdated?.();
   adapters.refreshCaptions(grant.connection, demoted);
   if (closeDeniedMedia(peer, peers, adapters)) await adapters.barrier();
   adapters.reconcile();

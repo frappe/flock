@@ -296,3 +296,18 @@ test('deferred drain exceeds 256 rows per pass while preserving capacity limits,
  assert.equal(bounded.appendMany([mk(1),mk(2)]).length,2);assert.equal(bounded.health().cursors.used,2);
  assert.throws(()=>bounded.append(mk(3)),/metering_cursor_full/);
 });
+
+test('observeMany retains deferred evidence under active-source saturation until an active source closes',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-active-defer-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'),100,{maxActive:1});t.after(()=>spool.close());
+ const s1={project:'p',source_id:'one',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100',window_start:'2026-11-06 00:00:00.000',window_end:'2026-11-06 00:00:00.500'};
+ const s2={...s1,source_id:'two',cumulative:'200'};
+ spool.append(s1);
+ assert.throws(()=>spool.observeMany([s2],true),/metering_active_full/);
+ assert.equal(spool.health().deferred,1);
+ spool.append({...s1,waived:true,reason:'unprovable_close_tail'});
+ const delivered:string[]=[];
+ await spool.flushBatch(async rows=>{delivered.push(...rows.map(r=>`${r.source_id}:${r.sequence}:${r.reason??''}`));return {results:rows.map(()=>({accepted:true}))};});
+ assert.deepEqual(delivered,['one:1:','one:2:unprovable_close_tail','two:1:']);
+ assert.equal(spool.health().deferred,0);
+});

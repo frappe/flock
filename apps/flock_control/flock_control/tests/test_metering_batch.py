@@ -133,6 +133,21 @@ def test_batch_validates_identity_before_internal_append(field, value):
     assert result['error']['code'] == 'invalid_request'
 
 
+def test_batch_prefetch_skips_malformed_later_window_end_and_keeps_valid_prefix():
+    from flock_control.metering.ledger import accept_batch
+    b = sample()
+    rejected = {**b, 'sequence': '2', 'cumulative': '1'}
+    malformed = {**b, 'sequence': '3', 'cumulative': '300', 'window_end': ''}
+    result = accept_batch(dict(checkpoints=[b, rejected, malformed]))
+    assert len(result['results']) == 1
+    assert result['results'][0]['quantity'] == '100'
+    assert result['error']['code'] == 'counter_reset_requires_generation'
+    direct = accept_batch(dict(checkpoints=[b, {**b, 'sequence': '2', 'cumulative': '200', 'window_end': ''}]))
+    assert len(direct['results']) == 1
+    assert direct['results'][0]['quantity'] == '100'
+    assert direct['error']['code'] == 'ambiguous_window'
+
+
 def test_batch_preserves_project_version_fences_for_new_prefix_and_replays():
     from flock_control.metering.ledger import accept_batch
     from flock_control.authority.operations import execute, ControlError

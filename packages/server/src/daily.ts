@@ -71,13 +71,24 @@ export class Daily {
 
  snapshot(){return {polls:[...this.polls.values()].map(p=>this.pollView(p)),pinned:this.pinned,messages:[...this.messages],hands:[...this.hands.values()].sort((a,b)=>a.order-b.order)};}
  private limit(g:Grant,kind:string,count:number,window:number){
-  for(const [key,times] of this.rates)if(!times.some(t=>Date.now()-t<10000))this.rates.delete(key);
-  const key=JSON.stringify([g.subject,g.endpoint,kind]),now=Date.now();
-  const times=(this.rates.get(key)??[]).filter(t=>now-t<window);
-  if(times.length>=count)throw new AuthError('rate_limited',`Maximum ${count} ${kind} events per ${window/1000} seconds`);
-  times.push(now);this.rates.set(key,times);
+  const now=performance.now();
+  for(const [k,times] of this.rates){
+   if(now-times[times.length-1]<10000)break;
+   this.rates.delete(k);
+  }
+  const key=`${g.subject}\0${g.endpoint}\0${kind}`;
+  let times=this.rates.get(key);
+  if(times){
+   let drop=0;
+   while(drop<times.length&&now-times[drop]>=window)drop++;
+   if(drop)times.splice(0,drop);
+   if(times.length>=count)throw new AuthError('rate_limited',`Maximum ${count} ${kind} events per ${window/1000} seconds`);
+   this.rates.delete(key);
+  }else times=[];
+  times.push(now);
+  this.rates.set(key,times);
  }
- private key(g:Grant){return JSON.stringify([g.subject,g.endpoint]);}
+ private key(g:Grant){return `${g.subject}\0${g.endpoint}`;}
  attach(g:Grant){const hand=this.hands.get(this.key(g));if(!hand||hand.connection===g.connection)return false;hand.connection=g.connection;return true;}
  forget(g:Grant){return this.hands.delete(this.key(g));}
  hand(g:Grant,raw:unknown){
@@ -102,7 +113,8 @@ export class Daily {
   const emoji=stringField(b,'emoji');
   if(!emoji||!REACTIONS.has(emoji))throw new AuthError('invalid_reaction','Choose a supported reaction');
   this.limit(g,'reaction',3,5000);
-  return {connection:g.connection,subject:g.subject,emoji,time:Date.now(),expiresAt:Date.now()+3000};
+  const now=Date.now();
+  return {connection:g.connection,subject:g.subject,emoji,time:now,expiresAt:now+3000};
  }
  chat(g:Grant,raw:unknown){
   const b=parseInput(raw,'invalid_message','Send nonempty text only',['text']);

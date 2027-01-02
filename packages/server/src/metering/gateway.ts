@@ -75,7 +75,8 @@ export async function metering(store:MeteringStore,instance:string) {
   try {
    if(!(await drainPendingFinishes()))return;
    const changed=new Map(dirtyConnections);
-   const samples:MeteringSample[]=[],live:[string,Tracked][]=[];
+   const checkpoints:MeteringSample[]=[],live:[string,Tracked][]=[];
+   const durationIntervals:{binding:Binding;startMs:number;endMs:number}[]=[];
    const rollovers:[string,Tracked][]=[],closed:string[]=[],liveConnections=new Set<string>();
    for(const [,r] of tracked)if(!r.t.closed)liveConnections.add(r.b.connection+'-'+r.period);
    for(const [id,r] of tracked) {
@@ -118,30 +119,32 @@ export async function metering(store:MeteringStore,instance:string) {
      const now=sampledAt;
      const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
      const previous=r.connectedAt;r.connectedAt=connected?now:undefined;
-     if(!connected || expiry(r.b)<r.start || end<r.start){
+     const expStr=expiry(r.b);
+     if(!connected || expStr<r.start || end<r.start){
       r.c.observe(false,String(stats.bytesSent),epoch);
       continue;
      }
      if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
       const stop=Math.min(now,r.b.exp*1000);
       r.milliseconds+=BigInt(stop-previous);
-      samples.push({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:utc(previous),window_end:utc(stop)});
+      durationIntervals.push({binding:r.b,startMs:previous,endMs:stop});
      }
      r.c.observe(now<r.b.exp*1000 && epoch===r.epoch,String(stats.bytesSent),epoch);
-     samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'sfu_egress',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
+     checkpoints.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'sfu_egress',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expStr?end:expStr});
     }
    }
    sampleOffset=live.length?(sampleOffset+sampled)%live.length:0;
-   const checkpoints=samples.filter(s=>s.leg_type!=='duration');
    const connectionWindows=new Map<string,number>();
-   const intervals=samples.filter(s=>s.leg_type==='duration').sort((a,b)=>Date.parse(String(a.window_start))-Date.parse(String(b.window_start)));
-   for(const sample of intervals){
-    const source='connection-'+sample.connection+'-duration-'+String(sample.window_end).slice(0,7);
-    const entry=durations.get(source)??{counter:new ConnectionDuration(),jti:String(sample.jti)};durations.set(source,entry);
+   if(durationIntervals.length>1)durationIntervals.sort((a,b)=>a.startMs-b.startMs);
+   for(let i=0;i<durationIntervals.length;i++){
+    const item=durationIntervals[i]!;
+    const windowEnd=utc(item.endMs);
+    const source='connection-'+item.binding.connection+'-duration-'+windowEnd.slice(0,7);
+    const entry=durations.get(source)??{counter:new ConnectionDuration(),jti:item.binding.jti};durations.set(source,entry);
     const prior=entry.counter;
-    const observed=prior.observe(Date.parse(String(sample.window_start)+'Z'),Date.parse(String(sample.window_end)+'Z'));
+    const observed=prior.observe(item.startMs,item.endMs);
     if(!observed)continue;
-    const checkpoint={...sample,source_id:source,boot_id:prior.boot,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)};
+    const checkpoint:MeteringSample={...item.binding,source_id:source,boot_id:prior.boot,leg_type:'duration',cumulative:observed.cumulative,window_start:utc(observed.start),window_end:windowEnd};
     const index=connectionWindows.get(source),previous=index===undefined?undefined:checkpoints[index];
     if(previous&&previous.window_end===checkpoint.window_start)checkpoints[index!]={...checkpoint,window_start:previous.window_start};
     else{connectionWindows.set(source,checkpoints.length);checkpoints.push(checkpoint);}

@@ -35,6 +35,7 @@ export class ReceiverDemand {
     this.video=next;this.pinList=[...dedupedPins.values()];this.revision=revision;return true;
   }
   pins():readonly LayerDemand[]{return this.pinList;}
+  explicit():ReadonlyMap<string,LayerDemand>|undefined{return this.video;}
   trimCameras(limit:number,isScreen:(producerId:string)=>boolean){
     if(!this.video)return;
     let cameras=0;
