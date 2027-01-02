@@ -87,10 +87,10 @@ export const diagnosticsActions = ({ engine, run }: Context): DiagnosticsActions
   }),
   inboundStats: () => run(async () => {
     const owners = new Map(publications(engine).map(publication => [publication.id, publication]));
-    return (await engine.inboundStats()).flatMap(({ producerId, packetsReceived, bytesReceived, framesDecoded, totalAudioEnergy }) => {
+    return (await engine.inboundStats()).flatMap(({ producerId, active, packetsReceived, bytesReceived, framesDecoded, totalAudioEnergy }) => {
       const owner = owners.get(producerId);
       return owner
-        ? [{ participantId: owner.participantId, source: owner.source, packetsReceived, bytesReceived, framesDecoded, totalAudioEnergy }]
+        ? [{ participantId: owner.participantId, source: owner.source, paused: !active, packetsReceived, bytesReceived, framesDecoded, totalAudioEnergy }]
         : [];
     });
   }),

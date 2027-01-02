@@ -6,7 +6,7 @@ const me = {connection: 'me', subject: 'alice', name: 'Alice', role: 'host'};
 const bob = {connection: 'c-bob', subject: 'bob', role: 'member'};
 export const message = (id: string, subject: string, connection = subject === 'alice' ? 'me' : 'c-' + subject) => ({id, connection, subject, text: id, time: 1});
 
-type Internals = {engine: {createMediaDevice: () => Promise<unknown>; onTrack: (track: FakeTrack, id: string, connection: string) => void}};
+type Internals = {engine: {createMediaDevice: () => Promise<unknown>; onTrack: (track: FakeTrack, id: string, connection: string) => void; onMediaHealth: (rows: {id: string; state: string; attempts: number}[]) => void}};
 
 const internals = (call: Call): Internals => call as never;
 

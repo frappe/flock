@@ -378,6 +378,7 @@ export interface MediaHealth {
 export interface InboundStats {
   readonly participantId: string;
   readonly source: Source;
+  readonly paused: boolean;
   readonly packetsReceived: number;
   readonly bytesReceived: number;
   readonly framesDecoded?: number;
