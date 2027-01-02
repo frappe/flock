@@ -137,15 +137,16 @@ const DYNAMIC_ROUTES: readonly [RegExp, string, number, 'backend_authorization' 
   [/^\/v1\/transcription\/(artifact|ack)$/, 'transcription-', 2048, 'backend_authorization', false],
 ];
 
-export function backendRoutes(store: Store, onManaged: () => void = () => {}) {
+export function backendRoutes(store: Store, onManaged: () => void = () => {}, signalingUrl?: string) {
   const controlAnswers = controlHealth(store);
   async function post(req: IncomingMessage, res: ServerResponse, path: string) {
     const authorization = { backend_authorization: req.headers.authorization };
     const method = BACKEND_POSTS.get(path);
     if (method) {
-      const result = await store.call(method, { ...authorization, request: await readJson(req, 8192) });
+      const result = await store.call<object>(method, { ...authorization, request: await readJson(req, 8192) });
       if (method === 'room-manage') onManaged();
-      res.end(JSON.stringify(result));
+      const named = method === 'issue-grant' && signalingUrl ? { signaling_url: signalingUrl, ...result } : result;
+      res.end(JSON.stringify(named));
       return true;
     }
     for (const [pattern, prefix, limit, authKey, earlyNoStore] of DYNAMIC_ROUTES) {

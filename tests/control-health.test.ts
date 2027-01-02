@@ -99,3 +99,29 @@ test('operation and room lookups decode the IDs in their URLs', async context =>
     ['room', {backend_authorization: undefined, project: 'p', room: 'team sync'}],
   ]);
 });
+
+test('a grant names the signaling URL of the gateway unless Control placed the session', async context => {
+  const answers = new Map([['token', 't']]);
+  const store = {
+    async call<T>() {
+      // SAFETY: each result stands for what Control returns.
+      return Object.fromEntries(answers) as T;
+    },
+  };
+  const serve = async (signalingUrl?: string) => {
+    const routes = backendRoutes(store, undefined, signalingUrl);
+    const server = createServer((req, res) => void routes(req, res));
+    await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));
+    context.after(() => server.close());
+    return async (path: string) => {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, { method: 'POST', body: '{}' });
+      return await response.json();
+    };
+  };
+  const named = await serve('wss://flock.example.com/signal'), unnamed = await serve();
+  assert.deepEqual(await named('/v1/grants'), { token: 't', signaling_url: 'wss://flock.example.com/signal' });
+  assert.deepEqual(await named('/v1/sessions/ensure'), { token: 't' });
+  assert.deepEqual(await unnamed('/v1/grants'), { token: 't' });
+  answers.set('signaling_url', 'wss://media-1.example.com/signal');
+  assert.deepEqual(await named('/v1/grants'), { token: 't', signaling_url: 'wss://media-1.example.com/signal' });
+});
