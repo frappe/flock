@@ -350,9 +350,10 @@ export class Call {
       this.finish(endReasonOf(error), error);
     } else for (const error of errors.map(cause => toCallError(cause))) if (this.attempt || error.detail !== 'connection_closed') this.fail(error);
     this.statusSettled();
-    const { participants } = this.snapshot;
+    const { participants, pinnedIds } = this.snapshot;
     this.playback.sync(participants);
     this.tiles.sync(participants);
+    if (this.tiles.pinnedIds !== pinnedIds) this.version++;
     if (this.status() === 'joined') this.announce(participants);
   }
 
